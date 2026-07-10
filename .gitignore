@@ -6,6 +6,11 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+credentials.json
+*.pem
+*.key
+*.db
+
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
