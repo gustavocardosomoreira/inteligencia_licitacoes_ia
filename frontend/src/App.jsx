@@ -420,15 +420,15 @@ function App() {
       
       {/* Sidebar - Glassmorphism */}
       <aside className="glass-panel" style={{ 
-        width: '300px', 
-        margin: '20px', 
-        padding: '24px',
+        width: '260px', 
+        margin: '12px', 
+        padding: '16px',
         display: 'flex',
         flexDirection: 'column',
-        gap: '24px',
-        height: 'calc(100vh - 40px)',
+        gap: '16px',
+        height: 'calc(100vh - 24px)',
         position: 'sticky',
-        top: '20px'
+        top: '12px'
       }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -479,7 +479,7 @@ function App() {
 
           {/* Workflow progress sidebar view */}
           {workflowStatus !== 'idle' && activeTab === 'pesquisa' && (
-            <div className="glass-panel" style={{ padding: '16px', marginTop: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div className="glass-panel" style={{ padding: '12px', marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Status do Fluxo</span>
               
               <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', position: 'relative', paddingLeft: '24px' }}>
@@ -510,7 +510,7 @@ function App() {
         </nav>
 
         {/* Local / Cloud Toggle Widget */}
-        <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
           <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Modo Roteamento:</span>
           <div style={{ display: 'flex', backgroundColor: 'var(--bg-primary)', borderRadius: 'var(--radius-sm)', padding: '4px', border: '1px solid var(--border-color)' }}>
             <button 
@@ -538,15 +538,15 @@ function App() {
       </aside>
 
       {/* Main Content Area */}
-      <main style={{ flex: 1, padding: '40px 40px 40px 0', overflowY: 'auto', height: '100vh' }}>
+      <main style={{ flex: 1, padding: '24px 24px 24px 0', overflowY: 'auto', height: '100vh' }}>
         
         {activeTab === 'pesquisa' && (
           <div className="animate-fade-in">
             {workflowStatus === 'idle' && (
               <div>
-                <header style={{ marginBottom: '40px' }}>
-                  <h1 style={{ fontSize: '2.5rem', marginBottom: '8px' }}>Pesquisa de Mercado Inteligente</h1>
-                  <p style={{ color: 'var(--text-secondary)', fontSize: '1.1rem' }}>
+                <header style={{ marginBottom: '24px' }}>
+                  <h1 style={{ fontSize: '1.8rem', marginBottom: '6px' }}>Pesquisa de Mercado Inteligente</h1>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem' }}>
                     Descreva a necessidade da licitação. O sistema configurará os critérios de IA, fará a busca PNCP e a triagem com o usuário no circuito.
                   </p>
                 </header>
@@ -591,7 +591,7 @@ function App() {
                     <button 
                       type="submit" 
                       className="btn btn-primary" 
-                      style={{ padding: '14px 28px', alignSelf: 'flex-start' }}
+                      style={{ padding: '10px 20px', alignSelf: 'flex-start' }}
                       disabled={!descricaoNecessidade.trim()}
                     >
                       Iniciar Fluxo HITL
@@ -621,9 +621,9 @@ function App() {
             {/* Step 1: Criteria Ready */}
             {workflowStatus === 'criteria_ready' && criterios && (
               <div className="animate-fade-in">
-                <header style={{ marginBottom: '32px' }}>
-                  <h1 style={{ fontSize: '2rem', marginBottom: '6px' }}>Revisão de Critérios de Busca (Etapa 1)</h1>
-                  <p style={{ color: 'var(--text-secondary)' }}>Ajuste os termos gerados pela IA para calibrar a triagem e buscar no PNCP.</p>
+                <header style={{ marginBottom: '20px' }}>
+                  <h1 style={{ fontSize: '1.5rem', marginBottom: '4px' }}>Revisão de Critérios de Busca (Etapa 1)</h1>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Ajuste os termos gerados pela IA para calibrar a triagem e buscar no PNCP.</p>
                 </header>
 
                 <div className="glass-panel" style={{ padding: '32px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
@@ -719,12 +719,47 @@ function App() {
             {/* Step 2: Triage Ready */}
             {workflowStatus === 'triage_ready' && (
               <div className="animate-fade-in">
-                <header style={{ marginBottom: '32px' }}>
-                  <h1 style={{ fontSize: '2rem', marginBottom: '6px' }}>Revisão da Triagem (Etapa 2)</h1>
-                  <p style={{ color: 'var(--text-secondary)' }}>
+                <header style={{ marginBottom: '20px' }}>
+                  <h1 style={{ fontSize: '1.5rem', marginBottom: '4px' }}>Revisão da Triagem (Etapa 2)</h1>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
                     Revise as classificações da IA e descarte contratos indesejados antes de consolidar.
                   </p>
                 </header>
+
+                {/* Active Search Criteria Summary Box */}
+                {criterios && (
+                  <div className="glass-panel" style={{ 
+                    padding: '12px 16px', 
+                    marginBottom: '20px', 
+                    display: 'flex', 
+                    flexWrap: 'wrap', 
+                    gap: '16px', 
+                    alignItems: 'center', 
+                    borderColor: 'var(--border-color)', 
+                    fontSize: '0.85rem' 
+                  }}>
+                    <div style={{ flex: 1, minWidth: '180px' }}>
+                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '2px' }}>Objeto de Busca</span>
+                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{criterios.objeto}</span>
+                    </div>
+                    <div style={{ width: '110px' }}>
+                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '4px' }}>Classificação</span>
+                      <span className={`badge ${
+                        criterios.tipo_classificacao === 1 ? 'badge-match' :
+                        criterios.tipo_classificacao === 2 ? 'badge-completo' :
+                        'badge-parcial'
+                      }`} style={{ fontSize: '0.7rem', display: 'inline-block', padding: '2px 8px' }}>
+                        {criterios.tipo_classificacao === 1 ? 'SIMPLES' :
+                         criterios.tipo_classificacao === 2 ? 'COMPLEXO' :
+                         'OBRAS'}
+                      </span>
+                    </div>
+                    <div style={{ flex: 2, minWidth: '220px' }}>
+                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '2px' }}>Sinônimos Técnicos</span>
+                      <span style={{ color: 'var(--text-secondary)' }}>{criterios.sinonimos_tecnicos?.join(', ') || 'Nenhum'}</span>
+                    </div>
+                  </div>
+                )}
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', marginBottom: '40px' }}>
                   {resultadosTriagem.length === 0 ? (
@@ -817,10 +852,45 @@ function App() {
             {/* Step 3: Completed Results */}
             {workflowStatus === 'completed' && (
               <div className="animate-fade-in">
-                <header style={{ marginBottom: '32px' }}>
-                  <h1 style={{ fontSize: '2rem', marginBottom: '6px' }}>Resultados Consolidados</h1>
-                  <p style={{ color: 'var(--text-secondary)' }}>Workflow finalizado com sucesso! Veja abaixo a lista das contratações aprovadas.</p>
+                <header style={{ marginBottom: '20px' }}>
+                  <h1 style={{ fontSize: '1.5rem', marginBottom: '4px' }}>Resultados Consolidados</h1>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Workflow finalizado com sucesso! Veja abaixo a lista das contratações aprovadas.</p>
                 </header>
+
+                {/* Active Search Criteria Summary Box */}
+                {criterios && (
+                  <div className="glass-panel" style={{ 
+                    padding: '12px 16px', 
+                    marginBottom: '20px', 
+                    display: 'flex', 
+                    flexWrap: 'wrap', 
+                    gap: '16px', 
+                    alignItems: 'center', 
+                    borderColor: 'var(--border-color)', 
+                    fontSize: '0.85rem' 
+                  }}>
+                    <div style={{ flex: 1, minWidth: '180px' }}>
+                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '2px' }}>Objeto de Busca</span>
+                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{criterios.objeto}</span>
+                    </div>
+                    <div style={{ width: '110px' }}>
+                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '4px' }}>Classificação</span>
+                      <span className={`badge ${
+                        criterios.tipo_classificacao === 1 ? 'badge-match' :
+                        criterios.tipo_classificacao === 2 ? 'badge-completo' :
+                        'badge-parcial'
+                      }`} style={{ fontSize: '0.7rem', display: 'inline-block', padding: '2px 8px' }}>
+                        {criterios.tipo_classificacao === 1 ? 'SIMPLES' :
+                         criterios.tipo_classificacao === 2 ? 'COMPLEXO' :
+                         'OBRAS'}
+                      </span>
+                    </div>
+                    <div style={{ flex: 2, minWidth: '220px' }}>
+                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '2px' }}>Sinônimos Técnicos</span>
+                      <span style={{ color: 'var(--text-secondary)' }}>{criterios.sinonimos_tecnicos?.join(', ') || 'Nenhum'}</span>
+                    </div>
+                  </div>
+                )}
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', marginBottom: '40px' }}>
                   {resultadosTriagem
@@ -850,9 +920,9 @@ function App() {
         {/* Tab: History */}
         {activeTab === 'history' && (
           <div className="animate-fade-in">
-            <header style={{ marginBottom: '40px' }}>
-              <h1 style={{ fontSize: '2.5rem', marginBottom: '8px' }}>Histórico de Fluxos</h1>
-              <p style={{ color: 'var(--text-secondary)' }}>Retome ou revise sessões de triagem salvas localmente no SQLite.</p>
+            <header style={{ marginBottom: '24px' }}>
+              <h1 style={{ fontSize: '1.8rem', marginBottom: '6px' }}>Histórico de Fluxos</h1>
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem' }}>Retome ou revise sessões de triagem salvas localmente no SQLite.</p>
             </header>
 
             <div className="glass-panel" style={{ padding: '24px' }}>
@@ -902,10 +972,10 @@ function App() {
         {/* Tab: LLM Configs */}
         {activeTab === 'config' && (
           <div className="animate-fade-in">
-            <header style={{ marginBottom: '40px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <header style={{ marginBottom: '24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <h1 style={{ fontSize: '2.5rem', marginBottom: '8px' }}>Configurações de LLM</h1>
-                <p style={{ color: 'var(--text-secondary)' }}>Cadastre e ordene os provedores para o roteador com fallback automático.</p>
+                <h1 style={{ fontSize: '1.8rem', marginBottom: '6px' }}>Configurações de LLM</h1>
+                <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem' }}>Cadastre e ordene os provedores para o roteador com fallback automático.</p>
               </div>
               <button 
                 onClick={() => {
