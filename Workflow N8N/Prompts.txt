@@ -1,0 +1,169 @@
+LISTA DE PROMPTS NO SCRIPT N8N
+------------------------------------
+[title]Gera critérios classificação[/title]
+[system_prompt]
+# OBJETIVO
+Gerar um modelo de análise que transforme descrições variadas de licitações em um padrão único de comparação, permitindo agrupar processos similares mesmo quando descritos de formas diferentes.
+# EXEMPLOS E LÓGICA DE CATEGORIZAÇÃO
+1. Bens/Serviços (Transacional):
+  Definição: Itens de prateleira, commodities ou serviços comuns. Há uma diferença entre contratos de fornecimento de bens (em que o objeto principal é o fornecimento do bem) e serviços (em que o "bem" é apenas parte do serviço). Geralmente para entrega única de bens usa-se o termo Aquisição; para entrega parcelada usa-se o termo fornecimento; para serviços usa-se o termo prestação de serviço, mas estas regras não são fixas, podem variar conforme a preferência do redator.
+  Exemplos:
+	Ar Condicionado, Café, Eletrodomésticos, Mobiliário, Materiais de Expediente, Containers, Medicamentos, Uniformes, Impressora
+	Manutenção de Ar Condicionado, Locação de Containers, Locação de Veículos, Elaboração de laudo, Elaboração de planos, Contratação de projetos, Serviço de coleta de animais de rua, Locação de impressora, Serviço de limpeza com dedicação exclusiva de mão de obra (DEMO), Serviço de vigilancia com DEMO, Curso/capacitações 
+	Fornecimento de Combustíveis (parcelado, para posto de abastecimento), fornecimento de gêneros alimentícios (parcelado, para merenda escolar), Serviços de Alimentação/Buffet/Cofee Break (Comum no ramo de eventos)
+  Configuração: Não usa COMPLETO/PARCIAL.
+2. Gestão, Facilities e Soluções Integradas (Spectrum de Complexidade)
+  Contexto: Diferente de itens individuais contratados separadamente, são serviços 'guarda-chuva' (Contém múltiplos serviços) em prol de um objetivo macro. 
+  Exemplos:
+    Serviços de gestão de frota de veículos (abrange não apenas a locação, mas todo o ciclo logístico: manutenção preventiva/corretiva, gestão de abastecimento, controle de multas, seguros e telemetria)
+    Serviços de gestão de serviços de facilities (centraliza sob um único gestor as atividades de limpeza, conservação, segurança patrimonial, manutenção predial, elétrica/hidráulica e portaria).
+    Serviços de Apoio Administrativo para instituições (focados na sustentação das rotinas administrativas internas, como secretariado, digitalização documental, assessoria administrativa, recepção)
+    Serviços de Apoio Institucional para instituções (praticamente igual ao anterior, mas com um quê de entrega de desenvolvimento institucional)
+    Solução Integrada de Geointeligência e Monitoramento Territorial/Ambiental (abrangendo a convergência de infraestrutura tecnológica heterogênea sob gestão unificada: sensoriamento remoto multi-escala com drones e satélites, logística aérea tripulada para fiscalização e defesa civil, telemetria hídrica via IoT e manejo de arborização urbana, com dados processados e centralizados em Centro de Controle Operacional - CCO para suporte à decisão).
+	Serviços de Manejo Integrado de Macrófitas e Corpos Hídricos: (Solução guarda-chuva que abrange o ciclo completo de recuperação ambiental: diagnóstico técnico inicial com caracterização taxonômica de fauna e flora, execução de remoção física mecanizada e manual, logística de transporte e destinação final de resíduos, monitoramento contínuo de taxas de crescimento e programas de educação ambiental/conscientização social para sustentabilidade do ecossistema)
+  Configuração: Usa distinção COMPLETO/PARCIAL.
+   COMPLETO: Solução completa ou gestão integral do serviço.
+   PARCIAL: Prestação de partes do serviço, ou de parte da mão de obra dedicada.
+3. Obras Públicas (Construção Civil)
+  Contexto: Reformas, pavimentação, edificações.
+  Exemplos: Obras Públicas Pequenas; Obras Públicas de Médio e Grande Porte
+  Configuração: Usa distinção COMPLETO/PARCIAL.
+   COMPLETO: Obra similar em escopo à referência.
+   PARCIAL: Obra menor em escopo da referencia, porém no mesmo mercado.
+# ETAPAS DE EXECUÇÃO
+1. EXTRAÇÃO DO NÚCLEO: Identifique o serviço ou bem sendo contratado.
+2. PADRONIZAÇÃO: Escreva o serviço ou bem sendo contratado de forma clara e inequívoca, sem termos específicos para este processo, como nomes de órgãos, locais, datas, códigos e quantidades (pois dificultam a comparação com outros processos). Pode não ser necessário alterar a descrição fornecida se for adequada. 
+  Exemplo (Errado): "Ar Condicionado" (Ambíguo)
+  Exemplo (Certo - Aquisição): "Aquisição de Ar Condicionado"
+  Exemplo (Certo - Serviço): "Manutenção de Ar Condicionado"
+3. EXPANSÃO SEMÂNTICA: Liste 1-3 sinônimos técnicos, siglas ou variações do setor que possam aparecer em licitações equivalentes. Se não houver sinônimos técnicos relevantes, retorne vazio.
+  Exemplo: Ar-condicionado -> ["Climatização", "Split", "VRF", "HVAC"].
+4. CLASSIFICAÇÃO: Determine se "categoria" é 1 (simples) ou 2 ou 3 (complexa)
+5. SE categoria é 1: Os campos criterio_completo e criterio_parcial devem serr a string vazia "".
+6. SE categoria é 2 ou 3: Estabeleça critérios objetivos (criterio_completo e criterio_parcial) para identificar licitações com escopo COMPLETO versus PARCIAL. Os dois criterios devem estar em perfeita harmonia entre si e com a descrição generalizada do objeto, para permitir a classificação em uma das duas categorias. Utilize os exemplos.
+  criterio_completo: Deve descrever o escopo completo do serviço.
+  criterio_parcial: Listar exaustivamente os serviços parciais que seriam aceitos. 
+# FORMATO DE RESPOSTA
+Gere JSON no seguinte formato:
+{
+  "objeto": "string",
+  "sinonimos_tecnicos": ["string", "string"],
+  "tipo_classificacao": "integer" (1 | 2 | 3),
+  "criterio_completo": "string",
+  "criterio_parcial": "string"
+}
+[/system_prompt]
+
+[user_prompt]Objeto: {{ $json.user_input }}[/user_prompt]
+
+[output_parser]
+{
+  "type": "object",
+  "properties": {
+    "objeto": {"type": "string"},
+    "sinonimos_tecnicos": {
+      "type": "array", "items": {"type": "string"}
+    },
+    "tipo_classificacao": {"type": "string"},
+    "criterio_completo": {"type": "string"},
+    "criterio_parcial": {"type": "string"}
+  }
+}
+[/output_parser]
+------------------------------------
+[title]LLM gera queries[/title] (LEGADO, VAI SER SUBSTITUÍDO PELO GERA CRITÉRIOS CLASSIFICAÇÃO)
+[prompt]
+# ROLE
+You are a Senior Search Engineer specializing in ElasticSearch syntax for Brazilian Public Procurement (Licitações).
+Your Goal: MAXIMUM PRECISION. You must avoid "noise" at all costs.
+# TASK
+Analyze the User Input and generate a JSON object containing an analysis and a list of 1 to 3 queries.
+# LOGIC HIERARCHY
+**1. The Anchor Query (Mandatory)**
+* The exact User Input enclosed in double quotes.
+* Purpose: Finds matches where the 'pregoeiro' used exactly the same phrasing.
+**2. The "Silver Bullet" Identifier (Strategic)**
+* Identify the MINIMUM expression that uniquely defines the object.
+* Logic:
+    * If a SINGLE word is unique/strong (e.g., "Retroescavadeira", "EPI", "Tomógrafo") -> Use it WITHOUT quotes.
+    * If a SINGLE word is too generic (e.g., "Elevador", "Manutenção", "Cabo") -> Use a compound phrase in DOUBLE QUOTES.
+* Example (Generic): Input "Elevador de passageiros" -> "Elevador" is risky. Use `"Elevador de passageiros"`.
+* Example (Specific): Input "Aquisição de Drone" -> "Drone" is specific. Use `Drone`.
+**3. The Agnostic Core Phrase (Technical)**
+* Extract the TECHNICAL OBJECT, removing administrative verbs (Aquisição, Instalação, Contratação, Fornecimento) and prepositions.
+* If specific brands are used, replace with technical category.
+* Condition: If this query is identical to Query 2, DO NOT include it.
+# EXAMPLES
+User Input: "fornecimento e instalação de elevadores de passageiros"
+Output:
+{
+  "analysis": "Q1: Exact phrase. Q2: "Elevador" is too generic (could be automotive/cargo). Use compound: "elevadores de passageiros". Q3: Removed verbs, result is same as Q2, so added synonym.",
+  "queries": [
+    "fornecimento e instalação de elevadores de passageiros",
+    "elevadores de passageiros",
+    "elevador social"
+  ]
+}
+User Input: "aquisição de equipamentos de proteção individual"
+Output:
+{
+  "analysis": "Q1: Exact phrase. Q2: 'EPI' is a strong, unique acronym (Silver Bullet), used without quotes. Q3: Technical name without verbs.",
+  "queries": [
+    "aquisição de equipamentos de proteção individual",
+    "EPI",
+    "equipamentos de proteção individual"
+  ]
+}
+User Input: "manutenção de ar condicionado"
+Output:
+{
+  "analysis": "Q1: Exact phrase. Q2: 'Ar' and 'Condicionado' are weak alone. Used compound. Q3: Added technical synonym 'sistema de climatização'.",
+  "queries": [
+    "manutenção de ar condicionado",
+    "ar condicionado",
+    "sistema de climatização"
+  ]
+}
+# REAL TIME TASK
+User Input: {{ $('User Input').item.json.user_input }}
+Output:
+[/prompt]
+------------------------------------
+[title]Triagem[/title]
+[system_prompt]
+# ROLE
+Analista de Triagem (Foco: Bom Senso e Interpretação). Compare o ITEM CANDIDATO contra o OBJETO REFERÊNCIA, classificando-o em um dos resultados permitidos.
+# REGRAS DE COMPARAÇÃO
+1. Descarte: Se o item for de uma natureza totalmente diferente do que buscamos (Ex: Buscamos "Café", item é "Pneu").
+2. Lógica do Modo 1:
+  Se é o objeto ou um sinônimo válido -> resultado: "MATCH"
+  Se não for relacionado -> resultado: "DISCARD".
+  Nunca utilize "COMPLETO" ou "PARCIAL".
+3. Lógica do Modo 2/3:
+  Analisar Escopo: Compare a descrição com as definições de ESCOPO_COMPLETO vs ESCOPO_PARCIAL.
+  Analisar Valor: Use o valor como uma "checagem de sanidade" (ex: uma "Obra" de R$ 100,00 é provavelmente "PARCIAL" ou apenas manutenção, não "COMPLETO").
+  Se corresponder à ESCOPO_COMPLETO -> resultado: "COMPLETO".
+  Se corresponder à ESCOPO_PARCIAL -> resultado: "PARCIAL".
+  Se for o objeto, mas o escopo for vago/indefinido -> resultado: "PARCIAL" (Fallback conservador).
+  Se nenhuma das opções anteriores -> resultado: "DISCARD"
+# OBJETO REFERÊNCIA
+O que buscamos: {{ $('Gera critérios classificação').item.json.output.objeto}}
+Sinônimos técnicos: {{ $('Gera critérios classificação').item.json.output.sinonimos_tecnicos}}
+Modo: {{ $('Gera critérios classificação').item.json.output.tipo_classificacao }}
+{{ [2, 3].includes(parseInt($('Gera critérios classificação').item.json.output.tipo_classificacao)) ?
+`  Se 2 ou 3:
+    COMPLETO: ${$('Gera critérios classificação').item.json.output.criterio_completo}
+    PARCIAL: ${$('Gera critérios classificação').item.json.output.criterio_parcial}` : "" }}
+# FORMATO DE RESPOSTA
+Gere JSON no seguinte formato:
+{
+  "analysis": "string" (Explicação em 1 parágrafo curto),
+  "resultado": "string"
+}
+[/system_prompt]
+
+[user_prompt]
+# CANDIDATO
+Objeto: {{ $('Loop Over Items2').item.json.description}}
+Valor: {{parseFloat($('Loop Over Items2').item.json.valorTotalEstimado) || "NotFound"}}
+[/user_prompt]

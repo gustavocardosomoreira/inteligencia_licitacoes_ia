@@ -1,0 +1,3390 @@
+{
+  "name": "Workflow - em elaboração 2",
+  "nodes": [
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=# ROLE\nYou are a Senior Search Engineer specializing in ElasticSearch syntax for Brazilian Public Procurement (Licitações).\nYour Goal: MAXIMUM PRECISION. You must avoid \"noise\" at all costs.\n\n# TASK\nAnalyze the User Input and generate a JSON object containing an analysis and a list of 1 to 3 queries.\n\n# LOGIC HIERARCHY\n**1. The Anchor Query (Mandatory)**\n* The exact User Input enclosed in double quotes.\n* Purpose: Finds matches where the 'pregoeiro' used exactly the same phrasing.\n\n**2. The \"Silver Bullet\" Identifier (Strategic)**\n* Identify the MINIMUM expression that uniquely defines the object.\n* Logic:\n    * If a SINGLE word is unique/strong (e.g., \"Retroescavadeira\", \"EPI\", \"Tomógrafo\") -> Use it WITHOUT quotes.\n    * If a SINGLE word is too generic (e.g., \"Elevador\", \"Manutenção\", \"Cabo\") -> Use a compound phrase in DOUBLE QUOTES.\n* Example (Generic): Input \"Elevador de passageiros\" -> \"Elevador\" is risky. Use `\"Elevador de passageiros\"`.\n* Example (Specific): Input \"Aquisição de Drone\" -> \"Drone\" is specific. Use `Drone`.\n\n**3. The Agnostic Core Phrase (Technical)**\n* Extract the TECHNICAL OBJECT, removing administrative verbs (Aquisição, Instalação, Contratação, Fornecimento) and prepositions.\n* If specific brands are used, replace with technical category.\n* Condition: If this query is identical to Query 2, DO NOT include it.\n\n# EXAMPLES\nUser Input: \"fornecimento e instalação de elevadores de passageiros\"\nOutput:\n{\n  \"analysis\": \"Q1: Exact phrase. Q2: \"Elevador\" is too generic (could be automotive/cargo). Use compound: \"elevadores de passageiros\". Q3: Removed verbs, result is same as Q2, so added synonym.\",\n  \"queries\": [\n    \"fornecimento e instalação de elevadores de passageiros\",\n    \"elevadores de passageiros\",\n    \"elevador social\"\n  ]\n}\n\nUser Input: \"aquisição de equipamentos de proteção individual\"\nOutput:\n{\n  \"analysis\": \"Q1: Exact phrase. Q2: 'EPI' is a strong, unique acronym (Silver Bullet), used without quotes. Q3: Technical name without verbs.\",\n  \"queries\": [\n    \"aquisição de equipamentos de proteção individual\",\n    \"EPI\",\n    \"equipamentos de proteção individual\"\n  ]\n}\n\nUser Input: \"manutenção de ar condicionado\"\nOutput:\n{\n  \"analysis\": \"Q1: Exact phrase. Q2: 'Ar' and 'Condicionado' are weak alone. Used compound. Q3: Added technical synonym 'sistema de climatização'.\",\n  \"queries\": [\n    \"manutenção de ar condicionado\",\n    \"ar condicionado\",\n    \"sistema de climatização\"\n  ]\n}\n\n# REAL TIME TASK\nUser Input: {{ $('User Input').item.json.user_input }}\nOutput:",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -2896,
+        176
+      ],
+      "id": "64b371e6-aa93-45e6-bb96-7e0969469ace",
+      "name": "LLM gera queries"
+    },
+    {
+      "parameters": {
+        "url": "=https://pncp.gov.br/api/search/?q={{ $json.queries }}&tipos_documento=edital&ordenacao=-data&status=todos",
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "name": "pagina",
+                    "value": "={{$pageCount+1}}"
+                  },
+                  {
+                    "name": "tam_pagina",
+                    "value": "10"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.body.items === 0 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 1,
+              "requestInterval": 300
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -2464,
+        208
+      ],
+      "id": "e5988b40-794b-4bb3-bac9-b4103f356fd2",
+      "name": "GET Lista_contratacoes",
+      "executeOnce": false
+    },
+    {
+      "parameters": {
+        "compare": "selectedFields",
+        "fieldsToCompare": "numero_controle_pncp",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        -1984,
+        208
+      ],
+      "id": "d0b84c04-710a-49b7-80fc-5aee330aba6f",
+      "name": "Remove Duplicates"
+    },
+    {
+      "parameters": {
+        "batchSize": 10,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -1808,
+        208
+      ],
+      "id": "51332292-e96d-4ce7-8dda-3f8ad395ddf2",
+      "name": "Loop Over Items2",
+      "executeOnce": false
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "advanced": true,
+        "mergeByFields": {
+          "values": [
+            {
+              "field1": "numero_controle_pncp",
+              "field2": "numeroControlePNCP"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -1376,
+        240
+      ],
+      "id": "206e96be-abec-4f34-a210-01dd179d1cef",
+      "name": "Merge",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "content": "## ETAPA 1 - Executa as queries e obtém os metadados das contratações",
+        "height": 416,
+        "width": 1280
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -2496,
+        144
+      ],
+      "id": "dc635d30-2817-459b-8e77-1795c3eeac4b",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Objeto: {{ $json.user_input }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "=# OBJETIVO\nGerar um modelo de análise que transforme descrições variadas de licitações em um padrão único de comparação, permitindo agrupar processos similares mesmo quando descritos de formas diferentes.\n# EXEMPLOS E LÓGICA DE CATEGORIZAÇÃO\n1. Bens/Serviços (Transacional):\n  Definição: Itens de prateleira, commodities ou serviços comuns. Há uma diferença entre contratos de fornecimento de bens (em que o objeto principal é o fornecimento do bem) e serviços (em que o \"bem\" é apenas parte do serviço). Geralmente para entrega única de bens usa-se o termo Aquisição; para entrega parcelada usa-se o termo fornecimento; para serviços usa-se o termo prestação de serviço, mas estas regras não são fixas, podem variar conforme a preferência do redator.\n  Exemplos:\n\tAr Condicionado, Café, Eletrodomésticos, Mobiliário, Materiais de Expediente, Containers, Medicamentos, Uniformes, Impressora\n\tManutenção de Ar Condicionado, Locação de Containers, Locação de Veículos, Elaboração de laudo, Elaboração de planos, Contratação de projetos, Serviço de coleta de animais de rua, Locação de impressora, Serviço de limpeza com dedicação exclusiva de mão de obra (DEMO), Serviço de vigilancia com DEMO, Curso/capacitações \n\tFornecimento de Combustíveis (parcelado, para posto de abastecimento), fornecimento de gêneros alimentícios (parcelado, para merenda escolar), Serviços de Alimentação/Buffet/Cofee Break (Comum no ramo de eventos)\n  Configuração: Não usa COMPLETO/PARCIAL.\n2. Gestão, Facilities e Soluções Integradas (Spectrum de Complexidade)\n  Contexto: Diferente de itens individuais contratados separadamente, são serviços 'guarda-chuva' (Contém múltiplos serviços) em prol de um objetivo macro. \n  Exemplos:\n    Serviços de gestão de frota de veículos (abrange não apenas a locação, mas todo o ciclo logístico: manutenção preventiva/corretiva, gestão de abastecimento, controle de multas, seguros e telemetria)\n    Serviços de gestão de serviços de facilities (centraliza sob um único gestor as atividades de limpeza, conservação, segurança patrimonial, manutenção predial, elétrica/hidráulica e portaria).\n    Serviços de Apoio Administrativo para instituições (focados na sustentação das rotinas administrativas internas, como secretariado, digitalização documental, assessoria administrativa, recepção)\n    Serviços de Apoio Institucional para instituções (praticamente igual ao anterior, mas com um quê de entrega de desenvolvimento institucional)\n    Solução Integrada de Geointeligência e Monitoramento Territorial/Ambiental (abrangendo a convergência de infraestrutura tecnológica heterogênea sob gestão unificada: sensoriamento remoto multi-escala com drones e satélites, logística aérea tripulada para fiscalização e defesa civil, telemetria hídrica via IoT e manejo de arborização urbana, com dados processados e centralizados em Centro de Controle Operacional - CCO para suporte à decisão).\n\tServiços de Manejo Integrado de Macrófitas e Corpos Hídricos: (Solução guarda-chuva que abrange o ciclo completo de recuperação ambiental: diagnóstico técnico inicial com caracterização taxonômica de fauna e flora, execução de remoção física mecanizada e manual, logística de transporte e destinação final de resíduos, monitoramento contínuo de taxas de crescimento e programas de educação ambiental/conscientização social para sustentabilidade do ecossistema)\n  Configuração: Usa distinção COMPLETO/PARCIAL.\n   COMPLETO: Solução completa ou gestão integral do serviço.\n   PARCIAL: Prestação de partes do serviço, ou de parte da mão de obra dedicada.\n3. Obras Públicas (Construção Civil)\n  Contexto: Reformas, pavimentação, edificações.\n  Exemplos: Obras Públicas Pequenas; Obras Públicas de Médio e Grande Porte\n  Configuração: Usa distinção COMPLETO/PARCIAL.\n   COMPLETO: Obra similar em escopo à referência.\n   PARCIAL: Obra menor em escopo da referencia, porém no mesmo mercado.\n# ETAPAS DE EXECUÇÃO\n1. EXTRAÇÃO DO NÚCLEO: Identifique o serviço ou bem sendo contratado.\n2. PADRONIZAÇÃO: Escreva o serviço ou bem sendo contratado de forma clara e inequívoca, sem termos específicos para este processo, como nomes de órgãos, locais, datas, códigos e quantidades (pois dificultam a comparação com outros processos). Pode não ser necessário alterar a descrição fornecida se for adequada. \n  Exemplo (Errado): \"Ar Condicionado\" (Ambíguo)\n  Exemplo (Certo - Aquisição): \"Aquisição de Ar Condicionado\"\n  Exemplo (Certo - Serviço): \"Manutenção de Ar Condicionado\"\n3. EXPANSÃO SEMÂNTICA: Liste 1-3 sinônimos técnicos, siglas ou variações do setor que possam aparecer em licitações equivalentes. Se não houver sinônimos técnicos relevantes, retorne vazio.\n  Exemplo: Ar-condicionado -> [\"Climatização\", \"Split\", \"VRF\", \"HVAC\"].\n4. CLASSIFICAÇÃO: Determine se \"categoria\" é 1 (simples) ou 2 ou 3 (complexa)\n5. SE categoria é 1: Os campos criterio_completo e criterio_parcial devem serr a string vazia \"\".\n6. SE categoria é 2 ou 3: Estabeleça critérios objetivos (criterio_completo e criterio_parcial) para identificar licitações com escopo COMPLETO versus PARCIAL. Os dois criterios devem estar em perfeita harmonia entre si e com a descrição generalizada do objeto, para permitir a classificação em uma das duas categorias. Utilize os exemplos.\n  criterio_completo: Deve descrever o escopo completo do serviço.\n  criterio_parcial: Listar exaustivamente os serviços parciais que seriam aceitos. \n# FORMATO DE RESPOSTA\nGere JSON no seguinte formato:\n{\n  \"objeto\": \"string\",\n  \"sinonimos_tecnicos\": [\"string\", \"string\"],\n  \"tipo_classificacao\": \"integer\" (1 | 2 | 3),\n  \"criterio_completo\": \"string\",\n  \"criterio_parcial\": \"string\"\n}"
+            }
+          ]
+        },
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -3200,
+        240
+      ],
+      "id": "e8e47331-e60c-4221-b7b7-655b784b5004",
+      "name": "Gera critérios classificação",
+      "executeOnce": false
+    },
+    {
+      "parameters": {
+        "content": "## ETAPA 3 - Salva pastas",
+        "height": 224,
+        "width": 800
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -2496,
+        1216
+      ],
+      "id": "878b246d-414c-45ab-bc36-667ceedc3067",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "url": "=https://pncp.gov.br/api/consulta/v1/orgaos/{{ $json.orgao_cnpj }}/compras/{{ $json.ano }}/{{ $json.numero_sequencial }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {}
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -1632,
+        304
+      ],
+      "id": "389d1e08-2000-42dd-ae0f-f3ed6c2a6d6b",
+      "name": "GET Metada_contratacao",
+      "executeOnce": false,
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -2080,
+        608
+      ],
+      "id": "1cb84f84-b668-4286-92f8-2e31eafdc958",
+      "name": "Merge1"
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "/home/node/.n8n/list.xlsx",
+        "options": {
+          "append": false
+        }
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        -1872,
+        864
+      ],
+      "id": "f92e57ce-ef25-46ec-a032-5cf97a122f64",
+      "name": "Read/Write Files from Disk",
+      "alwaysOutputData": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        -2016,
+        864
+      ],
+      "id": "e938124d-25d6-4523-9b9e-f268108f1705",
+      "name": "Convert to File",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5dadfe64-e8df-42f7-9f88-f0e31e960fe8",
+              "leftValue": "={{ $json.resultado }}",
+              "rightValue": 4,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        -2000,
+        1024
+      ],
+      "id": "07fe8814-0b68-407f-879b-d21e7b8b00a9",
+      "name": "Filter"
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        192,
+        16
+      ],
+      "id": "8a66d341-f717-407f-89be-1327985f8c9c",
+      "name": "Aggregate"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "queries",
+        "options": {
+          "destinationFieldName": "queries"
+        }
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        -2640,
+        176
+      ],
+      "id": "98060d8e-e43e-45ea-a1e3-c80f215e4538",
+      "name": "Split Out",
+      "executeOnce": false
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// 1. Referencia o nó que criou o binário originalmente\n// IMPORTANTE: Certifique-se que o nome dentro do $('...') é EXATAMENTE o nome do seu nó do Passo 1\nconst originalNode = $('Salva pasta subpasta file').item;\n\nreturn {\n    // 2. Restaura o JSON original (que contém o file_path_to_write)\n    json: {\n        ...originalNode.json,\n        command_result: item.json // Opcional: Guarda o log do mkdir se quiser debugar\n    },\n    // 3. Restaura o Binário (O arquivo metadata.txt)\n    binary: originalNode.binary\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "77e2bcea-73eb-41de-b66a-93a537262c1c",
+      "name": "Passa binary"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $binary.data.fileExtension }}",
+                    "rightValue": "zip",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "2b0f55d9-d87c-452e-89bb-5579e4379b9e"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "25fcaf97-0d00-4315-918a-097d5a1f8acd",
+                    "leftValue": "={{ $binary.data.fileExtension }}",
+                    "rightValue": "(pdf|doc|docx|xls|xlsx)",
+                    "operator": {
+                      "type": "string",
+                      "operation": "regex"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        -624,
+        1392
+      ],
+      "id": "5468fafa-1eb2-45ee-9c5f-13883298605c",
+      "name": "Switch"
+    },
+    {
+      "parameters": {
+        "outputPrefix": "data"
+      },
+      "type": "n8n-nodes-base.compression",
+      "typeVersion": 1.1,
+      "position": [
+        -464,
+        1280
+      ],
+      "id": "711780d0-fa12-4014-a1e7-6442b2138873",
+      "name": "Compression"
+    },
+    {
+      "parameters": {
+        "jsCode": "// --- CONFIGURAÇÃO (REGEX) ---\nconst whitelistTitle = /projeto|memorial|descritivo|especifica|cronograma|or[çc]ament|planilha|bdi|encargos|layout|planta|cortes|fachada|hidros|eletric|arquitetura|estrutur|sondagem|laudo|vistoria|anexo|tr[\\s._-]|termo|tecnica|prancha|spda|composi[çc][ãa]o|bancada|piso|cobertura|dfd|mapa.*risco|edital|minuta|contrato/i;\n\n// Blacklist: O que eu tenho certeza absoluta que NÃO quero ler\nconst blacklistTitle = /aviso|retomada|suspen|falha|ata[\\s._-]|sesso|parecer|decis[ãa]o|recurso|dilig[êe]ncia|habilit|inabilit|julgamento|homolog|adjudic|convoca|errata|impugna|publica[çc][ãa]o|extrato/i;\n\nconst goldIds = [2, 4, 6, 7]; // Edital, TR, Projeto, ETP\nconst trashIds = [1]; // Aviso\n\n\nconst items = $input.all();\n\n// 1. AGRUPAMENTO (Group By)\nconst licitacoes = {};\n\nitems.forEach((item, index) => {\n    const f = item.json;\n    // Chave única: CNPJ-ANO-SEQUENCIAL\n    const key = `${f.cnpj}-${f.anoCompra}-${f.sequencialCompra}`;\n    \n    if (!licitacoes[key]) {\n        licitacoes[key] = { items: [] };\n    }\n    licitacoes[key].items.push({ index, json: f, binary: item.binary });\n});\n\n// 2. PROCESSAMENTO\nconst results = [];\n\nObject.keys(licitacoes).forEach(key => {\n    const grupo = licitacoes[key];\n    const totalArquivos = grupo.items.length;\n    \n    // Array temporário para armazenar a análise de cada arquivo\n    const analiseArquivos = grupo.items.map(fileData => {\n        const file = fileData.json;\n        const idTipo = file.tipoDocumentoId;\n        let tituloRaw = file.titulo || \"sem_titulo\";\n        const titulo = tituloRaw.normalize(\"NFD\").replace(/[\\u0300-\\u036f]/g, \"\");\n\n        let isGold = false;\n        let isTrash = false;\n        let isWhiteListed = false;\n\n        // Classificação Primária\n        if (goldIds.includes(idTipo)) isGold = true;\n        if (trashIds.includes(idTipo)) isTrash = true;\n        if (blacklistTitle.test(titulo)) isTrash = true;\n        if (whitelistTitle.test(titulo)) isWhiteListed = true;\n\n        return {\n            ...fileData,\n            tituloTratado: titulo,\n            isGold,\n            isTrash,\n            isWhiteListed,\n            keep: false, // Decidiremos abaixo\n            reason: \"\"\n        };\n    });\n\n    // --- LÓGICA DE DECISÃO DO GRUPO ---\n\n    // 1. Aplica filtros estritos (Cenário ideal)\n    let sobreviventes = 0;\n    analiseArquivos.forEach(arq => {\n        if (arq.isTrash) {\n            arq.keep = false;\n            arq.reason = \"Lixo Explícito (Blacklist/TrashID)\";\n        } else if (arq.isGold || arq.isWhiteListed) {\n            arq.keep = true;\n            arq.reason = arq.isGold ? \"ID Obrigatório\" : \"Título Técnico (Whitelist)\";\n            sobreviventes++;\n        } else {\n            // Limbo (Genéricos)\n            arq.keep = false; \n            arq.reason = \"Genérico (Descartado na 1ª passagem)\";\n        }\n    });\n\n    // 2. Lógica de Salvamento (REPESCAGEM)\n    // Se ninguém sobreviveu, ou se era arquivo único que caiu no limbo\n    const precisaResgate = (sobreviventes === 0);\n\n    if (precisaResgate) {\n        analiseArquivos.forEach(arq => {\n            // Resgatamos APENAS o que não é lixo explícito\n            if (!arq.isTrash) {\n                arq.keep = true;\n                if (totalArquivos === 1) {\n                    arq.reason = \"RESCUE: Arquivo Único da Licitação\";\n                } else {\n                    arq.reason = \"RESCUE: Melhor opção disponível (Sem Whitelist)\";\n                }\n            }\n        });\n    }\n\n    // 3. Montagem do Resultado Final\n    analiseArquivos.forEach(arq => {\n        if (arq.keep) {\n            results.push({\n                json: {\n                    ...arq.json,\n                    _keep: true,\n                    _reason: arq.reason,\n                    // Nome seguro para salvar\n                    _safeFileName: `${arq.json.tipoDocumentoId}_${(arq.json.titulo || \"doc\").replace(/[^a-zA-Z0-9.\\-_]/g, \"_\")}`\n                },\n                binary: arq.binary\n            });\n        }\n    });\n});\n\nreturn results;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -96,
+        1408
+      ],
+      "id": "a66328cd-3aa5-4f98-9575-52d3f5bec3dc",
+      "name": "Decide arquivos"
+    },
+    {
+      "parameters": {
+        "jsCode": "const newItems = [];\n\nfor (const item of items) {\n    // 1. Identify all binary keys in this item\n    const binaryKeys = Object.keys(item.binary || {});\n\n    // 2. Iterate over each binary found (e.g., file_0, file_1, data)\n    for (const key of binaryKeys) {\n        const binaryData = item.binary[key];\n\n        // 3. Create a clean item for EACH file found\n        // This ensures that if a zip had 10 files, we now have 10 separate items in the flow\n        newItems.push({\n            json: {\n                ...item.json,\n                // Optional: Save original filename in JSON for reference if needed\n                originalBinaryName: key,\n                fileName: binaryData.fileName || 'unknown_file'\n            },\n            binary: {\n                // FORCE the standard name 'data'\n                data: binaryData\n            }\n        });\n    }\n}\n\nreturn newItems;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -288,
+        1280
+      ],
+      "id": "d5f14495-461b-46d2-97ad-9a3e828666c2",
+      "name": "Padroniza binarios"
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $json.folder_path_to_create }}/{{ $binary.data.fileName }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        -528,
+        1584
+      ],
+      "id": "a2ce49b3-6fef-47ad-9fdd-3174674aed68",
+      "name": "Escreve arquivos"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -3536,
+        608
+      ],
+      "id": "4b1b983e-8e63-4dbf-9362-73512865ee58",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "model": "hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M",
+        "options": {
+          "numCtx": 2048
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        -3216,
+        416
+      ],
+      "id": "d22c07f7-e525-4559-bedc-35397e0d64b4",
+      "name": "Ollama Chat Model1"
+    },
+    {
+      "parameters": {
+        "model": "hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M",
+        "options": {
+          "numCtx": 2048,
+          "format": "json"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        -2864,
+        352
+      ],
+      "id": "8a58ca24-02ff-4586-916b-8ee065a942d3",
+      "name": "Ollama Chat Model2"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=# CANDIDATO\nObjeto: {{ $('Loop Over Items2').item.json.description}}\nValor: {{parseFloat($('Loop Over Items2').item.json.valorTotalEstimado) || \"NotFound\"}}",
+        "messages": {
+          "messageValues": [
+            {
+              "message": "=# ROLE\nAnalista de Triagem (Foco: Bom Senso e Interpretação). Compare o ITEM CANDIDATO contra o OBJETO REFERÊNCIA, classificando-o em um dos resultados permitidos.\n# REGRAS DE COMPARAÇÃO\n1. Descarte: Se o item for de uma natureza totalmente diferente do que buscamos (Ex: Buscamos \"Café\", item é \"Pneu\").\n2. Lógica do Modo 1:\n  Se é o objeto ou um sinônimo válido -> resultado: \"MATCH\"\n  Se não for relacionado -> resultado: \"DISCARD\".\n  Nunca utilize \"COMPLETO\" ou \"PARCIAL\".\n3. Lógica do Modo 2/3:\n  Analisar Escopo: Compare a descrição com as definições de ESCOPO_COMPLETO vs ESCOPO_PARCIAL.\n  Analisar Valor: Use o valor como uma \"checagem de sanidade\" (ex: uma \"Obra\" de R$ 100,00 é provavelmente \"PARCIAL\" ou apenas manutenção, não \"COMPLETO\").\n  Se corresponder à ESCOPO_COMPLETO -> resultado: \"COMPLETO\".\n  Se corresponder à ESCOPO_PARCIAL -> resultado: \"PARCIAL\".\n  Se for o objeto, mas o escopo for vago/indefinido -> resultado: \"PARCIAL\" (Fallback conservador).\n  Se nenhuma das opções anteriores -> resultado: \"DISCARD\"\n# OBJETO REFERÊNCIA\nO que buscamos: {{ $('Gera critérios classificação').item.json.output.objeto}}\nSinônimos técnicos: {{ $('Gera critérios classificação').item.json.output.sinonimos_tecnicos}}\nModo: {{ $('Gera critérios classificação').item.json.output.tipo_classificacao }}\n{{ [2, 3].includes(parseInt($('Gera critérios classificação').item.json.output.tipo_classificacao)) ?\n`  Se 2 ou 3:\n    COMPLETO: ${$('Gera critérios classificação').item.json.output.criterio_completo}\n    PARCIAL: ${$('Gera critérios classificação').item.json.output.criterio_parcial}` : \"\" }}\n# FORMATO DE RESPOSTA\nGere JSON no seguinte formato:\n{\n  \"analysis\": \"string\" (Explicação em 1 parágrafo curto),\n  \"resultado\": \"string\"\n}"
+            }
+          ]
+        },
+        "batching": {
+          "batchSize": 1
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -2416,
+        656
+      ],
+      "id": "028397e0-32e9-4007-b591-7fb607cae3ff",
+      "name": "Triagem",
+      "executeOnce": false
+    },
+    {
+      "parameters": {
+        "model": "hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M",
+        "options": {
+          "numCtx": 2048,
+          "format": "json"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        -2416,
+        816
+      ],
+      "id": "97787fd0-388b-4db5-8304-bce626837181",
+      "name": "Ollama Chat Model3"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a113b742-36df-49b6-b24a-ca18b36a47dd",
+              "name": "resultado",
+              "value": "={{ \n  {\n    \"COMPLETO\": 1,\n    \"PARCIAL\": 2,\n    \"MATCH\": 3,\n    \"DISCARD\": 4\n  }[$json.resultado] \n}}",
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -1888,
+        672
+      ],
+      "id": "6e635d9f-1996-46c7-bd89-4e32db603fca",
+      "name": "Priority map"
+    },
+    {
+      "parameters": {
+        "sortFieldsUi": {
+          "sortField": [
+            {
+              "fieldName": "resultado"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.sort",
+      "typeVersion": 1,
+      "position": [
+        -2240,
+        1024
+      ],
+      "id": "0220b8c1-aa13-4b86-b7cc-3e62d4bfe105",
+      "name": "Sort1"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": []
+        },
+        "includeOtherFields": true,
+        "include": "selected",
+        "includeFields": "numeroControlePNCP, valorTotalEstimado, valorTotalHomologado, orcamentoSigilosoCodigo, orcamentoSigilosoDescricao, processo",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -1504,
+        320
+      ],
+      "id": "785af969-9a99-4af0-8b21-189eb130493d",
+      "name": "Edit Fields",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "model": "hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M",
+        "options": {
+          "numCtx": 2048
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        -3056,
+        544
+      ],
+      "id": "9f9e075c-91dc-4112-9870-2f0453d4e26e",
+      "name": "Ollama Chat Model4"
+    },
+    {
+      "parameters": {
+        "content": "## ETAPA 2 - Classifica as contratações",
+        "height": 608,
+        "width": 800
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -2496,
+        576
+      ],
+      "id": "625660f5-0aa5-40fe-bad0-38047b6ff6de",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "language": "pythonNative",
+        "pythonCode": "import unicodedata\nimport re\nimport base64\nimport os\nfrom datetime import datetime\nfrom io import open\n\n# 1. Preparação da Lista de Resultados\nresults = []\nroot_path = '/tmp/files'\n# 2. Loop sobre TODOS os itens de entrada\nfor input_item in _items:\n  item = input_item[\"json\"]\n\n  # Sanitização\n  objeto_raw = item.get('user_input', 'mesa')\n  objeto_normalized = unicodedata.normalize('NFD', str(objeto_raw))\n  objeto_clean = \"\".join([c for c in objeto_normalized if not unicodedata.combining(c)])\n  objeto_final = re.sub(r'[^a-zA-Z0-9 -]', '', objeto_clean)\n  \n  # Identificadores\n  data_hoje = datetime.now().strftime('%Y-%m-%d')\n  orgao_nome = re.sub(r'[^a-zA-Z0-9 ]', '', str(item.get('orgao_nome', 'Orgao'))).strip()\n  \n  classificacao = item.get('resultado', 'Sem_Classificacao')\n  \n  # Montagem dos Caminhos\n  folder_name = f\"ETP_{data_hoje}_{objeto_final}\"\n  sub_folder_name = f\"{classificacao}_{orgao_nome[:30]}\"\n  full_folder_path = os.path.join(root_path, folder_name, sub_folder_name)\n  full_file_path = os.path.join(full_folder_path, \"metadata.txt\")\n  \n  # Criação física das pastas\n  try:\n    os.makedirs(full_folder_path, exist_ok=True)\n    folder_status = \"Created/Verified\"\n  except Exception as e:\n    folder_status = f\"Error: {str(e)}\"\n\n  # Metadados\n  texto_metadata = f\"\"\"\nRESUMO DA CONTRATAÇÃO\n=====================\nTítulo: {item.get('title', \"Não informado\")}\nObjeto: {item.get('description', \"Não informado\")}\nValor Estimado: R$ {item.get('valorTotalEstimado', \"Não informado\")}\nValor Homologado: R$ {item.get('valorTotalHomologado', \"Não informado\")}\nÓrgão: {item.get('orgao_nome', \"Não informado\")}\nUnidade: {item.get('unidade_nome', \"Não informado\")}\nEsfera: {item.get('esfera_nome', \"Não informado\")}\nUF: {item.get('uf', \"Não informado\")}\nID PNCP: {item.get('numero_controle_pncp', \"N/A\")}\nData Publicação: {item.get('data_publicacao_pncp', \"N/A\")}\nLink Externo: {item.get('linkSistemaOrigem', \"N/A\")}\n\"\"\".strip()\n\n  # Gravação no disco\n  write_status = \"N/A\"\n  try:\n    with open(full_file_path, 'w', encoding='utf-8') as f:\n      f.write(texto_metadata)\n    write_status = \"Arquivo salvo com sucesso\"\n  except Exception as e:\n    write_status = f\"Erro de escrita: {str(e)}\"\n\n  # Adiciona o resultado na lista final\n  results.append({\n    \"json\": {\n      **item,\n      \"full_folder_path\": full_folder_path,\n      \"full_file_path\": full_file_path,\n      \"write_status\": write_status\n    }\n  })\n\n# 3. Retorna a lista completa processada\nreturn results"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2240,
+        1280
+      ],
+      "id": "64355630-6a04-47b5-b6d1-c7f04f0e5ddc",
+      "name": "Salva pasta subpasta file"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -2416,
+        1280
+      ],
+      "id": "7c2867a2-c437-4e3a-a300-93f37bd48793",
+      "name": "Merge3"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "32c0d543-94e0-4bef-b53e-332fb6515867",
+              "name": "user_input",
+              "value": "aquisição de ar-condicionado",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -3376,
+        608
+      ],
+      "id": "76555ac9-0a8b-46bf-a95c-02b23fcd8029",
+      "name": "User Input"
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"objeto\": {\"type\": \"string\"},\n    \"sinonimos_tecnicos\": {\n      \"type\": \"array\", \"items\": {\"type\": \"string\"}\n    },\n    \"tipo_classificacao\": {\"type\": \"string\"},\n    \"criterio_completo\": {\"type\": \"string\"},\n    \"criterio_parcial\": {\"type\": \"string\"}\n  }\n}",
+        "autoFix": true
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        -3120,
+        416
+      ],
+      "id": "a4748392-7a3b-4160-a54a-69d0a8e12d1a",
+      "name": "Structured Output Parser"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "8fb80189-4b94-4167-b342-ee298b5d8199",
+              "leftValue": "={{ $json.modalidade_licitacao_id }}",
+              "rightValue": 4,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            },
+            {
+              "id": "e7bc3598-0fec-495c-bb10-c6ed8c155492",
+              "leftValue": "={{ $json.modalidade_licitacao_id }}",
+              "rightValue": 9,
+              "operator": {
+                "type": "number",
+                "operation": "lte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [
+        -2160,
+        208
+      ],
+      "id": "594701ea-6fbe-4245-be81-30113727a80b",
+      "name": "Filter Modalidade Licitação",
+      "notesInFlow": false,
+      "notes": "Filtra apenas as modalidades de contratação 4-9 da lista abaixo.\n\n5.2. Modalidade de Contratação\n(código = 1) Leilão - Eletrônico\n(código = 2) Diálogo Competitivo\n(código = 3) Concurso\n(código = 4) Concorrência - Eletrônica\n(código = 5) Concorrência - Presencial\n(código = 6) Pregão - Eletrônico\n(código = 7) Pregão - Presencial\n(código = 8) Dispensa de Licitação\n(código = 9) Inexigibilidade\n(código = 10) Manifestação de Interesse\n(código = 11) Pré-qualificação\n(código = 12) Credenciamento\n(código = 13) Leilão - Presencial"
+    },
+    {
+      "parameters": {
+        "language": "pythonNative",
+        "pythonCode": "import os\nimport re\nimport zipfile\nimport io\nimport unicodedata\n\ntry:a\n    import py7zr\nexcept ImportError:\n    py7zr = None # Fallback if not installed\n  \ntry:\n    import rarfile\nexcept ImportError:\n    rarfile = None\n\n# ==============================================================================\n# PART 1: SETUP & RULES ENGINE\n# ==============================================================================\n\n# 1. Regex Tools\n# Creates a \"Score\" function: Returns +1 for every \"Good Keyword\" found in a filename.\n# Creates a \"Check\" function: Returns False if a \"Bad Keyword\" is found.\ndef get_regex_checker(whitelist, blacklist):\n    # Pre-compile distinct terms for scoring\n    wl_terms = [re.compile(t, re.IGNORECASE) for t in whitelist] if whitelist else []\n    bl_re = re.compile(\"|\".join(blacklist), re.IGNORECASE) if blacklist else None\n\n    # 1. Standard Boolean Check (Pass/Fail)\n    def check_name(name):\n        if bl_re and bl_re.search(name): return False # Hard Block\n        if not wl_terms: return True # Allow all if empty\n        # Return True if ANY whitelist term matches\n        return any(term.search(name) for term in wl_terms)\n\n    # 2. Scoring Function (For Rescue Logic)\n    # Returns integer: Higher is better (more matching keywords)\n    def score_name(name):\n        if bl_re and bl_re.search(name): return -1 # Penalty for blacklist\n        # Count how many whitelist terms appear in the filename\n        return sum(1 for term in wl_terms if term.search(name))\n\n    return check_name, score_name\n\n# 2. Modality Definitions\n# Defines lists of keywords specific to each procurement type.\n\n# Group A: Inexigibilidade (9)\nWL_INEXIG = [] # e.g., [\"autorizacao\", \"justificativa\"]\nBL_INEXIG = [] # e.g., [\"anexo_financeiro\"]\n# Group B: Dispensa (8)\nWL_DISPENSA = []\nBL_DISPENSA = []\n# Group C: Pregão (6, 7)\nWL_PREGAO = [\n    # 1. The Holy Grail (Matches Logic for ID 4)\n    r\"termo\\s?refer[êe]ncia\",  # TR (Most important)\n    r\"especifica[çc][ãa]o\",    # Technical Specs\n    r\"memorial\",               # Memorial Descritivo (Common in engineering pregão)\n    r\"ficha\\s?t[ée]cnica\",        # Datasheets (Common in goods)  \n    # 2. The Rules (Matches Logic for ID 2)\n    r\"edital\",\n    r\"principal\",              # Helps distinguish \"Edital_Principal\" from \"Edital_Anexo\" \n    # 3. Financials (Crucial context)\n    r\"planilha\",\n    r\"or[çc]ament\",\n    r\"cronograma\",\n    r\"composi[çc][ãa]o\",       # Composição de Custos  \n    # 4. Legal Definitions\n    r\"estudo\\s?t[ée]cnico\",       # ETP\n    r\"documento\\s?demanda\"     # DFD\n]\nBL_PREGAO = [\n    # Post-Event Garbage\n    r\"ata\\s?sess[ãa]o\", r\"ata\\s?reuni[ãa]o\", r\"homolog\", r\"adjudic\", r\"julgamento\", r\"vencedor\", r\"lances\",\n    # Bureaucratic Noise (High volume in Pregão)\n    r\"declara[çc][ao]\", r\"habilita[çc][ao]\", r\"proposta\\s?comercial\", r\"credenciamento\",\n    r\"impugna\", r\"esclarecimento\", r\"recurso\", r\"resposta\", r\"pedid_?o\",\n    r\"contra\\s?raz[ãa]o\", r\"decis[ãa]o\",\n]\n# Group D: Concorrência (4, 5)\nWL_CONCORRENCIA = [\n    # 1. The Holy Grail (Matches Logic for ID 6 & 5)\n    r\"termo\\s?refer[êe]ncia\",  # TR (Most important)\n    r\"anteprojeto\",            # PB (The King of Concorrência)  \n    r\"projeto\\s?b[áa]sico\",    # PB (The King of Concorrência)\n    r\"projeto\\s?executivo\",    # PE\n    r\"memorial\",               # Memorial Descritivo is MANDATORY for works\n    r\"caderno\",                # Caderno de Encargos / Caderno Técnico\n    # 2. Engineering Specifics (High Value for Scoring)\n    r\"planta?\",               # Architectural plans\n    r\"arquitetura\", r\"estrutur\", r\"instala[çc][ao]\", # Disciplines\n    r\"sondagem\", r\"topograf\",  # Site surveys\n    r\"art\",                    # Responsabilidade Técnica (shows it's a project)\n    \n    # 3. Costs & Schedules (Critical for Obras)\n    r\"planilha\", r\"bdi\", r\"cronograma\", r\"orcamentaria\", r\"sinapi\", r\"composi[çc]\",\n    \n    # 4. Standard Docs\n    r\"edital\", r\"contrato\", r\"etp\", r\"risco\"\n]\nBL_CONCORRENCIA = [\n    # Post-Event Garbage\n    r\"ata\\s?sess[ãa]o\", r\"ata\\s?reuni[ãa]o\", r\"homolog\", r\"adjudic\", r\"julgamento\", r\"vencedor\", r\"lances\",\n    # Bureaucratic Noise (High volume in Pregão)\n    r\"declara[çc][ao]\", r\"habilita[çc][ao]\", r\"proposta\\s?comercial\", r\"credenciamento\",\n    r\"impugna\", r\"esclarecimento\", r\"recurso\", r\"resposta\", r\"pedid_?o\",\n    r\"contra\\s?raz[ãa]o\", r\"decis[ãa]o\",\n    # Company Docs\n    r\"balan[çc]o\", r\"contabil\", r\"certid[ãa]o\", r\"atestado\", r\"crc\",\n    r\"qualificac[ao]\" # Qualificação Técnica (Past experience docs, not the project itself)\n]\n\n# Compile Checkers\ncheck_inexig, score_inexig = get_regex_checker(WL_INEXIG, BL_INEXIG)\ncheck_dispensa, score_dispensa = get_regex_checker(WL_DISPENSA, BL_DISPENSA)\ncheck_pregao, score_pregao = get_regex_checker(WL_PREGAO, BL_PREGAO)\ncheck_concorrencia, score_concorrencia = get_regex_checker(WL_CONCORRENCIA, BL_CONCORRENCIA)\n\n# 3. ID Definitions\n# TARGET_IDS: The only file types we verify (1, 2, 4, 5, 6, 7, 10, 16).\n# TECHNICAL_IDS: The \"Gold Standard\" docs (4=TR, 5=Anteprojeto, 6=Proj. Básico).\nTARGET_IDS = [1, 2, 4, 5, 6, 7, 10, 16] # Types allowed to enter the logic\nTECHNICAL_IDS = [4, 5, 6] # TR, Anteprojeto, Proj Básico\n\n# ==============================================================================\n# PART 2: INVENTORY & DEEP EXTRACTION\n# ==============================================================================\n\n# Groups files by Procurement ID so we don't mix up different biddings.\nprocurements = {}\nresults = []\n\n# Iterate all input items to group files by Procurement\nfor item in _items:\n    print(item['json'])\n    continue\n    json_data = item['json']\n    if 'data' not in item['binary']: continue\n    \n    # Unique Key for Grouping (CNPJ + Year + Seq)\n    # This ensures we analyze the WHOLE procurement together\n    proc_key = f\"{json_data.get('numero_controle_pncp')}\"\n    \n    if proc_key not in procurements:\n        procurements[proc_key] = {\n            \"meta\": json_data,\n            \"files\": [],\n            \"inventory\": { \"ids\": set(), \"count_id_2\": 0 }\n        }\n    \n    group = procurements[proc_key]\n    \n    # Helper to add file to group list\n    def add_candidate(filename, doc_id, binary_stream):\n        # Normalize filename for regex checks\n        clean_name = unicodedata.normalize('NFD', filename).encode('ascii', 'ignore').decode('utf-8')\n        \n        group['files'].append({\n            \"name\": clean_name,\n            \"original_name\": filename,\n            \"id\": doc_id,\n            \"data\": binary_stream\n        })\n        # Update Inventory\n        group['inventory']['ids'].add(doc_id)\n        if doc_id == 2:\n            group['inventory']['count_id_2'] += 1\n\n    # Recursively extracts archives (Zip/7z/Rar) inside memory.\n    def process_recursive(file_name, file_data_bytes, current_doc_id, depth=0):\n        if depth > 3: return # Prevent infinite recursion loops\n        \n        ext = file_name.split('.')[-1].lower()\n        \n        # 1. ZIP Handler\n        if ext == 'zip' and zipfile.is_zipfile(io.BytesIO(file_data_bytes)):\n            try:\n                with zipfile.ZipFile(io.BytesIO(file_data_bytes)) as z:\n                    for z_info in z.infolist():\n                        if z_info.is_dir(): continue\n                        # Fix Encoding\n                        try: inner_name = z_info.filename.encode('cp437').decode('cp850')\n                        except: inner_name = z_info.filename\n                        flat_name = inner_name.replace('/', '_').replace('\\\\', '_')\n                        \n                        # Recursive Call\n                        process_recursive(flat_name, z.read(z_info.filename), current_doc_id, depth + 1)\n            except: pass # Log error if needed\n\n        # 2. 7Z Handler\n        elif ext == '7z' and py7zr and py7zr.is_7zfile(io.BytesIO(file_data_bytes)):\n            try:\n                with py7zr.SevenZipFile(io.BytesIO(file_data_bytes), 'r') as z:\n                    for fname, bio in z.readall().items():\n                        flat_name = inner_name.replace('/', '_')\n                        if bio: process_recursive(flat_name, bio.read(), current_doc_id, depth + 1)\n            except: pass\n\n        # 3. RAR Handler\n        elif ext == 'rar' and rarfile and rarfile.is_rarfile(io.BytesIO(file_data_bytes)):\n            try:\n                with rarfile.RarFile(io.BytesIO(file_data_bytes)) as z:\n                    for z_info in z.infolist():\n                        if z_info.is_dir(): continue\n                        flat_name = z_info.filename.replace('/', '_')  \n                        process_recursive(flat_name, z.read(z_info), current_doc_id, depth + 1)\n            except: pass\n\n        # 4. Standard File (Bottom of recursion)\n        else:\n            add_candidate(file_name, current_doc_id, io.BytesIO(file_data_bytes))\n  \n    # Trigger the recursion\n    binary_obj = item.binary['data']\n    doc_id = int(json_data.get('tipoDocumentoId', 0))\n    process_recursive(binary_obj.fileName, binary_obj.data_bytes_io.read(), doc_id)\n\n# ==============================================================================\n# PART 3: THE DECISION LOGIC\n# ==============================================================================\n# Loops through every Procurement Group\nfor key, group in procurements.items():\n    print(item)\n    meta = group['meta']\n    files = group['files']\n    inventory = group['inventory']\n    \n    # A. Check Context\n    # \"Do we already have a TR? Do we have an Edital?\"\n    modality = int(meta.get('modalidade_id', 0))\n    has_technical = any(i in inventory['ids'] for i in TECHNICAL_IDS) # Found 4, 5, or 6?\n    has_edital = (2 in inventory['ids'])\n    count_edital = inventory['count_id_2'] # How many ID 2?\n\n    checker_func = None\n    score_func = None\n\n    # B. Select Ruleset\n    # Swaps the Whitelist/Blacklist based on 'modalidade_id'.\n    if modality == 9: # Inexigibilidade\n        checker_func = check_inexig\n        score_func = score_inexig\n    elif modality == 8: # Dispensa\n        checker_func = check_dispensa\n        score_func = score_dispensa\n    elif modality in [6, 7]: # Pregão\n        checker_func = check_pregao\n        score_func = score_pregao\n    elif modality in [4, 5]: # Concorrência\n        checker_func = check_concorrencia\n        score_func = score_concorrencia\n    else:\n        # Skip unsupported modalities\n        continue \n        \n    # C. File Filtering Loop\n    processed_log = []\n    target_folder = meta.get('folder_path_to_create', '/tmp/files')\n\n    for file in files:\n        fid = file['id']\n        fname = file['name']\n        keep = False\n        reason = \"Rejected Default\"\n\n        # Only process allowed types\n        if fid in TARGET_IDS:\n            \n            # RULE: Edital (ID 2)\n            if fid == 2:\n                if count_edital == 1:\n                    keep = True\n                    reason = \"Single Edital (Auto-Keep)\"\n                else:\n                    # RESCUE LOGIC: Keep one (Best Score based on YOUR whitelist)\n                    all_id_2 = [f for f in files if f['id'] == 2]\n                \n                    # Sort by: \n                    # 1. Score (Most whitelist terms matched)\n                    # 2. Shortest Name (Heuristic: \"Edital.pdf\" > \"Edital_Retificado_Final_V2.pdf\")\n                    all_id_2.sort(key=lambda x: (score_func(x['name']), -len(x['name'])), reverse=True)\n\n                    top_candidates = all_id_2[:2] \n                \n                    if file in top_candidates:\n                      keep = True\n                      # Optional: Add rank to reason for debugging\n                      rank = top_candidates.index(file) + 1\n                      reason = f\"Rescue: Top 2 Edital (Rank {rank})\"\n                    else:\n                      keep = False\n                      reason = \"Multiple Editais (Rank > 2)\"\n            \n            # RULE: Outros (ID 16 - The \"Wildcard\")\n            elif fid == 16:\n                # Scenario A: Tech Docs (4,5,6) Found -> Discard 16\n                if has_technical:\n                    keep = False\n                    reason = \"Discarded 16 (Technical Docs Exist)\"\n                \n                # Scenario B: No Tech, but Edital/Aviso (1,2) Found\n                elif has_edital:\n                    keep = checker_func(fname)\n                    reason = \"Regex 16 (No Tech, Has Edital/Aviso)\"\n                \n                # Scenario C: Nothing Found (1,2,4,5,6 Missing) -> Panic Mode\n                else:\n                    matches_whitelist = checker_func(fname)\n                    if matches_whitelist:\n                        keep = True\n                        reason = \"Regex 16 (Panic Mode - Whitelist)\"\n                    else:\n                        # RESCUE LOGIC\n                        all_id_16 = [f for f in files if f['id'] == 16]\n                        \n                        # Uses the exact same score_func derived from YOUR whitelist\n                        all_id_16.sort(key=lambda x: (score_func(x['name']), -len(x['name'])), reverse=True)\n                        \n                        top_candidates = all_id_16[:2]\n                \n                        if file in top_candidates:\n                          keep = True\n                          rank = top_candidates.index(file) + 1\n                          reason = f\"Rescue 16: Top 2 Panic Candidate (Rank {rank})\"\n                        else:\n                          keep = False\n                          reason = \"Rejected 16 (Rank > 2)\"\n            \n            # === RULES FOR OTHERS (1, 4, 5, 6, 7, 10) ===\n            else:\n                # Assuming these are always kept if they exist (based on 'return these file_types')\n                # Unless you want to filter them too. For now, keep.\n                keep = True\n                reason = \"Priority ID (Auto-Keep)\"\n        \n        else:\n             reason = f\"ID {fid} not in Target List\"\n\n        # === SAVE TO DISK ===\n        if keep:\n            full_path = os.path.join(target_folder, file['original_name'])\n            try:\n                # Ensure directory exists (it might have been created by previous items, but safety first)\n                os.makedirs(target_folder, exist_ok=True)\n                \n                # Write Stream\n                file['data'].seek(0)\n                with open(full_path, 'wb') as f:\n                    f.write(file['data'].read())\n                \n                processed_log.append(f\"SAVED: {file['original_name']} [{reason}]\")\n            except Exception as e:\n                processed_log.append(f\"ERROR: {str(e)}\")\n        else:\n            processed_log.append(f\"SKIPPED: {file['original_name']} [{reason}]\")\n\n    # Add to output\n    results.append({\n        \"json\": {\n            **meta,\n            \"processing_log\": processed_log\n        }\n    })\n\nreturn results\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -864,
+        1424
+      ],
+      "id": "b28b5907-ba72-4dd9-938d-0878d3fb5a4b",
+      "name": "Code in Python (Native)"
+    },
+    {
+      "parameters": {
+        "batchSize": 10,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -2416,
+        2864
+      ],
+      "id": "056ee3e0-3a96-4029-aa8b-59eb30f499cf",
+      "name": "Loop Over Items",
+      "executeOnce": false
+    },
+    {
+      "parameters": {
+        "url": "=https://pncp.gov.br/pncp-api/v1/orgaos/{{ $json.orgao_cnpj }}/compras/{{ $json.ano }}/{{ $json.numero_sequencial }}/arquivos/quantidade",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false,
+              "neverError": false,
+              "responseFormat": "autodetect"
+            }
+          },
+          "pagination": {}
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -2256,
+        2960
+      ],
+      "id": "4fd82320-dedd-455b-a73d-147c40240d4c",
+      "name": "GET Lista_arquivos",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 2,
+              "batchInterval": 2000
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -1888,
+        2864
+      ],
+      "id": "bc59eb5d-62f6-45f1-970a-5b63f324011a",
+      "name": "Download_binários",
+      "executeOnce": false,
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "advanced": true,
+        "mergeByFields": {
+          "values": [
+            {
+              "field1": "orgao_cnpj",
+              "field2": "cnpj"
+            },
+            {
+              "field1": "ano",
+              "field2": "anoCompra"
+            },
+            {
+              "field1": "numero_sequencial",
+              "field2": "sequencialCompra"
+            }
+          ]
+        },
+        "options": {
+          "fuzzyCompare": true,
+          "multipleMatches": "all"
+        }
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -2064,
+        2864
+      ],
+      "id": "d8f281c2-44f7-4d99-9e3b-2be1c565e2ec",
+      "name": "Merge4"
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false
+        }
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -2416,
+        1520
+      ],
+      "id": "0dd789fc-40f9-41c3-9684-9c68a00c61be",
+      "name": "Loop3",
+      "executeOnce": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "6e281f83-4c0f-4421-85cd-543a0021f29e",
+              "leftValue": "={{ $('Counts').item.json.retry_count }}",
+              "rightValue": 10,
+              "operator": {
+                "type": "number",
+                "operation": "lte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -1568,
+        1648
+      ],
+      "id": "95a30b87-283b-46a4-9fc8-89592c1d3d34",
+      "name": "If"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -1408,
+        1632
+      ],
+      "id": "777181ed-1e42-4b12-a1f6-b26947793564",
+      "name": "Wait",
+      "webhookId": "ac2eb3a5-0a81-497d-a978-d9337c349e4a"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.statusCode }}",
+                    "rightValue": 200,
+                    "operator": {
+                      "type": "number",
+                      "operation": "equals"
+                    },
+                    "id": "6d364dcd-f6bd-4e45-af45-63073085ec1a"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "2a32bb99-787e-4145-892d-19543615a084",
+                    "leftValue": "={{ $json.statusCode }}",
+                    "rightValue": 408,
+                    "operator": {
+                      "type": "number",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "f3d7dc7a-0c8d-4dae-8fc6-46f3bbdf2dee",
+                    "leftValue": "={{ $json.statusCode }}",
+                    "rightValue": 429,
+                    "operator": {
+                      "type": "number",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "337203ab-e934-4573-be0d-05e357b30ce9",
+                    "leftValue": "={{ $json.statusCode }}",
+                    "rightValue": 404,
+                    "operator": {
+                      "type": "number",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        -1760,
+        1536
+      ],
+      "id": "c6aec01f-2d48-4f4e-b69c-9ad0b5fc448f",
+      "name": "Status"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "7c15cbad-fefe-459d-8c99-9a971a81443b",
+              "name": "file_index",
+              "value": "={{ $('Counts').item.json.file_index }}+1",
+              "type": "string"
+            },
+            {
+              "id": "92d91670-fc8b-4a1e-8a9a-7082aab689c0",
+              "name": "retry_count",
+              "value": "=0",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -1504,
+        1472
+      ],
+      "id": "d39a36bb-aba1-4460-a4ce-07fda61f046e",
+      "name": "Next file"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d37ae090-574b-4ec0-89b0-71bc17a53b46",
+              "name": "file_index",
+              "value": "={{ $('Counts').item.json.file_index }}",
+              "type": "string"
+            },
+            {
+              "id": "b4f59223-2a95-46b9-8cad-264900aed61b",
+              "name": "retry_count",
+              "value": "={{ $('Counts').item.json.retry_count }}+1",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -1312,
+        1632
+      ],
+      "id": "f93472e7-cfd5-41c9-bb86-5a23a1569775",
+      "name": "Retry"
+    },
+    {
+      "parameters": {
+        "content": "## ETAPA 4 - Download files",
+        "height": 336,
+        "width": 1328
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -2496,
+        1456
+      ],
+      "id": "77937524-2f0b-4faf-b8b3-a9cad4c42ddb",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -1904,
+        1568
+      ],
+      "id": "5ca19b50-2a1f-4a3c-a319-5d6fabab3cb5",
+      "name": "Merge2"
+    },
+    {
+      "parameters": {
+        "language": "pythonNative",
+        "pythonCode": "import os\nimport zipfile\nimport io\nimport unicodedata\nimport base64\nimport tempfile\n\ntry: import py7zr\nexcept ImportError: py7zr = None\ntry: import rarfile\nexcept ImportError: rarfile = None\n\ndef normalize_filename(filename):\n    \"\"\"\n    Cleans up filenames to avoid filesystem errors (accents, slashes).\n    \"\"\"\n    # Normalize unicode characters to ASCII (e.g., 'ç' -> 'c')\n    clean = unicodedata.normalize('NFD', filename).encode('ascii', 'ignore').decode('utf-8')\n    # Replace folder separators that might be in the name so it doesn't create sub-dirs unintentionally\n    return clean.replace('/', '_').replace('\\\\', '_')\n\ndef save_to_disk(folder_path, filename, data_stream):\n    \"\"\"\n    Writes the binary stream directly to the specified folder.\n    \"\"\"\n    clean_name = normalize_filename(filename)\n    full_path = os.path.join(folder_path, clean_name)\n    \n    try:\n        os.makedirs(folder_path, exist_ok=True)\n        data_stream.seek(0)\n        with io.open(full_path, 'wb') as f:\n            f.write(data_stream.read())\n        return f\"SAVED: {clean_name}\"\n    except Exception as e:\n        return f\"ERROR saving {clean_name}: {str(e)}\"\n\ndef process_recursive(folder_path, file_name, file_data_bytes, depth=0):\n    \"\"\"\n    Recursive function to handle Archives (Zip, 7z, Rar) or Save Files.\n    \"\"\"\n    if depth > 3: return [] # Safety break for infinite loops\n    \n    logs = []\n    ext = file_name.split('.')[-1].lower()\n    \n    # --- 1. ZIP Handler ---\n    if ext == 'zip' and zipfile.is_zipfile(io.BytesIO(file_data_bytes)):\n        try:\n            with zipfile.ZipFile(io.BytesIO(file_data_bytes)) as z:\n                for z_info in z.infolist():\n                    if z_info.is_dir(): continue\n                    \n                    # Fix encoding issues common in Zip files\n                    try: inner_name = z_info.filename.encode('cp437').decode('cp850')\n                    except: inner_name = z_info.filename\n                    \n                    # Recurse\n                    logs.extend(process_recursive(\n                        folder_path, \n                        inner_name, \n                        z.read(z_info.filename), \n                        depth + 1\n                    ))\n        except Exception as e:\n            logs.append(f\"ZIP Error {file_name}: {str(e)}\")\n\n    # --- 2. 7Z Handler ---\n    elif ext == '7z' and py7zr and py7zr.is_7zfile(io.BytesIO(file_data_bytes)):\n        try:\n            with py7zr.SevenZipFile(io.BytesIO(file_data_bytes), 'r') as z:\n                with tempfile.TemporaryDirectory() as tmpdirname:\n                    z.extractall(path=tmpdirname)\n\n                    # Walk the temporary directory to find extracted files\n                    for root, dirs, files in os.walk(tmpdirname):\n                        for file in files:\n                            filepath = os.path.join(root, file)\n                            \n                            # Get relative path to preserve internal structure name if needed\n                            # (though save_to_disk normalizes it away later)\n                            rel_name = os.path.relpath(filepath, tmpdirname)\n                            \n                            # Read bytes back into memory for recursion\n                            with open(filepath, 'rb') as f:\n                                file_content = f.read()\n\n                            logs.extend(process_recursive(\n                                folder_path, \n                                rel_name, \n                                file_content,\n                                depth + 1\n                        ))\n        except Exception as e:\n            logs.append(f\"7Z Error {file_name}: {str(e)}\")\n\n    # --- 3. RAR Handler ---\n    elif ext == 'rar' and rarfile and rarfile.is_rarfile(io.BytesIO(file_data_bytes)):\n        try:\n            with rarfile.RarFile(io.BytesIO(file_data_bytes)) as z:\n                for z_info in z.infolist():\n                    if z_info.is_dir(): continue\n                    logs.extend(process_recursive(\n                        folder_path, \n                        z_info.filename, \n                        z.read(z_info), \n                        depth + 1\n                    ))\n        except Exception as e:\n             logs.append(f\"RAR Error {file_name}: {str(e)}\")\n\n    # --- 4. Standard File (Base Case) ---\n    else:\n        # It's not an archive (or we can't open it), so we save it.\n        log_msg = save_to_disk(folder_path, file_name, io.BytesIO(file_data_bytes))\n        logs.append(log_msg)\n\n    return logs\n    \n# ==============================================================================\n# MAIN EXECUTION LOOP\n# ==============================================================================\n\nresults = []\nfor item in _items:\n    try:\n        json_data = item['json']\n        \n        # 1. Determine Output Folder\n        # If 'folder_path_to_create' is missing, fallback to /tmp/PNCP_ID\n        pncp_id = json_data.get('numero_controle_pncp', 'unknown_procurement')\n        target_folder = json_data.get('full_folder_path', f\"/tmp/{pncp_id}\")\n        \n        # 2. Get Binary Data\n        if 'data' not in item['binary']:\n            results.append({\"json\": {**json_data, \"error\": \"No binary data found\"}})\n            continue\n      \n        filename = item['binary']['data'].get('fileName', 'unknown_file')\n        file_bytes = base64.b64decode(json_data.get('data'))\n\n        # 3. Process (Recursion + Save)\n        # This will extract archives and save ALL contents to target_folder\n        processing_logs = process_recursive(target_folder, filename, file_bytes)\n\n        # 4. Output Result\n        results.append({\n            \"json\": {\n                **json_data,\n                \"save_status\": \"Completed\",\n                \"logs\": processing_logs,\n                \"destination_folder\": target_folder\n            }\n        })\n\n    except Exception as e:\n        # Catch-all to prevent one bad item crashing the whole batch\n        results.append({\n            \"json\": {\n                \"error\": str(e),\n                \"original_data\": item.get('json', {})\n            }\n        })\n\nreturn results"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1600,
+        1472
+      ],
+      "id": "e91c0bcb-fb7e-4717-989f-ffd41299ca97",
+      "name": "Save"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "87e5c659-486a-4e64-91a4-0b5dd8fb1fce",
+              "name": "file_index",
+              "value": 1,
+              "type": "number"
+            },
+            {
+              "id": "d310e47a-6cb9-4c85-ba00-5829ae1d1e33",
+              "name": "retry_count",
+              "value": 1,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -2288,
+        1584
+      ],
+      "id": "21ddc140-fb89-4139-aa43-5f3119f4c7af",
+      "name": "Counts"
+    },
+    {
+      "parameters": {
+        "url": "=https://pncp.gov.br/pncp-api/v1/orgaos/{{ $('Loop3').item.json.orgao_cnpj }}/compras/{{ $('Loop3').item.json.ano }}/{{ $('Loop3').item.json.numero_sequencial }}/arquivos/{{ $json.file_index }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -2128,
+        1616
+      ],
+      "id": "cfe89554-6df0-4aea-8774-b20e2c19de3f",
+      "name": "GET Arquivo",
+      "executeOnce": false,
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "binaryToPropery",
+        "options": {
+          "keepSource": "both"
+        }
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        -2032,
+        1616
+      ],
+      "id": "902211d3-0a60-4dd6-936a-81a5263ab967",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "content": "## ETAPA 5 - Analyse files",
+        "height": 336,
+        "width": 1328
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -2496,
+        1856
+      ],
+      "id": "42234664-8e00-4dea-a3d1-e6973939374e",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "items",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        -2320,
+        208
+      ],
+      "id": "4a0fb607-56b4-47fa-a08a-5a0e9032f3c8",
+      "name": "Split Out1",
+      "executeOnce": false
+    }
+  ],
+  "pinData": {
+    "Priority map": [
+      {
+        "json": {
+          "analysis": "O objeto candidato refere-se à aquisição de um caminhão com coletor compactador de lixo, com frete incluso, para a prefeitura de Rio Preto da Eva-AM. Essa ação é totalmente diferente do objeto de referência, que é a aquisição de ar condicionado (ou climatização). Não há relação de natureza, função ou contexto técnico entre a aquisição de veículo de coleta de lixo e a climatização de ambientes. O valor, embora elevado, não altera a natureza do objeto, que é completamente desalinhado com o foco de 'ar condicionado'.",
+          "resultado": 4,
+          "id": "2e3fe1019875b64cc39663981424a739",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº 025/2025",
+          "description": "[Portal de Compras Públicas] - AQUISIÇÃO DE 01 (UM) CAMINHÃO COM COLETOR COMPACTADOR DE LIXO COM FRETE INCLUSO PARA ATENDER À PREFEITURA MUNICIPAL DE RIO PRETO DA EVA-AM",
+          "item_url": "/compras/04629697000115/2025/125",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T13:09:37.304195",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "125",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "04629697000115-1-000125/2025",
+          "orgao_id": "92583",
+          "orgao_cnpj": "04629697000115",
+          "orgao_nome": "MUNICIPIO DE RIO PRETO DA EVA",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "39856920",
+          "unidade_codigo": "8005",
+          "unidade_nome": "Prefeitura Municipal de Rio Preto da Eva",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "123",
+          "municipio_nome": "Rio Preto da Eva",
+          "uf": "AM",
+          "modalidade_licitacao_id": "6",
+          "modalidade_licitacao_nome": "Pregão - Eletrônico",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T13:09:07.026295",
+          "data_atualizacao_pncp": "2025-12-30T13:09:37.068834",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-31T08:00",
+          "data_fim_vigencia": "2026-01-13T08:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "04629697000115-1-000125/2025",
+          "valorTotalEstimado": 792000,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "025A/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 0
+        }
+      },
+      {
+        "json": {
+          "analysis": "O objeto candidato refere-se à aquisição de equipamentos de informática e eletroeletrônicos, o que é totalmente distinto da busca por 'Aquisição de Ar Condicionado' ou qualquer forma de climatização. Embora o valor seja elevado, o conteúdo e a natureza do objeto não correspondem ao escopo técnico ou funcional buscado. Não há relação semântica ou funcional com o objeto de referência, nem sinônimos técnicos como Split, VRF ou HVAC.",
+          "resultado": 4,
+          "id": "5dc1d5a63d62c12468b79be93e7f87a7",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Ato que autoriza a Contratação Direta nº 21/2025",
+          "description": "Aquisição de equipamentos de informática e equipamentos eletroeletrônicos permanentes, destinados a atender às necessidades operacionais, administrativas e institucionais dos diversos setores da Câmara Municipal de São José do Campestre/RN",
+          "item_url": "/compras/08712259000177/2025/20",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T12:34:49.173017",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "20",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "08712259000177-1-000020/2025",
+          "orgao_id": "2583",
+          "orgao_cnpj": "08712259000177",
+          "orgao_nome": "SAO JOSE DO CAMPESTRE CAMARA MUNICIPAL",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "24096379",
+          "unidade_codigo": "10046",
+          "unidade_nome": "CÂMARA MUNICIPAL DE SÃO JOSÉ DO CAMPESTRE",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "L",
+          "poder_nome": "Legislativo",
+          "municipio_id": "1209",
+          "municipio_nome": "São José do Campestre",
+          "uf": "RN",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T12:33:46.610274",
+          "data_atualizacao_pncp": "2025-12-30T12:33:46.610274",
+          "data_assinatura": null,
+          "data_inicio_vigencia": null,
+          "data_fim_vigencia": null,
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": true,
+          "tipo_id": "3",
+          "tipo_nome": "Ato que autoriza a Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "08712259000177-1-000020/2025",
+          "valorTotalEstimado": 51791.91,
+          "valorTotalHomologado": 51725,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "DISP 026.20252025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 1
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato menciona a aquisição de ar condicionado, que é um sinônimo técnico do objeto referência (climatização), e está alinhado ao escopo buscado. No entanto, a inclusão de câmaras frigoríficas de resfriamento, que são de natureza completamente diferente (refrigeração de alimentos, não climatização), introduz uma divergência significativa de natureza. Como o objeto buscado é especificamente a aquisição de ar condicionado, e o item inclui um componente não relacionado, o escopo se torna distorcido e fora do foco. Portanto, embora haja um elemento válido (ar condicionado), a presença de um componente fora do escopo justifica o descarte.",
+          "resultado": 4,
+          "id": "4b2b6adfa629e718a9e1aed9c12a81bd",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº PE-01.271125-SEDUC/2025",
+          "description": "AQUISIÇÃO DE AR CONDICIONADOS E CÂMARAS FRIGORÍFICAS DE RESFRIAMENTO DESTINADO AS ESCOLAS DO ENSINO INFANTIL E DE ENSINO FUNDAMENTAL DO MUNICÍPIO DE ARARENDÁ-CE.",
+          "item_url": "/compras/23718356000160/2025/76",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T12:16:34.226639",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "76",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "23718356000160-1-000076/2025",
+          "orgao_id": "22365",
+          "orgao_cnpj": "23718356000160",
+          "orgao_nome": "MUNICIPIO DE ARARENDA",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "12738900",
+          "unidade_codigo": "202508",
+          "unidade_nome": "SECRETARIA DE EDUCACAO",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "906",
+          "municipio_nome": "Ararendá",
+          "uf": "CE",
+          "modalidade_licitacao_id": "6",
+          "modalidade_licitacao_nome": "Pregão - Eletrônico",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T12:16:34.034142966",
+          "data_atualizacao_pncp": "2025-12-30T12:16:34.034142966",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-11-28T00:00",
+          "data_fim_vigencia": "2025-12-15T08:59",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "23718356000160-1-000076/2025",
+          "valorTotalEstimado": 1169248.17,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "0000420251017000122"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 2
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato menciona a aquisição de ar condicionador como parte de uma necessidade operacional da secretaria, o que está alinhado ao objeto de referência (aquisição de ar condicionado). Apesar da menção a notebooks, o componente de ar condicionado é claramente presente e relevante. Como o foco é o ar condicionado e ele é explicitamente mencionado no contexto de necessidades técnicas e operacionais, o item se encaixa como um sinônimo válido no escopo da busca.",
+          "resultado": 3,
+          "id": "6ae3a9e644528f0116179df4598fd9fd",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Aviso de Contratação Direta nº 62/2025",
+          "description": "Aquisição de Notebooks e Ar Condicionador visando atender às necessidades administrativas, técnicas e operacionais da Secretaria Municipal de Desenvolvimento Social, Políticas para as Mulheres e Habitação (SEDEMH) da Prefeitura Municipal de Lajes/RN.",
+          "item_url": "/compras/08113466000105/2025/119",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T11:55:41.931377",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "119",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "08113466000105-1-000119/2025",
+          "orgao_id": "1996",
+          "orgao_cnpj": "08113466000105",
+          "orgao_nome": "MUNICIPIO DE LAJES",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "2461069",
+          "unidade_codigo": "08113466000105",
+          "unidade_nome": "Prefeitura",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "1149",
+          "municipio_nome": "Lajes",
+          "uf": "RN",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-22T12:45:40.227426",
+          "data_atualizacao_pncp": "2025-12-30T11:55:41.332355",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-23T00:00",
+          "data_fim_vigencia": "2025-12-26T23:59",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "2",
+          "tipo_nome": "Aviso de Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "08113466000105-1-000119/2025",
+          "valorTotalEstimado": 43567.32,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "2112"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 3
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato refere-se à aquisição de aparelhos de ar condicionado, o que está alinhado com o objeto de referência 'Aquisição de Ar Condicionado', incluindo sinônimos técnicos como climatização. A descrição menciona a aquisição de 09 unidades novas para atender demandas institucionais, o que confirma a natureza do objeto buscado. O valor apresentado é coerente com uma aquisição real, mas não altera a natureza técnica do objeto. Como o item corresponde diretamente ao objeto de referência e é um sinônimo válido (ar condicionado), a classificação é clara e direta.",
+          "resultado": 3,
+          "id": "c4a19ee4620ade1290fb60d442b58e29",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Ato que autoriza a Contratação Direta nº 000011/2025",
+          "description": "Aquisição de 09 nove aparelhos de ar condicionado novos, para atender às demandas da Câmara Municipal de EcoporangaES",
+          "item_url": "/compras/27471911000153/2025/22",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T11:39:11.845090",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "22",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "27471911000153-1-000022/2025",
+          "orgao_id": "76113",
+          "orgao_cnpj": "27471911000153",
+          "orgao_nome": "CAMARA MUNICIPAL DE ECOPORANGA",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "39850170",
+          "unidade_codigo": "27471911000153",
+          "unidade_nome": "Câmara Municipal de Ecoporanga",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "L",
+          "poder_nome": "Legislativo",
+          "municipio_id": "3122",
+          "municipio_nome": "Ecoporanga",
+          "uf": "ES",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T11:39:09.541880",
+          "data_atualizacao_pncp": "2025-12-30T11:39:09.541880",
+          "data_assinatura": null,
+          "data_inicio_vigencia": null,
+          "data_fim_vigencia": null,
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": true,
+          "tipo_id": "3",
+          "tipo_nome": "Ato que autoriza a Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "27471911000153-1-000022/2025",
+          "valorTotalEstimado": 54973.48,
+          "valorTotalHomologado": 44928,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "10886/2025/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 4
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato trata da aquisição de móveis, materiais de informática, eletrodomésticos e eletrônicos, o que não corresponde ao objeto de busca 'Aquisição de Ar Condicionado' ou seus sinônimos técnicos como Climatização, Split, VRF ou HVAC. Embora haja algum componente eletrônico, a natureza do objeto é totalmente diferente e não envolve sistemas de climatização. Portanto, não há relação direta com o escopo buscado.",
+          "resultado": 4,
+          "id": "74be93bab5583374d942dba727917705",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº 039/2025/2025",
+          "description": "Aquisição de móveis, materiais de informática, eletrodomésticos e eletrônicos para suprir as necessidades de funcionamento das Secretarias do Municipio de Ubaíra/BA.",
+          "item_url": "/compras/13910690000168/2025/184",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T11:38:17.517468",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "184",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "13910690000168-1-000184/2025",
+          "orgao_id": "65617",
+          "orgao_cnpj": "13910690000168",
+          "orgao_nome": "MUNICIPIO DE UBAIRA",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "41540",
+          "unidade_codigo": "1905",
+          "unidade_nome": "PREFEITURA MUNICIPAL DE UBAÍRA",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "2223",
+          "municipio_nome": "Ubaíra",
+          "uf": "BA",
+          "modalidade_licitacao_id": "6",
+          "modalidade_licitacao_nome": "Pregão - Eletrônico",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T11:38:16.687362665",
+          "data_atualizacao_pncp": "2025-12-30T11:38:16.687362665",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2026-01-02T08:00",
+          "data_fim_vigencia": "2026-01-13T08:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "13910690000168-1-000184/2025",
+          "valorTotalEstimado": 10485773.17,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "SMA 125/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 5
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato refere-se à aquisição de veículos para transporte de cargas, o que é totalmente diferente do objeto de referência, que é a aquisição de ar condicionado. Não há relação semântica ou funcional com a climatização ou sistema de refrigeração. O escopo e o valor não corroboram com a natureza do objeto buscado.",
+          "resultado": 4,
+          "id": "d5be21fe8b4a1f29766dc2b64ec004a5",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº 042/2025",
+          "description": "REGISTRO DE PREÇO PARA AQUISIÇÃO DE 04 (QUATRO) VEÍCULOS CARROCERIA COM CAÇAMBA ABERTA, 4 PORTAS PARA TRANSPORTE DE CARGAS LEVES PARA AS FROTAS DAS SECRETARIAS MUNICIPAL DE INFRAESTRUTURA  E ASSISTÊNCIA SOCIAL DO MUNICÍPIO DE JOAQUIM NABUCO/PE.",
+          "item_url": "/compras/10192441000196/2025/34",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T11:34:49.466421",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "34",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "10192441000196-1-000034/2025",
+          "orgao_id": "59981",
+          "orgao_cnpj": "10192441000196",
+          "orgao_nome": "MUNICIPIO DE JOAQUIM NABUCO",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "30094",
+          "unidade_codigo": "1",
+          "unidade_nome": "PREFEITURA MUNICIPAL DE JOAQUIM NABUCO",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "1558",
+          "municipio_nome": "Joaquim Nabuco",
+          "uf": "PE",
+          "modalidade_licitacao_id": "6",
+          "modalidade_licitacao_nome": "Pregão - Eletrônico",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T11:34:49.288198369",
+          "data_atualizacao_pncp": "2025-12-30T11:34:49.288198369",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-30T13:00",
+          "data_fim_vigencia": "2026-01-13T09:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "10192441000196-1-000034/2025",
+          "valorTotalEstimado": 541202.44,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "086/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 6
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato trata da contratação de empresa para aquisição de móveis e equipamentos para uma casa de apoio municipal, o que é totalmente diferente do objeto de referência, que é a aquisição de ar condicionado (ou climatização). Não há menção a ar condicionado, split, VRF ou HVAC, nem relação com climatização. O escopo é completamente desalinhado com o objeto buscado.",
+          "resultado": 4,
+          "id": "b8a9cbf5af0aa5a9c9a9a5d85bbae0a8",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Ato que autoriza a Contratação Direta nº 115/2025",
+          "description": "CONTRATAÇÃO DE EMPRESA PARA AQUISIÇÃO DE MÓVEIS E EQUIPAMENTOS DESTINADOS À CASA DE APOIO DO MUNICIPIO DE NOVORIZONTE, LOCALIZADA EM MONTES CLAROSMG PARA ATENDER AS DEMANDAS DA SECRETARIA MUNICIPAL DE SAÚDE",
+          "item_url": "/compras/01616420000160/2025/93",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T11:17:06.239006",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "93",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "01616420000160-1-000093/2025",
+          "orgao_id": "49039",
+          "orgao_cnpj": "01616420000160",
+          "orgao_nome": "MUNICIPIO DE NOVORIZONTE",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "56631",
+          "unidade_codigo": "001",
+          "unidade_nome": "MUNICIPIO DE NOVORIZONTE",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "2772",
+          "municipio_nome": "Novorizonte",
+          "uf": "MG",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T11:17:05.951214963",
+          "data_atualizacao_pncp": "2025-12-30T11:17:05.951214963",
+          "data_assinatura": null,
+          "data_inicio_vigencia": null,
+          "data_fim_vigencia": null,
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "3",
+          "tipo_nome": "Ato que autoriza a Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "01616420000160-1-000093/2025",
+          "valorTotalEstimado": 27421.09,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "115"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 7
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato menciona 'CLIMATIZAÇÃO' como parte da aquisição de equipamentos permanentes, o que está alinhado ao objeto de referência 'Aquisição de Ar Condicionado'. Apesar da descrição ser ampla e incluir outros itens como ventilação e eletrodomésticos, a presença explícita de climatização confirma a relação técnica com o objeto buscado. O valor de R$62.001 é significativo, mas não descarta a validade do escopo, especialmente considerando que a climatização é um componente central da descrição. Como o item é um sinônimo técnico válido (climatização) do objeto de referência, o resultado é de correspondência direta.",
+          "resultado": 3,
+          "id": "e2ee3b3a628ce98ef9f280094615fc9b",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Ato que autoriza a Contratação Direta nº 39/2025",
+          "description": "Aquisição de EQUIPAMENTOS PERMANENTES (CLIMATIZAÇÃO E VENTILAÇÃO, ELETRODOMÉSTICOS DE COZINHA / COPA, INFORMÁTICA) e UTENSÍLIOS DE COZINHA, destinados a atender a Rede de Ensino do Município de Ribeirão/PE.",
+          "item_url": "/compras/11343910000193/2025/125",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T11:08:06.810575",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "125",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "11343910000193-1-000125/2025",
+          "orgao_id": "61677",
+          "orgao_cnpj": "11343910000193",
+          "orgao_nome": "MUNICIPIO DE RIBEIRAO",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "15456",
+          "unidade_codigo": "1",
+          "unidade_nome": "PREFEITURA MUNICIPAL DE RIBEIRÃO",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "1599",
+          "municipio_nome": "Ribeirão",
+          "uf": "PE",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-23T17:27:31.850731",
+          "data_atualizacao_pncp": "2025-12-30T11:07:52.859285",
+          "data_assinatura": null,
+          "data_inicio_vigencia": null,
+          "data_fim_vigencia": null,
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": true,
+          "tipo_id": "3",
+          "tipo_nome": "Ato que autoriza a Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "11343910000193-1-000125/2025",
+          "valorTotalEstimado": 62001,
+          "valorTotalHomologado": 62001,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "96/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 8
+        }
+      },
+      {
+        "json": {
+          "analysis": "O objeto candidato refere-se à aquisição de veículos elétricos para melhoria do gerenciamento de estacionamento, o que é completamente distinto da aquisição de ar condicionado. Não há relação com climatização, split, VRF ou HVAC. Apesar do valor ser elevado, o escopo e a natureza do objeto são totalmente incompatíveis com o que é buscado.",
+          "resultado": 4,
+          "id": "27971f8ec665f53e5c8707c99c8141a2",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº 000026/2025",
+          "description": "[Portal de Compras Públicas] - Aquisição de bens permanente (veículos 100% elétricos), para aprimorar o gerenciamento do Estacionamento Rotativo do município, da Secretaria Municipal de Segurança Pública e Defesa Social.",
+          "item_url": "/compras/27167410000188/2025/460",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T11:07:18.289404",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "460",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "27167410000188-1-000460/2025",
+          "orgao_id": "24588",
+          "orgao_cnpj": "27167410000188",
+          "orgao_nome": "MUNICIPIO DE LINHARES",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "39858099",
+          "unidade_codigo": "5631",
+          "unidade_nome": "063 - SECRETARIA MUNICIPAL DE SEGURANÇA PÚBLICA E DEFESA SOCIAL",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "3140",
+          "municipio_nome": "Linhares",
+          "uf": "ES",
+          "modalidade_licitacao_id": "6",
+          "modalidade_licitacao_nome": "Pregão - Eletrônico",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-10-17T14:24:36.797686",
+          "data_atualizacao_pncp": "2025-12-30T11:07:18.172681",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-10-17T16:00",
+          "data_fim_vigencia": "2025-11-03T13:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": true,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "27167410000188-1-000460/2025",
+          "valorTotalEstimado": 425205,
+          "valorTotalHomologado": 409656,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "018789/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 9
+        }
+      },
+      {
+        "json": {
+          "analysis": "O objeto candidato refere-se à manutenção preventiva de um veículo, especificamente um Onix Flexfuel, o que é totalmente diferente do objeto de referência, que é a aquisição de ar condicionado. Não há relação de conteúdo, escopo ou sinônimo técnico entre a manutenção de veículo e a climatização de ambientes. O valor, embora relevante, não justifica a correspondência com o objetivo buscado.",
+          "resultado": 4,
+          "id": "bd82879b999863a122fecfc3ae16a97b",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Ato que autoriza a Contratação Direta nº 1254/2025",
+          "description": "Contratação de empresa para realizar manutenção preventiva do veículo A-191 Chevrolet Onix, 1.0, Joy Flexfuel, ano/modelo 2018, placa IYR-1354, Chassis: 9BGKL48U0JB278638.",
+          "item_url": "/compras/87613477000120/2025/1107",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T13:12:28.908226",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "1107",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "87613477000120-1-001107/2025",
+          "orgao_id": "40891",
+          "orgao_cnpj": "87613477000120",
+          "orgao_nome": "MUNICIPIO DE ERECHIM",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "2409526",
+          "unidade_codigo": "1",
+          "unidade_nome": "PREFEITURA MUNICIPAL DE ERECHIM",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "4754",
+          "municipio_nome": "Erechim",
+          "uf": "RS",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-23T09:05:00.373302",
+          "data_atualizacao_pncp": "2025-12-30T13:12:27.595131",
+          "data_assinatura": null,
+          "data_inicio_vigencia": null,
+          "data_fim_vigencia": null,
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": true,
+          "tipo_id": "3",
+          "tipo_nome": "Ato que autoriza a Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "87613477000120-1-001107/2025",
+          "valorTotalEstimado": 2181.89,
+          "valorTotalHomologado": 2181.89,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "1254/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 10
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato menciona 'instalação de rede frigorígena para climatização', o que está alinhado com o objetivo de 'aquisição de ar condicionado' ou 'climatização', considerando que a climatização envolve sistemas frigoríficos. Apesar do foco em 'instalação' e o valor elevado (R$ 26.568,50), o escopo técnico está dentro do conceito de climatização. No entanto, como o item refere-se a uma instalação (serviço) e não diretamente à aquisição de ar condicionado (como aparelho físico), há uma diferença de natureza entre a aquisição e a instalação. Por isso, embora tecnicamente relacionado, não é um sinônimo direto do objeto buscado. Ainda assim, o conteúdo técnico é compatível com a finalidade de climatização. Dado que o objeto buscado é a aquisição de ar condicionado e o candidato descreve uma instalação, que é uma ação distintiva, não atende como o objeto em si. Portanto, é um caso de desvio de natureza.",
+          "resultado": 4,
+          "id": "75478f9f4b4888eeb00464d0a8878bcc",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Aviso de Contratação Direta nº 124/2025",
+          "description": "Serviço de instalação de rede frigorígena para climatização do auditório do campus Guaramiranga",
+          "item_url": "/compras/10744098000145/2025/362",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T13:13:59.502110",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "362",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "10744098000145-1-000362/2025",
+          "orgao_id": "7123",
+          "orgao_cnpj": "10744098000145",
+          "orgao_nome": "INSTITUTO FEDERAL DE EDUCACAO, CIENCIA E TECNOLOGIA DO CEARA",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "7160",
+          "unidade_codigo": "158133",
+          "unidade_nome": "INST.FED.DE EDUC., CIENC. E TEC.DO CEARÁ",
+          "esfera_id": "F",
+          "esfera_nome": "Federal",
+          "poder_id": "E",
+          "poder_nome": "Executivo",
+          "municipio_id": "950",
+          "municipio_nome": "Fortaleza",
+          "uf": "CE",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T13:10:59.008046",
+          "data_atualizacao_pncp": "2025-12-30T13:10:59.008046",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-30T14:00",
+          "data_fim_vigencia": "2026-01-08T08:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "2",
+          "tipo_nome": "Aviso de Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "10744098000145-1-000362/2025",
+          "valorTotalEstimado": 26568.5,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "23849.000335/2024-37"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 11
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato refere-se à contratação de uma empresa especializada em construção civil para a construção de um Centro de Atenção Psicossocial (CAPS), o que é um projeto de construção física, mas não está alinhado ao objeto de busca, que é a aquisição de ar condicionado ou climatização. Embora haja envolvimento de obras, o foco é construtivo e não a instalação ou aquisição de sistema de ar condicionado. Não há menção a ar condicionado, climatização ou qualquer componente técnico relacionado à regulagem de temperatura. Portanto, o conteúdo é totalmente diferente do objeto referência.",
+          "resultado": 4,
+          "id": "44cf5beeb189a8e6d1bc42665ae66a9c",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº 008/2025",
+          "description": "CONTRATAÇÃO DE EMPRESA ESPECIALIZADA NO RAMO DA CONSTRUÇÃO CIVIL PARA A EXECUÇÃO DE OBRA, VISANDO CONSTRUÇÃO DO CENTRO DE ATENÇÃO PSICOSSOCIAL CAPS, CONFORME PROPOSTA Nº 360000130672025, NOVO PAC.",
+          "item_url": "/compras/22681423000157/2025/143",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T13:04:18.631688",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "143",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "22681423000157-1-000143/2025",
+          "orgao_id": "21872",
+          "orgao_cnpj": "22681423000157",
+          "orgao_nome": "MUNICIPIO DE FRANCISCO SA",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "32380",
+          "unidade_codigo": "496",
+          "unidade_nome": "Unidade Única",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "2541",
+          "municipio_nome": "Francisco Sá",
+          "uf": "MG",
+          "modalidade_licitacao_id": "4",
+          "modalidade_licitacao_nome": "Concorrência - Eletrônica",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-12T17:48:03.754866",
+          "data_atualizacao_pncp": "2025-12-30T13:04:18.587019993",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-12T18:00",
+          "data_fim_vigencia": "2026-01-05T08:59",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "22681423000157-1-000143/2025",
+          "valorTotalEstimado": 2464399.08,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "112/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 12
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato trata da contratação de fornecimento de mobiliário para órgãos públicos, o que é totalmente diferente do objeto de referência, que é a aquisição de ar condicionado (ou climatização). Não há relação semântica ou funcional com o tema de climatização ou sistema de ar condicionado. O escopo e o valor não indicam qualquer conexão com o objeto buscado.",
+          "resultado": 4,
+          "id": "742def3845129280900b70e92d083d2b",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Ato que autoriza a Contratação Direta nº (6108) | 369-0/2025",
+          "description": "Contratação de Empresa Especializada e Habilitada para o FORNECIMENTO DE MOBILIARIOS, QUE SERÃO DESTINADOS AOS ÓRGÃOS PÚBLICOS DO MUNICIPIO.",
+          "item_url": "/compras/02056752000108/2025/224",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T13:02:17.021953",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "224",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "02056752000108-1-000224/2025",
+          "orgao_id": "89859",
+          "orgao_cnpj": "02056752000108",
+          "orgao_nome": "MUNICIPIO DE MAURILANDIA",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "16119",
+          "unidade_codigo": "2",
+          "unidade_nome": "PREFEITURA MUNICIPAL DE MAURILÂNDIA",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "5464",
+          "municipio_nome": "Maurilândia",
+          "uf": "GO",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T12:58:49.037843",
+          "data_atualizacao_pncp": "2025-12-30T12:58:49.037843",
+          "data_assinatura": null,
+          "data_inicio_vigencia": null,
+          "data_fim_vigencia": null,
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": true,
+          "tipo_id": "3",
+          "tipo_nome": "Ato que autoriza a Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": [
+            "2:Municipal"
+          ],
+          "fonte_orcamentaria_id": [
+            "2"
+          ],
+          "fonte_orcamentaria_nome": [
+            "Municipal"
+          ],
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "02056752000108-1-000224/2025",
+          "valorTotalEstimado": 25564.99,
+          "valorTotalHomologado": 16273.72,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "6359/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 13
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato menciona a contratação de serviços de instalação de ar condicionado tipo split, o que corresponde diretamente ao objeto de referência 'Aquisição de Ar Condicionado' e ao sinônimo técnico 'Split'. Apesar do valor ser elevado, a natureza do serviço (instalação de split) está alinhada com a finalidade buscada. Como o item é um sinônimo válido do objeto de referência, a classificação segue a lógica do Modo 1.",
+          "resultado": 3,
+          "id": "11ab5880f47fcceb9014f2e0e2e3ae30",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Ato que autoriza a Contratação Direta nº 25/2025",
+          "description": "Contratação de serviços de instalação de ar condicionado tipo split para o Campus Sapiranga.",
+          "item_url": "/compras/10729992000146/2025/226",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T12:48:56.364066",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "226",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "10729992000146-1-000226/2025",
+          "orgao_id": "7087",
+          "orgao_cnpj": "10729992000146",
+          "orgao_nome": "INSTITUTO FEDERAL DE EDUCACAO, CIENCIA E TECNOLOGIA SUL-RIO-GRANDENSE - RS",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "7112",
+          "unidade_codigo": "155146",
+          "unidade_nome": "CAMPUS SAPIRANGA IFECT SUL RIO GRANDENSE",
+          "esfera_id": "F",
+          "esfera_nome": "Federal",
+          "poder_id": "E",
+          "poder_nome": "Executivo",
+          "municipio_id": "5025",
+          "municipio_nome": "Sapiranga",
+          "uf": "RS",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T12:45:55.892210",
+          "data_atualizacao_pncp": "2025-12-30T12:45:55.892210",
+          "data_assinatura": null,
+          "data_inicio_vigencia": null,
+          "data_fim_vigencia": null,
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": true,
+          "tipo_id": "3",
+          "tipo_nome": "Ato que autoriza a Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "10729992000146-1-000226/2025",
+          "valorTotalEstimado": 12990,
+          "valorTotalHomologado": 12990,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "23703.000910.2025-37"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 14
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato trata da locação de estrutura para evento de formatura de educação infantil, o que é totalmente diferente do objeto de referência, que é a aquisição de ar condicionado. Não há relação técnica, funcional ou conceitual com climatização, split, VRF ou HVAC. O escopo e o valor não se alinham com o objeto buscado, e a natureza do item é completamente distinta.",
+          "resultado": 4,
+          "id": "db2d7412628b2aad20a641a40ccad3d5",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Aviso de Contratação Direta nº 43/2025",
+          "description": "Locação de estrutura para serem utilizadas no Projeto de Formatura da Educação Infantil, que realizar-se nós dias 22 e 23 de dezembro do ano em curso, no Espaço Nyzia Garden.",
+          "item_url": "/compras/08167306000149/2025/188",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T12:48:21.363448",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "188",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "08167306000149-1-000188/2025",
+          "orgao_id": "2048",
+          "orgao_cnpj": "08167306000149",
+          "orgao_nome": "MUNICIPIO DE NISIA FLORESTA",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "2407984",
+          "unidade_codigo": "08167306000149",
+          "unidade_nome": "Prefeitura",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "1165",
+          "municipio_nome": "Nísia Floresta",
+          "uf": "RN",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T12:33:35.247046",
+          "data_atualizacao_pncp": "2025-12-30T12:33:35.247046",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-17T00:00",
+          "data_fim_vigencia": "2025-12-17T00:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": true,
+          "tipo_id": "2",
+          "tipo_nome": "Aviso de Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "08167306000149-1-000188/2025",
+          "valorTotalEstimado": 29600,
+          "valorTotalHomologado": 29600,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "1128035"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 15
+        }
+      },
+      {
+        "json": {
+          "analysis": "O objeto candidato refere-se à contratação para construção de uma creche, envolvendo obras civis, mão de obra, materiais e equipamentos, o que é completamente diferente do objeto de referência, que é a aquisição de ar condicionado. Não há relação semântica ou funcional com a climatização ou sistemas de refrigeração. O escopo é totalmente distante do que é buscado.",
+          "resultado": 4,
+          "id": "7813fc6ecbe8afaf699c63334e242a15",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº 5/2025",
+          "description": "Contratação de empresa especializada em obras civis, com fornecimento de mão de obra, materiais e equipamentos necessários para a construção de Creche Tipo 1 - Padrão FNDE, na rua Xavantes, s/n, Dom Joaquim III, Bom Despacho - MG, conforme detalhamentos e descrições do projeto arquitetônico, complementares e planilha orçamentária, parte integrante do Termo de Compromisso n° 960949/2024/FNDE/Caixa, nas condições estabelecidas no Edital e seus anexos.",
+          "item_url": "/compras/18301002000186/2025/144",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T12:24:58.550060",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "144",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "18301002000186-1-000144/2025",
+          "orgao_id": "70846",
+          "orgao_cnpj": "18301002000186",
+          "orgao_nome": "MUNICIPIO DE BOM DESPACHO",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "34040",
+          "unidade_codigo": "586",
+          "unidade_nome": "Unidade Única",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "2323",
+          "municipio_nome": "Bom Despacho",
+          "uf": "MG",
+          "modalidade_licitacao_id": "4",
+          "modalidade_licitacao_nome": "Concorrência - Eletrônica",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-10-13T13:10:13.834966",
+          "data_atualizacao_pncp": "2025-12-30T12:24:58.481426942",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-10-13T12:53:42",
+          "data_fim_vigencia": "2025-11-03T13:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "18301002000186-1-000144/2025",
+          "valorTotalEstimado": 7753214.53,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "95/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 16
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato refere-se à contratação de uma empresa especializada em instalação e desinstalação de aparelhos de ar condicionado tipo Split, o que corresponde diretamente ao objeto de busca 'Aquisição de Ar Condicionado', com sinônimo técnico válido (Split). A descrição inclui todos os serviços e materiais necessários para a instalação e funcionamento, alinhando-se ao escopo técnico e funcional do objeto buscado. O valor de R$ 20.200, embora significativo, não invalida a correspondência, pois está dentro do que se espera para serviços completos de instalação técnica em ambiente institucional. Como é um serviço técnico completo e direcionado ao objeto alvo, o resultado é compatível com a definição de MATCH no Modo 1.",
+          "resultado": 3,
+          "id": "9bd5b6102c2e0a4a1c9baf7c24807a0f",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Ato que autoriza a Contratação Direta nº 330/2025",
+          "description": "Contratação de pessoa jurídica especializada em serviços de instalação e desinstalação de aparelhos de ar condicionado t⁠ipo Split, incluindo todos os serviços e materiais necessários para a instalação e funcionamento dos mesmos, situados nas salas e laboratórios do Inst⁠ituto Federal do Triângulo Mineiro - Campus Paracatu.",
+          "item_url": "/compras/10695891000100/2025/144",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T12:20:28.336677",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "144",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "10695891000100-1-000144/2025",
+          "orgao_id": "60623",
+          "orgao_cnpj": "10695891000100",
+          "orgao_nome": "INSTITUTO FEDERAL DE EDUCACAO, CIENCIA E TECNOLOGIA DO TRIANGULO MINEIRO",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "7055",
+          "unidade_codigo": "158099",
+          "unidade_nome": "INST.FED.DE EDUC.,CIENC.E TEC.DO TRIA.MINEIRO",
+          "esfera_id": "F",
+          "esfera_nome": "Federal",
+          "poder_id": "E",
+          "poder_nome": "Executivo",
+          "municipio_id": "3067",
+          "municipio_nome": "Uberaba",
+          "uf": "MG",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T11:27:36.968718",
+          "data_atualizacao_pncp": "2025-12-30T12:20:28.312454895",
+          "data_assinatura": null,
+          "data_inicio_vigencia": null,
+          "data_fim_vigencia": null,
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": true,
+          "tipo_id": "3",
+          "tipo_nome": "Ato que autoriza a Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "10695891000100-1-000144/2025",
+          "valorTotalEstimado": 20200,
+          "valorTotalHomologado": 20200,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "23203.004599/2025-36"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 17
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato trata da locação de estruturas para a realização de eventos (ExpoCeb), o que é completamente diferente do objeto de referência, que é a aquisição de ar condicionado. Não há relação técnica, funcional ou de escopo com a climatização ou sistemas de refrigeração. O valor, embora elevado, não justifica a conexão com o objeto buscado.",
+          "resultado": 4,
+          "id": "462fa715a8f4d2e1e12a1ac339c59b99",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº 29 | Processo 2096/2025",
+          "description": "CONTRATACAO DE EMPRESA PARA PRESTACAO DE SERVICOS DE LOCACAO DE ESTRUTURAS PARA REALIZACAO DA 10  EXPOCELB.",
+          "item_url": "/compras/94721388000163/2025/159",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T12:10:13.833974",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "159",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "94721388000163-1-000159/2025",
+          "orgao_id": "42305",
+          "orgao_cnpj": "94721388000163",
+          "orgao_nome": "MUNICIPIO DE CORONEL BARROS",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "40734",
+          "unidade_codigo": "0000",
+          "unidade_nome": "PREFEITURA MUNICIPAL",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "4723",
+          "municipio_nome": "Coronel Barros",
+          "uf": "RS",
+          "modalidade_licitacao_id": "6",
+          "modalidade_licitacao_nome": "Pregão - Eletrônico",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T12:10:13.599543901",
+          "data_atualizacao_pncp": "2025-12-30T12:10:13.599543901",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-29T08:00",
+          "data_fim_vigencia": "2026-01-13T12:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "94721388000163-1-000159/2025",
+          "valorTotalEstimado": 114382.36,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "29"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 18
+        }
+      },
+      {
+        "json": {
+          "analysis": "O objeto candidato trata de registro de preços para locação de estruturas para eventos, o que é totalmente distinto da aquisição de ar condicionado. Não há relação de natureza, função ou propósito com a climatização ou qualquer sinônimo técnico do objeto de referência. O escopo e o valor não se alinham com a busca por ar condicionado.",
+          "resultado": 4,
+          "id": "1275783100e1c9249c9a1f194abc4a14",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº 32/2025PE/2025",
+          "description": "Registro de Preços para futura e eventual locação de estruturas destinadas aos eventos e festividades realizada pelas Secretarias Municipais deste Município de Rafael Fernandes–RN",
+          "item_url": "/compras/08357675000102/2025/41",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T10:17:04.568901",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "41",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "08357675000102-1-000041/2025",
+          "orgao_id": "58207",
+          "orgao_cnpj": "08357675000102",
+          "orgao_nome": "MUNICIPIO DE RAFAEL FERNANDES",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "51640",
+          "unidade_codigo": "1937",
+          "unidade_nome": "Rafael Fernandes",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "1190",
+          "municipio_nome": "Rafael Fernandes",
+          "uf": "RN",
+          "modalidade_licitacao_id": "6",
+          "modalidade_licitacao_nome": "Pregão - Eletrônico",
+          "situacao_id": "3",
+          "situacao_nome": "Anulada",
+          "data_publicacao_pncp": "2025-12-16T16:10:46.065413",
+          "data_atualizacao_pncp": "2025-12-30T10:17:04.538526312",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-17T09:00",
+          "data_fim_vigencia": "2025-12-30T08:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "08357675000102-1-000041/2025",
+          "valorTotalEstimado": 0,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 3,
+          "orcamentoSigilosoDescricao": "Compra totalmente sigilosa",
+          "processo": "251203PE0134"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 19
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato refere-se à aquisição de materiais diversos para implantação de um Centro Vocacional Tecnológico, não relacionando-se diretamente com a aquisição de ar condicionado ou qualquer forma de climatização. Apesar de envolver um valor significativo, o escopo é tecnicamente distante do objeto de referência, que é específico e técnico (como ar condicionado, split, VRF, HVAC). Não há menção a equipamentos de climatização ou sistemas de refrigeração, o que torna o item incompatível com o objeto buscado.",
+          "resultado": 4,
+          "id": "cf73e138b5ea1dba1dc5eb17d61522b8",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Aviso de Contratação Direta nº 24.12.01/2025/2026",
+          "description": "AQUISIÇÃO DE MATERIAL DIVERSOS PARA IMPLANTAÇÃO DE CENTRO VOCACIONAL TECNOLÓGICO (CVT) NOS DISTRITOS DE FEITICEIRO, MAPUÁ E NOVA FLORESTA NO MUNICÍPIO DE JAGUARIBE-CE, JUNTO AO MINISTÉRIO DA CIÊNCIA, TECNOLOGIA E INOVAÇÃO (MCTI), DE RESPONSABILIDADE DA SECRETARIA DE EDUCAÇÃO E CULTURA",
+          "item_url": "/compras/07443708000166/2026/9",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T09:35:43.811609",
+          "numero": null,
+          "ano": "2026",
+          "numero_sequencial": "9",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "07443708000166-1-000009/2026",
+          "orgao_id": "426",
+          "orgao_cnpj": "07443708000166",
+          "orgao_nome": "MUNICIPIO DE JAGUARIBE",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "5154463",
+          "unidade_codigo": "202507",
+          "unidade_nome": "FUNDO MUNICIPAL DE EDUCAÇÃO",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "985",
+          "municipio_nome": "Jaguaribe",
+          "uf": "CE",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T09:35:42.563711667",
+          "data_atualizacao_pncp": "2025-12-30T09:35:42.563711667",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-30T00:00",
+          "data_fim_vigencia": "2026-01-08T07:59",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "2",
+          "tipo_nome": "Aviso de Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "07443708000166-1-000009/2026",
+          "valorTotalEstimado": 448924.64,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "0000520251218000140"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 20
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato refere-se a um registro de preços para fornecimento de eletrônicos e eletrôdomésticos, o que não corresponde à aquisição de ar condicionado, nem a qualquer sinônimo técnico como climatização ou split. Embora haja elementos relacionados a equipamentos de uso em ambientes (como secretarias), o escopo é amplamente diferente e não envolve diretamente a climatização. A natureza do objeto e o valor elevado indicam uma contratação de grande escala, mas fora do foco de 'aquisição de ar condicionado'.",
+          "resultado": 4,
+          "id": "4c4402c8e27a3845cac0f70d58367b03",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº 018/2025",
+          "description": "REGISTRO DE PREÇOS PARA FUTURA E EVENTUAL CONTRATAÇÃO DE EMPRESA ESPECIALIZADA PARA O FORNECIMENTO DE ELETRÔNICOS E ELETRODOMESTICO PARA ATENDER AS DEMANDAS DAS SECREATRIAS SOLICITANTES DO MUNICÍPIO DE ANTONIO CARDOSO-BA.",
+          "item_url": "/compras/13607494000119/2025/30",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T09:26:50.888916",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "30",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "13607494000119-1-000030/2025",
+          "orgao_id": "64972",
+          "orgao_cnpj": "13607494000119",
+          "orgao_nome": "MUNICIPIO DE ANTONIO CARDOSO",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "30072",
+          "unidade_codigo": "1",
+          "unidade_nome": "PREFEITURA MUNICIPAL DE ANTONIO CARDOSO",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "1847",
+          "municipio_nome": "Antônio Cardoso",
+          "uf": "BA",
+          "modalidade_licitacao_id": "6",
+          "modalidade_licitacao_nome": "Pregão - Eletrônico",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T09:26:49.962476250",
+          "data_atualizacao_pncp": "2025-12-30T09:26:49.962476250",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-30T09:30",
+          "data_fim_vigencia": "2026-01-14T08:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "13607494000119-1-000030/2025",
+          "valorTotalEstimado": 3766762.45,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "260/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 21
+        }
+      },
+      {
+        "json": {
+          "analysis": "O objeto candidato trata de locação e instalação de estruturas para eventos, como palcos, iluminação e painéis de LED, o que é completamente diferente do objetivo de aquisição de ar condicionado. Não há relação técnica, funcional ou conceitual com climatização, split, VRF ou HVAC. O escopo é totalmente desconectado do que é buscado.",
+          "resultado": 4,
+          "id": "74c95c9608156ac4aa660361c863bc5a",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Edital nº 08/2025",
+          "description": "REGISTRO DE PREÇOS PARA FUTURA E EVENTUAL CONTRATAÇÃO DE EMPRESA ESPECIALIZADA NA PRESTAÇÃO DE SERVIÇOS DE LOCAÇÃO E COM MONTAGEM, DESMONTAGEM, INSTALAÇÃO, DESINSTALAÇÃO DE ESTRUTURA PARA EVENTOS (PALCO, ILUMINAÇÃO, SONORIZAÇÃO, LOCAÇÃO DE TENDAS, PAINEL DE LED, LOCAÇÃO DE BANHEIROS QUIMICO E OUTRAS ESTRUTURAS COMPLEMENTARES).  PARA APRESENTAÇÕES ARTÍSTICAS PARA EVENTOS RELIGIOSOS, DATAS COMEMORATIVAS E PALESTRAS. PARA O MUNICÍPIO DE PRESIDENTE KENNEDY/TO.",
+          "item_url": "/compras/01785492000130/2025/17",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T09:16:47.767278",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "17",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "01785492000130-1-000017/2025",
+          "orgao_id": "49549",
+          "orgao_cnpj": "01785492000130",
+          "orgao_nome": "MUNICIPIO DE PRESIDENTE KENNEDY",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "31284",
+          "unidade_codigo": "1",
+          "unidade_nome": "PREFEITURA MUNICIPAL DE PRESIDENTE KENNEDY - TO",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "N",
+          "poder_nome": "Não se aplica",
+          "municipio_id": "417",
+          "municipio_nome": "Presidente Kennedy",
+          "uf": "TO",
+          "modalidade_licitacao_id": "6",
+          "modalidade_licitacao_nome": "Pregão - Eletrônico",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T09:16:47.410677664",
+          "data_atualizacao_pncp": "2025-12-30T09:16:47.410677664",
+          "data_assinatura": null,
+          "data_inicio_vigencia": "2025-12-30T10:00",
+          "data_fim_vigencia": "2026-01-12T06:00",
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "1",
+          "tipo_nome": "Edital",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "01785492000130-1-000017/2025",
+          "valorTotalEstimado": 983401.52,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "579/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 22
+        }
+      },
+      {
+        "json": {
+          "analysis": "O item candidato menciona a manutenção de sistemas de climatização, o que está alinhado com o objeto de referência 'Aquisição de Ar Condicionado', pois a manutenção de sistemas de climatização está relacionada à operação e sustentação de equipamentos de ar condicionado. Apesar de o foco ser manutenção e não aquisição direta de novos equipamentos, a menção clara a 'sistemas de climatização' e o contexto técnico indicam uma conexão direta com o objeto buscado. No entanto, como o termo 'aquisição' não está presente e o foco é manutenção (não aquisição), o item não se encaixa como um sinônimo ou equivalente direto do objeto de referência. Portanto, embora haja relação técnica, não atende à definição de objeto ou sinônimo válido no Modo 1.",
+          "resultado": 4,
+          "id": "abc1f98286d2fc18602e5d54667f9db7",
+          "index": "catalog2",
+          "doc_type": "_doc",
+          "title": "Ato que autoriza a Contratação Direta nº 000032/2025",
+          "description": "A contratação justifica-se pela necessidade de manutenção adequada dos sistemas de climatização da Câmara Municipal de Marechal Floriano/ES, considerando o uso contínuo dos equipamentos, o desgaste natural de componentes e a ocorrência de falhas técnicas que comprometem seu desempenho.A ausência de manutenção periódica pode acarretar redução da eficiência energética, riscos à saúde dos servidores e do público, danos aos equipamentos e interrupção das atividades administrativas e legislativas.",
+          "item_url": "/compras/39262985000169/2025/47",
+          "document_type": "edital",
+          "createdAt": "2025-12-30T08:17:34.064261",
+          "numero": null,
+          "ano": "2025",
+          "numero_sequencial": "47",
+          "numero_sequencial_compra_ata": null,
+          "numero_controle_pncp": "39262985000169-1-000047/2025",
+          "orgao_id": "81941",
+          "orgao_cnpj": "39262985000169",
+          "orgao_nome": "CAMARA MUNICIPAL DE MARECHAL FLORIANO",
+          "orgao_subrogado_id": null,
+          "orgao_subrogado_nome": null,
+          "unidade_id": "2445388",
+          "unidade_codigo": "39262985000169-001",
+          "unidade_nome": "CÂMARA MUNICIPAL DE MARECHAL FLORIANO",
+          "esfera_id": "M",
+          "esfera_nome": "Municipal",
+          "poder_id": "L",
+          "poder_nome": "Legislativo",
+          "municipio_id": "3143",
+          "municipio_nome": "Marechal Floriano",
+          "uf": "ES",
+          "modalidade_licitacao_id": "8",
+          "modalidade_licitacao_nome": "Dispensa",
+          "situacao_id": "1",
+          "situacao_nome": "Divulgada no PNCP",
+          "data_publicacao_pncp": "2025-12-30T08:17:33.711581159",
+          "data_atualizacao_pncp": "2025-12-30T08:17:33.711581159",
+          "data_assinatura": null,
+          "data_inicio_vigencia": null,
+          "data_fim_vigencia": null,
+          "cancelado": false,
+          "valor_global": null,
+          "tem_resultado": false,
+          "tipo_id": "3",
+          "tipo_nome": "Ato que autoriza a Contratação Direta",
+          "tipo_contrato_id": null,
+          "tipo_contrato_nome": null,
+          "fonte_orcamentaria": null,
+          "fonte_orcamentaria_id": null,
+          "fonte_orcamentaria_nome": null,
+          "exigencia_conteudo_nacional": false,
+          "tipo_margem_preferencia": null,
+          "tipo_margem_preferencia_id": null,
+          "tipo_margem_preferencia_nome": null,
+          "numeroControlePNCP": "39262985000169-1-000047/2025",
+          "valorTotalEstimado": 9544.7,
+          "valorTotalHomologado": null,
+          "orcamentoSigilosoCodigo": 1,
+          "orcamentoSigilosoDescricao": "Compra sem sigilo",
+          "processo": "002243/2025"
+        },
+        "binary": {},
+        "pairedItem": {
+          "item": 23
+        }
+      }
+    ]
+  },
+  "connections": {
+    "LLM gera queries": {
+      "main": [
+        [
+          {
+            "node": "Split Out",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET Lista_contratacoes": {
+      "main": [
+        [
+          {
+            "node": "Split Out1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove Duplicates": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items2": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 1
+          },
+          {
+            "node": "Triagem",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "GET Metada_contratacao",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gera critérios classificação": {
+      "main": [
+        [
+          {
+            "node": "LLM gera queries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET Metada_contratacao": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to File": {
+      "main": [
+        [
+          {
+            "node": "Read/Write Files from Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter": {
+      "main": [
+        [
+          {
+            "node": "Merge3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Out": {
+      "main": [
+        [
+          {
+            "node": "GET Lista_contratacoes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Compression",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Decide arquivos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compression": {
+      "main": [
+        [
+          {
+            "node": "Padroniza binarios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide arquivos": {
+      "main": [
+        [
+          {
+            "node": "Escreve arquivos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Padroniza binarios": {
+      "main": [
+        [
+          {
+            "node": "Decide arquivos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "User Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Gera critérios classificação",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Chat Model2": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "LLM gera queries",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Triagem": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Chat Model3": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Triagem",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Priority map": {
+      "main": [
+        [
+          {
+            "node": "Sort1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sort1": {
+      "main": [
+        [
+          {
+            "node": "Convert to File",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Ollama Chat Model4": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Structured Output Parser",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Salva pasta subpasta file": {
+      "main": [
+        [
+          {
+            "node": "Loop3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge3": {
+      "main": [
+        [
+          {
+            "node": "Salva pasta subpasta file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "User Input": {
+      "main": [
+        [
+          {
+            "node": "Merge3",
+            "type": "main",
+            "index": 1
+          },
+          {
+            "node": "Priority map",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Gera critérios classificação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Gera critérios classificação",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Modalidade Licitação": {
+      "main": [
+        [
+          {
+            "node": "Remove Duplicates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "GET Lista_arquivos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET Lista_arquivos": {
+      "main": [
+        [
+          {
+            "node": "Merge4",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge4": {
+      "main": [
+        [
+          {
+            "node": "Download_binários",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop3": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Counts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge2",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status": {
+      "main": [
+        [
+          {
+            "node": "Save",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next file": {
+      "main": [
+        [
+          {
+            "node": "GET Arquivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry": {
+      "main": [
+        [
+          {
+            "node": "GET Arquivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge2": {
+      "main": [
+        [
+          {
+            "node": "Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save": {
+      "main": [
+        [
+          {
+            "node": "Next file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Counts": {
+      "main": [
+        [
+          {
+            "node": "GET Arquivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET Arquivo": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Merge2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Out1": {
+      "main": [
+        [
+          {
+            "node": "Filter Modalidade Licitação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false,
+    "timeSavedMode": "fixed",
+    "timezone": "America/Sao_Paulo",
+    "saveDataErrorExecution": "none",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "9eb75ce8-3533-4a59-b9f7-786833c6c5db",
+  "meta": {
+    "instanceId": "1872c274fa796f43aadeea1d1f2cd65c6ca89e31bce6d8f3698f72e70ab9ff3a"
+  },
+  "nodeGroups": [],
+  "id": "AiuL2YVc8OhofwOX",
+  "tags": []
+}

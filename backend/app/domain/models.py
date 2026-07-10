@@ -1,0 +1,47 @@
+from pydantic import BaseModel, Field
+from typing import List, Optional
+from enum import Enum
+from datetime import datetime
+
+class TipoClassificacao(int, Enum):
+    SIMPLES = 1
+    COMPLEXO = 2
+    OBRAS = 3
+
+class ResultadoTriagemEnum(str, Enum):
+    MATCH = "MATCH"
+    COMPLETO = "COMPLETO"
+    PARCIAL = "PARCIAL"
+    DISCARD = "DISCARD"
+
+class CriteriosBusca(BaseModel):
+    objeto: str = Field(..., description="Objeto padronizado de busca.")
+    sinonimos_tecnicos: List[str] = Field(default_factory=list, description="Lista de sinônimos técnicos.")
+    tipo_classificacao: TipoClassificacao = Field(..., description="Tipo de complexidade.")
+    criterio_completo: str = Field(default="", description="Descrição de escopo completo.")
+    criterio_parcial: str = Field(default="", description="Descrição de escopo parcial aceitável.")
+
+class ContratacaoPNCP(BaseModel):
+    numero_controle_pncp: str
+    orgao_nome: str
+    unidade_nome: Optional[str] = None
+    esfera_nome: Optional[str] = None
+    uf: Optional[str] = None
+    modalidade_id: int
+    data_publicacao_pncp: str
+    valorTotalEstimado: Optional[float] = None
+    valorTotalHomologado: Optional[float] = None
+    linkSistemaOrigem: Optional[str] = None
+    title: Optional[str] = None
+    description: Optional[str] = None
+
+class ResultadoTriagem(BaseModel):
+    analysis: str = Field(..., description="Explicação da análise em 1 parágrafo curto.")
+    resultado: ResultadoTriagemEnum = Field(..., description="A classificação final.")
+
+class DocumentoLicitatorio(BaseModel):
+    id: int
+    nome_arquivo: str
+    caminho_local: Optional[str] = None
+    score_relevancia: int = 0
+    baixado_em: Optional[datetime] = None

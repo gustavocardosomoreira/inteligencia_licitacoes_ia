@@ -1,0 +1,454 @@
+LISTA DE SCRIPTS NO SCRIPT N8N (SUPLEMENTAIS, NÃO TOTALMENTE INTEGRADOS AINDA)
+------------------------------------
+[title]Salva pasta subpasta file[/title]
+[language]python[/language]
+[/code]
+import unicodedata
+import re
+import base64
+import os
+from datetime import datetime
+from io import open
+
+# 1. Preparação da Lista de Resultados
+results = []
+root_path = '/tmp/files'
+# 2. Loop sobre TODOS os itens de entrada
+for input_item in _items:
+  item = input_item["json"]
+
+  # Sanitização
+  objeto_raw = item.get('user_input', 'mesa')
+  objeto_normalized = unicodedata.normalize('NFD', str(objeto_raw))
+  objeto_clean = "".join([c for c in objeto_normalized if not unicodedata.combining(c)])
+  objeto_final = re.sub(r'[^a-zA-Z0-9 -]', '', objeto_clean)
+  
+  # Identificadores
+  data_hoje = datetime.now().strftime('%Y-%m-%d')
+  orgao_nome = re.sub(r'[^a-zA-Z0-9 ]', '', str(item.get('orgao_nome', 'Orgao'))).strip()
+  
+  classificacao = item.get('resultado', 'Sem_Classificacao')
+  
+  # Montagem dos Caminhos
+  folder_name = f"ETP_{data_hoje}_{objeto_final}"
+  sub_folder_name = f"{classificacao}_{orgao_nome[:30]}"
+  full_folder_path = os.path.join(root_path, folder_name, sub_folder_name)
+  full_file_path = os.path.join(full_folder_path, "metadata.txt")
+  
+  # Criação física das pastas
+  try:
+    os.makedirs(full_folder_path, exist_ok=True)
+    folder_status = "Created/Verified"
+  except Exception as e:
+    folder_status = f"Error: {str(e)}"
+
+  # Metadados
+  texto_metadata = f"""
+RESUMO DA CONTRATAÇÃO
+=====================
+Título: {item.get('title', "Não informado")}
+Objeto: {item.get('description', "Não informado")}
+Valor Estimado: R$ {item.get('valorTotalEstimado', "Não informado")}
+Valor Homologado: R$ {item.get('valorTotalHomologado', "Não informado")}
+Órgão: {item.get('orgao_nome', "Não informado")}
+Unidade: {item.get('unidade_nome', "Não informado")}
+Esfera: {item.get('esfera_nome', "Não informado")}
+UF: {item.get('uf', "Não informado")}
+ID PNCP: {item.get('numero_controle_pncp', "N/A")}
+Data Publicação: {item.get('data_publicacao_pncp', "N/A")}
+Link Externo: {item.get('linkSistemaOrigem', "N/A")}
+""".strip()
+
+  # Gravação no disco
+  write_status = "N/A"
+  try:
+    with open(full_file_path, 'w', encoding='utf-8') as f:
+      f.write(texto_metadata)
+    write_status = "Arquivo salvo com sucesso"
+  except Exception as e:
+    write_status = f"Erro de escrita: {str(e)}"
+
+  # Adiciona o resultado na lista final
+  results.append({
+    "json": {
+      **item,
+      "full_folder_path": full_folder_path,
+      "full_file_path": full_file_path,
+      "write_status": write_status
+    }
+  })
+
+# 3. Retorna a lista completa processada
+return results
+[/code]
+------------------------------------
+[title]Code in Python (Native)[/title]
+[language]python[/language]
+[code]
+import os
+import re
+import zipfile
+import io
+import unicodedata
+
+try:a
+    import py7zr
+except ImportError:
+    py7zr = None # Fallback if not installed
+  
+try:
+    import rarfile
+except ImportError:
+    rarfile = None
+
+# ==============================================================================
+# PART 1: SETUP & RULES ENGINE
+# ==============================================================================
+
+# 1. Regex Tools
+# Creates a "Score" function: Returns +1 for every "Good Keyword" found in a filename.
+# Creates a "Check" function: Returns False if a "Bad Keyword" is found.
+def get_regex_checker(whitelist, blacklist):
+    # Pre-compile distinct terms for scoring
+    wl_terms = [re.compile(t, re.IGNORECASE) for t in whitelist] if whitelist else []
+    bl_re = re.compile("|".join(blacklist), re.IGNORECASE) if blacklist else None
+
+    # 1. Standard Boolean Check (Pass/Fail)
+    def check_name(name):
+        if bl_re and bl_re.search(name): return False # Hard Block
+        if not wl_terms: return True # Allow all if empty
+        # Return True if ANY whitelist term matches
+        return any(term.search(name) for term in wl_terms)
+
+    # 2. Scoring Function (For Rescue Logic)
+    # Returns integer: Higher is better (more matching keywords)
+    def score_name(name):
+        if bl_re and bl_re.search(name): return -1 # Penalty for blacklist
+        # Count how many whitelist terms appear in the filename
+        return sum(1 for term in wl_terms if term.search(name))
+
+    return check_name, score_name
+
+# 2. Modality Definitions
+# Defines lists of keywords specific to each procurement type.
+
+# Group A: Inexigibilidade (9)
+WL_INEXIG = [] # e.g., ["autorizacao", "justificativa"]
+BL_INEXIG = [] # e.g., ["anexo_financeiro"]
+# Group B: Dispensa (8)
+WL_DISPENSA = []
+BL_DISPENSA = []
+# Group C: Pregão (6, 7)
+WL_PREGAO = [
+    # 1. The Holy Grail (Matches Logic for ID 4)
+    r"termo\s?refer[êe]ncia",  # TR (Most important)
+    r"especifica[çc][ãa]o",    # Technical Specs
+    r"memorial",               # Memorial Descritivo (Common in engineering pregão)
+    r"ficha\s?t[ée]cnica",        # Datasheets (Common in goods)  
+    # 2. The Rules (Matches Logic for ID 2)
+    r"edital",
+    r"principal",              # Helps distinguish "Edital_Principal" from "Edital_Anexo" 
+    # 3. Financials (Crucial context)
+    r"planilha",
+    r"or[çc]ament",
+    r"cronograma",
+    r"composi[çc][ãa]o",       # Composição de Custos  
+    # 4. Legal Definitions
+    r"estudo\s?t[ée]cnico",       # ETP
+    r"documento\s?demanda"     # DFD
+]
+BL_PREGAO = [
+    # Post-Event Garbage
+    r"ata\s?sess[ãa]o", r"ata\s?reuni[ãa]o", r"homolog", r"adjudic", r"julgamento", r"vencedor", r"lances",
+    # Bureaucratic Noise (High volume in Pregão)
+    r"declara[çc][ao]", r"habilita[çc][ao]", r"proposta\s?comercial", r"credenciamento",
+    r"impugna", r"esclarecimento", r"recurso", r"resposta", r"pedid_?o",
+    r"contra\s?raz[ãa]o", r"decis[ãa]o",
+]
+# Group D: Concorrência (4, 5)
+WL_CONCORRENCIA = [
+    # 1. The Holy Grail (Matches Logic for ID 6 & 5)
+    r"termo\s?refer[êe]ncia",  # TR (Most important)
+    r"anteprojeto",            # PB (The King of Concorrência)  
+    r"projeto\s?b[áa]sico",    # PB (The King of Concorrência)
+    r"projeto\s?executivo",    # PE
+    r"memorial",               # Memorial Descritivo is MANDATORY for works
+    r"caderno",                # Caderno de Encargos / Caderno Técnico
+    # 2. Engineering Specifics (High Value for Scoring)
+    r"planta?",               # Architectural plans
+    r"arquitetura", r"estrutur", r"instala[çc][ao]", # Disciplines
+    r"sondagem", r"topograf",  # Site surveys
+    r"art",                    # Responsabilidade Técnica (shows it's a project)
+    
+    # 3. Costs & Schedules (Critical for Obras)
+    r"planilha", r"bdi", r"cronograma", r"orcamentaria", r"sinapi", r"composi[çc]",
+    
+    # 4. Standard Docs
+    r"edital", r"contrato", r"etp", r"risco"
+]
+BL_CONCORRENCIA = [
+    # Post-Event Garbage
+    r"ata\s?sess[ãa]o", r"ata\s?reuni[ãa]o", r"homolog", r"adjudic", r"julgamento", r"vencedor", r"lances",
+    # Bureaucratic Noise (High volume in Pregão)
+    r"declara[çc][ao]", r"habilita[çc][ao]", r"proposta\s?comercial", r"credenciamento",
+    r"impugna", r"esclarecimento", r"recurso", r"resposta", r"pedid_?o",
+    r"contra\s?raz[ãa]o", r"decis[ãa]o",
+    # Company Docs
+    r"balan[çc]o", r"contabil", r"certid[ãa]o", r"atestado", r"crc",
+    r"qualificac[ao]" # Qualificação Técnica (Past experience docs, not the project itself)
+]
+
+# Compile Checkers
+check_inexig, score_inexig = get_regex_checker(WL_INEXIG, BL_INEXIG)
+check_dispensa, score_dispensa = get_regex_checker(WL_DISPENSA, BL_DISPENSA)
+check_pregao, score_pregao = get_regex_checker(WL_PREGAO, BL_PREGAO)
+check_concorrencia, score_concorrencia = get_regex_checker(WL_CONCORRENCIA, BL_CONCORRENCIA)
+
+# 3. ID Definitions
+# TARGET_IDS: The only file types we verify (1, 2, 4, 5, 6, 7, 10, 16).
+# TECHNICAL_IDS: The "Gold Standard" docs (4=TR, 5=Anteprojeto, 6=Proj. Básico).
+TARGET_IDS = [1, 2, 4, 5, 6, 7, 10, 16] # Types allowed to enter the logic
+TECHNICAL_IDS = [4, 5, 6] # TR, Anteprojeto, Proj Básico
+
+# ==============================================================================
+# PART 2: INVENTORY & DEEP EXTRACTION
+# ==============================================================================
+
+# Groups files by Procurement ID so we don't mix up different biddings.
+procurements = {}
+results = []
+
+# Iterate all input items to group files by Procurement
+for item in _items:
+    print(item['json'])
+    continue
+    json_data = item['json']
+    if 'data' not in item['binary']: continue
+    
+    # Unique Key for Grouping (CNPJ + Year + Seq)
+    # This ensures we analyze the WHOLE procurement together
+    proc_key = f"{json_data.get('numero_controle_pncp')}"
+    
+    if proc_key not in procurements:
+        procurements[proc_key] = {
+            "meta": json_data,
+            "files": [],
+            "inventory": { "ids": set(), "count_id_2": 0 }
+        }
+    
+    group = procurements[proc_key]
+    
+    # Helper to add file to group list
+    def add_candidate(filename, doc_id, binary_stream):
+        # Normalize filename for regex checks
+        clean_name = unicodedata.normalize('NFD', filename).encode('ascii', 'ignore').decode('utf-8')
+        
+        group['files'].append({
+            "name": clean_name,
+            "original_name": filename,
+            "id": doc_id,
+            "data": binary_stream
+        })
+        # Update Inventory
+        group['inventory']['ids'].add(doc_id)
+        if doc_id == 2:
+            group['inventory']['count_id_2'] += 1
+
+    # Recursively extracts archives (Zip/7z/Rar) inside memory.
+    def process_recursive(file_name, file_data_bytes, current_doc_id, depth=0):
+        if depth > 3: return # Prevent infinite recursion loops
+        
+        ext = file_name.split('.')[-1].lower()
+        
+        # 1. ZIP Handler
+        if ext == 'zip' and zipfile.is_zipfile(io.BytesIO(file_data_bytes)):
+            try:
+                with zipfile.ZipFile(io.BytesIO(file_data_bytes)) as z:
+                    for z_info in z.infolist():
+                        if z_info.is_dir(): continue
+                        # Fix Encoding
+                        try: inner_name = z_info.filename.encode('cp437').decode('cp850')
+                        except: inner_name = z_info.filename
+                        flat_name = inner_name.replace('/', '_').replace('\\', '_')
+                        
+                        # Recursive Call
+                        process_recursive(flat_name, z.read(z_info.filename), current_doc_id, depth + 1)
+            except: pass # Log error if needed
+
+        # 2. 7Z Handler
+        elif ext == '7z' and py7zr and py7zr.is_7zfile(io.BytesIO(file_data_bytes)):
+            try:
+                with py7zr.SevenZipFile(io.BytesIO(file_data_bytes), 'r') as z:
+                    for fname, bio in z.readall().items():
+                        flat_name = inner_name.replace('/', '_')
+                        if bio: process_recursive(flat_name, bio.read(), current_doc_id, depth + 1)
+            except: pass
+
+        # 3. RAR Handler
+        elif ext == 'rar' and rarfile and rarfile.is_rarfile(io.BytesIO(file_data_bytes)):
+            try:
+                with rarfile.RarFile(io.BytesIO(file_data_bytes)) as z:
+                    for z_info in z.infolist():
+                        if z_info.is_dir(): continue
+                        flat_name = z_info.filename.replace('/', '_')  
+                        process_recursive(flat_name, z.read(z_info), current_doc_id, depth + 1)
+            except: pass
+
+        # 4. Standard File (Bottom of recursion)
+        else:
+            add_candidate(file_name, current_doc_id, io.BytesIO(file_data_bytes))
+  
+    # Trigger the recursion
+    binary_obj = item.binary['data']
+    doc_id = int(json_data.get('tipoDocumentoId', 0))
+    process_recursive(binary_obj.fileName, binary_obj.data_bytes_io.read(), doc_id)
+
+# ==============================================================================
+# PART 3: THE DECISION LOGIC
+# ==============================================================================
+# Loops through every Procurement Group
+for key, group in procurements.items():
+    print(item)
+    meta = group['meta']
+    files = group['files']
+    inventory = group['inventory']
+    
+    # A. Check Context
+    # "Do we already have a TR? Do we have an Edital?"
+    modality = int(meta.get('modalidade_id', 0))
+    has_technical = any(i in inventory['ids'] for i in TECHNICAL_IDS) # Found 4, 5, or 6?
+    has_edital = (2 in inventory['ids'])
+    count_edital = inventory['count_id_2'] # How many ID 2?
+
+    checker_func = None
+    score_func = None
+
+    # B. Select Ruleset
+    # Swaps the Whitelist/Blacklist based on 'modalidade_id'.
+    if modality == 9: # Inexigibilidade
+        checker_func = check_inexig
+        score_func = score_inexig
+    elif modality == 8: # Dispensa
+        checker_func = check_dispensa
+        score_func = score_dispensa
+    elif modality in [6, 7]: # Pregão
+        checker_func = check_pregao
+        score_func = score_pregao
+    elif modality in [4, 5]: # Concorrência
+        checker_func = check_concorrencia
+        score_func = score_concorrencia
+    else:
+        # Skip unsupported modalities
+        continue 
+        
+    # C. File Filtering Loop
+    processed_log = []
+    target_folder = meta.get('folder_path_to_create', '/tmp/files')
+
+    for file in files:
+        fid = file['id']
+        fname = file['name']
+        keep = False
+        reason = "Rejected Default"
+
+        # Only process allowed types
+        if fid in TARGET_IDS:
+            
+            # RULE: Edital (ID 2)
+            if fid == 2:
+                if count_edital == 1:
+                    keep = True
+                    reason = "Single Edital (Auto-Keep)"
+                else:
+                    # RESCUE LOGIC: Keep one (Best Score based on YOUR whitelist)
+                    all_id_2 = [f for f in files if f['id'] == 2]
+                
+                    # Sort by: 
+                    # 1. Score (Most whitelist terms matched)
+                    # 2. Shortest Name (Heuristic: "Edital.pdf" > "Edital_Retificado_Final_V2.pdf")
+                    all_id_2.sort(key=lambda x: (score_func(x['name']), -len(x['name'])), reverse=True)
+
+                    top_candidates = all_id_2[:2] 
+                
+                    if file in top_candidates:
+                      keep = True
+                      # Optional: Add rank to reason for debugging
+                      rank = top_candidates.index(file) + 1
+                      reason = f"Rescue: Top 2 Edital (Rank {rank})"
+                    else:
+                      keep = False
+                      reason = "Multiple Editais (Rank > 2)"
+            
+            # RULE: Outros (ID 16 - The "Wildcard")
+            elif fid == 16:
+                # Scenario A: Tech Docs (4,5,6) Found -> Discard 16
+                if has_technical:
+                    keep = False
+                    reason = "Discarded 16 (Technical Docs Exist)"
+                
+                # Scenario B: No Tech, but Edital/Aviso (1,2) Found
+                elif has_edital:
+                    keep = checker_func(fname)
+                    reason = "Regex 16 (No Tech, Has Edital/Aviso)"
+                
+                # Scenario C: Nothing Found (1,2,4,5,6 Missing) -> Panic Mode
+                else:
+                    matches_whitelist = checker_func(fname)
+                    if matches_whitelist:
+                        keep = True
+                        reason = "Regex 16 (Panic Mode - Whitelist)"
+                    else:
+                        # RESCUE LOGIC
+                        all_id_16 = [f for f in files if f['id'] == 16]
+                        
+                        # Uses the exact same score_func derived from YOUR whitelist
+                        all_id_16.sort(key=lambda x: (score_func(x['name']), -len(x['name'])), reverse=True)
+                        
+                        top_candidates = all_id_16[:2]
+                
+                        if file in top_candidates:
+                          keep = True
+                          rank = top_candidates.index(file) + 1
+                          reason = f"Rescue 16: Top 2 Panic Candidate (Rank {rank})"
+                        else:
+                          keep = False
+                          reason = "Rejected 16 (Rank > 2)"
+            
+            # === RULES FOR OTHERS (1, 4, 5, 6, 7, 10) ===
+            else:
+                # Assuming these are always kept if they exist (based on 'return these file_types')
+                # Unless you want to filter them too. For now, keep.
+                keep = True
+                reason = "Priority ID (Auto-Keep)"
+        
+        else:
+             reason = f"ID {fid} not in Target List"
+
+        # === SAVE TO DISK ===
+        if keep:
+            full_path = os.path.join(target_folder, file['original_name'])
+            try:
+                # Ensure directory exists (it might have been created by previous items, but safety first)
+                os.makedirs(target_folder, exist_ok=True)
+                
+                # Write Stream
+                file['data'].seek(0)
+                with open(full_path, 'wb') as f:
+                    f.write(file['data'].read())
+                
+                processed_log.append(f"SAVED: {file['original_name']} [{reason}]")
+            except Exception as e:
+                processed_log.append(f"ERROR: {str(e)}")
+        else:
+            processed_log.append(f"SKIPPED: {file['original_name']} [{reason}]")
+
+    # Add to output
+    results.append({
+        "json": {
+            **meta,
+            "processing_log": processed_log
+        }
+    })
+
+return results
+[/code]

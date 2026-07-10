@@ -1,0 +1,14 @@
+fastapi
+uvicorn
+pydantic
+sqlalchemy
+alembic
+langchain
+langgraph
+langchain-core
+langchain-community
+py7zr
+rarfile
+pdfplumber
+google-api-python-client
+requests
