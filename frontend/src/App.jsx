@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import './index.css';
 
 // Base URL for API
-const API_BASE = window.location.hostname === 'localhost' ? 'http://localhost:8000/api' : '/api';
+const API_BASE = import.meta.env.VITE_API_URL || (window.location.hostname === 'localhost' ? 'http://localhost:8000/api' : '/api');
 
 function App() {
   const [activeTab, setActiveTab] = useState('pesquisa'); // 'pesquisa', 'history', 'config'

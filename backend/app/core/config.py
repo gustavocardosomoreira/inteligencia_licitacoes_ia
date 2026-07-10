@@ -6,6 +6,12 @@ class Settings(BaseSettings):
     """
     Configurações globais do sistema carregadas a partir de variáveis de ambiente (.env)
     """
+    # Conexão com o banco de dados (ex: sqlite:////data/sqlite.db em produção/Railway)
+    DATABASE_URL: Optional[str] = None
+    
+    # Origens de CORS permitidas (separadas por vírgula)
+    ALLOWED_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
+
     # Provedor do LLM: "ollama", "openai", "anthropic", etc.
     LLM_PROVIDER: str = "ollama"
     

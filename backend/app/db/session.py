@@ -3,22 +3,37 @@ from sqlalchemy.orm import sessionmaker, Session
 import os
 
 from app.db.models import Base
+from app.core.config import settings
 
-# Caminho para o banco de dados SQLite local
-# Salvará o arquivo em inteligencia-licitacoes-ia/data/db/sqlite.db
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DB_DIR = os.path.abspath(os.path.join(BASE_DIR, '..', 'data', 'db'))
-DB_PATH = os.path.join(DB_DIR, 'sqlite.db')
-
-# Garante que a pasta data/db/ exista fisicamente
-os.makedirs(DB_DIR, exist_ok=True)
-
-# URL de conexão com o SQLite
-DATABASE_URL = f"sqlite:///{DB_PATH}"
+# Determina a URL do banco de dados baseada nas configurações
+if settings.DATABASE_URL:
+    DATABASE_URL = settings.DATABASE_URL
+    # Se for SQLite, cria as pastas pai automaticamente caso necessário
+    if DATABASE_URL.startswith("sqlite:///"):
+        # Extrai o caminho do arquivo sqlite da URL
+        db_file_path = DATABASE_URL.replace("sqlite:///", "")
+        # Em Windows/Linux, resolve o diretório pai do banco
+        db_dir = os.path.dirname(db_file_path)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
+else:
+    # Caminho para o banco de dados SQLite local
+    # Salvará o arquivo em inteligencia-licitacoes-ia/data/db/sqlite.db
+    BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    DB_DIR = os.path.abspath(os.path.join(BASE_DIR, '..', 'data', 'db'))
+    DB_PATH = os.path.join(DB_DIR, 'sqlite.db')
+    
+    # Garante que a pasta data/db/ exista fisicamente
+    os.makedirs(DB_DIR, exist_ok=True)
+    DATABASE_URL = f"sqlite:///{DB_PATH}"
 
 # Cria o engine. O argumento check_same_thread=False é exigido pelo SQLite
 # para permitir que múltiplas requisições do FastAPI usem a mesma conexão
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+connect_args = {}
+if DATABASE_URL.startswith("sqlite"):
+    connect_args["check_same_thread"] = False
+
+engine = create_engine(DATABASE_URL, connect_args=connect_args)
 
 # Cria a fábrica de sessões do banco de dados
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

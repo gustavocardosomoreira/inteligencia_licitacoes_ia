@@ -57,15 +57,38 @@ class RouterLLM(BaseChatModel):
         try:
             from app.db.session import SessionLocal
             from app.db.models import LLMProvider
+            import os
             db = SessionLocal()
             try:
                 providers = db.query(LLMProvider).filter(LLMProvider.enabled == True).order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
                 if providers:
                     active_configs = []
                     for p in providers:
+                        # Resolução híbrida: se o banco não possuir a chave, tenta obter das variáveis de ambiente
+                        api_key = p.api_key
+                        if not api_key:
+                            model_lower = p.model.lower()
+                            if model_lower.startswith("openai/"):
+                                api_key = os.getenv("OPENAI_API_KEY")
+                            elif model_lower.startswith("anthropic/"):
+                                api_key = os.getenv("ANTHROPIC_API_KEY")
+                            elif model_lower.startswith("gemini/") or "gemini" in model_lower:
+                                api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+                            elif model_lower.startswith("openrouter/"):
+                                api_key = os.getenv("OPENROUTER_API_KEY")
+                            else:
+                                if "openai" in model_lower:
+                                    api_key = os.getenv("OPENAI_API_KEY")
+                                elif "anthropic" in model_lower:
+                                    api_key = os.getenv("ANTHROPIC_API_KEY")
+                                elif "google" in model_lower or "gemini" in model_lower:
+                                    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+                                elif "openrouter" in model_lower:
+                                    api_key = os.getenv("OPENROUTER_API_KEY")
+
                         cfg = {
                             "model": p.model,
-                            "api_key": p.api_key if p.api_key else None,
+                            "api_key": api_key if api_key else None,
                             "api_base": p.api_base if p.api_base else None,
                             "input_token_limit": p.input_token_limit,
                             "output_token_limit": p.output_token_limit,

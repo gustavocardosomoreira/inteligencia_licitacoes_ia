@@ -19,7 +19,7 @@ class MockModelResponse(dict):
 # ----------------- ROUTER LLM TESTS -----------------
 
 @patch("litellm.completion")
-def test_real_router_happy_path(mock_completion):
+def test_real_router_happy_path(mock_completion, temp_db):
     mock_response = MockModelResponse("Response content", "openai/gpt-4o")
     mock_completion.return_value = mock_response
 
@@ -37,7 +37,7 @@ def test_real_router_happy_path(mock_completion):
     assert called_kwargs["messages"] == [{"role": "user", "content": "Hello"}]
 
 @patch("litellm.completion")
-def test_real_router_failover(mock_completion):
+def test_real_router_failover(mock_completion, temp_db):
     mock_response = MockModelResponse("Fallback content", "ollama/llama3")
     
     # Raise litellm.exceptions.APIError which is a fallback exception
@@ -58,7 +58,7 @@ def test_real_router_failover(mock_completion):
     assert mock_completion.call_args_list[1][1]["model"] == "ollama/llama3"
 
 @patch("litellm.completion")
-def test_real_router_all_fail(mock_completion):
+def test_real_router_all_fail(mock_completion, temp_db):
     err1 = APIError(status_code=500, message="Err 1", llm_provider="openai", model="gpt-4o")
     err2 = APIError(status_code=500, message="Err 2", llm_provider="ollama", model="llama3")
     mock_completion.side_effect = [err1, err2]
