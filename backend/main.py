@@ -1,6 +1,9 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.endpoints import router as api_router
+from app.db.session import inicializar_banco
+
 app = FastAPI(
     title="Inteligência de Licitações IA",
     description="API para pesquisa e análise de licitações via PNCP",
@@ -15,6 +18,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Inicializa as tabelas do SQLite na inicialização do servidor
+@app.on_event("startup")
+def startup_event():
+    inicializar_banco()
+
+# Registra os endpoints no app
+app.include_router(api_router)
 
 @app.get("/")
 def read_root():
