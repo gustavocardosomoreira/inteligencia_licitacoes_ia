@@ -1,123 +1,1086 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import './index.css';
 
-function App() {
-  const [activeTab, setActiveTab] = useState('pesquisa');
-  const [query, setQuery] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
+// Base URL for API
+const API_BASE = window.location.hostname === 'localhost' ? 'http://localhost:8000/api' : '/api';
 
-  const handleSearch = (e) => {
+function App() {
+  const [activeTab, setActiveTab] = useState('pesquisa'); // 'pesquisa', 'history', 'config'
+  
+  // Workflow State
+  const [threadId, setThreadId] = useState(null);
+  const [workflowStatus, setWorkflowStatus] = useState('idle'); // 'idle', 'generating_criteria', 'criteria_ready', 'processing_triage', 'triage_ready', 'finalizing', 'completed'
+  const [statusMessage, setStatusMessage] = useState('');
+  const [descricaoNecessidade, setDescricaoNecessidade] = useState('');
+  const [dataInicial, setDataInicial] = useState('2026-07-01');
+  const [modo, setModo] = useState('pesquisa_mercado'); // 'pesquisa_mercado' or 'benchmarking'
+  
+  // Step 1: Criteria data
+  const [criterios, setCriterios] = useState(null);
+  const [feedbackCriterios, setFeedbackCriterios] = useState('');
+  
+  // Step 2: Triage results
+  const [resultadosTriagem, setResultadosTriagem] = useState([]);
+  const [excluidosIds, setExcluidosIds] = useState([]);
+  const [feedbackTriagem, setFeedbackTriagem] = useState('');
+  
+  // LLM Configurations State
+  const [providers, setProviders] = useState([]);
+  const [isEditingProvider, setIsEditingProvider] = useState(false);
+  const [editingProvider, setEditingProvider] = useState(null);
+  
+  // History State
+  const [history, setHistory] = useState([]);
+  
+  // Toggle cloud/local
+  const [localCloudToggle, setLocalCloudToggle] = useState('cloud'); // 'cloud' or 'local'
+
+  // Load providers and history at startup
+  useEffect(() => {
+    fetchProviders();
+    fetchHistory();
+    requestNotificationPermission();
+  }, []);
+
+  const requestNotificationPermission = () => {
+    if ('Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission();
+    }
+  };
+
+  const triggerBrowserNotification = (title, body) => {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification(title, { body, icon: '/favicon.ico' });
+    }
+  };
+
+  const fetchProviders = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/config/llm`);
+      if (res.ok) {
+        const data = await res.json();
+        setProviders(data);
+        // Sync localCloudToggle based on enabled providers
+        const anyCloudEnabled = data.some(p => p.enabled && !p.model.startsWith('ollama'));
+        setLocalCloudToggle(anyCloudEnabled ? 'cloud' : 'local');
+      }
+    } catch (err) {
+      console.error("Erro ao buscar provedores:", err);
+    }
+  };
+
+  const fetchHistory = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/workflow/history`);
+      if (res.ok) {
+        const data = await res.json();
+        setHistory(data);
+      }
+    } catch (err) {
+      console.error("Erro ao buscar histórico:", err);
+    }
+  };
+
+  const handleToggleLocalCloud = async (mode) => {
+    setLocalCloudToggle(mode);
+    // Disable cloud / enable Ollama or vice-versa
+    const promises = providers.map(p => {
+      const isOllama = p.model.startsWith('ollama');
+      let shouldEnable = false;
+      if (mode === 'local') {
+        shouldEnable = isOllama;
+      } else {
+        // Cloud mode: enable Gemini and OpenRouter, keep Ollama as backup enabled
+        shouldEnable = true; 
+      }
+      return fetch(`${API_BASE}/config/llm/${p.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...p, enabled: shouldEnable })
+      });
+    });
+    
+    await Promise.all(promises);
+    fetchProviders();
+  };
+
+  // SSE listening stream
+  let eventSource = null;
+  const startSSEListener = (id) => {
+    if (eventSource) eventSource.close();
+    
+    eventSource = new EventSource(`${API_BASE}/workflow/${id}/stream`);
+    
+    eventSource.addEventListener('status', (e) => {
+      const data = JSON.parse(e.data);
+      setStatusMessage(data.message);
+    });
+    
+    eventSource.addEventListener('criteria_ready', (e) => {
+      const data = JSON.parse(e.data);
+      setCriterios(data);
+      setWorkflowStatus('criteria_ready');
+      eventSource.close();
+    });
+    
+    eventSource.addEventListener('triage_ready', (e) => {
+      const data = JSON.parse(e.data);
+      setResultadosTriagem(data);
+      setWorkflowStatus('triage_ready');
+      triggerBrowserNotification("Triagem de Licitações Concluída!", "Os resultados estão prontos para sua revisão humana.");
+      fetchHistory();
+      eventSource.close();
+    });
+    
+    eventSource.addEventListener('finished', (e) => {
+      setWorkflowStatus('completed');
+      fetchHistory();
+      eventSource.close();
+    });
+    
+    eventSource.addEventListener('error', (e) => {
+      console.error("Erro no SSE Stream:", e);
+      eventSource.close();
+    });
+  };
+
+  // Start workflow
+  const handleStartWorkflow = async (e) => {
     e.preventDefault();
-    setIsLoading(true);
-    // Simulating API call
-    setTimeout(() => setIsLoading(false), 2000);
+    if (!descricaoNecessidade.trim()) return;
+    
+    setWorkflowStatus('generating_criteria');
+    setStatusMessage('Inicializando workflow e conectando ao LLM...');
+    
+    try {
+      const res = await fetch(`${API_BASE}/workflow/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          descricao_necessidade: descricaoNecessidade,
+          data_inicial: dataInicial,
+          modo: modo
+        })
+      });
+      
+      if (res.ok) {
+        const data = await res.json();
+        setThreadId(data.thread_id);
+        setCriterios(data.criterios);
+        setWorkflowStatus('criteria_ready');
+        startSSEListener(data.thread_id);
+      } else {
+        setWorkflowStatus('idle');
+        alert("Falha ao iniciar o fluxo. Verifique as configurações de LLM.");
+      }
+    } catch (err) {
+      console.error(err);
+      setWorkflowStatus('idle');
+      alert("Erro de conexão ao servidor.");
+    }
+  };
+
+  // Approve criteria
+  const handleApproveCriteria = async () => {
+    setWorkflowStatus('processing_triage');
+    setStatusMessage('Buscando contratações PNCP e realizando triagem IA...');
+    
+    try {
+      const res = await fetch(`${API_BASE}/workflow/${threadId}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ criterios })
+      });
+      
+      if (res.ok) {
+        startSSEListener(threadId);
+      } else {
+        setWorkflowStatus('criteria_ready');
+        alert("Erro ao aprovar critérios.");
+      }
+    } catch (err) {
+      console.error(err);
+      setWorkflowStatus('criteria_ready');
+    }
+  };
+
+  // Reject and regenerate criteria
+  const handleFeedbackCriteria = async () => {
+    if (!feedbackCriterios.trim()) return;
+    setWorkflowStatus('generating_criteria');
+    setStatusMessage('Regenerando critérios com seu feedback...');
+    
+    try {
+      const res = await fetch(`${API_BASE}/workflow/${threadId}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ feedback: feedbackCriterios })
+      });
+      
+      if (res.ok) {
+        setFeedbackCriterios('');
+        startSSEListener(threadId);
+      } else {
+        setWorkflowStatus('criteria_ready');
+        alert("Erro ao enviar feedback.");
+      }
+    } catch (err) {
+      console.error(err);
+      setWorkflowStatus('criteria_ready');
+    }
+  };
+
+  // Exclude contract manually
+  const handleExcludeContract = (numControle) => {
+    setExcluidosIds([...excluidosIds, numControle]);
+  };
+
+  // Approve triage results
+  const handleApproveTriage = async () => {
+    setWorkflowStatus('finalizing');
+    setStatusMessage('Consolidando resultados finais...');
+    
+    try {
+      const res = await fetch(`${API_BASE}/workflow/${threadId}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ excluidos_ids: excluidosIds })
+      });
+      
+      if (res.ok) {
+        setWorkflowStatus('completed');
+        fetchHistory();
+      } else {
+        setWorkflowStatus('triage_ready');
+        alert("Erro ao finalizar workflow.");
+      }
+    } catch (err) {
+      console.error(err);
+      setWorkflowStatus('triage_ready');
+    }
+  };
+
+  // Reject and retriage
+  const handleFeedbackTriage = async () => {
+    if (!feedbackTriagem.trim()) return;
+    setWorkflowStatus('processing_triage');
+    setStatusMessage('Refinando a triagem com seu feedback...');
+    
+    try {
+      const res = await fetch(`${API_BASE}/workflow/${threadId}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ feedback: feedbackTriagem })
+      });
+      
+      if (res.ok) {
+        setFeedbackTriagem('');
+        startSSEListener(threadId);
+      } else {
+        setWorkflowStatus('triage_ready');
+        alert("Erro ao enviar feedback.");
+      }
+    } catch (err) {
+      console.error(err);
+      setWorkflowStatus('triage_ready');
+    }
+  };
+
+  // Load workflow from history
+  const handleLoadWorkflow = async (id) => {
+    try {
+      const res = await fetch(`${API_BASE}/workflow/${id}/result`);
+      if (res.ok) {
+        const data = await res.json();
+        setThreadId(id);
+        setDescricaoNecessidade(data.values.descricao_necessidade || '');
+        setDataInicial(data.values.data_inicial || '2026-07-01');
+        setCriterios(data.values.criterios);
+        setResultadosTriagem(data.values.resultados_triagem || []);
+        setExcluidosIds(data.values.excluidos_ids || []);
+        
+        const nextNode = data.next ? data.next[0] : null;
+        if (!nextNode) {
+          setWorkflowStatus('completed');
+        } else if (nextNode === 'node_gerar_criterios') {
+          setWorkflowStatus('criteria_ready');
+        } else if (nextNode === 'node_buscar_e_triar') {
+          setWorkflowStatus('triage_ready');
+        }
+        
+        setActiveTab('pesquisa');
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  // Reset workflow for a new search
+  const handleNewSearch = () => {
+    setThreadId(null);
+    setWorkflowStatus('idle');
+    setDescricaoNecessidade('');
+    setCriterios(null);
+    setResultadosTriagem([]);
+    setExcluidosIds([]);
+    setFeedbackCriterios('');
+    setFeedbackTriagem('');
+  };
+
+  // Provider CRUD Actions
+  const handleSaveProvider = async (e) => {
+    e.preventDefault();
+    const url = editingProvider.id 
+      ? `${API_BASE}/config/llm/${editingProvider.id}` 
+      : `${API_BASE}/config/llm`;
+    const method = editingProvider.id ? 'PUT' : 'POST';
+    
+    try {
+      const res = await fetch(url, {
+        method: method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(editingProvider)
+      });
+      if (res.ok) {
+        setIsEditingProvider(false);
+        setEditingProvider(null);
+        fetchProviders();
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDeleteProvider = async (id) => {
+    if (!confirm("Tem certeza que deseja excluir este provedor?")) return;
+    try {
+      const res = await fetch(`${API_BASE}/config/llm/${id}`, {
+        method: 'DELETE'
+      });
+      if (res.ok) {
+        fetchProviders();
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleMoveProvider = async (index, direction) => {
+    const list = [...providers];
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= list.length) return;
+    
+    // Swap
+    const temp = list[index];
+    list[index] = list[targetIndex];
+    list[targetIndex] = temp;
+    
+    const ids = list.map(p => p.id);
+    try {
+      const res = await fetch(`${API_BASE}/config/llm/order`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids })
+      });
+      if (res.ok) {
+        fetchProviders();
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const getWorkflowStepClass = (step) => {
+    if (workflowStatus === 'idle') return 'pending';
+    
+    if (step === 1) {
+      if (workflowStatus === 'generating_criteria') return 'active animate-pulse';
+      if (workflowStatus === 'criteria_ready') return 'active';
+      return 'completed';
+    }
+    
+    if (step === 2) {
+      if (['generating_criteria', 'criteria_ready'].includes(workflowStatus)) return 'pending';
+      if (workflowStatus === 'processing_triage') return 'active animate-pulse';
+      if (workflowStatus === 'triage_ready') return 'active';
+      return 'completed';
+    }
+    
+    if (step === 3) {
+      if (workflowStatus === 'completed') return 'completed';
+      if (workflowStatus === 'finalizing') return 'active animate-pulse';
+      return 'pending';
+    }
+    
+    return 'pending';
   };
 
   return (
-    <div style={{ display: 'flex', minHeight: '100vh' }}>
+    <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: 'var(--bg-primary)' }}>
       
       {/* Sidebar - Glassmorphism */}
       <aside className="glass-panel" style={{ 
-        width: '280px', 
+        width: '300px', 
         margin: '20px', 
         padding: '24px',
         display: 'flex',
         flexDirection: 'column',
-        gap: '24px'
+        gap: '24px',
+        height: 'calc(100vh - 40px)',
+        position: 'sticky',
+        top: '20px'
       }}>
         <div>
-          <h2 style={{ fontSize: '1.25rem', color: 'var(--accent-primary)' }}>Inteligência</h2>
-          <h2 style={{ fontSize: '1.25rem' }}>de Licitações IA</h2>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginTop: '8px' }}>
-            Triagem Semântica & Benchmarking
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--accent-primary)" strokeWidth="2">
+              <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+            </svg>
+            <span style={{ fontSize: '1.25rem', fontWeight: 700, tracking: '-0.03em' }}>Licitacoes.IA</span>
+          </div>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginTop: '6px' }}>
+            Triagem Humana no Circuito (HITL)
           </p>
         </div>
 
         <nav style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
           <button 
             className={`btn ${activeTab === 'pesquisa' ? 'btn-primary' : 'btn-secondary'}`}
-            style={{ justifyContent: 'flex-start' }}
+            style={{ justifyContent: 'flex-start', width: '100%' }}
             onClick={() => setActiveTab('pesquisa')}
           >
-            Pesquisa de Mercado
+            <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
+            Nova Busca Ativa
           </button>
+          
           <button 
-            className={`btn ${activeTab === 'etp' ? 'btn-primary' : 'btn-secondary'}`}
-            style={{ justifyContent: 'flex-start' }}
-            onClick={() => setActiveTab('etp')}
+            className={`btn ${activeTab === 'history' ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ justifyContent: 'flex-start', width: '100%' }}
+            onClick={() => setActiveTab('history')}
           >
-            Benchmarking ETP
+            <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+              <path d="M12 8v4l3 3m6-3a9 9 0 1 1-9-9 9 9 0 0 1 9 9Z"/>
+            </svg>
+            Histórico de Fluxos
           </button>
+          
+          <button 
+            className={`btn ${activeTab === 'config' ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ justifyContent: 'flex-start', width: '100%' }}
+            onClick={() => setActiveTab('config')}
+          >
+            <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+            Configurações LLM
+          </button>
+
+          {/* Workflow progress sidebar view */}
+          {workflowStatus !== 'idle' && activeTab === 'pesquisa' && (
+            <div className="glass-panel" style={{ padding: '16px', marginTop: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Status do Fluxo</span>
+              
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', position: 'relative', paddingLeft: '24px' }}>
+                <div style={{ position: 'absolute', left: '7px', top: '8px', bottom: '8px', width: '2px', backgroundColor: 'rgba(255,255,255,0.08)' }} />
+                
+                {/* Step 1 */}
+                <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
+                  <div className={`step-dot ${getWorkflowStepClass(1)}`} style={{ position: 'absolute', left: '-24px', top: '2px' }} />
+                  <span style={{ fontSize: '0.85rem', fontWeight: getWorkflowStepClass(1) === 'active' ? 600 : 400 }}>1. Critérios de Busca</span>
+                  {workflowStatus === 'criteria_ready' && <span style={{ fontSize: '0.75rem', color: 'var(--warning)' }}>Aguardando Revisão</span>}
+                </div>
+
+                {/* Step 2 */}
+                <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
+                  <div className={`step-dot ${getWorkflowStepClass(2)}`} style={{ position: 'absolute', left: '-24px', top: '2px' }} />
+                  <span style={{ fontSize: '0.85rem', fontWeight: getWorkflowStepClass(2) === 'active' ? 600 : 400 }}>2. Triagem e Filtro</span>
+                  {workflowStatus === 'triage_ready' && <span style={{ fontSize: '0.75rem', color: 'var(--warning)' }}>Aguardando Aprovação</span>}
+                </div>
+
+                {/* Step 3 */}
+                <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
+                  <div className={`step-dot ${getWorkflowStepClass(3)}`} style={{ position: 'absolute', left: '-24px', top: '2px' }} />
+                  <span style={{ fontSize: '0.85rem', fontWeight: getWorkflowStepClass(3) === 'active' ? 600 : 400 }}>3. Resultados Finais</span>
+                </div>
+              </div>
+            </div>
+          )}
         </nav>
 
-        <div style={{ paddingTop: '20px', borderTop: '1px solid var(--border-color)' }}>
-          <button className="btn btn-secondary" style={{ width: '100%', fontSize: '0.85rem' }}>
-            Forçar Backup Drive
-          </button>
+        {/* Local / Cloud Toggle Widget */}
+        <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Modo Roteamento:</span>
+          <div style={{ display: 'flex', backgroundColor: 'var(--bg-primary)', borderRadius: 'var(--radius-sm)', padding: '4px', border: '1px solid var(--border-color)' }}>
+            <button 
+              onClick={() => handleToggleLocalCloud('cloud')}
+              style={{ 
+                flex: 1, border: 'none', background: localCloudToggle === 'cloud' ? 'var(--accent-primary)' : 'transparent',
+                color: 'white', borderRadius: '4px', padding: '6px', fontSize: '0.8rem', cursor: 'pointer', fontWeight: 500,
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px'
+              }}
+            >
+              ☁️ Cloud / Híbrido
+            </button>
+            <button 
+              onClick={() => handleToggleLocalCloud('local')}
+              style={{ 
+                flex: 1, border: 'none', background: localCloudToggle === 'local' ? 'var(--accent-primary)' : 'transparent',
+                color: 'white', borderRadius: '4px', padding: '6px', fontSize: '0.8rem', cursor: 'pointer', fontWeight: 500,
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px'
+              }}
+            >
+              💻 Local Apenas
+            </button>
+          </div>
         </div>
       </aside>
 
-      {/* Main Content */}
-      <main style={{ flex: 1, padding: '40px 40px 40px 0' }}>
-        <div className="animate-fade-in">
-          <header style={{ marginBottom: '40px' }}>
-            <h1 style={{ fontSize: '2.5rem', marginBottom: '8px' }}>
-              {activeTab === 'pesquisa' ? 'Pesquisa de Mercado Inteligente' : 'Benchmarking para ETP'}
-            </h1>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '1.1rem' }}>
-              Descreva o objeto da sua contratação e a IA fará a triagem completa no PNCP.
-            </p>
-          </header>
+      {/* Main Content Area */}
+      <main style={{ flex: 1, padding: '40px 40px 40px 0', overflowY: 'auto', height: '100vh' }}>
+        
+        {activeTab === 'pesquisa' && (
+          <div className="animate-fade-in">
+            {workflowStatus === 'idle' && (
+              <div>
+                <header style={{ marginBottom: '40px' }}>
+                  <h1 style={{ fontSize: '2.5rem', marginBottom: '8px' }}>Pesquisa de Mercado Inteligente</h1>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '1.1rem' }}>
+                    Descreva a necessidade da licitação. O sistema configurará os critérios de IA, fará a busca PNCP e a triagem com o usuário no circuito.
+                  </p>
+                </header>
 
-          {/* Search Area */}
-          <div className="glass-panel" style={{ padding: '32px', marginBottom: '40px' }}>
-            <form onSubmit={handleSearch} style={{ display: 'flex', gap: '16px', alignItems: 'flex-start' }}>
-              <div style={{ flex: 1 }}>
-                <textarea 
-                  className="input-field" 
-                  rows="3" 
-                  placeholder="Ex: Contratação de empresa especializada na prestação de serviços de limpeza e conservação com dedicação exclusiva de mão de obra..."
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  style={{ resize: 'vertical' }}
-                />
+                <div className="glass-panel" style={{ padding: '32px' }}>
+                  <form onSubmit={handleStartWorkflow} style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                    <div>
+                      <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Descrição do Escopo / Necessidade:</label>
+                      <textarea 
+                        className="input-field" 
+                        rows="5" 
+                        placeholder="Ex: Contratação de serviços de copeiragem e garçom para atendimento das demandas dos órgãos públicos..."
+                        value={descricaoNecessidade}
+                        onChange={(e) => setDescricaoNecessidade(e.target.value)}
+                        style={{ resize: 'vertical' }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '20px' }}>
+                      <div style={{ flex: 1 }}>
+                        <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Data Inicial Publicação:</label>
+                        <input 
+                          type="date" 
+                          className="input-field"
+                          value={dataInicial}
+                          onChange={(e) => setDataInicial(e.target.value)}
+                        />
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Modo do Workflow:</label>
+                        <select 
+                          className="input-field"
+                          value={modo}
+                          onChange={(e) => setModo(e.target.value)}
+                        >
+                          <option value="pesquisa_mercado">Pesquisa de Mercado (Filtro MATCH/COMPLETO)</option>
+                          <option value="benchmarking">Benchmarking/ETP (Inclui PARCIAL)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <button 
+                      type="submit" 
+                      className="btn btn-primary" 
+                      style={{ padding: '14px 28px', alignSelf: 'flex-start' }}
+                      disabled={!descricaoNecessidade.trim()}
+                    >
+                      Iniciar Fluxo HITL
+                    </button>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {/* Loaders */}
+            {['generating_criteria', 'processing_triage', 'finalizing', 'retrying_triage', 'regenerating_criteria'].includes(workflowStatus) && (
+              <div className="glass-panel animate-fade-in" style={{ padding: '60px', textAlign: 'center', margin: '40px auto', maxWidth: '600px' }}>
+                <div style={{ 
+                  width: '50px', height: '50px', 
+                  border: '4px solid var(--border-color)', 
+                  borderTopColor: 'var(--accent-primary)', 
+                  borderRadius: '50%', 
+                  animation: 'spin 1s linear infinite',
+                  margin: '0 auto 24px'
+                }} />
+                <h3 style={{ fontSize: '1.25rem', marginBottom: '8px' }}>Processando...</h3>
+                <p style={{ color: 'var(--text-secondary)' }}>{statusMessage}</p>
+                <style>{`@keyframes spin { 100% { transform: rotate(360deg); } }`}</style>
+              </div>
+            )}
+
+            {/* Step 1: Criteria Ready */}
+            {workflowStatus === 'criteria_ready' && criterios && (
+              <div className="animate-fade-in">
+                <header style={{ marginBottom: '32px' }}>
+                  <h1 style={{ fontSize: '2rem', marginBottom: '6px' }}>Revisão de Critérios de Busca (Etapa 1)</h1>
+                  <p style={{ color: 'var(--text-secondary)' }}>Ajuste os termos gerados pela IA para calibrar a triagem e buscar no PNCP.</p>
+                </header>
+
+                <div className="glass-panel" style={{ padding: '32px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                  <div style={{ display: 'flex', gap: '20px' }}>
+                    <div style={{ flex: 2 }}>
+                      <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Objeto de Busca (Padronizado):</label>
+                      <input 
+                        type="text" 
+                        className="input-field"
+                        value={criterios.objeto}
+                        onChange={(e) => setCriterios({ ...criterios, objeto: e.target.value })}
+                      />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Complexidade:</label>
+                      <select 
+                        className="input-field"
+                        value={criterios.tipo_classificacao}
+                        onChange={(e) => setCriterios({ ...criterios, tipo_classificacao: parseInt(e.target.value) })}
+                      >
+                        <option value={1}>SIMPLES (Bens/Serviços comuns)</option>
+                        <option value={2}>COMPLEXO (Guarda-chuva/Facilities)</option>
+                        <option value={3}>OBRAS (Construção civil)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Sinônimos Técnicos (separados por vírgula):</label>
+                    <input 
+                      type="text" 
+                      className="input-field"
+                      value={criterios.sinonimos_tecnicos.join(', ')}
+                      onChange={(e) => setCriterios({ ...criterios, sinonimos_tecnicos: e.target.value.split(',').map(s => s.trim()) })}
+                    />
+                  </div>
+
+                  {criterios.tipo_classificacao !== 1 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                      <div>
+                        <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Diretrizes para Escopo COMPLETO:</label>
+                        <textarea 
+                          className="input-field"
+                          rows="3"
+                          value={criterios.criterio_completo}
+                          onChange={(e) => setCriterios({ ...criterios, criterio_completo: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Diretrizes para Escopo PARCIAL:</label>
+                        <textarea 
+                          className="input-field"
+                          rows="3"
+                          value={criterios.criterio_parcial}
+                          onChange={(e) => setCriterios({ ...criterios, criterio_parcial: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Feedback field to regenerate */}
+                  <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '24px' }}>
+                    <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500, color: 'var(--text-secondary)' }}>Instrução para Regenerar Critérios:</label>
+                    <textarea 
+                      className="input-field"
+                      rows="2"
+                      placeholder="Ex: Altere a complexidade para SIMPLES ou inclua 'locação de gerador' nos sinônimos..."
+                      value={feedbackCriterios}
+                      onChange={(e) => setFeedbackCriterios(e.target.value)}
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '16px' }}>
+                    <button 
+                      onClick={handleFeedbackCriteria}
+                      className="btn btn-secondary"
+                      disabled={!feedbackCriterios.trim()}
+                    >
+                      🔄 Regenerar com Feedback
+                    </button>
+
+                    <button 
+                      onClick={handleApproveCriteria}
+                      className="btn btn-primary"
+                    >
+                      ✅ Confirmar e Buscar Editais
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Step 2: Triage Ready */}
+            {workflowStatus === 'triage_ready' && (
+              <div className="animate-fade-in">
+                <header style={{ marginBottom: '32px' }}>
+                  <h1 style={{ fontSize: '2rem', marginBottom: '6px' }}>Revisão da Triagem (Etapa 2)</h1>
+                  <p style={{ color: 'var(--text-secondary)' }}>
+                    Revise as classificações da IA e descarte contratos indesejados antes de consolidar.
+                  </p>
+                </header>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', marginBottom: '40px' }}>
+                  {resultadosTriagem.length === 0 ? (
+                    <div className="glass-panel" style={{ padding: '40px', textAlign: 'center' }}>
+                      <p>Nenhuma contratação encontrada no PNCP para estes critérios.</p>
+                    </div>
+                  ) : (
+                    resultadosTriagem
+                      .filter(r => !excluidosIds.includes(r.contratacao.numero_controle_pncp))
+                      .map((res, index) => (
+                        <div key={index} className="glass-panel animate-fade-in" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                            <div>
+                              <span style={{ fontSize: '0.8rem', color: 'var(--accent-primary)', fontWeight: 600 }}>{res.contratacao.numero_controle_pncp}</span>
+                              <h3 style={{ fontSize: '1.2rem', marginTop: '4px' }}>{res.contratacao.orgao_nome}</h3>
+                              <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>UF: {res.contratacao.uf || 'Federal'} | Publicado em: {res.contratacao.data_publicacao_pncp.split('T')[0]}</p>
+                            </div>
+                            
+                            <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                              <span className={`badge badge-${res.triagem_ia.resultado.toLowerCase()}`}>
+                                {res.triagem_ia.resultado}
+                              </span>
+                              <span style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--success)' }}>
+                                {res.contratacao.valorTotalEstimado ? `R$ ${res.contratacao.valorTotalEstimado.toLocaleString()}` : 'R$ Não Informado'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                            <strong>Objeto:</strong> {res.contratacao.description || res.contratacao.title}
+                          </p>
+
+                          <div style={{ background: 'rgba(255,255,255,0.03)', padding: '16px', borderRadius: 'var(--radius-sm)', borderLeft: '3px solid var(--accent-primary)' }}>
+                            <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                              <strong>Análise da IA:</strong> {res.triagem_ia.analysis}
+                            </p>
+                          </div>
+
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            {res.contratacao.linkSistemaOrigem && (
+                              <a href={res.contratacao.linkSistemaOrigem} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent-primary)', fontSize: '0.85rem', textDecoration: 'none' }}>
+                                🔗 Ver no portal original
+                              </a>
+                            )}
+                            <button 
+                              onClick={() => handleExcludeContract(res.contratacao.numero_controle_pncp)}
+                              className="btn btn-secondary"
+                              style={{ padding: '6px 14px', fontSize: '0.8rem', color: 'var(--danger)', borderColor: 'rgba(239, 68, 68, 0.2)' }}
+                            >
+                              ❌ Excluir da Seleção
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                  )}
+                </div>
+
+                <div className="glass-panel" style={{ padding: '32px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Feedback para Refinar Triagem (Opcional):</label>
+                    <textarea 
+                      className="input-field"
+                      rows="2"
+                      placeholder="Ex: Considere o edital X como MATCH pois o valor está condizente com nosso escopo..."
+                      value={feedbackTriagem}
+                      onChange={(e) => setFeedbackTriagem(e.target.value)}
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '16px' }}>
+                    <button 
+                      onClick={handleFeedbackTriage}
+                      className="btn btn-secondary"
+                      disabled={!feedbackTriagem.trim()}
+                    >
+                      🔄 Re-triar com Feedback
+                    </button>
+
+                    <button 
+                      onClick={handleApproveTriage}
+                      className="btn btn-primary"
+                    >
+                      ✅ Confirmar Seleção e Finalizar
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Step 3: Completed Results */}
+            {workflowStatus === 'completed' && (
+              <div className="animate-fade-in">
+                <header style={{ marginBottom: '32px' }}>
+                  <h1 style={{ fontSize: '2rem', marginBottom: '6px' }}>Resultados Consolidados</h1>
+                  <p style={{ color: 'var(--text-secondary)' }}>Workflow finalizado com sucesso! Veja abaixo a lista das contratações aprovadas.</p>
+                </header>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', marginBottom: '40px' }}>
+                  {resultadosTriagem
+                    .filter(r => !excluidosIds.includes(r.contratacao.numero_controle_pncp))
+                    .map((res, index) => (
+                      <div key={index} className="glass-panel" style={{ padding: '24px', borderLeft: '4px solid var(--success)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
+                          <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>{res.contratacao.numero_controle_pncp}</span>
+                          <span style={{ fontWeight: 600, color: 'var(--success)' }}>
+                            {res.contratacao.valorTotalEstimado ? `R$ ${res.contratacao.valorTotalEstimado.toLocaleString()}` : 'R$ Não Informado'}
+                          </span>
+                        </div>
+                        <h3 style={{ fontSize: '1.15rem' }}>{res.contratacao.orgao_nome}</h3>
+                        <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginTop: '6px' }}>{res.contratacao.description || res.contratacao.title}</p>
+                      </div>
+                    ))}
+                </div>
+
+                <button onClick={handleNewSearch} className="btn btn-primary">
+                  Nova Pesquisa Ativa
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab: History */}
+        {activeTab === 'history' && (
+          <div className="animate-fade-in">
+            <header style={{ marginBottom: '40px' }}>
+              <h1 style={{ fontSize: '2.5rem', marginBottom: '8px' }}>Histórico de Fluxos</h1>
+              <p style={{ color: 'var(--text-secondary)' }}>Retome ou revise sessões de triagem salvas localmente no SQLite.</p>
+            </header>
+
+            <div className="glass-panel" style={{ padding: '24px' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)' }}>
+                    <th style={{ padding: '12px' }}>Descrição Busca</th>
+                    <th style={{ padding: '12px' }}>Data Filtro</th>
+                    <th style={{ padding: '12px' }}>Candidatos</th>
+                    <th style={{ padding: '12px' }}>Status</th>
+                    <th style={{ padding: '12px', textAlign: 'right' }}>Ação</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {history.map((h, i) => (
+                    <tr key={i} style={{ borderBottom: '1px solid rgba(255,255,255,0.03)' }}>
+                      <td style={{ padding: '16px 12px', fontWeight: 500 }}>{h.descricao_necessidade}</td>
+                      <td style={{ padding: '16px 12px', color: 'var(--text-secondary)' }}>{h.data_inicial}</td>
+                      <td style={{ padding: '16px 12px', color: 'var(--accent-primary)', fontWeight: 600 }}>{h.num_candidatos}</td>
+                      <td style={{ padding: '16px 12px' }}>
+                        <span style={{ 
+                          padding: '4px 8px', borderRadius: '12px', fontSize: '0.75rem', fontWeight: 600,
+                          backgroundColor: h.status === 'completed' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(245, 158, 11, 0.1)',
+                          color: h.status === 'completed' ? 'var(--success)' : 'var(--warning)'
+                        }}>
+                          {h.status === 'completed' ? 'CONCLUÍDO' : 'PENDENTE'}
+                        </span>
+                      </td>
+                      <td style={{ padding: '16px 12px', textAlign: 'right' }}>
+                        <button onClick={() => handleLoadWorkflow(h.thread_id)} className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: '0.8rem' }}>
+                          Retomar
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {history.length === 0 && (
+                    <tr>
+                      <td colSpan="5" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>Nenhum fluxo encontrado no histórico.</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Tab: LLM Configs */}
+        {activeTab === 'config' && (
+          <div className="animate-fade-in">
+            <header style={{ marginBottom: '40px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h1 style={{ fontSize: '2.5rem', marginBottom: '8px' }}>Configurações de LLM</h1>
+                <p style={{ color: 'var(--text-secondary)' }}>Cadastre e ordene os provedores para o roteador com fallback automático.</p>
               </div>
               <button 
-                type="submit" 
-                className="btn btn-primary" 
-                style={{ height: '50px', padding: '0 32px' }}
-                disabled={isLoading}
+                onClick={() => {
+                  setEditingProvider({
+                    name: '', model: '', api_key: '', api_base: '',
+                    input_token_limit: '', output_token_limit: '',
+                    timeout: 30, retries: 1, enabled: true, priority: providers.length + 1
+                  });
+                  setIsEditingProvider(true);
+                }} 
+                className="btn btn-primary"
               >
-                {isLoading ? 'Analisando...' : 'Pesquisar no PNCP'}
+                + Adicionar Provedor
               </button>
-            </form>
+            </header>
+
+            {isEditingProvider && editingProvider && (
+              <div className="glass-panel animate-fade-in" style={{ padding: '32px', marginBottom: '40px' }}>
+                <h2 style={{ fontSize: '1.5rem', marginBottom: '20px' }}>{editingProvider.id ? 'Editar Provedor' : 'Cadastrar Novo Provedor'}</h2>
+                <form onSubmit={handleSaveProvider} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                  <div style={{ display: 'flex', gap: '20px' }}>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ display: 'block', marginBottom: '6px' }}>Nome/Rótulo:</label>
+                      <input 
+                        type="text" className="input-field" required
+                        value={editingProvider.name}
+                        onChange={(e) => setEditingProvider({ ...editingProvider, name: e.target.value })}
+                        placeholder="Ex: Google AI Studio"
+                      />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ display: 'block', marginBottom: '6px' }}>Modelo Exato:</label>
+                      <input 
+                        type="text" className="input-field" required
+                        value={editingProvider.model}
+                        onChange={(e) => setEditingProvider({ ...editingProvider, model: e.target.value })}
+                        placeholder="Ex: gemini/gemini-1.5-flash"
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '20px' }}>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ display: 'block', marginBottom: '6px' }}>Chave de API (opcional):</label>
+                      <input 
+                        type="password" className="input-field"
+                        value={editingProvider.api_key || ''}
+                        onChange={(e) => setEditingProvider({ ...editingProvider, api_key: e.target.value })}
+                        placeholder="••••••••••••••••"
+                      />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ display: 'block', marginBottom: '6px' }}>URL Base Customizada (opcional):</label>
+                      <input 
+                        type="text" className="input-field"
+                        value={editingProvider.api_base || ''}
+                        onChange={(e) => setEditingProvider({ ...editingProvider, api_base: e.target.value })}
+                        placeholder="Ex: http://localhost:11434"
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '20px' }}>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ display: 'block', marginBottom: '6px' }}>Limite Tokens Entrada:</label>
+                      <input 
+                        type="number" className="input-field"
+                        value={editingProvider.input_token_limit || ''}
+                        onChange={(e) => setEditingProvider({ ...editingProvider, input_token_limit: e.target.value ? parseInt(e.target.value) : '' })}
+                      />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ display: 'block', marginBottom: '6px' }}>Limite Tokens Saída:</label>
+                      <input 
+                        type="number" className="input-field"
+                        value={editingProvider.output_token_limit || ''}
+                        onChange={(e) => setEditingProvider({ ...editingProvider, output_token_limit: e.target.value ? parseInt(e.target.value) : '' })}
+                      />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ display: 'block', marginBottom: '6px' }}>Timeout (s):</label>
+                      <input 
+                        type="number" className="input-field"
+                        value={editingProvider.timeout}
+                        onChange={(e) => setEditingProvider({ ...editingProvider, timeout: parseInt(e.target.value) })}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '20px', alignItems: 'center' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                      <input 
+                        type="checkbox"
+                        checked={editingProvider.enabled}
+                        onChange={(e) => setEditingProvider({ ...editingProvider, enabled: e.target.checked })}
+                      />
+                      Habilitado
+                    </label>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '12px' }}>
+                    <button type="submit" className="btn btn-primary">Salvar</button>
+                    <button type="button" onClick={() => setIsEditingProvider(false)} className="btn btn-secondary">Cancelar</button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            <div className="glass-panel" style={{ padding: '24px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {providers.map((p, idx) => (
+                  <div key={p.id} style={{ 
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center', 
+                    padding: '16px', background: 'rgba(255,255,255,0.02)', borderRadius: 'var(--radius-md)',
+                    border: '1px solid var(--border-color)'
+                  }}>
+                    <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                      {/* Priority Controls */}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <button 
+                          onClick={() => handleMoveProvider(idx, -1)}
+                          disabled={idx === 0}
+                          style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: idx === 0 ? 'var(--text-muted)' : 'white' }}
+                        >
+                          ▲
+                        </button>
+                        <button 
+                          onClick={() => handleMoveProvider(idx, 1)}
+                          disabled={idx === providers.length - 1}
+                          style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: idx === providers.length - 1 ? 'var(--text-muted)' : 'white' }}
+                        >
+                          ▼
+                        </button>
+                      </div>
+
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <span style={{ fontWeight: 600 }}>{p.name}</span>
+                          <span style={{ 
+                            fontSize: '0.65rem', padding: '2px 6px', borderRadius: '4px',
+                            background: p.enabled ? 'rgba(16,185,129,0.15)' : 'rgba(255,255,255,0.05)',
+                            color: p.enabled ? 'var(--success)' : 'var(--text-muted)'
+                          }}>
+                            {p.enabled ? 'ATIVO' : 'INATIVO'}
+                          </span>
+                        </div>
+                        <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>{p.model}</span>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '10px' }}>
+                      <button 
+                        onClick={() => {
+                          setEditingProvider(p);
+                          setIsEditingProvider(true);
+                        }} 
+                        className="btn btn-secondary" 
+                        style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                      >
+                        Editar
+                      </button>
+                      <button 
+                        onClick={() => handleDeleteProvider(p.id)} 
+                        className="btn btn-secondary" 
+                        style={{ padding: '6px 12px', fontSize: '0.8rem', color: 'var(--danger)', borderColor: 'rgba(239, 68, 68, 0.2)' }}
+                      >
+                        Excluir
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
-
-          {/* Empty State / Loading State */}
-          {isLoading && (
-            <div style={{ textAlign: 'center', padding: '60px', color: 'var(--text-muted)' }}>
-              <div style={{ 
-                width: '40px', height: '40px', 
-                border: '3px solid var(--border-color)', 
-                borderTopColor: 'var(--accent-primary)', 
-                borderRadius: '50%', 
-                animation: 'spin 1s linear infinite',
-                margin: '0 auto 20px'
-              }} />
-              <p>A IA está interpretando os critérios, varrendo o PNCP e triando os candidatos...</p>
-              <style>{`@keyframes spin { 100% { transform: rotate(360deg); } }`}</style>
-            </div>
-          )}
-
-          {!isLoading && query === '' && (
-            <div className="glass-panel" style={{ padding: '60px', textAlign: 'center', borderStyle: 'dashed' }}>
-              <h3 style={{ color: 'var(--text-muted)' }}>Pronto para iniciar a triagem</h3>
-              <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginTop: '8px' }}>
-                O sistema usará a base de conhecimento para classificar a complexidade e avaliar o escopo.
-              </p>
-            </div>
-          )}
-        </div>
+        )}
       </main>
     </div>
   );

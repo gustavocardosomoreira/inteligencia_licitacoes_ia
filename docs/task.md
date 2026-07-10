@@ -34,10 +34,35 @@
   - `[x]` `files.py` (Filtragem e Downloads).
   - `[x]` Lógica de Cache.
 
-- `[/]` **Fase 6: Interface de Usuário (Frontend)**
+- `[x]` **Fase 6: Interface de Usuário (Frontend)**
   - `[x]` React/Vite: Tela de Pesquisa e ETP (Layout e Design System).
-  - `[ ]` Conexão Frontend <-> Backend.
+  - `[x]` Conexão Frontend <-> Backend.
 
-- `[ ]` **Fase 7: Deploy Final e Testes**
-  - `[ ]` Push para o GitHub.
-  - `[ ]` Configuração dos Serviços e Volumes no Railway.
+- `[x]` **Fase 7: Deploy Final e Testes**
+  - `[x]` Push para o GitHub.
+  - `[x]` Configuração dos Serviços e Volumes no Railway.
+
+---
+
+## Fase 8: Roteador LLM (LiteLLM) ← NOVO
+
+- `[x]` Adicionar `litellm>=1.40.0` e `pydantic-settings` ao `requirements.txt`.
+- `[x]` Implementar `backend/app/llm/router.py` — `RouterLLM(BaseChatModel)` com fallback sequencial.
+- `[x]` Atualizar `backend/app/llm/factory.py` — `obter_llm()` retorna `RouterLLM`.
+- `[x]` Atualizar `backend/app/core/config.py` — `LLM_ROUTER_MODELS`, `router_models_list`.
+- `[x]` Criar `backend/pytest.ini` para configuração correta do test path.
+- `[x]` Criar `backend/tests/mocks.py` com `RouterLLM` mock e `MockCompiledGraph`.
+- `[x]` Criar `backend/tests/test_router_e2e.py` — 10 casos de teste.
+- `[x]` Instalar dependências: `pip install -r requirements.txt` no venv.
+- `[x]` Rodar e verificar: `pytest tests/test_router_e2e.py`.
+
+## Fase 9: Workflow Human-in-the-Loop (LangGraph) ← NOVO
+
+- `[x]` Implementar `backend/app/workflows/hitl.py` — Grafo LangGraph com `interrupt_after` e `MemorySaver`.
+- `[x]` Criar `backend/tests/test_hitl_workflow.py` — Teste de lifecycle completo.
+- `[x]` Criar `backend/tests/test_hitl_workflow_e2e.py` — 10 casos E2E.
+- `[x]` Criar `backend/tests/test_cross_feature_e2e.py` — Integração Router + HITL.
+- `[x]` Criar `backend/tests/test_scenarios_e2e.py` — 5 cenários reais.
+- `[x]` Rodar e verificar: `pytest tests/test_hitl_workflow_e2e.py tests/test_scenarios_e2e.py`.
+- `[x]` Conectar `hitl.py` ao FastAPI (endpoints para iniciar, consultar e aprovar).
+- `[x]` Conectar Frontend ao fluxo HITL.

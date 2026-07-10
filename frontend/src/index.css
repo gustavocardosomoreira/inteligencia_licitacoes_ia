@@ -165,3 +165,30 @@ h1, h2, h3, h4, h5, h6 {
   color: var(--danger);
   border: 1px solid rgba(239, 68, 68, 0.2);
 }
+
+/* Step Progress Indicators */
+.step-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--border-color);
+  background-color: var(--bg-primary);
+  transition: all 0.3s ease;
+}
+
+.step-dot.pending {
+  border-color: var(--text-muted);
+  background-color: var(--bg-primary);
+}
+
+.step-dot.active {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary);
+  box-shadow: 0 0 8px var(--accent-primary);
+}
+
+.step-dot.completed {
+  border-color: var(--success);
+  background-color: var(--success);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.4);
+}

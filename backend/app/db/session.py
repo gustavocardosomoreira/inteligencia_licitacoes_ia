@@ -6,7 +6,8 @@ from app.db.models import Base
 
 # Caminho para o banco de dados SQLite local
 # Salvará o arquivo em inteligencia-licitacoes-ia/data/db/sqlite.db
-DB_DIR = os.path.abspath(os.path.join(os.getcwd(), '..', 'data', 'db'))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DB_DIR = os.path.abspath(os.path.join(BASE_DIR, '..', 'data', 'db'))
 DB_PATH = os.path.join(DB_DIR, 'sqlite.db')
 
 # Garante que a pasta data/db/ exista fisicamente
@@ -23,8 +24,49 @@ engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 def inicializar_banco():
-    """Cria as tabelas no banco de dados se elas não existirem"""
+    """Cria as tabelas no banco de dados se elas não existirem e popula dados iniciais se necessário"""
     Base.metadata.create_all(bind=engine)
+    
+    db: Session = SessionLocal()
+    try:
+        from app.db.models import LLMProvider
+        if db.query(LLMProvider).count() == 0:
+            default_providers = [
+                LLMProvider(
+                    name="Google AI Studio (Gemini Flash)",
+                    model="gemini/gemini-1.5-flash",
+                    api_key="",  # Editable in GUI
+                    enabled=True,
+                    priority=1,
+                    timeout=30,
+                    retries=1
+                ),
+                LLMProvider(
+                    name="OpenRouter Qwen (Free)",
+                    model="openrouter/qwen/qwen-2.5-72b-instruct:free",
+                    api_key="",  # Editable in GUI
+                    enabled=True,
+                    priority=2,
+                    timeout=30,
+                    retries=1
+                ),
+                LLMProvider(
+                    name="Ollama Local (llama3)",
+                    model="ollama/llama3",
+                    api_base="http://localhost:11434",
+                    enabled=True,
+                    priority=3,
+                    timeout=30,
+                    retries=1
+                )
+            ]
+            db.bulk_save_objects(default_providers)
+            db.commit()
+    except Exception as e:
+        db.rollback()
+        print(f"Erro ao inicializar/popular banco de dados: {e}")
+    finally:
+        db.close()
 
 def get_db():
     """

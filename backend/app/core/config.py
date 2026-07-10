@@ -1,4 +1,5 @@
 import os
+from typing import List, Dict, Any, Optional
 from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
@@ -21,8 +22,53 @@ class Settings(BaseSettings):
     # ID da pasta do backup no Google Drive (opcional)
     GOOGLE_DRIVE_FOLDER_ID: str = ""
 
+    # Configurações do Roteador de LLM
+    LLM_ROUTER_MODELS: Optional[list[dict[str, Any]]] = None
+    LLM_ROUTER_TIMEOUT: int = 30
+    LLM_ROUTER_MAX_RETRIES: int = 1
+
+    @property
+    def router_models_list(self) -> list[dict[str, Any]]:
+        """
+        Retorna a lista de modelos configurados para o roteador.
+        Se LLM_ROUTER_MODELS não estiver definido, faz fallback para a configuração legado.
+        """
+        if self.LLM_ROUTER_MODELS is not None:
+            return self.LLM_ROUTER_MODELS
+            
+        legacy_provider = self.LLM_PROVIDER.lower()
+        model_config = {}
+        
+        if legacy_provider == "ollama":
+            model_config = {
+                "model": f"ollama/{self.LLM_MODEL_NAME}",
+                "api_base": self.OLLAMA_BASE_URL,
+                "temperature": 0.0
+            }
+        elif legacy_provider == "openai":
+            model_config = {
+                "model": f"openai/{self.LLM_MODEL_NAME}",
+                "api_key": self.OPENAI_API_KEY,
+                "temperature": 0.0
+            }
+        elif legacy_provider == "anthropic":
+            model_config = {
+                "model": f"anthropic/{self.LLM_MODEL_NAME}",
+                "api_key": self.ANTHROPIC_API_KEY,
+                "temperature": 0.0
+            }
+        else:
+            model_config = {
+                "model": "ollama/llama3",
+                "api_base": self.OLLAMA_BASE_URL,
+                "temperature": 0.0
+            }
+            
+        return [model_config]
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"
+
 
 settings = Settings()

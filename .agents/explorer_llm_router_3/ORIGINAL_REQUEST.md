@@ -1,0 +1,2 @@
+## 2026-07-10T14:03:34Z
+Analyze how to integrate the new `RouterLLM` into `obter_llm()` in `backend/app/llm/factory.py` and design the testing strategy for `backend/tests/test_router.py`. Focus on how we can test the fallback capability: forcing the first provider (e.g. via invalid API key) to fail and verifying it successfully falls back to the second provider. Write your findings to c:\Users\gustavomoreira\Documents\Antigravity Projects\inteligencia-licitacoes-ia\.agents\explorer_llm_router_3\analysis.md and send a message back to the parent with a summary and file path.

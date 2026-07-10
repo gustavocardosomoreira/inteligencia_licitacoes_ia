@@ -15,31 +15,28 @@ O objetivo do software é automatizar o processo de **Pesquisa de Mercado** (Art
    - O sistema realiza uma "Triagem Semântica" avaliando quem deu `MATCH` perfeito ou `COMPLETO` em escopo.
 2. **Benchmarking para ETP:**
    - Similar à pesquisa de mercado, mas o sistema aceita também referências `PARCIAIS` para que o pregoeiro ou agente de contratação tenha base técnica de comparação na construção de seus estudos.
+3. **Roteador Híbrido de LLMs (LLM Router):**
+   - Roteamento inteligente de prompts via LiteLLM SDK com resiliência automática.
+   - Detecção de limite de tokens de entrada para saltar modelos incompatíveis antes da chamada.
+   - Redundância e fallback sequencial automático para provedores secundários (Cloud ou Ollama local).
+   - Painel web para reordenação dinâmica de prioridade e cadastro de provedores.
+4. **Workflow Human-in-the-Loop (HITL v2):**
+   - Grafo LangGraph controlando a máquina de estados, com checkpoints no SQLite (`SqliteSaver`).
+   - Pausa para aprovação humana na geração de critérios (Etapa 1) e na triagem de contratos (Etapa 2).
+   - Canal de streaming SSE para notificações em tempo real.
+   - Notificações nativas do navegador para alertar quando o processamento assíncrono terminar.
 
 ## 🧩 Arquitetura Tecnológica
 
-* **Backend:** FastAPI (Python), SQLAlchemy, Pydantic.
+* **Backend:** FastAPI (Python), SQLAlchemy, Pydantic, LangGraph (`SqliteSaver`).
 * **Frontend:** React (Vite) + Vanilla CSS (Design System Premium Glassmorphism).
-* **IA / LLM:** LangChain com suporte a RAG (Recuperação de Manuais Locais).
+* **IA / LLM:** LiteLLM (roteamento e fallback resiliente) e LangChain.
 * **Engenharia de Dados:** Utilitários em Python para extração de ZIPs, leitura inteligente de Regex e TTL Cache local no SQLite.
 * **Backup:** Módulo autônomo de sincronização dupla com Google Drive para proteção On-Site dos bancos `sqlite.db` e cache físico de PDFs.
 
-## 🚀 Visão Futura (Próximos Passos de P&D)
-
-Este software está em constante evolução. Para os próximos ciclos de desenvolvimento em Inteligência Artificial, os focos arquiteturais são:
-
-1. **Roteador Híbrido de LLMs (LLM Router):**
-   - Transição do LangChain padrão para um Módulo de Roteamento (como `LiteLLM`).
-   - O sistema deve priorizar inferências em LLMs Cloud Gratuitas (Google AI Studio, OpenRouter, Qwen, ChatGPT free tier).
-   - Deve possuir forte resiliência (**Redundância/Fallback**) lidando nativamente com Timeouts (característicos de APIs gratuitas), saltando automaticamente para outro provedor livre, para modelos locais (llama.cpp/Ollama) ou para APIs pagas em último caso.
-
-2. **Human-in-the-Loop (HITL):**
-   - Inserção de bloqueios iterativos onde o agente humano aprova ou edita:
-     * A geração inicial de critérios estruturados.
-     * A calibração da triagem (IA avalia 1-2 contratos iniciais, humano corrige/confirma o viés do "Match", e só então a IA continua no lote completo).
-
 ## 📚 Documentação Adicional
 
-Dentro da pasta `/docs` encontram-se os artefatos técnicos de planejamento histórico:
-* `implementation_plan.md`: Reflete a progressão histórica da migração do n8n para a arquitetura Python/React atual.
-* `task.md`: O roadmap de features implementadas até o momento da construção inicial.
+Dentro da pasta `/docs` encontram-se os artefatos técnicos de planejamento e design:
+* `implementation_plan.md`: Reflete a arquitetura e progresso da migração do n8n para Python/React.
+* `plano_router_hitl.md`: Decisões de design e arquitetura do roteador e do workflow HITL.
+* `task.md`: O checklist com o progresso de tarefas concluídas do projeto.
