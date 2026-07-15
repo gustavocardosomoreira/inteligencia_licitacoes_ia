@@ -128,7 +128,7 @@ def test_scenario_no_search_results_found(mock_workflow):
     state = mock_workflow.get_state(config)
     assert len(state.values["candidatos"]) == 0
     assert len(state.values["resultados_triados"]) == 0
-    assert state.next == ("node_finalizar",)
+    assert state.next == ("node_buscar_e_triar",)
     
     # Approve empty results and finalize
     mock_workflow.update_state(config, {"resultados_aprovados": True})
@@ -166,5 +166,5 @@ def test_scenario_timeout_during_workflow_execution(mock_router, mock_workflow):
     
     # Paused at results checkpoint
     state = mock_workflow.get_state(config)
-    assert state.next == ("node_finalizar",)
+    assert state.next == ("node_buscar_e_triar",)
     assert state.values["resultados_aprovados"] is None

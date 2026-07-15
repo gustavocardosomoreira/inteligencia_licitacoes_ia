@@ -197,6 +197,10 @@ class MockCompiledGraph:
             next_node = state["_next_node"]
             
             if next_node == "node_gerar_criterios":
+                if state.get("criterios_aprovados") is True:
+                    state["_next_node"] = "node_buscar_e_triar"
+                    continue
+                
                 feedback = state.get("feedback_usuario", "")
                 if state.get("criterios_aprovados") is False and feedback:
                     if self.router:
@@ -207,8 +211,7 @@ class MockCompiledGraph:
                         "versao": "v2"
                     }
                     state["feedback_usuario"] = ""
-                    state["criterios_aprovados"] = None
-                    state["_next_node"] = "node_buscar_e_triar"
+                    state["_next_node"] = "node_gerar_criterios"
                     yield {"node_gerar_criterios": {"criterios": state["criterios"]}}
                     return
                 
@@ -218,26 +221,21 @@ class MockCompiledGraph:
                     "termo_pesquisa": state["descricao_necessidade"],
                     "versao": "v1"
                 }
-                state["_next_node"] = "node_buscar_e_triar"
+                state["_next_node"] = "node_gerar_criterios"
                 yield {"node_gerar_criterios": {"criterios": state["criterios"]}}
-                
-                if not state.get("criterios_aprovados"):
-                    return
+                return
                     
             elif next_node == "node_buscar_e_triar":
-                if not state.get("criterios_aprovados"):
-                    if state.get("criterios_aprovados") is False and state.get("feedback_usuario"):
-                        state["_next_node"] = "node_gerar_criterios"
-                        continue
-                    return
+                if state.get("resultados_aprovados") is True:
+                    state["_next_node"] = "node_finalizar"
+                    continue
                 
                 feedback = state.get("feedback_usuario", "")
                 if state.get("resultados_aprovados") is False and feedback:
                     if "Exclude contract ID 123" in feedback:
                         state["resultados_triados"] = [r for r in state["resultados_triados"] if r.get("id") != 123]
                     state["feedback_usuario"] = ""
-                    state["resultados_aprovados"] = None
-                    state["_next_node"] = "node_finalizar"
+                    state["_next_node"] = "node_buscar_e_triar"
                     yield {"node_buscar_e_triar": {"resultados_triados": state["resultados_triados"]}}
                     return
                 
@@ -246,7 +244,6 @@ class MockCompiledGraph:
                 
                 # Only mock-search if candidatos/resultados_triados were not programmatically injected
                 if not state.get("candidatos") and not state.get("resultados_triados"):
-                    # Mock PNCP search based on search criteria
                     candidates = [
                         {"id": 123, "titulo": "Licitação Material de Construção", "objeto": "Cimento e Tijolos"},
                         {"id": 456, "titulo": "Licitação Serviços de TI", "objeto": "Desenvolvimento de Software"},
@@ -265,32 +262,22 @@ class MockCompiledGraph:
                         elif "cientifico" in desc or "equipamento" in desc or "microscopio" in desc:
                             if "Científico" in c["titulo"]:
                                 filtered_candidates.append(c)
-                        # No else block: if it matches nothing, we return empty list
                     
                     filtered_results = list(filtered_candidates)
                 else:
-                    # Use programmatically injected candidates/results if set by test/user
                     filtered_candidates = state.get("candidatos", [])
                     filtered_results = state.get("resultados_triados", list(filtered_candidates))
                 
                 state["candidatos"] = filtered_candidates
                 state["resultados_triados"] = filtered_results
-                state["_next_node"] = "node_finalizar"
+                state["_next_node"] = "node_buscar_e_triar"
                 yield {"node_buscar_e_triar": {
                     "candidatos": state["candidatos"],
                     "resultados_triados": state["resultados_triados"]
                 }}
-                
-                if not state.get("resultados_aprovados"):
-                    return
+                return
                     
             elif next_node == "node_finalizar":
-                if not state.get("resultados_aprovados"):
-                    if state.get("resultados_aprovados") is False and state.get("feedback_usuario"):
-                        state["_next_node"] = "node_buscar_e_triar"
-                        continue
-                    return
-                
                 if self.router:
                     self.router.invoke(f"Finalize results: {state['resultados_triados']}")
                 state["_next_node"] = None
