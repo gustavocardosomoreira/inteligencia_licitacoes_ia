@@ -14,6 +14,7 @@ function App() {
   const [descricaoNecessidade, setDescricaoNecessidade] = useState('');
   const [dataInicial, setDataInicial] = useState('2026-07-01');
   const [dataFinal, setDataFinal] = useState('');
+  const [statusFilter, setStatusFilter] = useState('todos'); // PNCP status filter
   const [modo, setModo] = useState('pesquisa_mercado'); // 'pesquisa_mercado' or 'benchmarking'
   
   // Step 1: Criteria data
@@ -240,7 +241,7 @@ function App() {
   };
 
   // Fetch pre-search counts for objeto + synonyms
-  const fetchPreSearchCounts = async (criteriosData, dataIni, dataFin) => {
+  const fetchPreSearchCounts = async (criteriosData, dataIni, dataFin, statusOverride) => {
     if (!criteriosData || !criteriosData.objeto) return;
     setIsFetchingCounts(true);
     try {
@@ -251,7 +252,8 @@ function App() {
           objeto: criteriosData.objeto,
           sinonimos: criteriosData.sinonimos_tecnicos || [],
           data_inicial: dataIni || dataInicial,
-          data_final: dataFin !== undefined ? dataFin : dataFinal
+          data_final: dataFin !== undefined ? dataFin : dataFinal,
+          status: statusOverride !== undefined ? statusOverride : statusFilter
         })
       });
       if (res.ok) {
@@ -285,6 +287,7 @@ function App() {
           descricao_necessidade: descricaoNecessidade,
           data_inicial: dataInicial,
           data_final: dataFinal || undefined,
+          status: statusFilter,
           modo: modo
         })
       });
@@ -325,7 +328,8 @@ function App() {
         body: JSON.stringify({
           criterios,
           data_inicial: dataInicial,
-          data_final: dataFinal || undefined
+          data_final: dataFinal || undefined,
+          status: statusFilter
         })
       });
       
@@ -466,6 +470,7 @@ function App() {
     setFeedbackTriagem('');
     setPreSearchCounts({});
     setDataFinal('');
+    setStatusFilter('todos');
   };
 
   // Provider CRUD Actions
@@ -1156,7 +1161,7 @@ function App() {
 
                 <div className="glass-panel" style={{ padding: '32px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
 
-                  {/* Date range pickers */}
+                  {/* Date range pickers + Status filter */}
                   <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', padding: '16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
                     <div style={{ flex: 1, minWidth: '160px' }}>
                       <label style={{ display: 'block', marginBottom: '6px', fontWeight: 500, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>📅 Data Inicial:</label>
@@ -1185,6 +1190,24 @@ function App() {
                         }}
                         style={{ fontSize: '0.9rem' }}
                       />
+                    </div>
+                    <div style={{ flex: 1, minWidth: '200px' }}>
+                      <label style={{ display: 'block', marginBottom: '6px', fontWeight: 500, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>🔎 Situação (Status):</label>
+                      <select
+                        id="status-filter-step1"
+                        className="input-field"
+                        value={statusFilter}
+                        onChange={(e) => {
+                          setStatusFilter(e.target.value);
+                          fetchPreSearchCounts(criterios, dataInicial, dataFinal, e.target.value);
+                        }}
+                        style={{ fontSize: '0.9rem' }}
+                      >
+                        <option value="todos">Todos</option>
+                        <option value="recebendo_proposta">A Receber / Recebendo Proposta</option>
+                        <option value="propostas_encerradas">Em Julgamento / Propostas Encerradas</option>
+                        <option value="encerradas">Encerradas</option>
+                      </select>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'flex-end' }}>
                       <button

@@ -53,7 +53,8 @@ class WorkflowState(TypedDict):
     thread_id: str
     descricao_necessidade: str
     data_inicial: str
-    data_final: Optional[str]   # NEW: optional end date for PNCP search
+    data_final: Optional[str]   # optional end date for PNCP search
+    status: str                 # PNCP status filter: todos|encerradas|propostas_encerradas|recebendo_proposta
     criterios: Optional[CriteriosBusca]
     criterios_aprovados: bool
     feedback_criterios: str
@@ -108,6 +109,7 @@ def node_buscar_e_triar(state: WorkflowState, config: RunnableConfig) -> Dict[st
         criterios = state.get("criterios")
         data_inicial = state.get("data_inicial")
         data_final = state.get("data_final")
+        status_filter = state.get("status") or "todos"
 
         if not criterios:
             raise ValueError("Critérios de busca ausentes na transição.")
@@ -123,7 +125,8 @@ def node_buscar_e_triar(state: WorkflowState, config: RunnableConfig) -> Dict[st
                 candidatos = ingestion_service.buscar_lista_contratacoes(
                     termo_busca=criterios.objeto,
                     data_inicial=data_inicial,
-                    data_final=data_final
+                    data_final=data_final,
+                    status=status_filter
                 )
 
                 # Se não achou nada com o objeto principal, tenta buscar usando os sinônimos
@@ -132,7 +135,8 @@ def node_buscar_e_triar(state: WorkflowState, config: RunnableConfig) -> Dict[st
                         candidatos = ingestion_service.buscar_lista_contratacoes(
                             termo_busca=sinonimo,
                             data_inicial=data_inicial,
-                            data_final=data_final
+                            data_final=data_final,
+                            status=status_filter
                         )
                         if candidatos:
                             break

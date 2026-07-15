@@ -30,12 +30,14 @@ class RequisicaoPesquisa(BaseModel):
     data_inicial: str
     data_final: Optional[str] = None
     modo: str # "pesquisa_mercado" ou "benchmarking"
+    status: str = "todos"  # PNCP status filter: todos|encerradas|propostas_encerradas|recebendo_proposta
 
 class PreSearchCountsRequest(BaseModel):
     objeto: str
     sinonimos: List[str]
     data_inicial: str
     data_final: Optional[str] = None
+    status: str = "todos"  # PNCP status filter
 
 @router.post("/pesquisa-inteligente")
 def executar_pesquisa_inteligente(requisicao: RequisicaoPesquisa, db: Session = Depends(get_db)):
@@ -232,6 +234,7 @@ def iniciar_workflow(requisicao: RequisicaoPesquisa, db: Session = Depends(get_d
         "descricao_necessidade": requisicao.descricao_necessidade,
         "data_inicial": requisicao.data_inicial,
         "data_final": requisicao.data_final,
+        "status": requisicao.status or "todos",
         "criterios": None,
         "criterios_aprovados": False,
         "feedback_criterios": "",
@@ -408,7 +411,7 @@ def aprovar_etapa(thread_id: str, payload: Dict[str, Any], background_tasks: Bac
             
         criterios = CriteriosBusca(**criterios_data)
 
-        # Build state update – include date overrides if provided
+        # Build state update – include date and status overrides if provided
         state_update: Dict[str, Any] = {
             "criterios_aprovados": True,
             "criterios": criterios
@@ -417,6 +420,8 @@ def aprovar_etapa(thread_id: str, payload: Dict[str, Any], background_tasks: Bac
             state_update["data_inicial"] = payload["data_inicial"]
         if "data_final" in payload:
             state_update["data_final"] = payload["data_final"]
+        if "status" in payload:
+            state_update["status"] = payload["status"]
         
         # Injeta aprovação e novos critérios
         workflow_app.update_state(
@@ -579,7 +584,8 @@ def pre_search_counts(request: PreSearchCountsRequest):
         return client.buscar_contagem_por_texto(
             query=termo,
             data_inicial=request.data_inicial,
-            data_final=request.data_final
+            data_final=request.data_final,
+            status=request.status
         )
 
     counts: Dict[str, int] = {}

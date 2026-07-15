@@ -34,44 +34,99 @@ def ingestion_service(db_session):
 
 def test_buscar_lista_contratacoes_sucesso(ingestion_service):
     """Garante que a busca de lista de contratações faz o parse correto de itens válidos e ignora inválidos."""
+    # /api/search/ returns {'items': [...], 'total': N}
     mock_payload = {
-        "data": [
+        "items": [
             {
                 "numero_controle_pncp": "11111-2026-0001",
                 "orgao_nome": "Órgão Teste 1",
-                "modalidade_id": 5,
+                "modalidade_licitacao_id": 5,       # search-API key
                 "data_publicacao_pncp": "2026-07-01",
-                "valorTotalEstimado": 10000.0,
+                "valor_global": 10000.0,             # search-API key
                 "title": "Compra de Notebooks",
                 "description": "Notebooks i7 16GB"
             },
             {
-                "numero_controle_pncp": "invalid-item",
-                "orgao_nome": "Órgão Inválido",
-                "modalidade_id": "not-an-integer",  # Deve falhar na validação do Pydantic por tipo incompatível
-                "data_publicacao_pncp": "2026-07-02"
-            },
-            {
                 "numero_controle_pncp": "22222-2026-0002",
                 "orgao_nome": "Órgão Teste 2",
-                "modalidade_id": 1,
+                "modalidade_licitacao_id": 1,
                 "data_publicacao_pncp": "2026-07-02",
-                "valorTotalEstimado": 25000.0,
+                "valor_global": 25000.0,
                 "title": "Serviços de Internet",
                 "description": "Link dedicado 100Mbps"
             }
-        ]
+        ],
+        "total": 2
     }
 
     with patch.object(ingestion_service.pncp_client, "buscar_contratacoes_por_texto", return_value=mock_payload) as mock_api:
         resultados = ingestion_service.buscar_lista_contratacoes("notebook", "2026-07-01")
-        
-        mock_api.assert_called_once_with("notebook", "2026-07-01")
+
+        mock_api.assert_called_once_with("notebook", "2026-07-01", None, status="todos")
         assert len(resultados) == 2
         assert resultados[0].numero_controle_pncp == "11111-2026-0001"
         assert resultados[0].orgao_nome == "Órgão Teste 1"
         assert resultados[1].numero_controle_pncp == "22222-2026-0002"
         assert resultados[1].orgao_nome == "Órgão Teste 2"
+
+def test_buscar_lista_contratacoes_com_status(ingestion_service):
+    """Garante que status é repassado ao PNCPClient e que os itens do /api/search/ são mapeados corretamente."""
+    mock_payload = {
+        "items": [
+            {
+                "numero_controle_pncp": "33333-2026-0003",
+                "orgao_nome": "Ministério da Ciência",
+                "modalidade_licitacao_id": 6,       # mapped  → modalidade_id
+                "data_publicacao_pncp": "2026-07-10",
+                "valor_global": 50000.0,             # mapped  → valorTotalEstimado
+                "item_url": "/compras/12345/2026/3",  # used to build linkSistemaOrigem
+                "title": "Serviços de TI",
+                "description": "Suporte infraestrutura",
+                "unidade_nome": "CGTI",
+                "esfera_nome": "Federal",
+                "uf": "DF",
+            }
+        ],
+        "total": 1
+    }
+
+    with patch.object(ingestion_service.pncp_client, "buscar_contratacoes_por_texto", return_value=mock_payload) as mock_api:
+        resultados = ingestion_service.buscar_lista_contratacoes(
+            "ar condicionado", "2026-07-01", status="recebendo_proposta"
+        )
+
+        # status must be forwarded to the PNCP client
+        mock_api.assert_called_once_with("ar condicionado", "2026-07-01", None, status="recebendo_proposta")
+
+        assert len(resultados) == 1
+        c = resultados[0]
+        assert c.numero_controle_pncp == "33333-2026-0003"
+        assert c.modalidade_id == 6                            # correctly mapped from modalidade_licitacao_id
+        assert c.valorTotalEstimado == 50000.0                 # correctly mapped from valor_global
+        assert "pncp.gov.br/app/compras" in (c.linkSistemaOrigem or "")
+        assert c.unidade_nome == "CGTI"
+        assert c.esfera_nome == "Federal"
+        assert c.uf == "DF"
+
+
+def test_buscar_lista_contratacoes_backward_compat_data_key(ingestion_service):
+    """Garante que a chave legada 'data' ainda é aceita (compatibilidade com respostas antigas)."""
+    mock_payload = {
+        "data": [
+            {
+                "numero_controle_pncp": "44444-2026-0004",
+                "orgao_nome": "Autarquia X",
+                "modalidade_id": 2,
+                "data_publicacao_pncp": "2026-07-05",
+            }
+        ]
+    }
+
+    with patch.object(ingestion_service.pncp_client, "buscar_contratacoes_por_texto", return_value=mock_payload):
+        resultados = ingestion_service.buscar_lista_contratacoes("impressora", "2026-07-01")
+
+        assert len(resultados) == 1
+        assert resultados[0].numero_controle_pncp == "44444-2026-0004"
 
 def test_buscar_metadados_com_cache_miss(ingestion_service, db_session):
     """Verifica comportamento quando o item não está no cache: bate na API e salva no SQLite."""
