@@ -28,6 +28,7 @@ function App() {
   const [progress, setProgress] = useState({ processed: 0, total: 0 });
   const [llmLogs, setLlmLogs] = useState([]);
   const [showLogsConsole, setShowLogsConsole] = useState(false);
+  const [showCriteriaDetail, setShowCriteriaDetail] = useState(false);
   
   // LLM Configurations State
   const [providers, setProviders] = useState([]);
@@ -410,6 +411,44 @@ function App() {
     }
   };
 
+  const getStats = () => {
+    const total = resultadosTriagem.length;
+    const excludedCount = excluidosIds.length;
+    
+    const classificationCounts = {
+      MATCH: 0,
+      COMPLETO: 0,
+      PARCIAL: 0,
+      DISCARD: 0
+    };
+    
+    let totalValue = 0;
+    
+    resultadosTriagem.forEach(r => {
+      const isExcluded = excluidosIds.includes(r.contratacao.numero_controle_pncp);
+      const resType = r.triagem_ia?.resultado || 'DISCARD';
+      
+      if (!isExcluded) {
+        if (classificationCounts.hasOwnProperty(resType)) {
+          classificationCounts[resType]++;
+        }
+        
+        // Sum values of Match and Completo
+        if (['MATCH', 'COMPLETO'].includes(resType)) {
+          const val = r.contratacao.valorTotalEstimado || 0;
+          totalValue += val;
+        }
+      }
+    });
+    
+    return {
+      total,
+      excludedCount,
+      classificationCounts,
+      totalValue
+    };
+  };
+
   const getWorkflowStepClass = (step) => {
     if (workflowStatus === 'idle') return 'pending';
     
@@ -527,6 +566,41 @@ function App() {
               </div>
             </div>
           )}
+
+          {/* Persistent Search Criteria Summary Card inside Sidebar */}
+          {criterios && activeTab === 'pesquisa' && (
+            <div className="glass-panel" style={{ padding: '12px', marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                🔍 Critérios Ativos
+              </span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div>
+                  <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', display: 'block', textTransform: 'uppercase' }}>Objeto:</span>
+                  <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-primary)', wordBreak: 'break-word' }}>{criterios.objeto}</span>
+                </div>
+                
+                {criterios.sinonimos_tecnicos && criterios.sinonimos_tecnicos.length > 0 && (
+                  <div>
+                    <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '4px', textTransform: 'uppercase' }}>Sinônimos:</span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                      {criterios.sinonimos_tecnicos.map((s, idx) => (
+                        <span key={idx} style={{ 
+                          fontSize: '0.7rem', 
+                          padding: '2px 6px', 
+                          backgroundColor: 'rgba(255,255,255,0.04)', 
+                          borderRadius: '4px',
+                          color: 'var(--text-secondary)',
+                          border: '1px solid rgba(255,255,255,0.06)'
+                        }}>
+                          {s}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </nav>
 
         {/* Local / Cloud Toggle Widget */}
@@ -562,6 +636,80 @@ function App() {
         
         {activeTab === 'pesquisa' && (
           <div className="animate-fade-in">
+            {/* Persistent Collapsible Criteria Banner (Desire 3) */}
+            {criterios && !['idle', 'criteria_ready'].includes(workflowStatus) && (
+              <div className="glass-panel" style={{ marginBottom: '20px', padding: '0', overflow: 'hidden' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowCriteriaDetail(!showCriteriaDetail)}
+                  style={{
+                    width: '100%',
+                    padding: '14px 20px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    background: 'rgba(255,255,255,0.01)',
+                    border: 'none',
+                    color: 'white',
+                    cursor: 'pointer',
+                    fontSize: '0.9rem',
+                    fontWeight: 600,
+                    textAlign: 'left'
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    🔍 Critérios de Busca Ativos: <span style={{ color: 'var(--accent-primary)', fontWeight: 700 }}>{criterios.objeto}</span>
+                  </span>
+                  <span style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>
+                    {showCriteriaDetail ? '🔽 Ocultar Diretrizes' : '▶️ Mostrar Diretrizes'}
+                  </span>
+                </button>
+
+                {showCriteriaDetail && (
+                  <div style={{ padding: '20px', borderTop: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '16px', fontSize: '0.85rem', backgroundColor: 'rgba(0,0,0,0.1)' }}>
+                    <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
+                      <div style={{ flex: 1, minWidth: '180px' }}>
+                        <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '4px' }}>Objeto Principal</span>
+                        <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{criterios.objeto}</span>
+                      </div>
+                      <div style={{ width: '120px' }}>
+                        <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '4px' }}>Complexidade</span>
+                        <span className={`badge ${
+                          criterios.tipo_classificacao === 1 ? 'badge-match' :
+                          criterios.tipo_classificacao === 2 ? 'badge-completo' :
+                          'badge-parcial'
+                        }`} style={{ fontSize: '0.7rem', display: 'inline-block', padding: '2px 8px' }}>
+                          {criterios.tipo_classificacao === 1 ? 'SIMPLES' :
+                           criterios.tipo_classificacao === 2 ? 'COMPLEXO' :
+                           'OBRAS'}
+                        </span>
+                      </div>
+                      <div style={{ flex: 2, minWidth: '220px' }}>
+                        <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '4px' }}>Sinônimos Técnicos</span>
+                        <span style={{ color: 'var(--text-secondary)' }}>{criterios.sinonimos_tecnicos?.join(', ') || 'Nenhum'}</span>
+                      </div>
+                    </div>
+
+                    {criterios.tipo_classificacao !== 1 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '12px' }}>
+                        {criterios.criterio_completo && (
+                          <div>
+                            <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '2px' }}>Diretrizes - COMPLETO</span>
+                            <span style={{ color: 'var(--text-secondary)', display: 'block', whiteSpace: 'pre-wrap' }}>{criterios.criterio_completo}</span>
+                          </div>
+                        )}
+                        {criterios.criterio_parcial && (
+                          <div>
+                            <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '2px' }}>Diretrizes - PARCIAL</span>
+                            <span style={{ color: 'var(--text-secondary)', display: 'block', whiteSpace: 'pre-wrap' }}>{criterios.criterio_parcial}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {workflowStatus === 'idle' && (
               <div>
                 <header style={{ marginBottom: '24px' }}>
@@ -875,40 +1023,53 @@ function App() {
                   </p>
                 </header>
 
-                {/* Active Search Criteria Summary Box */}
-                {criterios && (
-                  <div className="glass-panel" style={{ 
-                    padding: '12px 16px', 
-                    marginBottom: '20px', 
-                    display: 'flex', 
-                    flexWrap: 'wrap', 
-                    gap: '16px', 
-                    alignItems: 'center', 
-                    borderColor: 'var(--border-color)', 
-                    fontSize: '0.85rem' 
-                  }}>
-                    <div style={{ flex: 1, minWidth: '180px' }}>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '2px' }}>Objeto de Busca</span>
-                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{criterios.objeto}</span>
+                {/* Search Statistics Card Grid (Desire 2) */}
+                {resultadosTriagem.length > 0 && (() => {
+                  const stats = getStats();
+                  return (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '24px' }}>
+                      <div className="glass-panel" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Total de Editais</span>
+                        <span style={{ fontSize: '1.8rem', fontWeight: 700, color: 'var(--text-primary)' }}>{stats.total}</span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Retornados do PNCP</span>
+                      </div>
+                      
+                      <div className="glass-panel" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Classificação IA (Ativos)</span>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '4px' }}>
+                          <span className="badge badge-match" style={{ fontSize: '0.65rem', padding: '1px 5px' }}>
+                            MATCH: {stats.classificationCounts.MATCH}
+                          </span>
+                          <span className="badge badge-completo" style={{ fontSize: '0.65rem', padding: '1px 5px' }}>
+                            COMPLETO: {stats.classificationCounts.COMPLETO}
+                          </span>
+                          <span className="badge badge-parcial" style={{ fontSize: '0.65rem', padding: '1px 5px' }}>
+                            PARCIAL: {stats.classificationCounts.PARCIAL}
+                          </span>
+                          <span className="badge badge-discard" style={{ fontSize: '0.65rem', padding: '1px 5px' }}>
+                            DISCARD: {stats.classificationCounts.DISCARD}
+                          </span>
+                        </div>
+                      </div>
+                      
+                      <div className="glass-panel" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Excluídos Manualmente</span>
+                        <span style={{ fontSize: '1.8rem', fontWeight: 700, color: stats.excludedCount > 0 ? 'var(--warning)' : 'var(--text-primary)' }}>
+                          {stats.excludedCount}
+                        </span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Descartados pelo usuário</span>
+                      </div>
+                      
+                      <div className="glass-panel" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Oportunidade (MATCH/COMPLETO)</span>
+                        <span style={{ fontSize: '1.45rem', fontWeight: 700, color: '#10b981', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
+                          {stats.totalValue > 0 ? `R$ ${stats.totalValue.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'R$ 0,00'}
+                        </span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Valor total estimado ativo</span>
+                      </div>
                     </div>
-                    <div style={{ width: '110px' }}>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '4px' }}>Classificação</span>
-                      <span className={`badge ${
-                        criterios.tipo_classificacao === 1 ? 'badge-match' :
-                        criterios.tipo_classificacao === 2 ? 'badge-completo' :
-                        'badge-parcial'
-                      }`} style={{ fontSize: '0.7rem', display: 'inline-block', padding: '2px 8px' }}>
-                        {criterios.tipo_classificacao === 1 ? 'SIMPLES' :
-                         criterios.tipo_classificacao === 2 ? 'COMPLEXO' :
-                         'OBRAS'}
-                      </span>
-                    </div>
-                    <div style={{ flex: 2, minWidth: '220px' }}>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '2px' }}>Sinônimos Técnicos</span>
-                      <span style={{ color: 'var(--text-secondary)' }}>{criterios.sinonimos_tecnicos?.join(', ') || 'Nenhum'}</span>
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', marginBottom: '40px' }}>
                   {resultadosTriagem.length === 0 ? (
@@ -1006,40 +1167,53 @@ function App() {
                   <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Workflow finalizado com sucesso! Veja abaixo a lista das contratações aprovadas.</p>
                 </header>
 
-                {/* Active Search Criteria Summary Box */}
-                {criterios && (
-                  <div className="glass-panel" style={{ 
-                    padding: '12px 16px', 
-                    marginBottom: '20px', 
-                    display: 'flex', 
-                    flexWrap: 'wrap', 
-                    gap: '16px', 
-                    alignItems: 'center', 
-                    borderColor: 'var(--border-color)', 
-                    fontSize: '0.85rem' 
-                  }}>
-                    <div style={{ flex: 1, minWidth: '180px' }}>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '2px' }}>Objeto de Busca</span>
-                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{criterios.objeto}</span>
+                {/* Search Statistics Card Grid (Desire 2) */}
+                {resultadosTriagem.length > 0 && (() => {
+                  const stats = getStats();
+                  return (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '24px' }}>
+                      <div className="glass-panel" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Total de Editais</span>
+                        <span style={{ fontSize: '1.8rem', fontWeight: 700, color: 'var(--text-primary)' }}>{stats.total}</span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Retornados do PNCP</span>
+                      </div>
+                      
+                      <div className="glass-panel" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Classificação IA (Ativos)</span>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '4px' }}>
+                          <span className="badge badge-match" style={{ fontSize: '0.65rem', padding: '1px 5px' }}>
+                            MATCH: {stats.classificationCounts.MATCH}
+                          </span>
+                          <span className="badge badge-completo" style={{ fontSize: '0.65rem', padding: '1px 5px' }}>
+                            COMPLETO: {stats.classificationCounts.COMPLETO}
+                          </span>
+                          <span className="badge badge-parcial" style={{ fontSize: '0.65rem', padding: '1px 5px' }}>
+                            PARCIAL: {stats.classificationCounts.PARCIAL}
+                          </span>
+                          <span className="badge badge-discard" style={{ fontSize: '0.65rem', padding: '1px 5px' }}>
+                            DISCARD: {stats.classificationCounts.DISCARD}
+                          </span>
+                        </div>
+                      </div>
+                      
+                      <div className="glass-panel" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Excluídos Manualmente</span>
+                        <span style={{ fontSize: '1.8rem', fontWeight: 700, color: stats.excludedCount > 0 ? 'var(--warning)' : 'var(--text-primary)' }}>
+                          {stats.excludedCount}
+                        </span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Descartados pelo usuário</span>
+                      </div>
+                      
+                      <div className="glass-panel" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase' }}>Oportunidade (MATCH/COMPLETO)</span>
+                        <span style={{ fontSize: '1.45rem', fontWeight: 700, color: '#10b981', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
+                          {stats.totalValue > 0 ? `R$ ${stats.totalValue.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'R$ 0,00'}
+                        </span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Valor total estimado ativo</span>
+                      </div>
                     </div>
-                    <div style={{ width: '110px' }}>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '4px' }}>Classificação</span>
-                      <span className={`badge ${
-                        criterios.tipo_classificacao === 1 ? 'badge-match' :
-                        criterios.tipo_classificacao === 2 ? 'badge-completo' :
-                        'badge-parcial'
-                      }`} style={{ fontSize: '0.7rem', display: 'inline-block', padding: '2px 8px' }}>
-                        {criterios.tipo_classificacao === 1 ? 'SIMPLES' :
-                         criterios.tipo_classificacao === 2 ? 'COMPLEXO' :
-                         'OBRAS'}
-                      </span>
-                    </div>
-                    <div style={{ flex: 2, minWidth: '220px' }}>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '2px' }}>Sinônimos Técnicos</span>
-                      <span style={{ color: 'var(--text-secondary)' }}>{criterios.sinonimos_tecnicos?.join(', ') || 'Nenhum'}</span>
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', marginBottom: '40px' }}>
                   {resultadosTriagem
