@@ -17,12 +17,12 @@ class IngestionService:
         self.db = db_session
         self.CACHE_TTL_MESES = 3 # Expiração configurada pelo usuário
 
-    def buscar_lista_contratacoes(self, termo_busca: str, data_inicial: str) -> List[ContratacaoPNCP]:
+    def buscar_lista_contratacoes(self, termo_busca: str, data_inicial: str, data_final: Optional[str] = None) -> List[ContratacaoPNCP]:
         """
         Busca geral. Conforme definido na arquitetura, NÃO UTILIZA CACHE para garantir
         que sempre pegaremos as licitações mais novas publicadas hoje.
         """
-        resultados = self.pncp_client.buscar_contratacoes_por_texto(termo_busca, data_inicial)
+        resultados = self.pncp_client.buscar_contratacoes_por_texto(termo_busca, data_inicial, data_final)
         contratacoes = []
         
         # Faz o parser do JSON cru para o nosso Modelo Pydantic validado

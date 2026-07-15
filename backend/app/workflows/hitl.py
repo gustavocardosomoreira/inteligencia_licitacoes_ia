@@ -1,6 +1,6 @@
 import os
 import sqlite3
-from typing import TypedDict, List, Dict, Any, Optional
+from typing import TypedDict, List, Dict, Any, Optional, Set
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langchain_core.runnables import RunnableConfig
@@ -53,6 +53,7 @@ class WorkflowState(TypedDict):
     thread_id: str
     descricao_necessidade: str
     data_inicial: str
+    data_final: Optional[str]   # NEW: optional end date for PNCP search
     criterios: Optional[CriteriosBusca]
     criterios_aprovados: bool
     feedback_criterios: str
@@ -99,40 +100,55 @@ def node_gerar_criterios(state: WorkflowState, config: RunnableConfig) -> Dict[s
 def node_buscar_e_triar(state: WorkflowState, config: RunnableConfig) -> Dict[str, Any]:
     """
     Busca as contratações no PNCP e realiza a triagem IA.
+    On resume, skips the PNCP fetch if candidates are already in state
+    and skips already-evaluated candidates in the triage loop.
     """
     thread_id = config.get("configurable", {}).get("thread_id")
     try:
         criterios = state.get("criterios")
         data_inicial = state.get("data_inicial")
-        
+        data_final = state.get("data_final")
+
         if not criterios:
             raise ValueError("Critérios de busca ausentes na transição.")
-            
-        # IngestionService exige Session do SQLAlchemy
-        db = SessionLocal()
-        try:
-            ingestion_service = IngestionService(db_session=db)
-            
-            # Realiza a busca no PNCP com o objeto gerado
-            candidatos: List[ContratacaoPNCP] = ingestion_service.buscar_lista_contratacoes(
-                termo_busca=criterios.objeto,
-                data_inicial=data_inicial
-            )
-            
-            # Se não achou nada com o objeto principal, tenta buscar usando os sinônimos
-            if not candidatos and criterios.sinonimos_tecnicos:
-                for sinonimo in criterios.sinonimos_tecnicos:
-                    candidatos = ingestion_service.buscar_lista_contratacoes(
-                        termo_busca=sinonimo,
-                        data_inicial=data_inicial
-                    )
-                    if candidatos:
-                        break
-        finally:
-            db.close()
-            
+
+        # --- Resume optimisation: skip PNCP re-fetch if we already have candidates ---
+        candidatos: List[ContratacaoPNCP] = state.get("candidatos") or []
+        if not candidatos:
+            db = SessionLocal()
+            try:
+                ingestion_service = IngestionService(db_session=db)
+
+                # Realiza a busca no PNCP com o objeto gerado
+                candidatos = ingestion_service.buscar_lista_contratacoes(
+                    termo_busca=criterios.objeto,
+                    data_inicial=data_inicial,
+                    data_final=data_final
+                )
+
+                # Se não achou nada com o objeto principal, tenta buscar usando os sinônimos
+                if not candidatos and criterios.sinonimos_tecnicos:
+                    for sinonimo in criterios.sinonimos_tecnicos:
+                        candidatos = ingestion_service.buscar_lista_contratacoes(
+                            termo_busca=sinonimo,
+                            data_inicial=data_inicial,
+                            data_final=data_final
+                        )
+                        if candidatos:
+                            break
+            finally:
+                db.close()
+
         update_workflow_progress(thread_id, "triage", "running", 0, len(candidatos))
-            
+
+        # --- Build set of already-evaluated IDs for resume support ---
+        existing_results: List[Dict[str, Any]] = state.get("resultados_triagem") or []
+        already_evaluated_ids: Set[str] = {
+            str(r["contratacao"]["numero_controle_pncp"])
+            for r in existing_results
+            if "contratacao" in r and "numero_controle_pncp" in r["contratacao"]
+        }
+
         # TriageService avalia os candidatos contra os critérios técnicos
         llm = obter_llm(thread_id=thread_id)
         triage_service = TriageService(llm=llm)
@@ -147,13 +163,19 @@ def node_buscar_e_triar(state: WorkflowState, config: RunnableConfig) -> Dict[st
                 criterio_completo=f"{criterios.criterio_completo}\n\n[REFINAMENTO DO USUÁRIO]: {feedback}" if criterios.criterio_completo else f"[REFINAMENTO DO USUÁRIO]: {feedback}",
                 criterio_parcial=f"{criterios.criterio_parcial}\n\n[REFINAMENTO DO USUÁRIO]: {feedback}" if criterios.criterio_parcial else f"[REFINAMENTO DO USUÁRIO]: {feedback}",
             )
-            
-        resultados_triagem = triage_service.avaliar_candidatos(
+            # Clear evaluated IDs so a re-triage re-evaluates everything
+            already_evaluated_ids = set()
+
+        novos_resultados = triage_service.avaliar_candidatos(
             criterios=criterios_eval,
             candidatos=candidatos,
-            thread_id=thread_id
+            thread_id=thread_id,
+            already_evaluated_ids=already_evaluated_ids
         )
-        
+
+        # Merge: keep previous partial results + new ones
+        resultados_triagem = list(existing_results) + novos_resultados
+
         # Filtrar candidatos excluídos manualmente
         excluidos = state.get("excluidos_ids", [])
         if excluidos:
@@ -161,8 +183,21 @@ def node_buscar_e_triar(state: WorkflowState, config: RunnableConfig) -> Dict[st
                 r for r in resultados_triagem
                 if str(r["contratacao"]["numero_controle_pncp"]) not in excluidos
             ]
-        
-        update_workflow_progress(thread_id, "triage", "completed", len(candidatos), len(candidatos))
+
+        # Check if we stopped early (paused)
+        all_ids = {str(c.numero_controle_pncp) for c in candidatos}
+        evaluated_ids = {str(r["contratacao"]["numero_controle_pncp"]) for r in resultados_triagem}
+        is_complete = all_ids == evaluated_ids
+
+        if is_complete:
+            update_workflow_progress(thread_id, "triage", "completed", len(candidatos), len(candidatos))
+        else:
+            # Paused mid-way — keep status as 'paused' (already set by the stop endpoint)
+            import logging
+            logging.getLogger(__name__).info(
+                f"[hitl] Thread {thread_id} paused after {len(evaluated_ids)}/{len(all_ids)} candidates."
+            )
+
         return {
             "candidatos": candidatos,
             "resultados_triagem": resultados_triagem,

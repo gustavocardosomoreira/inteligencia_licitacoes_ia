@@ -9,10 +9,11 @@ function App() {
   
   // Workflow State
   const [threadId, setThreadId] = useState(null);
-  const [workflowStatus, setWorkflowStatus] = useState('idle'); // 'idle', 'generating_criteria', 'criteria_ready', 'processing_triage', 'triage_ready', 'finalizing', 'completed'
+  const [workflowStatus, setWorkflowStatus] = useState('idle'); // 'idle', 'generating_criteria', 'criteria_ready', 'processing_triage', 'triage_ready', 'finalizing', 'completed', 'paused'
   const [statusMessage, setStatusMessage] = useState('');
   const [descricaoNecessidade, setDescricaoNecessidade] = useState('');
   const [dataInicial, setDataInicial] = useState('2026-07-01');
+  const [dataFinal, setDataFinal] = useState('');
   const [modo, setModo] = useState('pesquisa_mercado'); // 'pesquisa_mercado' or 'benchmarking'
   
   // Step 1: Criteria data
@@ -31,6 +32,9 @@ function App() {
   const [showCriteriaDetail, setShowCriteriaDetail] = useState(false);
   // Rate-limit cooldown state: { [model]: { reason, remaining_seconds, name } }
   const [cooldowns, setCooldowns] = useState({});
+  // Pre-search counts: { [term]: count }
+  const [preSearchCounts, setPreSearchCounts] = useState({});
+  const [isFetchingCounts, setIsFetchingCounts] = useState(false);
   
   // LLM Configurations State
   const [providers, setProviders] = useState([]);
@@ -175,6 +179,8 @@ function App() {
       setCriterios(data);
       setWorkflowStatus('criteria_ready');
       eventSource.close();
+      // Auto-fetch pre-search counts for the regenerated criteria
+      fetchPreSearchCounts(data, dataInicial, dataFinal || undefined);
     });
     
     eventSource.addEventListener('triage_ready', (e) => {
@@ -191,11 +197,72 @@ function App() {
       fetchHistory();
       eventSource.close();
     });
+
+    eventSource.addEventListener('paused', (e) => {
+      const data = JSON.parse(e.data);
+      setProgress(prev => ({ ...prev, ...data }));
+      setWorkflowStatus('paused');
+      eventSource.close();
+    });
     
     eventSource.addEventListener('error', (e) => {
       console.error("Erro no SSE Stream:", e);
       eventSource.close();
     });
+  };
+
+  // Stop an active triage
+  const handleStopSearch = async () => {
+    if (!threadId) return;
+    try {
+      await fetch(`${API_BASE}/workflow/${threadId}/stop`, { method: 'POST' });
+      // The SSE stream will emit a 'paused' event and update state accordingly
+    } catch (err) {
+      console.error('Erro ao pausar busca:', err);
+    }
+  };
+
+  // Resume a paused triage
+  const handleResumeSearch = async () => {
+    if (!threadId) return;
+    try {
+      const res = await fetch(`${API_BASE}/workflow/${threadId}/resume`, { method: 'POST' });
+      if (res.ok) {
+        setWorkflowStatus('processing_triage');
+        setStatusMessage('Retomando triagem de onde parou...');
+        startSSEListener(threadId);
+      } else {
+        alert('Erro ao retomar busca.');
+      }
+    } catch (err) {
+      console.error('Erro ao retomar busca:', err);
+    }
+  };
+
+  // Fetch pre-search counts for objeto + synonyms
+  const fetchPreSearchCounts = async (criteriosData, dataIni, dataFin) => {
+    if (!criteriosData || !criteriosData.objeto) return;
+    setIsFetchingCounts(true);
+    try {
+      const res = await fetch(`${API_BASE}/workflow/pre-search-counts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          objeto: criteriosData.objeto,
+          sinonimos: criteriosData.sinonimos_tecnicos || [],
+          data_inicial: dataIni || dataInicial,
+          data_final: dataFin !== undefined ? dataFin : dataFinal
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPreSearchCounts(data.counts || {});
+      }
+    } catch (err) {
+      console.error('Erro ao buscar contagens:', err);
+    } finally {
+      setIsFetchingCounts(false);
+    }
   };
 
   // Start workflow
@@ -217,6 +284,7 @@ function App() {
         body: JSON.stringify({
           descricao_necessidade: descricaoNecessidade,
           data_inicial: dataInicial,
+          data_final: dataFinal || undefined,
           modo: modo
         })
       });
@@ -227,6 +295,10 @@ function App() {
         setCriterios(data.criterios);
         setWorkflowStatus('criteria_ready');
         startSSEListener(data.thread_id);
+        // Auto-fetch pre-search counts for the generated criteria
+        if (data.criterios) {
+          fetchPreSearchCounts(data.criterios, dataInicial, dataFinal || undefined);
+        }
       } else {
         setWorkflowStatus('idle');
         alert("Falha ao iniciar o fluxo. Verifique as configurações de LLM.");
@@ -244,12 +316,17 @@ function App() {
     setStatusMessage('Buscando contratações PNCP e realizando triagem IA...');
     setProgress({ processed: 0, total: 0 });
     setLlmLogs([]);
+    setPreSearchCounts({});
     
     try {
       const res = await fetch(`${API_BASE}/workflow/${threadId}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ criterios })
+        body: JSON.stringify({
+          criterios,
+          data_inicial: dataInicial,
+          data_final: dataFinal || undefined
+        })
       });
       
       if (res.ok) {
@@ -387,6 +464,8 @@ function App() {
     setExcluidosIds([]);
     setFeedbackCriterios('');
     setFeedbackTriagem('');
+    setPreSearchCounts({});
+    setDataFinal('');
   };
 
   // Provider CRUD Actions
@@ -810,6 +889,46 @@ function App() {
               </div>
             )}
 
+            {/* Paused state card */}
+            {workflowStatus === 'paused' && (
+              <div className="glass-panel animate-fade-in" style={{ padding: '40px 60px', textAlign: 'center', margin: '40px auto', maxWidth: '600px', border: '1px solid rgba(251,146,60,0.3)' }}>
+                <div style={{ fontSize: '2.5rem', marginBottom: '16px' }}>⏸️</div>
+                <h3 style={{ fontSize: '1.25rem', marginBottom: '8px', color: 'var(--warning)' }}>Busca Pausada</h3>
+                <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginBottom: '24px' }}>
+                  A triagem foi interrompida. Os {progress.processed} editais já avaliados foram salvos.
+                </p>
+                {progress.total > 0 && (
+                  <div style={{ marginBottom: '24px', width: '100%', textAlign: 'left' }}>
+                    <div style={{ height: '8px', width: '100%', backgroundColor: 'rgba(255,255,255,0.06)', borderRadius: '4px', overflow: 'hidden', border: '1px solid rgba(255,255,255,0.08)' }}>
+                      <div style={{ height: '100%', width: `${(progress.processed / progress.total) * 100}%`, backgroundColor: 'var(--warning)', transition: 'width 0.4s ease-out' }} />
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '6px' }}>
+                      <span>Progresso salvo</span>
+                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                        {progress.processed} / {progress.total} editais ({Math.round((progress.processed / progress.total) * 100)}%)
+                      </span>
+                    </div>
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
+                  <button
+                    id="btn-retomar-busca"
+                    className="btn btn-primary"
+                    onClick={handleResumeSearch}
+                    style={{ background: 'linear-gradient(135deg, #10b981, #059669)' }}
+                  >
+                    ▶️ Retomar Busca
+                  </button>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={handleNewSearch}
+                  >
+                    🔄 Nova Pesquisa
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Loaders */}
             {['generating_criteria', 'processing_triage', 'finalizing', 'retrying_triage', 'regenerating_criteria'].includes(workflowStatus) && (
               <div className="glass-panel animate-fade-in" style={{ padding: '40px 60px', textAlign: 'center', margin: '40px auto', maxWidth: '600px' }}>
@@ -1000,6 +1119,28 @@ function App() {
                     )}
                   </div>
                 )}
+
+                {/* Pausar Busca button — only during triage, not during criteria generation or finalizing */}
+                {workflowStatus === 'processing_triage' && (
+                  <div style={{ marginTop: '32px' }}>
+                    <button
+                      id="btn-pausar-busca"
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={handleStopSearch}
+                      style={{
+                        fontSize: '0.85rem',
+                        padding: '8px 20px',
+                        border: '1px solid rgba(251,146,60,0.4)',
+                        color: '#fb923c',
+                        backgroundColor: 'rgba(251,146,60,0.07)',
+                        borderRadius: 'var(--radius-sm)'
+                      }}
+                    >
+                      ⏸️ Pausar Busca
+                    </button>
+                  </div>
+                )}
                 
                 <style>{`@keyframes spin { 100% { transform: rotate(360deg); } }`}</style>
               </div>
@@ -1014,6 +1155,50 @@ function App() {
                 </header>
 
                 <div className="glass-panel" style={{ padding: '32px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+
+                  {/* Date range pickers */}
+                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', padding: '16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+                    <div style={{ flex: 1, minWidth: '160px' }}>
+                      <label style={{ display: 'block', marginBottom: '6px', fontWeight: 500, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>📅 Data Inicial:</label>
+                      <input
+                        id="data-inicial-step1"
+                        type="date"
+                        className="input-field"
+                        value={dataInicial}
+                        onChange={(e) => {
+                          setDataInicial(e.target.value);
+                          fetchPreSearchCounts(criterios, e.target.value, dataFinal);
+                        }}
+                        style={{ fontSize: '0.9rem' }}
+                      />
+                    </div>
+                    <div style={{ flex: 1, minWidth: '160px' }}>
+                      <label style={{ display: 'block', marginBottom: '6px', fontWeight: 500, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>📅 Data Final (opcional):</label>
+                      <input
+                        id="data-final-step1"
+                        type="date"
+                        className="input-field"
+                        value={dataFinal}
+                        onChange={(e) => {
+                          setDataFinal(e.target.value);
+                          fetchPreSearchCounts(criterios, dataInicial, e.target.value);
+                        }}
+                        style={{ fontSize: '0.9rem' }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => fetchPreSearchCounts(criterios, dataInicial, dataFinal)}
+                        disabled={isFetchingCounts}
+                        style={{ fontSize: '0.8rem', padding: '8px 14px', whiteSpace: 'nowrap' }}
+                      >
+                        {isFetchingCounts ? '⏳ Buscando...' : '🔍 Atualizar Contagens'}
+                      </button>
+                    </div>
+                  </div>
+
                   <div style={{ display: 'flex', gap: '20px' }}>
                     <div style={{ flex: 2 }}>
                       <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Objeto de Busca (Padronizado):</label>
@@ -1023,6 +1208,12 @@ function App() {
                         value={criterios.objeto}
                         onChange={(e) => setCriterios({ ...criterios, objeto: e.target.value })}
                       />
+                      {preSearchCounts[criterios.objeto] !== undefined && (
+                        <div style={{ marginTop: '6px', display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: 'rgba(99,102,241,0.12)', border: '1px solid rgba(99,102,241,0.3)', borderRadius: '20px', padding: '3px 10px', fontSize: '0.78rem' }}>
+                          <span style={{ color: 'var(--accent-primary)', fontWeight: 700 }}>{preSearchCounts[criterios.objeto].toLocaleString()}</span>
+                          <span style={{ color: 'var(--text-secondary)' }}>editais encontrados no PNCP</span>
+                        </div>
+                      )}
                     </div>
                     <div style={{ flex: 1 }}>
                       <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Complexidade:</label>
@@ -1039,13 +1230,28 @@ function App() {
                   </div>
 
                   <div>
-                    <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Sinônimos Técnicos (separados por vírgula):</label>
+                    <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Sinônimos Técnicos:</label>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+                      {criterios.sinonimos_tecnicos.filter(s => s.trim()).map((sin, i) => (
+                        <div key={i} style={{ display: 'inline-flex', flexDirection: 'column', gap: '4px' }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: 'rgba(99,102,241,0.1)', border: '1px solid rgba(99,102,241,0.25)', borderRadius: '16px', padding: '4px 12px', fontSize: '0.85rem', color: 'var(--text-primary)' }}>
+                            {sin}
+                            {preSearchCounts[sin] !== undefined && (
+                              <span style={{ backgroundColor: 'rgba(99,102,241,0.2)', borderRadius: '10px', padding: '1px 7px', fontSize: '0.72rem', fontWeight: 700, color: 'var(--accent-primary)' }}>
+                                {preSearchCounts[sin].toLocaleString()}
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                     <input 
                       type="text" 
                       className="input-field"
                       value={criterios.sinonimos_tecnicos.join(', ')}
                       onChange={(e) => setCriterios({ ...criterios, sinonimos_tecnicos: e.target.value.split(',').map(s => s.trim()) })}
                     />
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>Separados por vírgula. Clique em "Atualizar Contagens" para ver o volume no PNCP.</div>
                   </div>
 
                   {criterios.tipo_classificacao !== 1 && (

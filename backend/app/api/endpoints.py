@@ -7,6 +7,8 @@ import json
 import logging
 import uuid
 import sqlite3
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
 from app.db.session import get_db, DB_PATH
 from app.db.models import LLMProvider
@@ -17,6 +19,7 @@ from app.services.ingestion import IngestionService
 from app.services.files import FiltragemArquivosService
 from app.services.backup import BackupService
 from app.workflows.hitl import workflow_app
+from app.integrations.pncp import PNCPClient
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +28,14 @@ router = APIRouter(prefix="/api", tags=["Licitacoes"])
 class RequisicaoPesquisa(BaseModel):
     descricao_necessidade: str
     data_inicial: str
+    data_final: Optional[str] = None
     modo: str # "pesquisa_mercado" ou "benchmarking"
+
+class PreSearchCountsRequest(BaseModel):
+    objeto: str
+    sinonimos: List[str]
+    data_inicial: str
+    data_final: Optional[str] = None
 
 @router.post("/pesquisa-inteligente")
 def executar_pesquisa_inteligente(requisicao: RequisicaoPesquisa, db: Session = Depends(get_db)):
@@ -49,7 +59,8 @@ def executar_pesquisa_inteligente(requisicao: RequisicaoPesquisa, db: Session = 
         # Faz a busca principal usando o objeto padrão
         candidatos = ingestion_service.buscar_lista_contratacoes(
             termo_busca=criterios.objeto,
-            data_inicial=requisicao.data_inicial
+            data_inicial=requisicao.data_inicial,
+            data_final=requisicao.data_final
         )
         
         # Se não achou nada com o objeto principal, tenta buscar usando os sinônimos
@@ -57,7 +68,8 @@ def executar_pesquisa_inteligente(requisicao: RequisicaoPesquisa, db: Session = 
             for sinonimo in criterios.sinonimos_tecnicos:
                 candidatos = ingestion_service.buscar_lista_contratacoes(
                     termo_busca=sinonimo,
-                    data_inicial=requisicao.data_inicial
+                    data_inicial=requisicao.data_inicial,
+                    data_final=requisicao.data_final
                 )
                 if candidatos:
                     break
@@ -219,6 +231,7 @@ def iniciar_workflow(requisicao: RequisicaoPesquisa, db: Session = Depends(get_d
     initial_state = {
         "descricao_necessidade": requisicao.descricao_necessidade,
         "data_inicial": requisicao.data_inicial,
+        "data_final": requisicao.data_final,
         "criterios": None,
         "criterios_aprovados": False,
         "feedback_criterios": "",
@@ -255,7 +268,6 @@ def stream_workflow(thread_id: str):
     config = {"configurable": {"thread_id": thread_id}}
     
     async def event_generator():
-        import asyncio
         last_status = None
         
         try:
@@ -281,6 +293,15 @@ def stream_workflow(thread_id: str):
                             "total": progress_obj.total_items
                         }
                         yield f"event: progress\ndata: {json.dumps(progress_data)}\n\n"
+
+                        # If paused, emit a paused event and stop streaming
+                        if progress_obj.status == "paused":
+                            paused_data = {
+                                "processed": progress_obj.processed_items,
+                                "total": progress_obj.total_items
+                            }
+                            yield f"event: paused\ndata: {json.dumps(paused_data)}\n\n"
+                            return
                         
                     logs_obj = db.query(LLMCallLog).filter(LLMCallLog.thread_id == thread_id).order_by(LLMCallLog.id.asc()).all()
                     if logs_obj:
@@ -386,11 +407,21 @@ def aprovar_etapa(thread_id: str, payload: Dict[str, Any], background_tasks: Bac
             raise HTTPException(status_code=400, detail="Critérios não informados no payload")
             
         criterios = CriteriosBusca(**criterios_data)
+
+        # Build state update – include date overrides if provided
+        state_update: Dict[str, Any] = {
+            "criterios_aprovados": True,
+            "criterios": criterios
+        }
+        if "data_inicial" in payload:
+            state_update["data_inicial"] = payload["data_inicial"]
+        if "data_final" in payload:
+            state_update["data_final"] = payload["data_final"]
         
         # Injeta aprovação e novos critérios
         workflow_app.update_state(
             config,
-            {"criterios_aprovados": True, "criterios": criterios},
+            state_update,
             as_node="node_gerar_criterios"
         )
         
@@ -476,6 +507,96 @@ def enviar_feedback(thread_id: str, payload: Dict[str, Any], background_tasks: B
             "message": "Re-triagem de contratações iniciada com o feedback em segundo plano."
         }
 
+# ==========================================
+# Stop / Resume Endpoints
+# ==========================================
+
+@router.post("/workflow/{thread_id}/stop")
+def parar_workflow(thread_id: str, db: Session = Depends(get_db)):
+    """
+    Sinaliza que o workflow deve ser pausado. A triagem em andamento terminará
+    o candidato atual e então sairá do loop de forma limpa.
+    """
+    from app.db.models import WorkflowProgress
+    progress = db.query(WorkflowProgress).filter(WorkflowProgress.thread_id == thread_id).first()
+    if not progress:
+        raise HTTPException(status_code=404, detail="Workflow não encontrado ou ainda não iniciou a triagem.")
+    
+    if progress.status not in ("running",):
+        raise HTTPException(status_code=400, detail=f"Workflow não está em execução (status atual: {progress.status}).")
+
+    progress.status = "paused"
+    db.commit()
+    return {"thread_id": thread_id, "status": "paused", "message": "Sinal de pausa enviado. A triagem será pausada após o candidato atual."}
+
+
+@router.post("/workflow/{thread_id}/resume")
+def retomar_workflow(thread_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """
+    Retoma um workflow pausado de onde parou.
+    """
+    from app.db.models import WorkflowProgress
+    config = {"configurable": {"thread_id": thread_id}}
+    state = workflow_app.get_state(config)
+
+    if not state.values:
+        raise HTTPException(status_code=404, detail="Workflow não encontrado.")
+
+    progress = db.query(WorkflowProgress).filter(WorkflowProgress.thread_id == thread_id).first()
+    if not progress:
+        raise HTTPException(status_code=404, detail="Registro de progresso não encontrado.")
+
+    if progress.status != "paused":
+        raise HTTPException(status_code=400, detail=f"Workflow não está pausado (status atual: {progress.status}).")
+
+    progress.status = "running"
+    db.commit()
+
+    background_tasks.add_task(run_workflow_in_background, thread_id)
+    return {
+        "thread_id": thread_id,
+        "status": "processing_triage",
+        "message": "Triagem retomada em segundo plano.",
+        "processed": progress.processed_items,
+        "total": progress.total_items
+    }
+
+# ==========================================
+# Pre-Search Counts Endpoint
+# ==========================================
+
+@router.post("/workflow/pre-search-counts")
+def pre_search_counts(request: PreSearchCountsRequest):
+    """
+    Executa contagens paralelas no PNCP para o objeto principal e seus sinônimos.
+    Não faz chamadas LLM — apenas bate na API pública do PNCP com tamanho_pagina=1
+    e retorna o totalRegistros de cada termo.
+    """
+    client = PNCPClient(timeout=15)
+    termos = [request.objeto] + list(request.sinonimos)
+
+    def fetch_count(termo: str) -> int:
+        return client.buscar_contagem_por_texto(
+            query=termo,
+            data_inicial=request.data_inicial,
+            data_final=request.data_final
+        )
+
+    counts: Dict[str, int] = {}
+    with ThreadPoolExecutor(max_workers=min(len(termos), 8)) as executor:
+        futures = {executor.submit(fetch_count, termo): termo for termo in termos}
+        for future, termo in futures.items():
+            try:
+                counts[termo] = future.result(timeout=20)
+            except Exception as e:
+                logger.error(f"Erro ao buscar contagem para '{termo}': {e}")
+                counts[termo] = 0
+
+    return {
+        "objeto": request.objeto,
+        "counts": counts
+    }
+
 @router.get("/workflow/history")
 def listar_historico_workflows():
     """
@@ -502,6 +623,7 @@ def listar_historico_workflows():
                     "thread_id": tid,
                     "descricao_necessidade": state.values.get("descricao_necessidade"),
                     "data_inicial": state.values.get("data_inicial"),
+                    "data_final": state.values.get("data_final"),
                     "status": "completed" if not state.next else state.next[0],
                     "criterios_aprovados": state.values.get("criterios_aprovados"),
                     "resultados_aprovados": state.values.get("resultados_aprovados"),
