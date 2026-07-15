@@ -37,3 +37,29 @@ class LLMProvider(Base):
     retries = Column(Integer, nullable=True, default=1)
     enabled = Column(Boolean, default=True)
     priority = Column(Integer, default=0)
+
+class LLMCallLog(Base):
+    __tablename__ = "llm_call_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    thread_id = Column(String, index=True, nullable=True)
+    model = Column(String, nullable=False)
+    attempt = Column(Integer, nullable=False)
+    status = Column(String, nullable=False)  # "pending", "success", "failed"
+    error = Column(String, nullable=True)
+    prompt_tokens = Column(Integer, nullable=True)
+    completion_tokens = Column(Integer, nullable=True)
+    latency = Column(Float, nullable=True)
+    timestamp = Column(DateTime, default=datetime.utcnow)
+
+class WorkflowProgress(Base):
+    __tablename__ = "workflow_progress"
+
+    id = Column(Integer, primary_key=True, index=True)
+    thread_id = Column(String, unique=True, index=True, nullable=False)
+    current_step = Column(String, nullable=False)  # "criteria", "triage", "completed"
+    total_items = Column(Integer, default=0)
+    processed_items = Column(Integer, default=0)
+    status = Column(String, nullable=False)  # "running", "paused", "completed", "error"
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+

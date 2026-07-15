@@ -3,12 +3,50 @@ import sqlite3
 from typing import TypedDict, List, Dict, Any, Optional
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langchain_core.runnables import RunnableConfig
 
 from app.domain.models import CriteriosBusca, ContratacaoPNCP
 from app.llm.factory import obter_llm
 from app.services.triage import TriageService
 from app.services.ingestion import IngestionService
 from app.db.session import DB_PATH, SessionLocal
+
+def update_workflow_progress(
+    thread_id: Optional[str],
+    step: str,
+    status: str,
+    processed: int = 0,
+    total: int = 0
+) -> None:
+    if not thread_id:
+        return
+    try:
+        from app.db.session import SessionLocal
+        from app.db.models import WorkflowProgress
+        db = SessionLocal()
+        try:
+            progress = db.query(WorkflowProgress).filter(WorkflowProgress.thread_id == thread_id).first()
+            if progress:
+                progress.current_step = step
+                progress.status = status
+                progress.processed_items = processed
+                progress.total_items = total
+            else:
+                progress = WorkflowProgress(
+                    thread_id=thread_id,
+                    current_step=step,
+                    status=status,
+                    processed_items=processed,
+                    total_items=total
+                )
+                db.add(progress)
+            db.commit()
+        finally:
+            db.close()
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).error(f"Error updating workflow progress: {e}")
+
 
 # 1. State Schema
 class WorkflowState(TypedDict):
@@ -26,12 +64,14 @@ class WorkflowState(TypedDict):
     mensagem_erro: Optional[str]
 
 # 2. Node Functions
-def node_gerar_criterios(state: WorkflowState) -> Dict[str, Any]:
+def node_gerar_criterios(state: WorkflowState, config: RunnableConfig) -> Dict[str, Any]:
     """
     Gera critérios de busca técnicos a partir da necessidade descrita pelo usuário.
     """
+    thread_id = config.get("configurable", {}).get("thread_id")
+    update_workflow_progress(thread_id, "criteria", "running", 0, 1)
     try:
-        llm = obter_llm()
+        llm = obter_llm(thread_id=thread_id)
         triage_service = TriageService(llm=llm)
         
         feedback = state.get("feedback_criterios", "")
@@ -43,6 +83,7 @@ def node_gerar_criterios(state: WorkflowState) -> Dict[str, Any]:
             descricao_necessidade=desc
         )
         
+        update_workflow_progress(thread_id, "criteria", "completed", 1, 1)
         return {
             "criterios": criterios,
             "criterios_aprovados": False,  # Reseta para aprovação humana
@@ -50,14 +91,16 @@ def node_gerar_criterios(state: WorkflowState) -> Dict[str, Any]:
             "mensagem_erro": None
         }
     except Exception as e:
+        update_workflow_progress(thread_id, "criteria", "error", 0, 1)
         return {
             "mensagem_erro": f"Erro em node_gerar_criterios: {str(e)}"
         }
 
-def node_buscar_e_triar(state: WorkflowState) -> Dict[str, Any]:
+def node_buscar_e_triar(state: WorkflowState, config: RunnableConfig) -> Dict[str, Any]:
     """
     Busca as contratações no PNCP e realiza a triagem IA.
     """
+    thread_id = config.get("configurable", {}).get("thread_id")
     try:
         criterios = state.get("criterios")
         data_inicial = state.get("data_inicial")
@@ -88,8 +131,10 @@ def node_buscar_e_triar(state: WorkflowState) -> Dict[str, Any]:
         finally:
             db.close()
             
+        update_workflow_progress(thread_id, "triage", "running", 0, len(candidatos))
+            
         # TriageService avalia os candidatos contra os critérios técnicos
-        llm = obter_llm()
+        llm = obter_llm(thread_id=thread_id)
         triage_service = TriageService(llm=llm)
         
         criterios_eval = criterios
@@ -105,7 +150,8 @@ def node_buscar_e_triar(state: WorkflowState) -> Dict[str, Any]:
             
         resultados_triagem = triage_service.avaliar_candidatos(
             criterios=criterios_eval,
-            candidatos=candidatos
+            candidatos=candidatos,
+            thread_id=thread_id
         )
         
         # Filtrar candidatos excluídos manualmente
@@ -116,6 +162,7 @@ def node_buscar_e_triar(state: WorkflowState) -> Dict[str, Any]:
                 if str(r["contratacao"]["numero_controle_pncp"]) not in excluidos
             ]
         
+        update_workflow_progress(thread_id, "triage", "completed", len(candidatos), len(candidatos))
         return {
             "candidatos": candidatos,
             "resultados_triagem": resultados_triagem,
@@ -124,18 +171,22 @@ def node_buscar_e_triar(state: WorkflowState) -> Dict[str, Any]:
             "mensagem_erro": None
         }
     except Exception as e:
+        update_workflow_progress(thread_id, "triage", "error", 0, 0)
         return {
             "mensagem_erro": f"Erro em node_buscar_e_triar: {str(e)}"
         }
 
 
-def node_finalizar(state: WorkflowState) -> Dict[str, Any]:
+def node_finalizar(state: WorkflowState, config: RunnableConfig) -> Dict[str, Any]:
     """
     Consolida e finaliza o fluxo.
     """
+    thread_id = config.get("configurable", {}).get("thread_id")
+    update_workflow_progress(thread_id, "completed", "completed", 0, 0)
     return {
         "mensagem_erro": None
     }
+
 
 # 3. Routing Functions
 def route_after_criterios(state: WorkflowState) -> str:

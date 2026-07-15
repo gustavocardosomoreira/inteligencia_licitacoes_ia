@@ -266,6 +266,43 @@ def stream_workflow(thread_id: str):
                     yield "event: error\ndata: {\"detail\": \"Workflow não encontrado\"}\n\n"
                     return
                     
+                # Query workflow progress and LLM call logs to stream in real-time
+                from app.db.session import SessionLocal
+                from app.db.models import WorkflowProgress, LLMCallLog
+                
+                db = SessionLocal()
+                try:
+                    progress_obj = db.query(WorkflowProgress).filter(WorkflowProgress.thread_id == thread_id).first()
+                    if progress_obj:
+                        progress_data = {
+                            "step": progress_obj.current_step,
+                            "status": progress_obj.status,
+                            "processed": progress_obj.processed_items,
+                            "total": progress_obj.total_items
+                        }
+                        yield f"event: progress\ndata: {json.dumps(progress_data)}\n\n"
+                        
+                    logs_obj = db.query(LLMCallLog).filter(LLMCallLog.thread_id == thread_id).order_by(LLMCallLog.id.asc()).all()
+                    if logs_obj:
+                        logs_data = [
+                            {
+                                "model": log.model,
+                                "attempt": log.attempt,
+                                "status": log.status,
+                                "error": log.error,
+                                "prompt_tokens": log.prompt_tokens,
+                                "completion_tokens": log.completion_tokens,
+                                "latency": log.latency,
+                                "timestamp": log.timestamp.isoformat() if log.timestamp else None
+                            }
+                            for log in logs_obj
+                        ]
+                        yield f"event: llm_logs\ndata: {json.dumps(logs_data)}\n\n"
+                except Exception as db_err:
+                    logger.error(f"Error querying progress/logs in SSE stream: {db_err}")
+                finally:
+                    db.close()
+                    
                 next_nodes = state.next
                 
                 # If there are no next nodes, the workflow has finished
@@ -304,6 +341,7 @@ def stream_workflow(thread_id: str):
             yield "event: error\ndata: {\"detail\": \"Timeout aguardando processamento do workflow\"}\n\n"
         except Exception as e:
             yield f"event: error\ndata: {{\"detail\": \"{str(e)}\"}}\n\n"
+
             
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 

@@ -24,6 +24,11 @@ function App() {
   const [excluidosIds, setExcluidosIds] = useState([]);
   const [feedbackTriagem, setFeedbackTriagem] = useState('');
   
+  // Telemetry & Progress state
+  const [progress, setProgress] = useState({ processed: 0, total: 0 });
+  const [llmLogs, setLlmLogs] = useState([]);
+  const [showLogsConsole, setShowLogsConsole] = useState(false);
+  
   // LLM Configurations State
   const [providers, setProviders] = useState([]);
   const [isEditingProvider, setIsEditingProvider] = useState(false);
@@ -116,6 +121,16 @@ function App() {
       setStatusMessage(data.message);
     });
     
+    eventSource.addEventListener('progress', (e) => {
+      const data = JSON.parse(e.data);
+      setProgress(data);
+    });
+    
+    eventSource.addEventListener('llm_logs', (e) => {
+      const data = JSON.parse(e.data);
+      setLlmLogs(data);
+    });
+    
     eventSource.addEventListener('criteria_ready', (e) => {
       const data = JSON.parse(e.data);
       setCriterios(data);
@@ -151,6 +166,9 @@ function App() {
     
     setWorkflowStatus('generating_criteria');
     setStatusMessage('Inicializando workflow e conectando ao LLM...');
+    setProgress({ processed: 0, total: 0 });
+    setLlmLogs([]);
+    setShowLogsConsole(false);
     
     try {
       const res = await fetch(`${API_BASE}/workflow/start`, {
@@ -184,6 +202,8 @@ function App() {
   const handleApproveCriteria = async () => {
     setWorkflowStatus('processing_triage');
     setStatusMessage('Buscando contratações PNCP e realizando triagem IA...');
+    setProgress({ processed: 0, total: 0 });
+    setLlmLogs([]);
     
     try {
       const res = await fetch(`${API_BASE}/workflow/${threadId}/approve`, {
@@ -603,7 +623,7 @@ function App() {
 
             {/* Loaders */}
             {['generating_criteria', 'processing_triage', 'finalizing', 'retrying_triage', 'regenerating_criteria'].includes(workflowStatus) && (
-              <div className="glass-panel animate-fade-in" style={{ padding: '60px', textAlign: 'center', margin: '40px auto', maxWidth: '600px' }}>
+              <div className="glass-panel animate-fade-in" style={{ padding: '40px 60px', textAlign: 'center', margin: '40px auto', maxWidth: '600px' }}>
                 <div style={{ 
                   width: '50px', height: '50px', 
                   border: '4px solid var(--border-color)', 
@@ -613,7 +633,136 @@ function App() {
                   margin: '0 auto 24px'
                 }} />
                 <h3 style={{ fontSize: '1.25rem', marginBottom: '8px' }}>Processando...</h3>
-                <p style={{ color: 'var(--text-secondary)' }}>{statusMessage}</p>
+                <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem' }}>{statusMessage}</p>
+                
+                {/* Real-time Progress Bar */}
+                {progress.total > 0 && (
+                  <div style={{ marginTop: '24px', width: '100%', textAlign: 'left' }}>
+                    <div style={{ 
+                      height: '8px', 
+                      width: '100%', 
+                      backgroundColor: 'rgba(255,255,255,0.06)', 
+                      borderRadius: '4px', 
+                      overflow: 'hidden',
+                      border: '1px solid rgba(255,255,255,0.08)'
+                    }}>
+                      <div style={{ 
+                        height: '100%', 
+                        width: `${(progress.processed / progress.total) * 100}%`, 
+                        backgroundColor: 'var(--accent-primary)',
+                        transition: 'width 0.4s ease-out',
+                        boxShadow: '0 0 12px var(--accent-primary)'
+                      }} />
+                    </div>
+                    <div style={{ 
+                      display: 'flex', 
+                      justifyContent: 'space-between', 
+                      fontSize: '0.75rem', 
+                      color: 'var(--text-secondary)',
+                      marginTop: '6px'
+                    }}>
+                      <span>Progresso da Triagem</span>
+                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                        {progress.processed} / {progress.total} editais ({Math.round((progress.processed / progress.total) * 100)}%)
+                      </span>
+                    </div>
+                  </div>
+                )}
+                
+                {/* Real-time Collapsible Routing Console */}
+                {llmLogs.length > 0 && (
+                  <div style={{ marginTop: '32px', textAlign: 'left' }}>
+                    <button 
+                      type="button"
+                      className="btn btn-secondary" 
+                      onClick={() => setShowLogsConsole(!showLogsConsole)}
+                      style={{ 
+                        fontSize: '0.75rem', 
+                        padding: '6px 12px', 
+                        display: 'flex', 
+                        alignItems: 'center', 
+                        gap: '6px',
+                        margin: '0 auto',
+                        backgroundColor: 'rgba(255,255,255,0.03)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: 'var(--radius-sm)'
+                      }}
+                    >
+                      <span>{showLogsConsole ? '🔽 Ocultar' : '▶️ Mostrar'} Console de Roteamento IA</span>
+                      <span className="badge" style={{ backgroundColor: 'rgba(255,255,255,0.1)', color: 'white', fontSize: '0.7rem', padding: '2px 6px', borderRadius: '4px' }}>
+                        {llmLogs.length} chamadas
+                      </span>
+                    </button>
+                    
+                    {showLogsConsole && (
+                      <div className="glass-panel" style={{ 
+                        marginTop: '16px', 
+                        padding: '16px', 
+                        backgroundColor: 'rgba(0,0,0,0.6)', 
+                        fontFamily: 'SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace', 
+                        fontSize: '0.75rem',
+                        maxHeight: '220px',
+                        overflowY: 'auto',
+                        border: '1px solid rgba(255,255,255,0.08)',
+                        borderRadius: 'var(--radius-sm)',
+                        boxShadow: 'inset 0 2px 8px rgba(0,0,0,0.5)',
+                        lineHeight: '1.4'
+                      }}>
+                        <div style={{ color: 'var(--text-muted)', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '8px', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '4px', letterSpacing: '0.05em' }}>
+                          Registro de Chamadas do Roteador (Live):
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          {llmLogs.map((log, index) => {
+                            let statusColor = 'var(--text-secondary)';
+                            let statusSymbol = '⚪';
+                            if (log.status === 'success') {
+                              statusColor = '#10b981'; // Green
+                              statusSymbol = '🟢';
+                            } else if (log.status === 'failed') {
+                              statusColor = '#ef4444'; // Red
+                              statusSymbol = '🔴';
+                            } else if (log.status === 'pending') {
+                              statusColor = 'var(--warning)'; // Yellow
+                              statusSymbol = '🔄';
+                            } else if (log.status === 'skipped') {
+                              statusColor = '#f59e0b'; // Amber
+                              statusSymbol = '🟡';
+                            }
+                            
+                            return (
+                              <div key={index} style={{ borderBottom: '1px dotted rgba(255,255,255,0.05)', paddingBottom: '6px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                                  <span style={{ color: statusColor, fontWeight: 'bold' }}>
+                                    {statusSymbol} {log.model} (Tentativa {log.attempt})
+                                  </span>
+                                  <span style={{ color: 'var(--text-muted)', fontSize: '0.7rem' }}>
+                                    {log.latency ? `${log.latency.toFixed(2)}s` : ''}
+                                  </span>
+                                </div>
+                                {log.status === 'success' && (
+                                  <div style={{ color: 'var(--text-muted)', fontSize: '0.7rem', marginTop: '2px', paddingLeft: '20px' }}>
+                                    Tokens: {log.prompt_tokens} (prompt) | {log.completion_tokens} (resposta)
+                                  </div>
+                                )}
+                                {log.status === 'failed' && (
+                                  <div style={{ color: '#fca5a5', fontSize: '0.7rem', marginTop: '2px', paddingLeft: '20px', whiteSpace: 'pre-wrap' }}>
+                                    Erro: {log.error}
+                                  </div>
+                                )}
+                                {log.status === 'skipped' && (
+                                  <div style={{ color: '#fde047', fontSize: '0.7rem', marginTop: '2px', paddingLeft: '20px' }}>
+                                    Ignorado: {log.error}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+                
                 <style>{`@keyframes spin { 100% { transform: rotate(360deg); } }`}</style>
               </div>
             )}

@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Any, List, Dict, Optional
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, AIMessage
@@ -28,6 +29,7 @@ def convert_to_litellm_messages(messages: List[BaseMessage]) -> List[Dict[str, A
 
 class RouterLLM(BaseChatModel):
     models_config: List[Dict[str, Any]] = Field(default_factory=list)
+    thread_id: Optional[str] = Field(default=None)
 
     def __init__(self, **kwargs: Any):
         # Allow both router_models and models_config
@@ -48,6 +50,60 @@ class RouterLLM(BaseChatModel):
                 raise ValueError("Each model configuration must be a dict with a 'model' key")
                 
         super().__init__(**kwargs)
+
+    def _create_log_entry(self, model_name: str, attempt: int) -> Optional[int]:
+        if not self.thread_id:
+            return None
+        try:
+            from app.db.session import SessionLocal
+            from app.db.models import LLMCallLog
+            db = SessionLocal()
+            try:
+                log_entry = LLMCallLog(
+                    thread_id=self.thread_id,
+                    model=model_name,
+                    attempt=attempt,
+                    status="pending"
+                )
+                db.add(log_entry)
+                db.commit()
+                db.refresh(log_entry)
+                return log_entry.id
+            finally:
+                db.close()
+        except Exception as e:
+            logger.error(f"Error creating LLM call log entry: {e}")
+            return None
+
+    def _update_log_entry(
+        self,
+        log_id: Optional[int],
+        status: str,
+        error: Optional[str] = None,
+        prompt_tokens: Optional[int] = None,
+        completion_tokens: Optional[int] = None,
+        latency: Optional[float] = None
+    ) -> None:
+        if log_id is None:
+            return
+        try:
+            from app.db.session import SessionLocal
+            from app.db.models import LLMCallLog
+            db = SessionLocal()
+            try:
+                db.query(LLMCallLog).filter(LLMCallLog.id == log_id).update({
+                    "status": status,
+                    "error": error,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "latency": latency
+                })
+                db.commit()
+            finally:
+                db.close()
+        except Exception as e:
+            logger.error(f"Error updating LLM call log entry {log_id}: {e}")
+
 
     @property
     def _llm_type(self) -> str:
@@ -151,6 +207,8 @@ class RouterLLM(BaseChatModel):
             input_limit = config.get("input_token_limit")
             if input_limit and estimated_tokens > input_limit:
                 logger.warning(f"Skipping model {model_name}: prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
+                log_id = self._create_log_entry(model_name, idx + 1)
+                self._update_log_entry(log_id, status="skipped", error=f"Excede limite: {estimated_tokens} > {input_limit} tokens")
                 continue
                 
             model_params = config.copy()
@@ -163,6 +221,9 @@ class RouterLLM(BaseChatModel):
             
             logger.info(f"Routing request to model {model_name} (Attempt {idx+1}/{len(active_configs)})")
             
+            log_id = self._create_log_entry(model_name, idx + 1)
+            start_time = time.time()
+            
             try:
                 response = litellm.completion(
                     model=model_name,
@@ -171,8 +232,21 @@ class RouterLLM(BaseChatModel):
                     **merged_params
                 )
                 
+                latency = time.time() - start_time
                 content = response.choices[0].message.content or ""
                 model_used = response.get("model", model_name)
+                
+                usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
+                prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
+                completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
+                
+                self._update_log_entry(
+                    log_id,
+                    status="success",
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    latency=latency
+                )
                 
                 ai_message = AIMessage(
                     content=content,
@@ -184,7 +258,14 @@ class RouterLLM(BaseChatModel):
                 return ChatResult(generations=[ChatGeneration(message=ai_message)])
                 
             except FALLBACK_EXCEPTIONS as e:
+                latency = time.time() - start_time
                 logger.warning(f"Model {model_name} failed with recoverable error. Trying next. Error: {type(e).__name__} - {str(e)}")
+                self._update_log_entry(
+                    log_id,
+                    status="failed",
+                    error=f"{type(e).__name__}: {str(e)}",
+                    latency=latency
+                )
                 last_exception = e
                 continue
                 
@@ -229,6 +310,8 @@ class RouterLLM(BaseChatModel):
             input_limit = config.get("input_token_limit")
             if input_limit and estimated_tokens > input_limit:
                 logger.warning(f"Skipping model {model_name} (async): prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
+                log_id = self._create_log_entry(model_name, idx + 1)
+                self._update_log_entry(log_id, status="skipped", error=f"Excede limite: {estimated_tokens} > {input_limit} tokens")
                 continue
                 
             model_params = config.copy()
@@ -241,6 +324,9 @@ class RouterLLM(BaseChatModel):
             
             logger.info(f"Routing async request to model {model_name} (Attempt {idx+1}/{len(active_configs)})")
             
+            log_id = self._create_log_entry(model_name, idx + 1)
+            start_time = time.time()
+            
             try:
                 response = await litellm.acompletion(
                     model=model_name,
@@ -249,8 +335,21 @@ class RouterLLM(BaseChatModel):
                     **merged_params
                 )
                 
+                latency = time.time() - start_time
                 content = response.choices[0].message.content or ""
                 model_used = response.get("model", model_name)
+                
+                usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
+                prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
+                completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
+                
+                self._update_log_entry(
+                    log_id,
+                    status="success",
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    latency=latency
+                )
                 
                 ai_message = AIMessage(
                     content=content,
@@ -262,7 +361,14 @@ class RouterLLM(BaseChatModel):
                 return ChatResult(generations=[ChatGeneration(message=ai_message)])
                 
             except FALLBACK_EXCEPTIONS as e:
+                latency = time.time() - start_time
                 logger.warning(f"Async model {model_name} failed with recoverable error. Trying next. Error: {type(e).__name__} - {str(e)}")
+                self._update_log_entry(
+                    log_id,
+                    status="failed",
+                    error=f"{type(e).__name__}: {str(e)}",
+                    latency=latency
+                )
                 last_exception = e
                 continue
                 

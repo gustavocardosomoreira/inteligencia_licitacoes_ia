@@ -1,4 +1,4 @@
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.runnables import RunnableSequence
 
@@ -37,7 +37,12 @@ class TriageService:
         
         return resultado_pydantic
 
-    def avaliar_candidatos(self, criterios: CriteriosBusca, candidatos: List[ContratacaoPNCP]) -> List[Dict[str, Any]]:
+    def avaliar_candidatos(
+        self,
+        criterios: CriteriosBusca,
+        candidatos: List[ContratacaoPNCP],
+        thread_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         """
         Avalia uma lista de contratações do PNCP contra os critérios gerados.
         Retorna a lista anotada com a classificação (MATCH, COMPLETO, PARCIAL, DISCARD).
@@ -45,7 +50,8 @@ class TriageService:
         contexto = rag_conhecimento.obter_contexto()
         resultados_finais = []
         
-        for candidato in candidatos:
+        total_items = len(candidatos)
+        for idx, candidato in enumerate(candidatos):
             # Invoca o LLM para classificar cada candidato
             avaliacao: ResultadoTriagem = self.chain_triagem.invoke({
                 "contexto_base_conhecimento": contexto,
@@ -64,4 +70,23 @@ class TriageService:
                 "triagem_ia": avaliacao.model_dump()
             })
             
+            # Incrementa o progresso na base
+            if thread_id:
+                try:
+                    from app.db.session import SessionLocal
+                    from app.db.models import WorkflowProgress
+                    db = SessionLocal()
+                    try:
+                        db.query(WorkflowProgress).filter(WorkflowProgress.thread_id == thread_id).update({
+                            "processed_items": idx + 1,
+                            "total_items": total_items
+                        })
+                        db.commit()
+                    finally:
+                        db.close()
+                except Exception as e:
+                    import logging
+                    logging.getLogger(__name__).error(f"Error updating progress in loop: {e}")
+            
         return resultados_finais
+
