@@ -33,6 +33,19 @@ class Settings(BaseSettings):
     LLM_ROUTER_TIMEOUT: int = 30
     LLM_ROUTER_MAX_RETRIES: int = 1
 
+    # Limites de Rate Limit por modelo (RPM = Requests Per Minute, RPD = Requests Per Day).
+    # A chave "default" é usada como fallback quando o modelo não corresponde a nenhuma entrada.
+    # Chaves do dicionário são substrings do nome do modelo (case-insensitive).
+    LLM_RATE_LIMITS: Dict[str, Dict[str, int]] = {
+        "openrouter/qwen/qwen-2.5-72b-instruct:free": {"RPM": 20, "RPD": 50},
+        "openrouter/meta-llama/llama-3.1-8b-instruct:free": {"RPM": 20, "RPD": 50},
+        "openrouter/google/gemma-3-9b-it:free": {"RPM": 20, "RPD": 50},
+        "gemini/gemini-1.5-flash": {"RPM": 15, "RPD": 1500},
+        "gemini/gemini-1.5-pro": {"RPM": 2, "RPD": 50},
+        "gemini/gemini-2.0-flash": {"RPM": 15, "RPD": 1500},
+        "default": {"RPM": 60, "RPD": 10000},
+    }
+
     @property
     def router_models_list(self) -> list[dict[str, Any]]:
         """

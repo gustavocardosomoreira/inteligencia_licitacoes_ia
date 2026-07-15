@@ -298,6 +298,22 @@ def stream_workflow(thread_id: str):
                             for log in logs_obj
                         ]
                         yield f"event: llm_logs\ndata: {json.dumps(logs_data)}\n\n"
+
+                    # Compute and stream active cooldowns for all enabled providers
+                    from app.db.models import LLMProvider
+                    from app.llm.router import check_model_rate_limit
+                    enabled_providers = db.query(LLMProvider).filter(LLMProvider.enabled == True).all()
+                    cooldowns_data = []
+                    for provider in enabled_providers:
+                        is_limited, reason, remaining = check_model_rate_limit(provider.model)
+                        if is_limited:
+                            cooldowns_data.append({
+                                "model": provider.model,
+                                "name": provider.name,
+                                "reason": reason,
+                                "remaining_seconds": remaining
+                            })
+                    yield f"event: llm_cooldowns\ndata: {json.dumps(cooldowns_data)}\n\n"
                 except Exception as db_err:
                     logger.error(f"Error querying progress/logs in SSE stream: {db_err}")
                 finally:

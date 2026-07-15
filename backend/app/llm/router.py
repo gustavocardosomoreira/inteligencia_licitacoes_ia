@@ -1,6 +1,7 @@
 import logging
 import time
-from typing import Any, List, Dict, Optional
+from datetime import datetime, timedelta
+from typing import Any, List, Dict, Optional, Tuple
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, AIMessage
 from langchain_core.outputs import ChatResult, ChatGeneration
@@ -26,6 +27,98 @@ def convert_to_litellm_messages(messages: List[BaseMessage]) -> List[Dict[str, A
             role = "user"
         litellm_messages.append({"role": role, "content": msg.content})
     return litellm_messages
+
+
+def get_rate_limit_config(model_name: str) -> Dict[str, int]:
+    """
+    Retorna a configuração de rate limit (RPM/RPD) para um dado modelo.
+    Realiza match por substring (case-insensitive) contra as chaves definidas em settings.LLM_RATE_LIMITS.
+    Faz fallback para a entrada 'default' se nenhuma chave corresponder.
+    """
+    from app.core.config import settings
+    model_lower = model_name.lower()
+    for key, limits in settings.LLM_RATE_LIMITS.items():
+        if key == "default":
+            continue
+        if key.lower() in model_lower or model_lower in key.lower():
+            return limits
+    return settings.LLM_RATE_LIMITS.get("default", {"RPM": 60, "RPD": 10000})
+
+
+def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Optional[float]]:
+    """
+    Verifica se o modelo está em cooldown por rate limiting.
+
+    Estratégia:
+    1. Verifica se houve um erro HTTP 429 (RateLimitError) nos últimos 60 segundos -> cooldown fixo de 60s.
+    2. Conta chamadas recentes (RPM: último minuto, RPD: últimas 24h) excluindo skips.
+       Se exceder o limite, calcula quanto tempo resta até o request mais antigo sair da janela.
+
+    Returns:
+        (is_limited, reason_str, remaining_seconds)
+    """
+    try:
+        from app.db.session import SessionLocal
+        from app.db.models import LLMCallLog
+        db = SessionLocal()
+        try:
+            now = datetime.utcnow()
+            one_minute_ago = now - timedelta(seconds=60)
+            one_day_ago = now - timedelta(hours=24)
+
+            # 1. Check for hard 429 rate limit error in the last 60 seconds
+            hard_rate_limit = db.query(LLMCallLog).filter(
+                LLMCallLog.model == model_name,
+                LLMCallLog.status == "failed",
+                LLMCallLog.error.ilike("%ratelimit%"),
+                LLMCallLog.timestamp >= one_minute_ago
+            ).order_by(LLMCallLog.timestamp.desc()).first()
+
+            if hard_rate_limit:
+                elapsed = (now - hard_rate_limit.timestamp).total_seconds()
+                remaining = max(0.0, 60.0 - elapsed)
+                if remaining > 0:
+                    return True, "HTTP 429 Rate Limit recebido do provedor", remaining
+
+            # 2. Sliding window check (skip skipped statuses)
+            SKIP_STATUSES = ("skipped", "skipped_rate_limit")
+            limits = get_rate_limit_config(model_name)
+            rpm_limit = limits.get("RPM", 60)
+            rpd_limit = limits.get("RPD", 10000)
+
+            # RPM check: count requests in the last 60 seconds
+            recent_rpm_logs = db.query(LLMCallLog).filter(
+                LLMCallLog.model == model_name,
+                LLMCallLog.status.notin_(SKIP_STATUSES),
+                LLMCallLog.timestamp >= one_minute_ago
+            ).order_by(LLMCallLog.timestamp.asc()).all()
+
+            if len(recent_rpm_logs) >= rpm_limit:
+                # Calculate how many seconds until the oldest request exits the window
+                oldest = recent_rpm_logs[0].timestamp
+                remaining = max(0.0, 60.0 - (now - oldest).total_seconds())
+                if remaining > 0:
+                    return True, f"Limite de RPM atingido ({rpm_limit} req/min)", remaining
+
+            # RPD check: count requests in the last 24 hours
+            recent_rpd_logs = db.query(LLMCallLog).filter(
+                LLMCallLog.model == model_name,
+                LLMCallLog.status.notin_(SKIP_STATUSES),
+                LLMCallLog.timestamp >= one_day_ago
+            ).order_by(LLMCallLog.timestamp.asc()).all()
+
+            if len(recent_rpd_logs) >= rpd_limit:
+                oldest = recent_rpd_logs[0].timestamp
+                remaining = max(0.0, 86400.0 - (now - oldest).total_seconds())
+                if remaining > 0:
+                    return True, f"Limite de RPD atingido ({rpd_limit} req/dia)", remaining
+
+            return False, None, None
+        finally:
+            db.close()
+    except Exception as e:
+        logger.warning(f"Não foi possível verificar rate limit para {model_name}: {e}")
+        return False, None, None
 
 class RouterLLM(BaseChatModel):
     models_config: List[Dict[str, Any]] = Field(default_factory=list)
@@ -224,6 +317,20 @@ class RouterLLM(BaseChatModel):
             log_id = self._create_log_entry(model_name, idx + 1)
             start_time = time.time()
             
+            # Check rate limit before attempting the call
+            is_limited, rl_reason, rl_remaining = check_model_rate_limit(model_name)
+            if is_limited:
+                logger.warning(
+                    f"Model {model_name} is rate-limited. Reason: {rl_reason}. "
+                    f"Cooldown: {rl_remaining:.0f}s. Skipping."
+                )
+                self._update_log_entry(
+                    log_id,
+                    status="skipped_rate_limit",
+                    error=f"{rl_reason} | Cooldown: {rl_remaining:.0f}s"
+                )
+                continue
+            
             try:
                 response = litellm.completion(
                     model=model_name,
@@ -327,6 +434,20 @@ class RouterLLM(BaseChatModel):
             log_id = self._create_log_entry(model_name, idx + 1)
             start_time = time.time()
             
+            # Check rate limit before attempting the async call
+            is_limited, rl_reason, rl_remaining = check_model_rate_limit(model_name)
+            if is_limited:
+                logger.warning(
+                    f"Async model {model_name} is rate-limited. Reason: {rl_reason}. "
+                    f"Cooldown: {rl_remaining:.0f}s. Skipping."
+                )
+                self._update_log_entry(
+                    log_id,
+                    status="skipped_rate_limit",
+                    error=f"{rl_reason} | Cooldown: {rl_remaining:.0f}s"
+                )
+                continue
+
             try:
                 response = await litellm.acompletion(
                     model=model_name,

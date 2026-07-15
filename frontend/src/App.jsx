@@ -29,6 +29,8 @@ function App() {
   const [llmLogs, setLlmLogs] = useState([]);
   const [showLogsConsole, setShowLogsConsole] = useState(false);
   const [showCriteriaDetail, setShowCriteriaDetail] = useState(false);
+  // Rate-limit cooldown state: { [model]: { reason, remaining_seconds, name } }
+  const [cooldowns, setCooldowns] = useState({});
   
   // LLM Configurations State
   const [providers, setProviders] = useState([]);
@@ -40,6 +42,25 @@ function App() {
   
   // Toggle cloud/local
   const [localCloudToggle, setLocalCloudToggle] = useState('cloud'); // 'cloud' or 'local'
+
+  // Countdown ticker: decrement each active cooldown by 1s every second
+  useEffect(() => {
+    const hasCooldowns = Object.keys(cooldowns).length > 0;
+    if (!hasCooldowns) return;
+    const timer = setInterval(() => {
+      setCooldowns(prev => {
+        const next = {};
+        for (const [model, info] of Object.entries(prev)) {
+          const remaining = info.remaining_seconds - 1;
+          if (remaining > 0) {
+            next[model] = { ...info, remaining_seconds: remaining };
+          }
+        }
+        return next;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldowns]);
 
   // Load providers and history at startup
   useEffect(() => {
@@ -131,6 +152,23 @@ function App() {
       const data = JSON.parse(e.data);
       setLlmLogs(data);
     });
+
+    eventSource.addEventListener('llm_cooldowns', (e) => {
+      const data = JSON.parse(e.data); // array of { model, name, reason, remaining_seconds }
+      setCooldowns(prev => {
+        // Build a fresh map from latest server data, preserving client-side countdown for unchanged entries
+        const next = {};
+        for (const item of data) {
+          const existing = prev[item.model];
+          // Use server value if it's more accurate (within 2s drift tolerance)
+          const remaining = existing && Math.abs(existing.remaining_seconds - item.remaining_seconds) < 2
+            ? existing.remaining_seconds
+            : item.remaining_seconds;
+          next[item.model] = { ...item, remaining_seconds: remaining };
+        }
+        return next;
+      });
+    });
     
     eventSource.addEventListener('criteria_ready', (e) => {
       const data = JSON.parse(e.data);
@@ -169,6 +207,7 @@ function App() {
     setStatusMessage('Inicializando workflow e conectando ao LLM...');
     setProgress({ processed: 0, total: 0 });
     setLlmLogs([]);
+    setCooldowns({});
     setShowLogsConsole(false);
     
     try {
@@ -340,7 +379,9 @@ function App() {
   const handleNewSearch = () => {
     setThreadId(null);
     setWorkflowStatus('idle');
-    setDescricaoNecessidade('');
+    setStatusMessage('');
+    setLlmLogs([]);
+    setCooldowns({});
     setCriterios(null);
     setResultadosTriagem([]);
     setExcluidosIds([]);
@@ -859,6 +900,47 @@ function App() {
                         <div style={{ color: 'var(--text-muted)', fontSize: '0.7rem', fontWeight: 600, textTransform: 'uppercase', marginBottom: '8px', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '4px', letterSpacing: '0.05em' }}>
                           Registro de Chamadas do Roteador (Live):
                         </div>
+
+                        {/* Active cooldown warning panel */}
+                        {Object.keys(cooldowns).length > 0 && (
+                          <div style={{
+                            marginBottom: '12px',
+                            padding: '10px 12px',
+                            backgroundColor: 'rgba(251, 146, 60, 0.08)',
+                            border: '1px solid rgba(251, 146, 60, 0.25)',
+                            borderRadius: '6px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '6px'
+                          }}>
+                            <div style={{ fontSize: '0.65rem', fontWeight: 700, color: '#fb923c', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: '2px' }}>
+                              ⚠️ Modelos em Cooldown por Rate Limit
+                            </div>
+                            {Object.entries(cooldowns).map(([model, info]) => (
+                              <div key={model} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                                <span style={{ color: '#fdba74', fontSize: '0.72rem' }}>
+                                  🟡 <strong>{info.name || model}</strong>
+                                  <span style={{ color: 'var(--text-muted)', fontWeight: 400, marginLeft: '6px' }}>({info.reason})</span>
+                                </span>
+                                <span style={{
+                                  backgroundColor: 'rgba(251,146,60,0.15)',
+                                  border: '1px solid rgba(251,146,60,0.3)',
+                                  borderRadius: '4px',
+                                  padding: '2px 8px',
+                                  color: '#fb923c',
+                                  fontWeight: 700,
+                                  fontSize: '0.72rem',
+                                  minWidth: '70px',
+                                  textAlign: 'center',
+                                  fontVariantNumeric: 'tabular-nums'
+                                }}>
+                                  ⏳ {Math.ceil(info.remaining_seconds)}s
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                           {llmLogs.map((log, index) => {
                             let statusColor = 'var(--text-secondary)';
@@ -875,6 +957,9 @@ function App() {
                             } else if (log.status === 'skipped') {
                               statusColor = '#f59e0b'; // Amber
                               statusSymbol = '🟡';
+                            } else if (log.status === 'skipped_rate_limit') {
+                              statusColor = '#f97316'; // Orange
+                              statusSymbol = '⏳';
                             }
                             
                             return (
@@ -900,6 +985,11 @@ function App() {
                                 {log.status === 'skipped' && (
                                   <div style={{ color: '#fde047', fontSize: '0.7rem', marginTop: '2px', paddingLeft: '20px' }}>
                                     Ignorado: {log.error}
+                                  </div>
+                                )}
+                                {log.status === 'skipped_rate_limit' && (
+                                  <div style={{ color: '#fb923c', fontSize: '0.7rem', marginTop: '2px', paddingLeft: '20px' }}>
+                                    ⏳ Rate limit ativo: {log.error}
                                   </div>
                                 )}
                               </div>
