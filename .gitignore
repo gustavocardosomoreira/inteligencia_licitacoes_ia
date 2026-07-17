@@ -18,9 +18,12 @@ __pycache__/
 *$py.class
 
 # Data & Cache (Ignorar banco local e arquivos cacheados)
-data/db/sqlite.db
+data/db/sqlite.db*
 data/cache/*
 !data/cache/.gitkeep
+
+# Graphify
+graphify-out/
 
 # IDEs
 .vscode/

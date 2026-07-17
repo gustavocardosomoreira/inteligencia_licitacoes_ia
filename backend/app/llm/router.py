@@ -1,0 +1,498 @@
+import logging
+import time
+from datetime import datetime, timedelta
+from typing import Any, List, Dict, Optional, Tuple
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import BaseMessage, AIMessage
+from langchain_core.outputs import ChatResult, ChatGeneration
+from langchain_core.callbacks.manager import CallbackManagerForLLMRun, AsyncCallbackManagerForLLMRun
+from pydantic import Field
+
+logger = logging.getLogger(__name__)
+
+def convert_to_litellm_messages(messages: List[BaseMessage]) -> List[Dict[str, Any]]:
+    if isinstance(messages, str):
+        from langchain_core.messages import HumanMessage
+        messages = [HumanMessage(content=messages)]
+        
+    litellm_messages = []
+    for msg in messages:
+        if msg.type == "system":
+            role = "system"
+        elif msg.type in ("human", "user"):
+            role = "user"
+        elif msg.type in ("ai", "assistant"):
+            role = "assistant"
+        else:
+            role = "user"
+        litellm_messages.append({"role": role, "content": msg.content})
+    return litellm_messages
+
+
+def get_rate_limit_config(model_name: str) -> Dict[str, int]:
+    """
+    Retorna a configuração de rate limit (RPM/RPD) para um dado modelo.
+    Realiza match por substring (case-insensitive) contra as chaves definidas em settings.LLM_RATE_LIMITS.
+    Faz fallback para a entrada 'default' se nenhuma chave corresponder.
+    """
+    from app.core.config import settings
+    model_lower = model_name.lower()
+    for key, limits in settings.LLM_RATE_LIMITS.items():
+        if key == "default":
+            continue
+        if key.lower() in model_lower or model_lower in key.lower():
+            return limits
+    return settings.LLM_RATE_LIMITS.get("default", {"RPM": 60, "RPD": 10000})
+
+
+def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Optional[float]]:
+    """
+    Verifica se o modelo está em cooldown por rate limiting.
+
+    Estratégia:
+    1. Verifica se houve um erro HTTP 429 (RateLimitError) nos últimos 60 segundos -> cooldown fixo de 60s.
+    2. Conta chamadas recentes (RPM: último minuto, RPD: últimas 24h) excluindo skips.
+       Se exceder o limite, calcula quanto tempo resta até o request mais antigo sair da janela.
+
+    Returns:
+        (is_limited, reason_str, remaining_seconds)
+    """
+    try:
+        from app.db.session import SessionLocal
+        from app.db.models import LLMCallLog
+        db = SessionLocal()
+        try:
+            now = datetime.utcnow()
+            one_minute_ago = now - timedelta(seconds=60)
+            one_day_ago = now - timedelta(hours=24)
+
+            # 1. Check for hard 429 rate limit error in the last 60 seconds
+            hard_rate_limit = db.query(LLMCallLog).filter(
+                LLMCallLog.model == model_name,
+                LLMCallLog.status == "failed",
+                LLMCallLog.error.ilike("%ratelimit%"),
+                LLMCallLog.timestamp >= one_minute_ago
+            ).order_by(LLMCallLog.timestamp.desc()).first()
+
+            if hard_rate_limit:
+                elapsed = (now - hard_rate_limit.timestamp).total_seconds()
+                remaining = max(0.0, 60.0 - elapsed)
+                if remaining > 0:
+                    return True, "HTTP 429 Rate Limit recebido do provedor", remaining
+
+            # 2. Sliding window check (skip skipped statuses)
+            SKIP_STATUSES = ("skipped", "skipped_rate_limit")
+            limits = get_rate_limit_config(model_name)
+            rpm_limit = limits.get("RPM", 60)
+            rpd_limit = limits.get("RPD", 10000)
+
+            # RPM check: count requests in the last 60 seconds
+            recent_rpm_logs = db.query(LLMCallLog).filter(
+                LLMCallLog.model == model_name,
+                LLMCallLog.status.notin_(SKIP_STATUSES),
+                LLMCallLog.timestamp >= one_minute_ago
+            ).order_by(LLMCallLog.timestamp.asc()).all()
+
+            if len(recent_rpm_logs) >= rpm_limit:
+                # Calculate how many seconds until the oldest request exits the window
+                oldest = recent_rpm_logs[0].timestamp
+                remaining = max(0.0, 60.0 - (now - oldest).total_seconds())
+                if remaining > 0:
+                    return True, f"Limite de RPM atingido ({rpm_limit} req/min)", remaining
+
+            # RPD check: count requests in the last 24 hours
+            recent_rpd_logs = db.query(LLMCallLog).filter(
+                LLMCallLog.model == model_name,
+                LLMCallLog.status.notin_(SKIP_STATUSES),
+                LLMCallLog.timestamp >= one_day_ago
+            ).order_by(LLMCallLog.timestamp.asc()).all()
+
+            if len(recent_rpd_logs) >= rpd_limit:
+                oldest = recent_rpd_logs[0].timestamp
+                remaining = max(0.0, 86400.0 - (now - oldest).total_seconds())
+                if remaining > 0:
+                    return True, f"Limite de RPD atingido ({rpd_limit} req/dia)", remaining
+
+            return False, None, None
+        finally:
+            db.close()
+    except Exception as e:
+        logger.warning(f"Não foi possível verificar rate limit para {model_name}: {e}")
+        return False, None, None
+
+class RouterLLM(BaseChatModel):
+    models_config: List[Dict[str, Any]] = Field(default_factory=list)
+    thread_id: Optional[str] = Field(default=None)
+
+    def __init__(self, **kwargs: Any):
+        # Allow both router_models and models_config
+        if "router_models" in kwargs and "models_config" not in kwargs:
+            kwargs["models_config"] = kwargs.pop("router_models")
+            
+        if "models_config" not in kwargs or kwargs["models_config"] is None:
+            from app.core.config import settings
+            kwargs["models_config"] = settings.router_models_list
+            
+        models_config = kwargs["models_config"]
+        if not isinstance(models_config, list):
+            raise ValueError("models_config must be a list")
+        if not models_config:
+            raise ValueError("RouterLLM requires at least one model in config")
+        for config in models_config:
+            if not isinstance(config, dict) or "model" not in config:
+                raise ValueError("Each model configuration must be a dict with a 'model' key")
+                
+        super().__init__(**kwargs)
+
+    def _create_log_entry(self, model_name: str, attempt: int) -> Optional[int]:
+        if not self.thread_id:
+            return None
+        try:
+            from app.db.session import SessionLocal
+            from app.db.models import LLMCallLog
+            db = SessionLocal()
+            try:
+                log_entry = LLMCallLog(
+                    thread_id=self.thread_id,
+                    model=model_name,
+                    attempt=attempt,
+                    status="pending"
+                )
+                db.add(log_entry)
+                db.commit()
+                db.refresh(log_entry)
+                return log_entry.id
+            finally:
+                db.close()
+        except Exception as e:
+            logger.error(f"Error creating LLM call log entry: {e}")
+            return None
+
+    def _update_log_entry(
+        self,
+        log_id: Optional[int],
+        status: str,
+        error: Optional[str] = None,
+        prompt_tokens: Optional[int] = None,
+        completion_tokens: Optional[int] = None,
+        latency: Optional[float] = None
+    ) -> None:
+        if log_id is None:
+            return
+        try:
+            from app.db.session import SessionLocal
+            from app.db.models import LLMCallLog
+            db = SessionLocal()
+            try:
+                db.query(LLMCallLog).filter(LLMCallLog.id == log_id).update({
+                    "status": status,
+                    "error": error,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "latency": latency
+                })
+                db.commit()
+            finally:
+                db.close()
+        except Exception as e:
+            logger.error(f"Error updating LLM call log entry {log_id}: {e}")
+
+
+    @property
+    def _llm_type(self) -> str:
+        return "router-llm"
+
+    def _get_active_configs(self) -> List[Dict[str, Any]]:
+        try:
+            from app.db.session import SessionLocal
+            from app.db.models import LLMProvider
+            import os
+            db = SessionLocal()
+            try:
+                providers = db.query(LLMProvider).filter(LLMProvider.enabled == True).order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
+                if providers:
+                    active_configs = []
+                    for p in providers:
+                        # Resolução híbrida: se o banco não possuir a chave, tenta obter das variáveis de ambiente
+                        api_key = p.api_key
+                        if not api_key:
+                            model_lower = p.model.lower()
+                            if model_lower.startswith("openai/"):
+                                api_key = os.getenv("OPENAI_API_KEY")
+                            elif model_lower.startswith("anthropic/"):
+                                api_key = os.getenv("ANTHROPIC_API_KEY")
+                            elif model_lower.startswith("gemini/") or "gemini" in model_lower:
+                                api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+                            elif model_lower.startswith("openrouter/"):
+                                api_key = os.getenv("OPENROUTER_API_KEY")
+                            else:
+                                if "openai" in model_lower:
+                                    api_key = os.getenv("OPENAI_API_KEY")
+                                elif "anthropic" in model_lower:
+                                    api_key = os.getenv("ANTHROPIC_API_KEY")
+                                elif "google" in model_lower or "gemini" in model_lower:
+                                    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+                                elif "openrouter" in model_lower:
+                                    api_key = os.getenv("OPENROUTER_API_KEY")
+
+                        cfg = {
+                            "model": p.model,
+                            "api_key": api_key if api_key else None,
+                            "api_base": p.api_base if p.api_base else None,
+                            "input_token_limit": p.input_token_limit,
+                            "output_token_limit": p.output_token_limit,
+                            "timeout": p.timeout,
+                            "retries": p.retries,
+                        }
+                        cfg = {k: v for k, v in cfg.items() if v is not None and v != ""}
+                        active_configs.append(cfg)
+                    return active_configs
+            finally:
+                db.close()
+        except Exception as e:
+            logger.error(f"Error loading LLM providers from database: {e}")
+        return self.models_config
+
+    def _estimate_tokens(self, messages: List[BaseMessage]) -> int:
+        total_chars = 0
+        for msg in messages:
+            if isinstance(msg.content, str):
+                total_chars += len(msg.content)
+            elif isinstance(msg.content, list):
+                for item in msg.content:
+                    if isinstance(item, dict) and "text" in item:
+                        total_chars += len(item["text"])
+        return int(total_chars / 4) + 10
+
+    def _generate(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[CallbackManagerForLLMRun] = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        import litellm
+        import litellm.exceptions
+        litellm.telemetry = False
+        
+        litellm_messages = convert_to_litellm_messages(messages)
+        last_exception = None
+        
+        # Exceções que justificam fallback para o próximo provedor
+        FALLBACK_EXCEPTIONS = (
+            litellm.exceptions.APIError,
+            litellm.exceptions.RateLimitError,
+            litellm.exceptions.Timeout,
+            litellm.exceptions.ServiceUnavailableError,
+            litellm.exceptions.APIConnectionError,
+        )
+        
+        active_configs = self._get_active_configs()
+        estimated_tokens = self._estimate_tokens(messages)
+        logger.info(f"RouterLLM prompt token estimation: {estimated_tokens} tokens")
+        
+        for idx, config in enumerate(active_configs):
+            model_name = config.get("model")
+            if not model_name:
+                continue
+                
+            # Check input token limit
+            input_limit = config.get("input_token_limit")
+            if input_limit and estimated_tokens > input_limit:
+                logger.warning(f"Skipping model {model_name}: prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
+                log_id = self._create_log_entry(model_name, idx + 1)
+                self._update_log_entry(log_id, status="skipped", error=f"Excede limite: {estimated_tokens} > {input_limit} tokens")
+                continue
+                
+            model_params = config.copy()
+            model_params.pop("model", None)
+            model_params.pop("input_token_limit", None)
+            model_params.pop("output_token_limit", None)
+            
+            merged_params = {**model_params, **kwargs}
+            timeout = merged_params.pop("timeout", 30)
+            
+            logger.info(f"Routing request to model {model_name} (Attempt {idx+1}/{len(active_configs)})")
+            
+            log_id = self._create_log_entry(model_name, idx + 1)
+            start_time = time.time()
+            
+            # Check rate limit before attempting the call
+            is_limited, rl_reason, rl_remaining = check_model_rate_limit(model_name)
+            if is_limited:
+                logger.warning(
+                    f"Model {model_name} is rate-limited. Reason: {rl_reason}. "
+                    f"Cooldown: {rl_remaining:.0f}s. Skipping."
+                )
+                self._update_log_entry(
+                    log_id,
+                    status="skipped_rate_limit",
+                    error=f"{rl_reason} | Cooldown: {rl_remaining:.0f}s"
+                )
+                continue
+            
+            try:
+                response = litellm.completion(
+                    model=model_name,
+                    messages=litellm_messages,
+                    timeout=timeout,
+                    **merged_params
+                )
+                
+                latency = time.time() - start_time
+                content = response.choices[0].message.content or ""
+                model_used = response.get("model", model_name)
+                
+                usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
+                prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
+                completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
+                
+                self._update_log_entry(
+                    log_id,
+                    status="success",
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    latency=latency
+                )
+                
+                ai_message = AIMessage(
+                    content=content,
+                    additional_kwargs={
+                        "model_used": model_used,
+                        "response_metadata": dict(response)
+                    }
+                )
+                return ChatResult(generations=[ChatGeneration(message=ai_message)])
+                
+            except FALLBACK_EXCEPTIONS as e:
+                latency = time.time() - start_time
+                logger.warning(f"Model {model_name} failed with recoverable error. Trying next. Error: {type(e).__name__} - {str(e)}")
+                self._update_log_entry(
+                    log_id,
+                    status="failed",
+                    error=f"{type(e).__name__}: {str(e)}",
+                    latency=latency
+                )
+                last_exception = e
+                continue
+                
+        if last_exception:
+            raise last_exception
+        raise RuntimeError("All models failed and no exception was caught or all were skipped.")
+
+
+    async def _agenerate(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[AsyncCallbackManagerForLLMRun] = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        import litellm
+        import litellm.exceptions
+        litellm.telemetry = False
+        
+        litellm_messages = convert_to_litellm_messages(messages)
+        last_exception = None
+        
+        # Exceções que justificam fallback para o próximo provedor
+        FALLBACK_EXCEPTIONS = (
+            litellm.exceptions.APIError,
+            litellm.exceptions.RateLimitError,
+            litellm.exceptions.Timeout,
+            litellm.exceptions.ServiceUnavailableError,
+            litellm.exceptions.APIConnectionError,
+        )
+        
+        active_configs = self._get_active_configs()
+        estimated_tokens = self._estimate_tokens(messages)
+        logger.info(f"RouterLLM prompt token estimation (async): {estimated_tokens} tokens")
+        
+        for idx, config in enumerate(active_configs):
+            model_name = config.get("model")
+            if not model_name:
+                continue
+                
+            # Check input token limit
+            input_limit = config.get("input_token_limit")
+            if input_limit and estimated_tokens > input_limit:
+                logger.warning(f"Skipping model {model_name} (async): prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
+                log_id = self._create_log_entry(model_name, idx + 1)
+                self._update_log_entry(log_id, status="skipped", error=f"Excede limite: {estimated_tokens} > {input_limit} tokens")
+                continue
+                
+            model_params = config.copy()
+            model_params.pop("model", None)
+            model_params.pop("input_token_limit", None)
+            model_params.pop("output_token_limit", None)
+            
+            merged_params = {**model_params, **kwargs}
+            timeout = merged_params.pop("timeout", 30)
+            
+            logger.info(f"Routing async request to model {model_name} (Attempt {idx+1}/{len(active_configs)})")
+            
+            log_id = self._create_log_entry(model_name, idx + 1)
+            start_time = time.time()
+            
+            # Check rate limit before attempting the async call
+            is_limited, rl_reason, rl_remaining = check_model_rate_limit(model_name)
+            if is_limited:
+                logger.warning(
+                    f"Async model {model_name} is rate-limited. Reason: {rl_reason}. "
+                    f"Cooldown: {rl_remaining:.0f}s. Skipping."
+                )
+                self._update_log_entry(
+                    log_id,
+                    status="skipped_rate_limit",
+                    error=f"{rl_reason} | Cooldown: {rl_remaining:.0f}s"
+                )
+                continue
+
+            try:
+                response = await litellm.acompletion(
+                    model=model_name,
+                    messages=litellm_messages,
+                    timeout=timeout,
+                    **merged_params
+                )
+                
+                latency = time.time() - start_time
+                content = response.choices[0].message.content or ""
+                model_used = response.get("model", model_name)
+                
+                usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
+                prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
+                completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
+                
+                self._update_log_entry(
+                    log_id,
+                    status="success",
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    latency=latency
+                )
+                
+                ai_message = AIMessage(
+                    content=content,
+                    additional_kwargs={
+                        "model_used": model_used,
+                        "response_metadata": dict(response)
+                    }
+                )
+                return ChatResult(generations=[ChatGeneration(message=ai_message)])
+                
+            except FALLBACK_EXCEPTIONS as e:
+                latency = time.time() - start_time
+                logger.warning(f"Async model {model_name} failed with recoverable error. Trying next. Error: {type(e).__name__} - {str(e)}")
+                self._update_log_entry(
+                    log_id,
+                    status="failed",
+                    error=f"{type(e).__name__}: {str(e)}",
+                    latency=latency
+                )
+                last_exception = e
+                continue
+                
+        if last_exception:
+            raise last_exception
+        raise RuntimeError("All async models failed and no exception was caught or all were skipped.")

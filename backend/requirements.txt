@@ -1,6 +1,7 @@
 fastapi
 uvicorn
 pydantic
+pydantic-settings
 sqlalchemy
 alembic
 langchain
@@ -12,3 +13,6 @@ rarfile
 pdfplumber
 google-api-python-client
 requests
+litellm>=1.40.0
+langgraph-checkpoint-sqlite
+python-dateutil

@@ -45,3 +45,23 @@ class DocumentoLicitatorio(BaseModel):
     caminho_local: Optional[str] = None
     score_relevancia: int = 0
     baixado_em: Optional[datetime] = None
+
+class LLMProviderSchema(BaseModel):
+    id: Optional[int] = None
+    name: str
+    model: str
+    api_key: Optional[str] = None
+    api_base: Optional[str] = None
+    input_token_limit: Optional[int] = None
+    output_token_limit: Optional[int] = None
+    monthly_cost_limit: Optional[float] = None
+    timeout: Optional[int] = 30
+    retries: Optional[int] = 1
+    enabled: bool = True
+    priority: int = 0
+
+    class Config:
+        from_attributes = True
+
+class LLMProviderOrderSchema(BaseModel):
+    ids: List[int]

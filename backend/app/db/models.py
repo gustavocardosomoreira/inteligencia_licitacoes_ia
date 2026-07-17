@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime
+from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean
 from sqlalchemy.ext.declarative import declarative_base
 from datetime import datetime
 
@@ -21,3 +21,45 @@ class CacheArquivo(Base):
     nome_arquivo = Column(String)
     caminho_disco = Column(String)
     download_date = Column(DateTime, default=datetime.utcnow)
+
+class LLMProvider(Base):
+    __tablename__ = "llm_providers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    model = Column(String, nullable=False)
+    api_key = Column(String, nullable=True)
+    api_base = Column(String, nullable=True)
+    input_token_limit = Column(Integer, nullable=True)
+    output_token_limit = Column(Integer, nullable=True)
+    monthly_cost_limit = Column(Float, nullable=True)
+    timeout = Column(Integer, nullable=True, default=30)
+    retries = Column(Integer, nullable=True, default=1)
+    enabled = Column(Boolean, default=True)
+    priority = Column(Integer, default=0)
+
+class LLMCallLog(Base):
+    __tablename__ = "llm_call_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    thread_id = Column(String, index=True, nullable=True)
+    model = Column(String, nullable=False)
+    attempt = Column(Integer, nullable=False)
+    status = Column(String, nullable=False)  # "pending", "success", "failed"
+    error = Column(String, nullable=True)
+    prompt_tokens = Column(Integer, nullable=True)
+    completion_tokens = Column(Integer, nullable=True)
+    latency = Column(Float, nullable=True)
+    timestamp = Column(DateTime, default=datetime.utcnow)
+
+class WorkflowProgress(Base):
+    __tablename__ = "workflow_progress"
+
+    id = Column(Integer, primary_key=True, index=True)
+    thread_id = Column(String, unique=True, index=True, nullable=False)
+    current_step = Column(String, nullable=False)  # "criteria", "triage", "completed"
+    total_items = Column(Integer, default=0)
+    processed_items = Column(Integer, default=0)
+    status = Column(String, nullable=False)  # "running", "paused", "completed", "error"
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+

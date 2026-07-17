@@ -1,0 +1,105 @@
+import json
+import pytest
+from unittest.mock import MagicMock, patch
+from app.services.triage import TriageService
+from app.llm.router import RouterLLM
+from app.domain.models import CriteriosBusca, ContratacaoPNCP, TipoClassificacao
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from app.db.models import Base
+
+class MockModelResponse(dict):
+    def __init__(self, content, model="openai/gpt-4o"):
+        self.choices = [MagicMock(message=MagicMock(content=content))]
+        super().__init__(choices=self.choices)
+        self.model = model
+    def get(self, key, default=None):
+        if key == "model":
+            return self.model
+        return super().get(key, default)
+
+@pytest.fixture(autouse=True)
+def mock_db_session():
+    """Garante que a conexão de banco de dados do RouterLLM aponte para um banco em memória vazio."""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(bind=engine)
+    TestingSessionLocal = sessionmaker(bind=engine)
+    with patch("app.db.session.SessionLocal", TestingSessionLocal):
+        yield
+
+@pytest.fixture
+def triage_service():
+    """Instancia o TriageService utilizando um RouterLLM configurado com credenciais fictícias."""
+    dummy_config = [{"model": "openai/gpt-4o", "api_key": "dummy-key"}]
+    llm = RouterLLM(models_config=dummy_config)
+    return TriageService(llm=llm)
+
+@patch("litellm.completion")
+def test_gerar_criterios_de_busca_success(mock_completion, triage_service):
+    """Garante que gerar_criterios_de_busca envia o input do usuário ao LLM e faz o parse da resposta em CriteriosBusca."""
+    mock_json = {
+        "objeto": "Serviço de Nuvem",
+        "sinonimos_tecnicos": ["cloud", "aws", "nuvem"],
+        "tipo_classificacao": 1,
+        "criterio_completo": "Hospedagem em nuvem AWS",
+        "criterio_parcial": "Hospedagem em nuvem geral"
+    }
+    
+    mock_completion.return_value = MockModelResponse(json.dumps(mock_json))
+    
+    res = triage_service.gerar_criterios_de_busca("Preciso de infraestrutura de nuvem AWS")
+    
+    assert isinstance(res, CriteriosBusca)
+    assert res.objeto == "Serviço de Nuvem"
+    assert res.sinonimos_tecnicos == ["cloud", "aws", "nuvem"]
+    assert res.tipo_classificacao == TipoClassificacao.SIMPLES
+    assert res.criterio_completo == "Hospedagem em nuvem AWS"
+    
+    mock_completion.assert_called_once()
+    called_kwargs = mock_completion.call_args[1]
+    assert called_kwargs["model"] == "openai/gpt-4o"
+    assert "Preciso de infraestrutura de nuvem AWS" in called_kwargs["messages"][0]["content"]
+
+@patch("litellm.completion")
+def test_avaliar_candidatos_success(mock_completion, triage_service):
+    """Garante que avaliar_candidatos envia os critérios e os dados do candidato para classificação no LLM."""
+    mock_json = {
+        "analysis": "A contratação atende a todos os requisitos do escopo.",
+        "resultado": "MATCH"
+    }
+    mock_completion.return_value = MockModelResponse(json.dumps(mock_json))
+    
+    criterios = CriteriosBusca(
+        objeto="Serviço de Nuvem",
+        sinonimos_tecnicos=["cloud", "aws"],
+        tipo_classificacao=TipoClassificacao.SIMPLES,
+        criterio_completo="AWS Cloud",
+        criterio_parcial="Cloud"
+    )
+    
+    candidatos = [
+        ContratacaoPNCP(
+            numero_controle_pncp="12345-2026-0001",
+            orgao_nome="Ministério da Tecnologia",
+            modalidade_id=1,
+            data_publicacao_pncp="2026-07-05",
+            valorTotalEstimado=150000.0,
+            title="Licitação Nuvem",
+            description="Contratação de infraestrutura de nuvem AWS"
+        )
+    ]
+    
+    res = triage_service.avaliar_candidatos(criterios=criterios, candidatos=candidatos)
+    
+    assert len(res) == 1
+    assert res[0]["contratacao"]["numero_controle_pncp"] == "12345-2026-0001"
+    assert res[0]["triagem_ia"]["resultado"] == "MATCH"
+    assert res[0]["triagem_ia"]["analysis"] == "A contratação atende a todos os requisitos do escopo."
+    
+    mock_completion.assert_called_once()
+    called_kwargs = mock_completion.call_args[1]
+    prompt_content = called_kwargs["messages"][0]["content"]
+    assert "Serviço de Nuvem" in prompt_content
+    assert "Contratação de infraestrutura de nuvem AWS" in prompt_content
+    assert "150000" in prompt_content

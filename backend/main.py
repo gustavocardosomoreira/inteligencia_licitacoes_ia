@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.endpoints import router as api_router
 from app.db.session import inicializar_banco
+from app.core.config import settings
 
 app = FastAPI(
     title="Inteligência de Licitações IA",
@@ -11,9 +12,12 @@ app = FastAPI(
 )
 
 # Configuração de CORS para permitir que o Frontend (Vite) acesse a API
+# Obtém a lista de origens configuradas por vírgula no ALLOWED_ORIGINS
+allowed_origins = [origin.strip() for origin in settings.ALLOWED_ORIGINS.split(",") if origin.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Em produção, restringir para a URL do frontend
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
