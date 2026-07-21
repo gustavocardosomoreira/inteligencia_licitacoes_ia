@@ -1,5 +1,7 @@
 import logging
 import time
+import threading
+import asyncio
 from datetime import datetime, timedelta
 from typing import Any, List, Dict, Optional, Tuple
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -9,6 +11,11 @@ from langchain_core.callbacks.manager import CallbackManagerForLLMRun, AsyncCall
 from pydantic import Field
 
 logger = logging.getLogger(__name__)
+
+# Global concurrency lock to guarantee strictly 1 call at a time for Ollama models
+OLLAMA_LOCK = threading.Lock()
+ASYNC_OLLAMA_LOCK = asyncio.Lock()
+
 
 def convert_to_litellm_messages(messages: List[BaseMessage]) -> List[Dict[str, Any]]:
     if isinstance(messages, str):
@@ -332,12 +339,21 @@ class RouterLLM(BaseChatModel):
                 continue
             
             try:
-                response = litellm.completion(
-                    model=model_name,
-                    messages=litellm_messages,
-                    timeout=timeout,
-                    **merged_params
-                )
+                if "ollama" in model_name.lower():
+                    with OLLAMA_LOCK:
+                        response = litellm.completion(
+                            model=model_name,
+                            messages=litellm_messages,
+                            timeout=timeout,
+                            **merged_params
+                        )
+                else:
+                    response = litellm.completion(
+                        model=model_name,
+                        messages=litellm_messages,
+                        timeout=timeout,
+                        **merged_params
+                    )
                 
                 latency = time.time() - start_time
                 content = response.choices[0].message.content or ""
@@ -449,12 +465,22 @@ class RouterLLM(BaseChatModel):
                 continue
 
             try:
-                response = await litellm.acompletion(
-                    model=model_name,
-                    messages=litellm_messages,
-                    timeout=timeout,
-                    **merged_params
-                )
+                if "ollama" in model_name.lower():
+                    async with ASYNC_OLLAMA_LOCK:
+                        response = await litellm.acompletion(
+                            model=model_name,
+                            messages=litellm_messages,
+                            timeout=timeout,
+                            **merged_params
+                        )
+                else:
+                    response = await litellm.acompletion(
+                        model=model_name,
+                        messages=litellm_messages,
+                        timeout=timeout,
+                        **merged_params
+                    )
+
                 
                 latency = time.time() - start_time
                 content = response.choices[0].message.content or ""

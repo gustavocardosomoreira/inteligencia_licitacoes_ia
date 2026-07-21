@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     # A chave "default" é usada como fallback quando o modelo não corresponde a nenhuma entrada.
     # Chaves do dicionário são substrings do nome do modelo (case-insensitive).
     LLM_RATE_LIMITS: Dict[str, Dict[str, int]] = {
+        "ollama": {"RPM": 60, "RPD": 10000, "MAX_CONCURRENCY": 1},
         "openrouter/qwen/qwen-2.5-72b-instruct:free": {"RPM": 20, "RPD": 50},
         "openrouter/meta-llama/llama-3.1-8b-instruct:free": {"RPM": 20, "RPD": 50},
         "openrouter/google/gemma-3-9b-it:free": {"RPM": 20, "RPD": 50},
@@ -45,6 +46,7 @@ class Settings(BaseSettings):
         "gemini/gemini-2.0-flash": {"RPM": 15, "RPD": 1500},
         "default": {"RPM": 60, "RPD": 10000},
     }
+
 
     @property
     def router_models_list(self) -> list[dict[str, Any]]:
