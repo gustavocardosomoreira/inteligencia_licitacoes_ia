@@ -77,11 +77,17 @@ export const useWorkspaceStore = create((set, get) => ({
         set(state => ({
           currentWorkspace: state.currentWorkspace ? { ...state.currentWorkspace, auto_triage_enabled: data.auto_triage_enabled } : null
         }));
+
+        // Automatically trigger immediate batch evaluation when Auto-Triage is switched ON
+        if (enabled) {
+          get().evaluateBatch(20);
+        }
       }
     } catch (err) {
       console.error("Error toggling auto-triage:", err);
     }
   },
+
 
   loadWorkspace: async (workspaceId) => {
     set({ isLoadingWorkspace: true, error: null });
