@@ -116,12 +116,23 @@ export const useWorkspaceStore = create((set, get) => ({
       if (res.ok) {
         const data = await res.json();
         set({ candidates: data, isLoadingCandidates: false });
+
+        // Lazy Auto-Triagem Trigger: If Auto-Triage is enabled and no batch is running, automatically evaluate top pending candidates in background
+        const ws = get().currentWorkspace;
+        const isEvaluating = get().isEvaluatingBatch;
+        if (ws && ws.auto_triage_enabled && !isEvaluating) {
+          const pending = data.filter(c => c.slm_tier === null || c.slm_tier === undefined);
+          if (pending.length > 0) {
+            get().evaluateBatch(10);
+          }
+        }
       }
     } catch (err) {
       console.error("Error loading candidates:", err);
       set({ isLoadingCandidates: false });
     }
   },
+
 
   updateCriteria: async (newCriterios) => {
     const ws = get().currentWorkspace;
