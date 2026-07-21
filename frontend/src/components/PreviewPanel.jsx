@@ -1,18 +1,21 @@
 import React from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { X, ExternalLink, FileText, Download, MessageSquare, CheckCircle2, AlertTriangle, XCircle, Clock } from 'lucide-react';
+import { X, ExternalLink, FileText, Download, MessageSquare, CheckCircle2, AlertTriangle, XCircle, Clock, Archive, Loader2 } from 'lucide-react';
 
 export function PreviewPanel() {
   const isPreviewOpen = useWorkspaceStore((state) => state.isPreviewOpen);
   const isFetchingDetail = useWorkspaceStore((state) => state.isFetchingDetail);
   const selectedCandidateDetail = useWorkspaceStore((state) => state.selectedCandidateDetail);
   const closeCandidateDetail = useWorkspaceStore((state) => state.closeCandidateDetail);
+  const downloadCandidateFilesZip = useWorkspaceStore((state) => state.downloadCandidateFilesZip);
+  const downloadingCandidateZipIds = useWorkspaceStore((state) => state.downloadingCandidateZipIds || []);
 
   if (!isPreviewOpen) return null;
 
   const candidate = selectedCandidateDetail?.candidate;
   const metadata = selectedCandidateDetail?.metadata;
   const arquivos = selectedCandidateDetail?.arquivos || [];
+  const isDownloadingZip = candidate ? downloadingCandidateZipIds.includes(candidate.id) : false;
 
   const formatCurrency = (val) => {
     if (val === null || val === undefined) return 'Não informado';
@@ -105,9 +108,23 @@ export function PreviewPanel() {
 
             {/* Attached Files List */}
             <div style={{ marginBottom: '16px' }}>
-              <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '8px' }}>
-                📎 Anexos e Documentos ({arquivos.length})
-              </h4>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)' }}>
+                  📎 Anexos e Documentos ({arquivos.length})
+                </h4>
+                {arquivos.length > 0 && candidate && (
+                  <button
+                    onClick={() => downloadCandidateFilesZip(candidate.id)}
+                    disabled={isDownloadingZip}
+                    className="codex-pill-btn codex-pill-btn-secondary"
+                    style={{ padding: '3px 8px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}
+                    title="Baixar todos os anexos desta contratação em arquivo ZIP"
+                  >
+                    {isDownloadingZip ? <Loader2 size={11} className="animate-spin" /> : <Archive size={11} />}
+                    {isDownloadingZip ? 'Baixando...' : 'Baixar Todos (ZIP)'}
+                  </button>
+                )}
+              </div>
               {arquivos.length === 0 ? (
                 <p style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>Nenhum anexo listado no PNCP.</p>
               ) : (

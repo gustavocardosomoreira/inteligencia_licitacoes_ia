@@ -284,5 +284,39 @@ export const useWorkspaceStore = create((set, get) => ({
     } finally {
       set({ isDownloadingZip: false });
     }
+  },
+
+  downloadingCandidateZipIds: [],
+  downloadCandidateFilesZip: async (candidateId) => {
+    const ws = get().currentWorkspace;
+    if (!ws || !candidateId) return;
+
+    set(state => ({
+      downloadingCandidateZipIds: [...(state.downloadingCandidateZipIds || []), candidateId]
+    }));
+
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}/download-files`);
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `contratacao_${candidateId}_arquivos.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+      } else {
+        alert("Nenhum arquivo encontrado para esta contratação ou erro ao gerar pacote ZIP.");
+      }
+    } catch (err) {
+      console.error("Erro ao baixar arquivos da contratação:", err);
+      alert("Erro ao realizar o download dos arquivos da contratação.");
+    } finally {
+      set(state => ({
+        downloadingCandidateZipIds: (state.downloadingCandidateZipIds || []).filter(id => id !== candidateId)
+      }));
+    }
   }
 }));

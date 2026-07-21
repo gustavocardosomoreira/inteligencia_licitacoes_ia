@@ -142,3 +142,28 @@ def test_download_all_files_zip_endpoint(client, mock_ingestion):
         dl_res = client.get(f"/api/workspace/{ws_id}/download-all-files")
         assert dl_res.status_code == 200
         assert dl_res.headers["content-type"] == "application/zip"
+
+
+def test_download_candidate_files_zip_endpoint(client, mock_ingestion):
+    payload = {
+        "descricao_necessidade": "Água mineral",
+        "criterios": {"objeto": "água mineral"},
+        "max_pncp_results": 10
+    }
+    create_res = client.post("/api/workspace", json=payload)
+    ws_id = create_res.json()["id"]
+
+    cands_res = client.get(f"/api/workspace/{ws_id}/candidates")
+    cand_id = cands_res.json()[0]["id"]
+
+    # Mock candidate file listing and download
+    mock_file = MagicMock()
+    mock_file.model_dump.return_value = {"id": 1, "titulo": "Edital.pdf", "url": "http://example.com/edital.pdf"}
+    mock_ingestion.listar_arquivos.return_value = [mock_file]
+    mock_ingestion.download_e_armazenar_arquivo.return_value = "/tmp/fake_edital.pdf"
+
+    with patch("os.path.exists", return_value=True), \
+         patch("zipfile.ZipFile.write"):
+        dl_res = client.get(f"/api/workspace/{ws_id}/candidate/{cand_id}/download-files")
+        assert dl_res.status_code == 200
+        assert dl_res.headers["content-type"] == "application/zip"

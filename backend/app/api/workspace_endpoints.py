@@ -259,3 +259,23 @@ def download_all_files_zip(
             "Content-Disposition": f'attachment; filename="{filename}"'
         }
     )
+
+@router.get("/{workspace_id}/candidate/{candidate_id}/download-files", summary="Baixar e compactar (ZIP) todos os arquivos anexos de uma contratação")
+def download_candidate_files_zip(
+    workspace_id: str,
+    candidate_id: int,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    result = service.download_candidate_files_zip(db, workspace_id, candidate_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="Nenhum arquivo encontrado para esta contratação")
+    
+    zip_bytes, filename = result
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"'
+        }
+    )

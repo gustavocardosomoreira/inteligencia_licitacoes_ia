@@ -1,13 +1,16 @@
 import React from 'react';
-import { ThumbsUp, ThumbsDown, Eye, FileText, CheckCircle2, AlertTriangle, XCircle, Clock, Loader2, Cpu } from 'lucide-react';
+import { ThumbsUp, ThumbsDown, Eye, FileText, CheckCircle2, AlertTriangle, XCircle, Clock, Loader2, Cpu, Archive } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 export function CandidateCard({ candidate }) {
   const flagCandidate = useWorkspaceStore((state) => state.flagCandidate);
   const openCandidateDetail = useWorkspaceStore((state) => state.openCandidateDetail);
   const evaluatingCandidateIds = useWorkspaceStore((state) => state.evaluatingCandidateIds || []);
+  const downloadCandidateFilesZip = useWorkspaceStore((state) => state.downloadCandidateFilesZip);
+  const downloadingCandidateZipIds = useWorkspaceStore((state) => state.downloadingCandidateZipIds || []);
 
   const isBeingEvaluated = evaluatingCandidateIds.includes(candidate.id) || candidate.is_evaluating;
+  const isDownloadingZip = downloadingCandidateZipIds.includes(candidate.id);
 
   const formatCurrency = (val) => {
     if (val === null || val === undefined) return 'Não informado';
@@ -114,6 +117,17 @@ export function CandidateCard({ candidate }) {
             title="Marcar como irrelevante"
           >
             <ThumbsDown size={12} /> {candidate.user_flag === 'unapplicable' ? 'Irrelevante' : 'Ignorar'}
+          </button>
+
+          <button
+            onClick={() => downloadCandidateFilesZip(candidate.id)}
+            disabled={isDownloadingZip}
+            className="codex-pill-btn codex-pill-btn-secondary"
+            style={{ padding: '4px 10px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}
+            title="Baixar todos os anexos desta contratação em ZIP (download cadenciado)"
+          >
+            {isDownloadingZip ? <Loader2 size={11} className="animate-spin" /> : <Archive size={11} />}
+            {isDownloadingZip ? 'Baixando...' : 'Arquivos (ZIP)'}
           </button>
 
           <button

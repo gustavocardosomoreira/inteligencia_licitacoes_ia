@@ -533,6 +533,67 @@ class WorkspaceService:
         filename = f"workspace_{workspace_id[:8]}_arquivos.zip"
         return zip_buffer.getvalue(), filename
 
+    def download_candidate_files_zip(self, db: Session, workspace_id: str, candidate_id: int) -> Optional[tuple[bytes, str]]:
+        """
+        Sequentially downloads all attached files for a single candidate/contratação
+        with a polite rate-limiting delay between downloads (400ms), packages them into a ZIP archive,
+        and returns (zip_bytes, filename).
+        """
+        import io
+        import os
+        import re
+        import time
+        import zipfile
+
+        detail = self.get_candidate_detail(db, workspace_id, candidate_id)
+        if not detail or not detail.get("candidate"):
+            return None
+
+        cand = detail["candidate"]
+        arquivos = detail.get("arquivos", [])
+        if not arquivos:
+            return None
+
+        ingestion_svc = self.get_ingestion_service(db)
+        zip_buffer = io.BytesIO()
+
+        safe_pncp = re.sub(r'[^a-zA-Z0-9_-]', '_', cand["numero_controle_pncp"])
+        downloaded_count = 0
+
+        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+            for arq in arquivos:
+                doc_id = arq.get("id") or arq.get("id_documento")
+                if not doc_id:
+                    continue
+                nome_raw = arq.get("titulo") or arq.get("tipo_documento_nome") or f"doc_{doc_id}.pdf"
+                safe_filename = re.sub(r'[^a-zA-Z0-9_.-]', '_', str(nome_raw))
+                url_direta = arq.get("url")
+
+                start_dl = time.time()
+                file_path = ingestion_svc.download_e_armazenar_arquivo(
+                    numero_controle_pncp=cand["numero_controle_pncp"],
+                    id_documento=doc_id,
+                    nome_arquivo=safe_filename,
+                    url_direta=url_direta
+                )
+                dl_elapsed = time.time() - start_dl
+
+                if file_path and os.path.exists(file_path):
+                    zip_path = f"{doc_id}_{safe_filename}"
+                    zf.write(file_path, arcname=zip_path)
+                    downloaded_count += 1
+
+                # Apply polite download delay (400ms) if network request was executed
+                if dl_elapsed > 0.05:
+                    time.sleep(0.4)
+
+        if downloaded_count == 0:
+            return None
+
+        zip_buffer.seek(0)
+        filename = f"contratacao_{safe_pncp}_arquivos.zip"
+        return zip_buffer.getvalue(), filename
+
     def evaluate_batch(
         self,
         db: Session,
