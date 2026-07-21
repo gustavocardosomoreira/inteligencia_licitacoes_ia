@@ -371,8 +371,10 @@ class WorkspaceService:
                 es_rank=cand.es_rank or 999,
                 total_count=max(total_candidates, 1),
                 semantic_similarity=cand.semantic_similarity,
-                user_flag=cand.user_flag
+                user_flag=cand.user_flag,
+                slm_tier=cand.slm_tier
             )
+
             
             final_score = base_score + active_learning_boost
             cand.blended_rank = 1000.0 - final_score * 100.0 + ((cand.es_rank or 999) * 0.1)
@@ -489,10 +491,22 @@ class WorkspaceService:
                 cand.slm_tier = triagem.resultado.value
                 cand.slm_reasoning = triagem.analysis
                 cand.slm_evaluated_at = datetime.utcnow()
+
+                # Re-calculate blended rank score with slm_tier modifier (DISCARD candidates pushed to bottom)
+                score = compute_blended_score(
+                    es_rank=cand.es_rank or 999,
+                    total_count=max(ws.total_candidates or 100, 1),
+                    semantic_similarity=cand.semantic_similarity,
+                    user_flag=cand.user_flag,
+                    slm_tier=cand.slm_tier
+                )
+                cand.blended_rank = 1000.0 - score * 100.0 + ((cand.es_rank or 999) * 0.1)
+
                 evaluated_candidates.append(cand)
             except Exception as e:
                 logger.error(f"Error evaluating candidate {cand.id} with SLM: {e}")
 
         db.commit()
         return evaluated_candidates
+
 
