@@ -54,40 +54,18 @@ class TriageService:
         sinonimos_str = ", ".join(criterios.sinonimos_tecnicos) if criterios.sinonimos_tecnicos else "Nenhum"
         tipo_val = criterios.tipo_classificacao.value if hasattr(criterios.tipo_classificacao, 'value') else int(criterios.tipo_classificacao)
 
-        try:
-            avaliacao: ResultadoTriagem = self.chain_triagem.invoke({
-                "contexto_base_conhecimento": contexto,
-                "objeto_referencia": criterios.objeto,
-                "sinonimos_tecnicos": sinonimos_str,
-                "tipo_classificacao": tipo_val,
-                "criterio_completo": criterios.criterio_completo or "Não especificado",
-                "criterio_parcial": criterios.criterio_parcial or "Não especificado",
-                "candidato_objeto": descricao_full,
-                "candidato_valor": candidate_valor if candidate_valor is not None else "Não Informado"
-            })
-            return avaliacao
-        except Exception as e:
-            logger.warning(f"Provedor LLM indisponível ou sem API key ({e}). Usando triagem heurística de contingência.")
-            from app.domain.models import ResultadoTriagemEnum
-            obj_lower = (criterios.objeto or "").lower()
-            cand_lower = ((candidate_title or "") + " " + (candidate_description or "")).lower()
-            
-            matches = sum(1 for word in obj_lower.split() if len(word) > 3 and word in cand_lower)
-            if matches >= 2:
-                return ResultadoTriagem(
-                    analysis="Análise Heurística: Elevada correspondência de termos técnicos no edital.",
-                    resultado=ResultadoTriagemEnum.MATCH
-                )
-            elif matches == 1:
-                return ResultadoTriagem(
-                    analysis="Análise Heurística: Correspondência parcial de termos com os critérios de busca.",
-                    resultado=ResultadoTriagemEnum.PARCIAL
-                )
-            else:
-                return ResultadoTriagem(
-                    analysis="Análise Heurística: Baixa aderência direta aos termos de contratação solicitados.",
-                    resultado=ResultadoTriagemEnum.DISCARD
-                )
+        avaliacao: ResultadoTriagem = self.chain_triagem.invoke({
+            "contexto_base_conhecimento": contexto,
+            "objeto_referencia": criterios.objeto,
+            "sinonimos_tecnicos": sinonimos_str,
+            "tipo_classificacao": tipo_val,
+            "criterio_completo": criterios.criterio_completo or "Não especificado",
+            "criterio_parcial": criterios.criterio_parcial or "Não especificado",
+            "candidato_objeto": descricao_full,
+            "candidato_valor": candidate_valor if candidate_valor is not None else "Não Informado"
+        })
+        return avaliacao
+
 
 
     def gerar_criterios_de_busca(self, descricao_necessidade: str) -> CriteriosBusca:
