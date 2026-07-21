@@ -123,8 +123,9 @@ export const useWorkspaceStore = create((set, get) => ({
         if (ws && ws.auto_triage_enabled && !isEvaluating) {
           const pending = data.filter(c => c.slm_tier === null || c.slm_tier === undefined);
           if (pending.length > 0) {
-            get().evaluateBatch(10);
+            get().evaluateBatch(3);
           }
+
         }
       }
     } catch (err) {
