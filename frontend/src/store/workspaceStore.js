@@ -78,9 +78,8 @@ export const useWorkspaceStore = create((set, get) => ({
           currentWorkspace: state.currentWorkspace ? { ...state.currentWorkspace, auto_triage_enabled: data.auto_triage_enabled } : null
         }));
 
-        // Automatically trigger immediate batch evaluation when Auto-Triage is switched ON
         if (enabled) {
-          get().evaluateBatch(20);
+          get().loadCandidates(ws.id);
         }
       }
     } catch (err) {
@@ -117,7 +116,7 @@ export const useWorkspaceStore = create((set, get) => ({
         const data = await res.json();
         set({ candidates: data, isLoadingCandidates: false });
 
-        // Lazy Auto-Triagem Trigger: If Auto-Triage is enabled and no batch is running, automatically evaluate top pending candidates in background
+        // Lazy Auto-Triagem Trigger: Strictly 1 candidate at a time when idle
         const ws = get().currentWorkspace;
         const isEvaluating = get().isEvaluatingBatch;
         if (ws && ws.auto_triage_enabled && !isEvaluating) {
@@ -125,8 +124,6 @@ export const useWorkspaceStore = create((set, get) => ({
           if (pending.length > 0) {
             get().evaluateBatch(1);
           }
-
-
         }
       }
     } catch (err) {
@@ -197,17 +194,21 @@ export const useWorkspaceStore = create((set, get) => ({
         .map((c) => c.id);
     }
 
-    set({ isEvaluatingBatch: true, evaluatingCandidateIds: targetIds || [] });
-    try {
-      const res = await fetch(`${API_BASE}/workspace/${ws.id}/evaluate-batch`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ limit: limit, candidate_ids: candidateIds })
-      });
+    if (!targetIds || targetIds.length === 0) return;
 
-      if (res.ok) {
-        await get().loadCandidates(ws.id);
+    set({ isEvaluatingBatch: true });
+    try {
+      // Process 1 candidate at a time sequentially so the visual accent highlights strictly 1 card at a time
+      for (const candId of targetIds) {
+        set({ evaluatingCandidateIds: [candId] });
+        const res = await fetch(`${API_BASE}/workspace/${ws.id}/evaluate-batch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ limit: 1, candidate_ids: [candId] })
+        });
+        if (!res.ok) break;
       }
+      await get().loadCandidates(ws.id);
     } catch (err) {
       console.error("Error evaluating batch:", err);
     } finally {
