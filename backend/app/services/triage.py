@@ -26,6 +26,46 @@ class TriageService:
         self.chain_criterios = self.prompt_criterios | self.llm | parser_criterios
         self.chain_triagem = self.prompt_triagem | self.llm | parser_triagem
 
+    def avaliar_candidato_single(
+        self,
+        criterios: CriteriosBusca,
+        candidate_title: Optional[str],
+        candidate_description: Optional[str],
+        candidate_valor: Optional[float],
+        metadata_dict: Optional[Dict[str, Any]] = None
+    ) -> ResultadoTriagem:
+        """
+        Avalia um único candidato recebendo seus dados enriquecidos (incluindo metadados/itens).
+        """
+        contexto = rag_conhecimento.obter_contexto()
+        
+        # Constrói o texto descritivo enriquecido com os itens do edital se disponíveis
+        descricao_full = candidate_description or candidate_title or "Sem descrição"
+        if metadata_dict and isinstance(metadata_dict, dict):
+            itens = metadata_dict.get("itens", [])
+            if itens and isinstance(itens, list):
+                resumo_itens = "; ".join([
+                    f"{it.get('descricao', '')} (Qtd: {it.get('quantidade', '')}, Valor: R$ {it.get('valorUnitarioEstimado', '')})"
+                    for it in itens[:10]  # Limita aos primeiros 10 itens
+                ])
+                if resumo_itens:
+                    descricao_full += f" | ITENS DO EDITAL: {resumo_itens}"
+
+        sinonimos_str = ", ".join(criterios.sinonimos_tecnicos) if criterios.sinonimos_tecnicos else "Nenhum"
+        tipo_val = criterios.tipo_classificacao.value if hasattr(criterios.tipo_classificacao, 'value') else int(criterios.tipo_classificacao)
+
+        avaliacao: ResultadoTriagem = self.chain_triagem.invoke({
+            "contexto_base_conhecimento": contexto,
+            "objeto_referencia": criterios.objeto,
+            "sinonimos_tecnicos": sinonimos_str,
+            "tipo_classificacao": tipo_val,
+            "criterio_completo": criterios.criterio_completo or "Não especificado",
+            "criterio_parcial": criterios.criterio_parcial or "Não especificado",
+            "candidato_objeto": descricao_full,
+            "candidato_valor": candidate_valor if candidate_valor is not None else "Não Informado"
+        })
+        return avaliacao
+
     def gerar_criterios_de_busca(self, descricao_necessidade: str) -> CriteriosBusca:
         """
         Recebe a descrição do usuário (Ex: Termo de Referência) e gera 

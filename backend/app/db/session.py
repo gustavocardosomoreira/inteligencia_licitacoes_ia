@@ -3,6 +3,7 @@ from sqlalchemy.orm import sessionmaker, Session
 import os
 
 from app.db.models import Base
+import app.db.workspace_models
 from app.core.config import settings
 
 # Determina a URL do banco de dados baseada nas configurações

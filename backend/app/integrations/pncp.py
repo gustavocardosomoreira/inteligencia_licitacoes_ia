@@ -1,28 +1,72 @@
 import requests
-from typing import List, Dict, Any, Optional
+import time
+import re
+from typing import List, Dict, Any, Optional, Tuple
 import urllib.parse
 
-# Allowed status values for PNCP /api/search/ endpoint
 PNCP_STATUS_VALUES = frozenset({"todos", "encerradas", "propostas_encerradas", "recebendo_proposta"})
+
 SEARCH_BASE_URL = "https://pncp.gov.br/api/search/"
+CONSULTA_BASE_URL = "https://pncp.gov.br/api/consulta/v1"
+PNCP_BASE_URL = "https://pncp.gov.br/api/pncp/v1"
+
+MIN_PAGE_SIZE = 10
+MAX_PAGE_SIZE = 50
+
+
+def clamp_page_size(n: Optional[int], min_val: int = MIN_PAGE_SIZE, max_val: int = MAX_PAGE_SIZE) -> int:
+    if n is None:
+        return 20
+    return max(min_val, min(n, max_val))
+
+
+def parse_numero_controle_pncp(numero_controle_pncp: str) -> Tuple[Optional[str], Optional[int], Optional[int]]:
+    """
+    Extrai (orgao_cnpj, ano, sequencial) a partir do numero_controle_pncp.
+    Exemplo: '80881915000192-1-000044/2026' -> ('80881915000192', 2026, 44)
+    """
+    if not numero_controle_pncp:
+        return None, None, None
+    
+    match = re.search(r"^(\d{14})-\d+-0*(\d+)/(\d{4})$", numero_controle_pncp.strip())
+    if match:
+        cnpj = match.group(1)
+        sequencial = int(match.group(2))
+        ano = int(match.group(3))
+        return cnpj, ano, sequencial
+    
+    # Fallback genérico se houver variação
+    parts = numero_controle_pncp.strip().split('/')
+    if len(parts) == 2 and parts[1].isdigit():
+        ano = int(parts[1])
+        prefix_parts = parts[0].split('-')
+        if len(prefix_parts) >= 3 and prefix_parts[0].isdigit() and len(prefix_parts[0]) == 14:
+            cnpj = prefix_parts[0]
+            try:
+                sequencial = int(prefix_parts[-1])
+                return cnpj, ano, sequencial
+            except ValueError:
+                pass
+    return None, None, None
+
 
 class PNCPClient:
     """
-    Cliente de integração com a API pública do Portal Nacional de Contratações Públicas (PNCP).
-    Lida apenas com as chamadas HTTP cruas e tratamento de erros de rede.
-
-    Endpoints utilizados:
-      • /api/search/           – busca textual com filtro de status (Elasticsearch-backed)
-      • /api/pncp/v1/...       – consulta estruturada de contratações e documentos
+    Cliente de integração de alta resiliência com o PNCP.
+    Aplica:
+    - Retries com backoff exponencial para falhas de rede / instabilidades 5xx / 429
+    - Headers de navegador real para evitar bloqueios WAF no endpoint /api/search/
+    - Clamping seguro de paginação
+    - Suporte aos 5 módulos core: search_licitacoes, search_atas_rp, buscar_metadados_contratacao, list_licitacao_arquivos, baixar_arquivo.
     """
-    BASE_URL = "https://pncp.gov.br/api/pncp/v1"
 
-    def __init__(self, timeout: int = 30):
+    def __init__(self, timeout: int = 27, max_attempts: int = 3):
         self.timeout = timeout
-        self.session = requests.Session()
-        # Browser-like headers are required — the PNCP /api/search/ endpoint enforces
-        # Cloudflare-style bot protection and resets connections on bare user-agents.
-        self.session.headers.update({
+        self.max_attempts = max_attempts
+
+        # Sessão 1: Evasão WAF / Cloudflare no /api/search/ (Navegador Real)
+        self.search_session = requests.Session()
+        self.search_session.headers.update({
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -33,114 +77,240 @@ class PNCPClient:
             "Referer": "https://pncp.gov.br/app/editais"
         })
 
+        # Sessão 2: Consultas REST para /api/consulta/v1 e /api/pncp/v1
+        self.pncp_session = requests.Session()
+        self.pncp_session.headers.update({
+            "User-Agent": "licinexus-mcp/0.2.1 (+https://github.com/Licinexus/licinexus-mcp)",
+            "Accept": "application/json"
+        })
+
+    def _request_with_retry(
+        self,
+        session: requests.Session,
+        method: str,
+        url: str,
+        params: Optional[Dict[str, Any]] = None,
+        stream: bool = False
+    ) -> requests.Response:
+        """
+        Executa requisição HTTP com tentativas e backoff exponencial em erros retentáveis.
+        """
+        last_error = None
+        for attempt in range(self.max_attempts):
+            try:
+                response = session.request(
+                    method=method,
+                    url=url,
+                    params=params,
+                    timeout=self.timeout,
+                    stream=stream
+                )
+                
+                # Se for erro 4xx definitivo (exceto 408 e 429), não retenta
+                if 400 <= response.status_code < 500 and response.status_code not in (408, 429):
+                    return response
+
+                response.raise_for_status()
+                return response
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.HTTPError) as e:
+                last_error = e
+                # Verifica se é um status HTTP que justifica retry
+                if isinstance(e, requests.exceptions.HTTPError) and e.response is not None:
+                    status = e.response.status_code
+                    if 400 <= status < 500 and status not in (408, 429):
+                        raise e
+                
+                if attempt < self.max_attempts - 1:
+                    sleep_sec = 0.5 * (2 ** attempt)
+                    time.sleep(sleep_sec)
+
+        if last_error:
+            raise last_error
+        raise RuntimeError(f"Falha na requisição para {url}")
+
     def buscar_contratacoes_por_texto(
         self,
         query: str,
-        data_inicial: str,
+        data_inicial: Optional[str] = None,
         data_final: Optional[str] = None,
         pagina: int = 1,
-        tamanho_pagina: int = 50,
+        tamanho_pagina: int = 20,
         status: str = "todos"
     ) -> Dict[str, Any]:
         """
-        Busca licitações/contratações com base em uma string (Query) e um período,
-        usando o endpoint de busca textual do PNCP.
-
-        Parâmetros:
-            status: filtro de situação — um de {todos, encerradas,
-                    propostas_encerradas, recebendo_proposta}.
-
-        Retorna um dicionário com chaves:
-            - ``items``: lista de resultados
-            - ``total``: número total de registros encontrados
+        1. search_licitacoes (Busca por Relevância/Scoring via Elasticsearch do /api/search/)
         """
         if status not in PNCP_STATUS_VALUES:
             status = "todos"
+
+        tam_pag_seguro = clamp_page_size(tamanho_pagina, min_val=1, max_val=50)
 
         params = {
             "q": query,
             "tipos_documento": "edital",
             "ordenacao": "-data",
             "status": status,
-            "pagina": pagina,
-            "tam_pagina": tamanho_pagina,
+            "pagina": max(pagina, 1),
+            "tam_pagina": tam_pag_seguro,
         }
 
         try:
-            response = self.session.get(SEARCH_BASE_URL, params=params, timeout=self.timeout)
-            response.raise_for_status()
-            return response.json()
-        except requests.RequestException as e:
-            print(f"Erro ao buscar lista de contratações no PNCP: {e}")
+            resp = self._request_with_retry(self.search_session, "GET", SEARCH_BASE_URL, params=params)
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            print(f"Erro ao buscar contratações por texto no PNCP: {e}")
             return {"items": [], "total": 0, "error": str(e)}
 
-    def buscar_contagem_por_texto(
+    def search_atas_rp(
         self,
-        query: str,
         data_inicial: str,
-        data_final: Optional[str] = None,
-        status: str = "todos"
-    ) -> int:
+        data_final: str,
+        cnpj_orgao: Optional[str] = None,
+        somente_vigentes: bool = True,
+        palavra_chave: Optional[str] = None,
+        pagina: int = 1,
+        tamanho_pagina: int = 20
+    ) -> Dict[str, Any]:
         """
-        Executa uma busca rápida de apenas 1 resultado para obter o campo ``total``
-        do endpoint /api/search/.  Usado para exibir contagens preliminares na
-        interface sem custo LLM.
-
-        Parâmetros:
-            status: filtro de situação — um de {todos, encerradas,
-                    propostas_encerradas, recebendo_proposta}.
+        2. search_atas_rp (Busca de Atas de Registro de Preços via /api/consulta/v1/atas)
         """
-        if status not in PNCP_STATUS_VALUES:
-            status = "todos"
+        url = f"{CONSULTA_BASE_URL}/atas"
+        tam_pag_seguro = clamp_page_size(tamanho_pagina, min_val=10, max_val=50)
 
         params = {
-            "q": query,
-            "tipos_documento": "edital",
-            "ordenacao": "-data",
-            "status": status,
-            "pagina": 1,
-            "tam_pagina": 1,
+            "dataInicial": data_inicial,
+            "dataFinal": data_final,
+            "pagina": max(pagina, 1),
+            "tamanhoPagina": tam_pag_seguro,
         }
+        if cnpj_orgao:
+            params["cnpjOrgao"] = cnpj_orgao
 
         try:
-            response = self.session.get(SEARCH_BASE_URL, params=params, timeout=self.timeout)
-            response.raise_for_status()
-            data = response.json()
-            # /api/search/ returns {"items": [...], "total": N}
-            return (
-                data.get("total")
-                or data.get("totalRegistros")
-                or data.get("totalElements")
-                or len(data.get("items", []))
-            )
-        except requests.RequestException as e:
-            print(f"Erro ao buscar contagem no PNCP para '{query}': {e}")
-            return 0
+            resp = self._request_with_retry(self.pncp_session, "GET", url, params=params)
+            resp.raise_for_status()
+            data = resp.json()
+
+            items = data.get("data", [])
+            
+            # Filtros adicionais client-side se solicitado
+            if somente_vigentes or palavra_chave:
+                filtered_items = []
+                today_str = time.strftime("%Y-%m-%d")
+                for ata in items:
+                    # Filtro de vigência
+                    if somente_vigentes:
+                        cancelado = ata.get("cancelado") or ata.get("cancelada") or False
+                        fim_vigencia = ata.get("vigenciaFim") or ata.get("dataVigenciaFim")
+                        if cancelado:
+                            continue
+                        if fim_vigencia and str(fim_vigencia)[:10] < today_str:
+                            continue
+                    
+                    # Filtro de palavra-chave
+                    if palavra_chave:
+                        objeto = (ata.get("objetoContratacao") or "").lower()
+                        if palavra_chave.lower() not in objeto:
+                            continue
+
+                    filtered_items.append(ata)
+                items = filtered_items
+
+            return {
+                "items": items,
+                "total": data.get("totalRegistros", len(items)),
+                "pagina": data.get("numeroPagina", pagina),
+                "total_paginas": data.get("totalPaginas", 1)
+            }
+        except Exception as e:
+            print(f"Erro ao buscar Atas de Registro de Preço no PNCP: {e}")
+            return {"items": [], "total": 0, "error": str(e)}
 
     def buscar_metadados_contratacao(self, numero_controle_pncp: str) -> Optional[Dict[str, Any]]:
         """
-        Busca os detalhes completos de uma contratação específica.
-        (Equivalente ao 'GET Metada_contratacao' do n8n).
+        3. buscar_metadados_contratacao (Detalhes completos)
+        Tenta via /api/consulta/v1/orgaos/{cnpj}/compras/{ano}/{sequencial} e fallback para /api/pncp/v1/contratacoes/...
         """
-        url = f"{self.BASE_URL}/contratacoes/{numero_controle_pncp}"
-        try:
-            response = self.session.get(url, timeout=self.timeout)
-            response.raise_for_status()
-            return response.json()
-        except requests.RequestException as e:
-            print(f"Erro ao buscar metadados para {numero_controle_pncp}: {e}")
-            return None
+        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        
+        if cnpj and ano and sequencial:
+            url_consulta = f"{CONSULTA_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}"
+            try:
+                resp = self._request_with_retry(self.pncp_session, "GET", url_consulta)
+                if resp.status_code == 200:
+                    return resp.json()
+            except Exception as e:
+                print(f"Aviso ao consultar metadados via consulta/v1 para {numero_controle_pncp}: {e}")
 
-    def baixar_arquivo(self, numero_controle_pncp: str, id_documento: int) -> Optional[bytes]:
-        """
-        Faz o download do binário do arquivo (Edital, TR, etc).
-        (Equivalente ao 'GET Arquivo' do n8n).
-        """
-        url = f"{self.BASE_URL}/contratacoes/{numero_controle_pncp}/documentos/{id_documento}/download"
+        # Fallback para rota v1
+        url_v1 = f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}"
         try:
-            response = self.session.get(url, timeout=self.timeout)
-            response.raise_for_status()
-            return response.content
-        except requests.RequestException as e:
+            resp = self._request_with_retry(self.pncp_session, "GET", url_v1)
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception as e:
+            print(f"Erro ao buscar metadados para {numero_controle_pncp}: {e}")
+
+        return None
+
+    def list_licitacao_arquivos(self, numero_controle_pncp: str) -> List[Dict[str, Any]]:
+        """
+        4. list_licitacao_arquivos (Listagem de anexos como Editais/TRs)
+        GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos
+        """
+        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        if not (cnpj and ano and sequencial):
+            print(f"Não foi possível extrair CNPJ/Ano/Sequencial de {numero_controle_pncp}")
+            return []
+
+        url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos"
+        try:
+            resp = self._request_with_retry(self.pncp_session, "GET", url)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, list):
+                    return data
+                elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
+                    return data["data"]
+            return []
+        except Exception as e:
+            print(f"Erro ao listar arquivos para {numero_controle_pncp}: {e}")
+            return []
+
+    def baixar_arquivo(self, numero_controle_pncp: str, id_documento: int, url_direta: Optional[str] = None) -> Optional[bytes]:
+        """
+        5. baixar_arquivo (Download de binários)
+        Tenta via url_direta, depois via GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos/{id_documento}
+        e fallback para /api/pncp/v1/contratacoes/{numero_controle}/documentos/{id_documento}/download
+        """
+        # 0. Tenta URL direta se fornecida
+        if url_direta:
+            try:
+                resp = self._request_with_retry(self.search_session, "GET", url_direta, stream=True)
+                if resp.status_code == 200:
+                    return resp.content
+            except Exception as e:
+                print(f"Aviso ao baixar via url_direta ({url_direta}): {e}")
+
+        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        if cnpj and ano and sequencial:
+            url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos/{id_documento}"
+            try:
+                resp = self._request_with_retry(self.search_session, "GET", url, stream=True)
+                if resp.status_code == 200:
+                    return resp.content
+            except Exception as e:
+                print(f"Aviso ao baixar arquivo via orgao url: {e}")
+
+        # Fallback para rota v1 antiga
+        url_v1 = f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}/documentos/{id_documento}/download"
+        try:
+            resp = self._request_with_retry(self.search_session, "GET", url_v1, stream=True)
+            if resp.status_code == 200:
+                return resp.content
+        except Exception as e:
             print(f"Erro ao baixar documento {id_documento} de {numero_controle_pncp}: {e}")
-            return None
+            
+        return None
+

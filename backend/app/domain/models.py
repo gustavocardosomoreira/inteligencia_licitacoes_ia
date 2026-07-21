@@ -17,7 +17,7 @@ class ResultadoTriagemEnum(str, Enum):
 class CriteriosBusca(BaseModel):
     objeto: str = Field(..., description="Objeto padronizado de busca.")
     sinonimos_tecnicos: List[str] = Field(default_factory=list, description="Lista de sinônimos técnicos.")
-    tipo_classificacao: TipoClassificacao = Field(..., description="Tipo de complexidade.")
+    tipo_classificacao: TipoClassificacao = Field(default=TipoClassificacao.SIMPLES, description="Tipo de complexidade.")
     criterio_completo: str = Field(default="", description="Descrição de escopo completo.")
     criterio_parcial: str = Field(default="", description="Descrição de escopo parcial aceitável.")
 
@@ -65,3 +65,28 @@ class LLMProviderSchema(BaseModel):
 
 class LLMProviderOrderSchema(BaseModel):
     ids: List[int]
+
+class AtaRegistroPrecoPNCP(BaseModel):
+    numero_controle_pncp_ata: str
+    numero_ata: Optional[str] = None
+    objeto: str
+    valor_estimado: Optional[float] = None
+    valor_homologado: Optional[float] = None
+    orgao_nome: str
+    cnpj_orgao: Optional[str] = None
+    uf: Optional[str] = None
+    municipio: Optional[str] = None
+    data_assinatura: Optional[str] = None
+    vigencia_inicio: Optional[str] = None
+    vigencia_fim: Optional[str] = None
+    cancelado: bool = False
+    situacao: Optional[str] = None
+
+class ArquivoPNCP(BaseModel):
+    id: int
+    titulo: str
+    url: Optional[str] = None
+    tipo_documento_id: Optional[int] = None
+    tipo_documento_nome: Optional[str] = None
+    sequencial_documento: Optional[int] = None
+

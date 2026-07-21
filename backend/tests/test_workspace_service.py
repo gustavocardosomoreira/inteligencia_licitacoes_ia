@@ -1,0 +1,122 @@
+import pytest
+from unittest.mock import MagicMock
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.db.models import Base
+from app.domain.models import ContratacaoPNCP
+from app.services.workspace_service import WorkspaceService
+
+@pytest.fixture
+def db_session():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    session = Session()
+    yield session
+    session.close()
+
+@pytest.fixture
+def mock_ingestion():
+    mock = MagicMock()
+    mock.buscar_lista_contratacoes.return_value = [
+        ContratacaoPNCP(
+            numero_controle_pncp="00000000000191-1-000001/2026",
+            orgao_nome="Prefeitura de SP",
+            title="Aquisição de Água",
+            description="Fornecimento de água mineral 20L",
+            valorTotalEstimado=50000.0,
+            data_publicacao_pncp="2026-01-01",
+            modalidade_id=1,
+            uf="SP"
+        ),
+        ContratacaoPNCP(
+            numero_controle_pncp="00000000000191-1-000002/2026",
+            orgao_nome="Prefeitura de SP",
+            title="Locação de Caminhão Pipa",
+            description="Caminhão pipa para transporte de água bruta",
+            valorTotalEstimado=200000.0,
+            data_publicacao_pncp="2026-01-02",
+            modalidade_id=1,
+            uf="SP"
+        )
+    ]
+    return mock
+
+def test_create_workspace(db_session, mock_ingestion):
+    service = WorkspaceService(ingestion_service=mock_ingestion)
+    
+    ws = service.create_workspace(
+        db=db_session,
+        descricao_necessidade="Água mineral para consumo",
+        criterios={"objeto": "água mineral", "sinonimos_tecnicos": ["água potável"]},
+        max_pncp_results=10
+    )
+
+    assert ws is not None
+    assert ws.status == "ready"
+    assert ws.total_candidates == 2
+
+    candidates = service.get_candidates(db_session, ws.id)
+    assert len(candidates) == 2
+    assert candidates[0].numero_controle_pncp == "00000000000191-1-000001/2026"
+
+def test_flag_candidate_and_active_learning(db_session, mock_ingestion):
+    service = WorkspaceService(ingestion_service=mock_ingestion)
+    
+    ws = service.create_workspace(
+        db=db_session,
+        descricao_necessidade="Água mineral",
+        criterios={"objeto": "água mineral"},
+        max_pncp_results=10
+    )
+
+    candidates = service.get_candidates(db_session, ws.id)
+    first_cand = candidates[0]
+
+    # Flag first candidate as applicable
+    updated = service.flag_candidate(db_session, ws.id, first_cand.id, "applicable")
+    assert updated.user_flag == "applicable"
+
+    # Verify candidates can be filtered by flag
+    flagged = service.get_candidates(db_session, ws.id, user_flag="applicable")
+    assert len(flagged) == 1
+    assert flagged[0].id == first_cand.id
+
+def test_update_criteria(db_session, mock_ingestion):
+    service = WorkspaceService(ingestion_service=mock_ingestion)
+    
+    ws = service.create_workspace(
+        db=db_session,
+        descricao_necessidade="Água mineral",
+        criterios={"objeto": "água mineral"},
+        max_pncp_results=10
+    )
+
+    new_crit = {"objeto": "água potável 20L", "sinonimos_tecnicos": []}
+    updated_ws = service.update_criteria(db_session, ws.id, new_crit)
+
+    assert updated_ws is not None
+    assert "água potável 20L" in updated_ws.criterios_json
+
+def test_evaluate_batch(db_session, mock_ingestion):
+    mock_triage = MagicMock()
+    mock_eval = MagicMock()
+    mock_eval.resultado.value = "MATCH"
+    mock_eval.analysis = "Escopo compatível com fornecimento de água"
+    mock_triage.avaliar_candidato_single.return_value = mock_eval
+
+    service = WorkspaceService(ingestion_service=mock_ingestion, triage_service=mock_triage)
+    
+    ws = service.create_workspace(
+        db=db_session,
+        descricao_necessidade="Água mineral",
+        criterios={"objeto": "água mineral"},
+        max_pncp_results=10
+    )
+
+    evaluated = service.evaluate_batch(db_session, ws.id, limit=2)
+    assert len(evaluated) == 2
+    assert evaluated[0].slm_tier == "MATCH"
+    assert evaluated[0].slm_reasoning == "Escopo compatível com fornecimento de água"
+

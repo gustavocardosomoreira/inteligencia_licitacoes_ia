@@ -62,7 +62,7 @@ def test_buscar_lista_contratacoes_sucesso(ingestion_service):
     with patch.object(ingestion_service.pncp_client, "buscar_contratacoes_por_texto", return_value=mock_payload) as mock_api:
         resultados = ingestion_service.buscar_lista_contratacoes("notebook", "2026-07-01")
 
-        mock_api.assert_called_once_with("notebook", "2026-07-01", None, status="todos")
+        mock_api.assert_called_once_with(query="notebook", data_inicial="2026-07-01", data_final=None, pagina=1, tamanho_pagina=20, status="todos")
         assert len(resultados) == 2
         assert resultados[0].numero_controle_pncp == "11111-2026-0001"
         assert resultados[0].orgao_nome == "Órgão Teste 1"
@@ -96,7 +96,8 @@ def test_buscar_lista_contratacoes_com_status(ingestion_service):
         )
 
         # status must be forwarded to the PNCP client
-        mock_api.assert_called_once_with("ar condicionado", "2026-07-01", None, status="recebendo_proposta")
+        mock_api.assert_called_once_with(query="ar condicionado", data_inicial="2026-07-01", data_final=None, pagina=1, tamanho_pagina=20, status="recebendo_proposta")
+
 
         assert len(resultados) == 1
         c = resultados[0]

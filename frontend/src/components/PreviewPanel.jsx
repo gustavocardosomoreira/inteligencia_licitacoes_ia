@@ -1,0 +1,135 @@
+import React from 'react';
+import { useWorkspaceStore } from '../store/workspaceStore';
+import { X, ExternalLink, FileText, Download, MessageSquare, CheckCircle2, AlertTriangle, XCircle, Clock } from 'lucide-react';
+
+export function PreviewPanel() {
+  const isPreviewOpen = useWorkspaceStore((state) => state.isPreviewOpen);
+  const isFetchingDetail = useWorkspaceStore((state) => state.isFetchingDetail);
+  const selectedCandidateDetail = useWorkspaceStore((state) => state.selectedCandidateDetail);
+  const closeCandidateDetail = useWorkspaceStore((state) => state.closeCandidateDetail);
+
+  if (!isPreviewOpen) return null;
+
+  const candidate = selectedCandidateDetail?.candidate;
+  const metadata = selectedCandidateDetail?.metadata;
+  const arquivos = selectedCandidateDetail?.arquivos || [];
+
+  const formatCurrency = (val) => {
+    if (val === null || val === undefined) return 'Não informado';
+    return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
+  };
+
+  return (
+    <div style={{ position: 'fixed', top: 0, right: 0, width: '500px', height: '100vh', backgroundColor: 'var(--color-surface)', borderLeft: '1px solid var(--color-border)', boxShadow: '-4px 0 20px rgba(0,0,0,0.08)', zIndex: 1000, display: 'flex', flexDirection: 'column' }}>
+      {/* Header */}
+      <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--color-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <h3 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <FileText size={18} /> Detalhes do Edital
+        </h3>
+        <button onClick={closeCandidateDetail} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
+          <X size={14} /> Fechar
+        </button>
+      </div>
+
+      {/* Content */}
+      <div style={{ flex: 1, overflowY: 'auto', padding: '20px' }}>
+        {isFetchingDetail ? (
+          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
+            Carregando metadados e arquivos do PNCP...
+          </div>
+        ) : !candidate ? (
+          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
+            Sem detalhes disponíveis.
+          </div>
+        ) : (
+          <>
+            {/* Title & Control Number */}
+            <div style={{ marginBottom: '16px' }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-muted)' }}>
+                {candidate.numero_controle_pncp}
+              </span>
+              <h2 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)', marginTop: '4px', marginBottom: '8px' }}>
+                {candidate.title || 'Sem título'}
+              </h2>
+              <p style={{ fontSize: '13px', color: 'var(--color-text-secondary)', lineHeight: '1.4' }}>
+                {candidate.description || 'Sem descrição cadastrada'}
+              </p>
+            </div>
+
+            {/* General Info Card */}
+            <div className="codex-card" style={{ marginBottom: '16px', backgroundColor: 'var(--color-surface-subtle)' }}>
+              <h4 style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', fontFamily: 'var(--font-mono)', color: 'var(--color-text-muted)', marginBottom: '8px' }}>
+                Informações da Compra
+              </h4>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '13px' }}>
+                <div><strong>Órgão:</strong> {candidate.orgao_nome}</div>
+                <div><strong>UF:</strong> {candidate.uf}</div>
+                <div><strong>Valor Estimado:</strong> {formatCurrency(candidate.valor_estimado)}</div>
+                <div><strong>Data:</strong> {candidate.data_publicacao}</div>
+              </div>
+            </div>
+
+            {/* SLM Analysis */}
+            {candidate.slm_tier && (
+              <div className="codex-card" style={{ marginBottom: '16px' }}>
+                <h4 style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', fontFamily: 'var(--font-mono)', color: 'var(--color-text-muted)', marginBottom: '8px' }}>
+                  Resultado da Triagem SLM
+                </h4>
+                <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+                  <strong>Classificação:</strong> {candidate.slm_tier}
+                  <p style={{ marginTop: '4px' }}>{candidate.slm_reasoning}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Items Table */}
+            {metadata && metadata.itens && metadata.itens.length > 0 && (
+              <div style={{ marginBottom: '16px' }}>
+                <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '8px' }}>
+                  📦 Itens do Edital ({metadata.itens.length})
+                </h4>
+                <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', overflow: 'hidden', fontSize: '12px' }}>
+                  {metadata.itens.slice(0, 10).map((item, idx) => (
+                    <div key={idx} style={{ padding: '8px 12px', borderBottom: '1px solid var(--color-border)', backgroundColor: idx % 2 === 0 ? 'var(--color-surface)' : 'var(--color-surface-subtle)' }}>
+                      <div style={{ fontWeight: '600', color: 'var(--color-text)' }}>{item.descricao || `Item ${idx+1}`}</div>
+                      <div style={{ display: 'flex', gap: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', marginTop: '2px' }}>
+                        <span>Qtd: {item.quantidade || '-'}</span>
+                        <span>Unitário: {formatCurrency(item.valorUnitarioEstimado)}</span>
+                        <span>Total: {formatCurrency(item.valorTotal)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Attached Files List */}
+            <div style={{ marginBottom: '16px' }}>
+              <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '8px' }}>
+                📎 Anexos e Documentos ({arquivos.length})
+              </h4>
+              {arquivos.length === 0 ? (
+                <p style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>Nenhum anexo listado no PNCP.</p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {arquivos.map((file) => (
+                    <div key={file.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', fontSize: '12px' }}>
+                      <span style={{ fontWeight: '500', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '300px' }}>
+                        {file.titulo || file.tipo_documento_nome || `Arquivo ${file.id}`}
+                      </span>
+                      {file.url && (
+                        <a href={file.url} target="_blank" rel="noreferrer" className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '2px 8px', fontSize: '11px', textDecoration: 'none' }}>
+                          <Download size={11} /> Baixar
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

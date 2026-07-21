@@ -253,12 +253,21 @@ def iniciar_workflow(requisicao: RequisicaoPesquisa, db: Session = Depends(get_d
             
         state = workflow_app.get_state(config)
         criterios = state.values.get("criterios")
+        mensagem_erro = state.values.get("mensagem_erro")
+
+        if not criterios or mensagem_erro:
+            raise HTTPException(
+                status_code=500,
+                detail=mensagem_erro or "Falha ao gerar critérios de busca. Verifique a configuração e disponibilidade das LLMs."
+            )
         
         return {
             "thread_id": thread_id,
             "status": "criteria_ready",
             "criterios": criterios
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Erro ao iniciar workflow: {str(e)}")
 

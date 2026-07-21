@@ -1,130 +1,201 @@
+import os
 import json
+import re
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from dateutil.relativedelta import relativedelta
 from sqlalchemy.orm import Session
 
 from app.integrations.pncp import PNCPClient
-from app.domain.models import ContratacaoPNCP
-from app.db.models import CacheContratacao
+from app.domain.models import ContratacaoPNCP, AtaRegistroPrecoPNCP, ArquivoPNCP
+from app.db.models import CacheContratacao, CacheArquivo
 
-# Conversion table: /api/search/ item keys  →  ContratacaoPNCP field names
-# The search endpoint returns different field names than the v1 REST endpoints.
-_SEARCH_KEY_MAP = {
-    "modalidade_licitacao_id": "modalidade_id",
-    "valor_global":            "valorTotalEstimado",
-}
+# Diretório base para armazenamento de downloads no filesystem local
+STORAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "storage", "downloads")
 
 
 def _parse_search_item(item: dict) -> ContratacaoPNCP:
-    """
-    Constrói um ContratacaoPNCP a partir de um item retornado pelo endpoint
-    /api/search/ do PNCP (que tem nomes de campo diferentes do endpoint v1).
-    """
-    # Resolve modalidade_id  (search API uses 'modalidade_licitacao_id')
     modalidade_id = (
         item.get("modalidade_licitacao_id")
         or item.get("modalidade_id")
+        or item.get("modalidadeId")
         or 0
     )
-
-    # Resolve valor estimado  (search API uses 'valor_global')
     valor = item.get("valorTotalEstimado") or item.get("valor_global")
-
-    # Build a PNCP portal URL from item_url when linkSistemaOrigem is absent
     item_url = item.get("item_url", "")
     link = item.get("linkSistemaOrigem") or (
         f"https://pncp.gov.br/app{item_url}" if item_url else None
     )
 
+    orgao_data = item.get("orgaoEntidade") or {}
+    unidade_data = item.get("unidadeOrgao") or {}
+
+    orgao_nome = item.get("orgao_nome") or orgao_data.get("razaoSocial") or ""
+    unidade_nome = item.get("unidade_nome") or unidade_data.get("nomeUnidade")
+    esfera_nome = item.get("esfera_nome") or orgao_data.get("esferaId")
+    uf = item.get("uf") or unidade_data.get("ufSigla")
+
+    title = item.get("title") or item.get("objetoCompra") or item.get("objetoContratacao") or ""
+    description = item.get("description") or item.get("informacaoComplementar")
+
     return ContratacaoPNCP(
-        numero_controle_pncp=item.get("numero_controle_pncp", ""),
-        orgao_nome=item.get("orgao_nome", ""),
-        unidade_nome=item.get("unidade_nome"),
-        esfera_nome=item.get("esfera_nome"),
-        uf=item.get("uf"),
-        modalidade_id=modalidade_id,
-        data_publicacao_pncp=item.get("data_publicacao_pncp", ""),
-        valorTotalEstimado=valor,
-        valorTotalHomologado=item.get("valorTotalHomologado"),
+        numero_controle_pncp=item.get("numero_controle_pncp") or item.get("numeroControlePNCP") or "",
+        orgao_nome=orgao_nome,
+        unidade_nome=unidade_nome,
+        esfera_nome=str(esfera_nome) if esfera_nome else None,
+        uf=uf,
+        modalidade_id=int(modalidade_id),
+        data_publicacao_pncp=item.get("data_publicacao_pncp") or item.get("dataPublicacaoPncp") or "",
+        valorTotalEstimado=float(valor) if valor is not None else None,
+        valorTotalHomologado=float(item.get("valorTotalHomologado")) if item.get("valorTotalHomologado") is not None else None,
         linkSistemaOrigem=link,
-        title=item.get("title"),
-        description=item.get("description"),
+        title=title,
+        description=description,
+    )
+
+
+def _parse_ata_item(item: dict) -> AtaRegistroPrecoPNCP:
+    orgao_data = item.get("orgaoEntidade") or {}
+    unidade_data = item.get("unidadeOrgao") or {}
+
+    return AtaRegistroPrecoPNCP(
+        numero_controle_pncp_ata=item.get("numeroControlePNCPAta") or item.get("numeroControlePNCP") or "",
+        numero_ata=item.get("numeroAtaRegistroPreco"),
+        objeto=item.get("objetoContratacao") or item.get("objeto") or "",
+        valor_estimado=float(item.get("valorTotalEstimado")) if item.get("valorTotalEstimado") is not None else None,
+        valor_homologado=float(item.get("valorTotalHomologado")) if item.get("valorTotalHomologado") is not None else None,
+        orgao_nome=orgao_data.get("razaoSocial") or item.get("orgao_nome") or "",
+        cnpj_orgao=orgao_data.get("cnpj") or item.get("cnpj_orgao"),
+        uf=unidade_data.get("ufSigla") or item.get("uf"),
+        municipio=unidade_data.get("municipioNome") or item.get("municipio"),
+        data_assinatura=item.get("dataAssinatura"),
+        vigencia_inicio=item.get("vigenciaInicio") or item.get("dataVigenciaInicio"),
+        vigencia_fim=item.get("vigenciaFim") or item.get("dataVigenciaFim"),
+        cancelado=bool(item.get("cancelado") or item.get("cancelada")),
+        situacao=item.get("situacaoAtaNome") or item.get("situacao")
+    )
+
+
+def _parse_arquivo_item(item: dict) -> ArquivoPNCP:
+    id_doc = item.get("sequencialDocumento") or item.get("id") or 0
+    titulo = item.get("titulo") or item.get("nomeArquivo") or item.get("tipoDocumentoNome") or f"Documento_{id_doc}"
+    return ArquivoPNCP(
+        id=int(id_doc),
+        titulo=titulo,
+        url=item.get("url") or item.get("uri"),
+        tipo_documento_id=item.get("tipoDocumentoId"),
+        tipo_documento_nome=item.get("tipoDocumentoNome"),
+        sequencial_documento=int(id_doc)
     )
 
 
 class IngestionService:
     """
-    Serviço que orquestra a busca no PNCP, aplicando a regra de Cache (Time-To-Live).
+    Serviço de Ingestão e Orquestração do PNCP com suporte aos 5 módulos core:
+    1. search_licitacoes (Busca por Relevância)
+    2. search_atas_rp (Busca por Atas em Vigor)
+    3. buscar_metadados_com_cache (Busca Detalhada com SQLite Cache)
+    4. listar_arquivos (Listagem de anexos)
+    5. download_e_armazenar_arquivo (Download binário e armazenamento no filesystem local)
     """
+
     def __init__(self, db_session: Session):
         self.pncp_client = PNCPClient()
         self.db = db_session
-        self.CACHE_TTL_MESES = 3  # Expiração configurada pelo usuário
+        self.CACHE_TTL_MESES = 3
 
     def buscar_lista_contratacoes(
         self,
         termo_busca: str,
-        data_inicial: str,
+        data_inicial: Optional[str] = None,
         data_final: Optional[str] = None,
+        pagina: int = 1,
+        tamanho_pagina: int = 20,
         status: str = "todos"
     ) -> List[ContratacaoPNCP]:
         """
-        Busca geral via /api/search/.  NÃO UTILIZA CACHE para garantir que sempre
-        pegaremos as licitações mais novas publicadas hoje.
-
-        Parâmetros:
-            status: filtro de situação — um de {todos, encerradas,
-                    propostas_encerradas, recebendo_proposta}.  Default: 'todos'.
+        1. Busca por Relevância via /api/search/ do PNCP.
         """
         resultados = self.pncp_client.buscar_contratacoes_por_texto(
-            termo_busca, data_inicial, data_final, status=status
+            query=termo_busca,
+            data_inicial=data_inicial,
+            data_final=data_final,
+            pagina=pagina,
+            tamanho_pagina=tamanho_pagina,
+            status=status
         )
-        contratacoes = []
 
-        # /api/search/ returns {"items": [...], "total": N}
-        # Support legacy {"data": [...]} shape for backwards compatibility
+        contratacoes = []
         items = resultados.get("items") or resultados.get("data", [])
 
         for item in items:
             try:
-                contratacao = _parse_search_item(item)
-                contratacoes.append(contratacao)
+                c = _parse_search_item(item)
+                contratacoes.append(c)
             except Exception as e:
-                print(f"Erro de validação Pydantic no item: {e}")
+                print(f"Erro de validação Pydantic no item da busca por texto: {e}")
 
         return contratacoes
 
+    def buscar_atas_rp(
+        self,
+        data_inicial: str,
+        data_final: str,
+        cnpj_orgao: Optional[str] = None,
+        somente_vigentes: bool = True,
+        palavra_chave: Optional[str] = None,
+        pagina: int = 1,
+        tamanho_pagina: int = 20
+    ) -> List[AtaRegistroPrecoPNCP]:
+        """
+        2. Busca de Atas de Registro de Preço vigentes via /api/consulta/v1/atas.
+        """
+        resultado = self.pncp_client.search_atas_rp(
+            data_inicial=data_inicial,
+            data_final=data_final,
+            cnpj_orgao=cnpj_orgao,
+            somente_vigentes=somente_vigentes,
+            palavra_chave=palavra_chave,
+            pagina=pagina,
+            tamanho_pagina=tamanho_pagina
+        )
+
+        atas = []
+        items = resultado.get("items", [])
+        for item in items:
+            try:
+                ata = _parse_ata_item(item)
+                atas.append(ata)
+            except Exception as e:
+                print(f"Erro ao parsear Ata de Registro de Preço: {e}")
+
+        return atas
+
     def buscar_metadados_com_cache(self, numero_controle_pncp: str) -> Optional[ContratacaoPNCP]:
         """
-        Busca metadados de uma contratação específica, UTILIZANDO CACHE INTELIGENTE.
-        Se os dados existirem no SQLite e forem mais novos que CACHE_TTL_MESES, não bate na API.
-        Caso contrário, faz o fetch na API e salva/atualiza no Banco.
+        3. Busca Metadados de uma contratação com Cache SQLite (TTL de 3 meses).
         """
         hoje = datetime.utcnow()
         limite_validade_cache = hoje - relativedelta(months=self.CACHE_TTL_MESES)
 
-        # 1. Verifica no Banco de Dados
+        # 1. Verifica no SQLite
         cache_entry = self.db.query(CacheContratacao).filter(
             CacheContratacao.numero_controle_pncp == numero_controle_pncp
         ).first()
 
-        # 2. Se existe e está na validade (Time Old), retorna direto do SQLite
-        if cache_entry and cache_entry.updated_at >= limite_validade_cache:
+        if cache_entry and cache_entry.updated_at and cache_entry.updated_at >= limite_validade_cache:
             try:
                 dados_dict = json.loads(cache_entry.dados_json)
-                return ContratacaoPNCP(**dados_dict)
+                return _parse_search_item(dados_dict)
             except Exception as e:
-                print(f"Erro ao ler cache: {e}")
-                # Falhou leitura do cache, força busca na API
+                print(f"Aviso ao ler cache para {numero_controle_pncp}: {e}")
 
-        # 3. Se não existe ou expirou, busca na API do governo
+        # 2. Busca na API
         dados_novos = self.pncp_client.buscar_metadados_contratacao(numero_controle_pncp)
-
         if not dados_novos:
             return None
 
-        # 4. Salva ou atualiza no Banco de Dados
+        # 3. Atualiza SQLite
         if not cache_entry:
             cache_entry = CacheContratacao(
                 numero_controle_pncp=numero_controle_pncp,
@@ -137,5 +208,78 @@ class IngestionService:
 
         self.db.commit()
 
-        # Retorna o objeto validado Pydantic
-        return ContratacaoPNCP(**dados_novos)
+        return _parse_search_item(dados_novos)
+
+    def listar_arquivos(self, numero_controle_pncp: str) -> List[ArquivoPNCP]:
+        """
+        4. Lista todos os anexos/documentos disponíveis para uma contratação.
+        """
+        raw_arquivos = self.pncp_client.list_licitacao_arquivos(numero_controle_pncp)
+        arquivos = []
+        for item in raw_arquivos:
+            try:
+                arq = _parse_arquivo_item(item)
+                arquivos.append(arq)
+            except Exception as e:
+                print(f"Erro ao parsear metadados do arquivo: {e}")
+        return arquivos
+
+    def download_e_armazenar_arquivo(
+        self,
+        numero_controle_pncp: str,
+        id_documento: int,
+        nome_arquivo: Optional[str] = None,
+        url_direta: Optional[str] = None
+    ) -> Optional[str]:
+        """
+        5. Faz o download do binário do arquivo, armazena no filesystem local
+        (storage/downloads/{numero_controle_sanitized}/...) e salva entrada no CacheArquivo SQLite.
+        """
+        # 1. Verifica se já está no CacheArquivo e se o arquivo existe no disco
+        cache_entry = self.db.query(CacheArquivo).filter(
+            CacheArquivo.numero_controle_pncp == numero_controle_pncp,
+            CacheArquivo.id_documento == id_documento
+        ).first()
+
+        if cache_entry and cache_entry.caminho_disco and os.path.exists(cache_entry.caminho_disco):
+            return cache_entry.caminho_disco
+
+        # 2. Baixa o binário da API
+        conteudo_binario = self.pncp_client.baixar_arquivo(numero_controle_pncp, id_documento, url_direta=url_direta)
+        if not conteudo_binario:
+            print(f"Falha ao obter binário do documento {id_documento} para {numero_controle_pncp}")
+            return None
+
+
+        # 3. Prepara diretório no filesystem local
+        safe_pncp = re.sub(r'[^a-zA-Z0-9_-]', '_', numero_controle_pncp)
+        folder_path = os.path.join(STORAGE_DIR, safe_pncp)
+        os.makedirs(folder_path, exist_ok=True)
+
+        safe_nome = re.sub(r'[^a-zA-Z0-9_.-]', '_', nome_arquivo) if nome_arquivo else f"doc_{id_documento}.pdf"
+        file_path = os.path.join(folder_path, f"{id_documento}_{safe_nome}")
+
+        # 4. Escreve arquivo no disco
+        try:
+            with open(file_path, "wb") as f:
+                f.write(conteudo_binario)
+        except Exception as e:
+            print(f"Erro ao salvar arquivo no disco ({file_path}): {e}")
+            return None
+
+        # 5. Registra no SQLite CacheArquivo
+        if not cache_entry:
+            cache_entry = CacheArquivo(
+                numero_controle_pncp=numero_controle_pncp,
+                id_documento=id_documento,
+                nome_arquivo=safe_nome,
+                caminho_disco=file_path,
+                download_date=datetime.utcnow()
+            )
+            self.db.add(cache_entry)
+        else:
+            cache_entry.caminho_disco = file_path
+            cache_entry.download_date = datetime.utcnow()
+
+        self.db.commit()
+        return file_path

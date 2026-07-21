@@ -1,0 +1,180 @@
+import { create } from 'zustand';
+
+const API_BASE = 'http://localhost:8000/api';
+
+export const useWorkspaceStore = create((set, get) => ({
+  currentWorkspace: null,
+  candidates: [],
+  selectedCandidateDetail: null,
+  isPreviewOpen: false,
+  activeTab: 'workspace',
+  workspacesHistory: [],
+  
+  isLoadingWorkspace: false,
+  isLoadingCandidates: false,
+  isEvaluatingBatch: false,
+  isFetchingDetail: false,
+  error: null,
+
+  setActiveTab: (tab) => set({ activeTab: tab }),
+
+  fetchWorkspacesHistory: async () => {
+    try {
+      const res = await fetch(`${API_BASE}/workspaces`);
+      if (res.ok) {
+        const data = await res.json();
+        set({ workspacesHistory: data });
+      }
+    } catch (err) {
+      console.error("Error fetching workspace history:", err);
+    }
+  },
+
+  createWorkspace: async (descricaoNecessidade, criterios, maxResults = 200) => {
+    set({ isLoadingWorkspace: true, error: null });
+    try {
+      const res = await fetch(`${API_BASE}/workspace`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          descricao_necessidade: descricaoNecessidade,
+          criterios: criterios,
+          max_pncp_results: maxResults
+        })
+      });
+
+      if (!res.ok) {
+        throw new Error(`Erro ao criar workspace: ${res.statusText}`);
+      }
+
+      const ws = await res.json();
+      set({ currentWorkspace: ws, isLoadingWorkspace: false, activeTab: 'workspace' });
+      await get().loadCandidates(ws.id);
+      get().fetchWorkspacesHistory();
+      return ws;
+    } catch (err) {
+      set({ error: err.message, isLoadingWorkspace: false });
+      return null;
+    }
+  },
+
+  loadWorkspace: async (workspaceId) => {
+    set({ isLoadingWorkspace: true, error: null });
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${workspaceId}`);
+      if (!res.ok) throw new Error("Workspace não encontrado");
+      const ws = await res.json();
+      set({ currentWorkspace: ws, isLoadingWorkspace: false });
+      await get().loadCandidates(workspaceId);
+    } catch (err) {
+      set({ error: err.message, isLoadingWorkspace: false });
+    }
+  },
+
+  loadCandidates: async (workspaceId, slmTier = null, userFlag = null) => {
+    set({ isLoadingCandidates: true });
+    try {
+      let url = `${API_BASE}/workspace/${workspaceId}/candidates?limit=200`;
+      if (slmTier) url += `&slm_tier=${slmTier}`;
+      if (userFlag) url += `&user_flag=${userFlag}`;
+
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = await res.json();
+        set({ candidates: data, isLoadingCandidates: false });
+      }
+    } catch (err) {
+      console.error("Error loading candidates:", err);
+      set({ isLoadingCandidates: false });
+    }
+  },
+
+  updateCriteria: async (newCriterios) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/criteria`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ criterios: newCriterios })
+      });
+
+      if (res.ok) {
+        const updatedWs = await res.json();
+        set({ currentWorkspace: updatedWs });
+        await get().loadCandidates(ws.id);
+      }
+    } catch (err) {
+      console.error("Error updating criteria:", err);
+    }
+  },
+
+  flagCandidate: async (candidateId, flag) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return;
+
+    // Optimistic UI update
+    set(state => ({
+      candidates: state.candidates.map(c => 
+        c.id === candidateId ? { ...c, user_flag: flag } : c
+      )
+    }));
+
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/flag`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ candidate_id: candidateId, user_flag: flag })
+      });
+
+      if (res.ok) {
+        // Trigger active learning re-ranking load
+        await get().loadCandidates(ws.id);
+      }
+    } catch (err) {
+      console.error("Error flagging candidate:", err);
+    }
+  },
+
+  evaluateBatch: async (limit = 20, candidateIds = null) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return;
+
+    set({ isEvaluatingBatch: true });
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/evaluate-batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit: limit, candidate_ids: candidateIds })
+      });
+
+      if (res.ok) {
+        await get().loadCandidates(ws.id);
+      }
+    } catch (err) {
+      console.error("Error evaluating batch:", err);
+    } finally {
+      set({ isEvaluatingBatch: false });
+    }
+  },
+
+  openCandidateDetail: async (candidateId) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return;
+
+    set({ isFetchingDetail: true, isPreviewOpen: true });
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}`);
+      if (res.ok) {
+        const detail = await res.json();
+        set({ selectedCandidateDetail: detail, isFetchingDetail: false });
+      }
+    } catch (err) {
+      console.error("Error fetching candidate detail:", err);
+      set({ isFetchingDetail: false });
+    }
+  },
+
+  closeCandidateDetail: () => set({ isPreviewOpen: false, selectedCandidateDetail: null })
+}));

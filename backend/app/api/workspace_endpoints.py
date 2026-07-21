@@ -1,0 +1,218 @@
+from typing import List, Dict, Any, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.db.session import get_db
+from app.services.workspace_service import WorkspaceService
+
+router = APIRouter(prefix="/api/workspace", tags=["Workspace"])
+
+# Pydantic Schemas for Requests
+class CreateWorkspaceRequest(BaseModel):
+    descricao_necessidade: str
+    criterios: Dict[str, Any]
+    max_pncp_results: int = Field(default=200, ge=10, le=2000)
+    estimated_value_min: Optional[float] = None
+    estimated_value_max: Optional[float] = None
+
+class UpdateCriteriaRequest(BaseModel):
+    criterios: Dict[str, Any]
+
+class EvaluateBatchRequest(BaseModel):
+    candidate_ids: Optional[List[int]] = None
+    limit: int = Field(default=50, ge=1, le=200)
+
+class FlagCandidateRequest(BaseModel):
+    candidate_id: int
+    user_flag: Optional[str] = Field(default=None, description="applicable, unapplicable, or null")
+
+# Dependency
+def get_workspace_service() -> WorkspaceService:
+    return WorkspaceService()
+
+@router.post("", summary="Criar um novo Workspace")
+def create_workspace(
+    req: CreateWorkspaceRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.create_workspace(
+        db=db,
+        descricao_necessidade=req.descricao_necessidade,
+        criterios=req.criterios,
+        max_pncp_results=req.max_pncp_results,
+        estimated_value_min=req.estimated_value_min,
+        estimated_value_max=req.estimated_value_max
+    )
+    return ws
+
+@router.get("s", summary="Listar todos os Workspaces")
+def list_workspaces(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    from app.db.workspace_models import Workspace
+    workspaces = db.query(Workspace).order_by(Workspace.created_at.desc()).offset(offset).limit(limit).all()
+    return workspaces
+
+@router.get("/{workspace_id}", summary="Obter um Workspace pelo ID")
+def get_workspace(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    return ws
+
+@router.get("/{workspace_id}/candidates", summary="Listar candidatos ordenados por Blended Rank")
+def get_workspace_candidates(
+    workspace_id: str,
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    slm_tier: Optional[str] = Query(default=None, description="Filtra por MATCH, PARCIAL, DISCARD"),
+    user_flag: Optional[str] = Query(default=None, description="Filtra por applicable, unapplicable"),
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+
+    candidates = service.get_candidates(
+        db=db,
+        workspace_id=workspace_id,
+        limit=limit,
+        offset=offset,
+        slm_tier=slm_tier,
+        user_flag=user_flag
+    )
+    return candidates
+
+@router.patch("/{workspace_id}/criteria", summary="Editar critérios de busca do Workspace")
+def update_criteria(
+    workspace_id: str,
+    req: UpdateCriteriaRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.update_criteria(db, workspace_id, req.criterios)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    return ws
+
+@router.post("/{workspace_id}/evaluate-batch", summary="Executar triagem SLM em bloco")
+def evaluate_batch(
+    workspace_id: str,
+    req: EvaluateBatchRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+
+    evaluated = service.evaluate_batch(
+        db=db,
+        workspace_id=workspace_id,
+        candidate_ids=req.candidate_ids,
+        limit=req.limit
+    )
+    return evaluated
+
+@router.post("/{workspace_id}/flag", summary="Sinalizar candidato (👍 / 👎)")
+def flag_candidate(
+    workspace_id: str,
+    req: FlagCandidateRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    cand = service.flag_candidate(
+        db=db,
+        workspace_id=workspace_id,
+        candidate_id=req.candidate_id,
+        user_flag=req.user_flag
+    )
+    if not cand:
+        raise HTTPException(status_code=404, detail="Candidato não encontrado")
+    return cand
+
+@router.post("/{workspace_id}/rerank", summary="Re-ordenar fila por Aprendizado Ativo")
+def rerank_workspace(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+
+    reranked = service.rerank_workspace(db, workspace_id)
+    return reranked
+
+class AgentTaskRequest(BaseModel):
+    instruction: str
+
+class WorkspaceChatRequest(BaseModel):
+    candidate_id: Optional[int] = None
+    message: str
+
+@router.post("/{workspace_id}/agent-task", summary="Executar instrução em linguagem natural pelo Agente")
+def run_agent_task(
+    workspace_id: str,
+    req: AgentTaskRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    from app.services.workspace_agent import WorkspaceAgent
+    agent = WorkspaceAgent(workspace_service=service)
+    
+    events = []
+    for event in agent.run_task(db, workspace_id, req.instruction):
+        events.append(event)
+    return {"events": events}
+
+@router.post("/{workspace_id}/chat", summary="Chat com o LLM sobre o workspace ou edital específico")
+def workspace_chat(
+    workspace_id: str,
+    req: WorkspaceChatRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+
+    from app.llm.router import RouterLLM
+    from langchain_core.messages import HumanMessage
+    
+    context_str = f"Workspace: {ws.descricao_necessidade}"
+    if req.candidate_id:
+        detail = service.get_candidate_detail(db, workspace_id, req.candidate_id)
+        if detail and detail.get("candidate"):
+            c = detail["candidate"]
+            context_str += f"\nEdital #{c['numero_controle_pncp']}: {c['title']} - {c['description']}"
+            if detail.get("metadata"):
+                context_str += f"\nMetadados e Itens: {json.dumps(detail['metadata'], ensure_ascii=False)[:1000]}"
+
+    prompt = f"Contexto: {context_str}\n\nPergunta do usuário: {req.message}"
+    llm = RouterLLM()
+    res = llm.invoke([HumanMessage(content=prompt)])
+
+    return {"response": res.content}
+
+@router.get("/{workspace_id}/candidate/{candidate_id}", summary="Obter detalhes de metadados e arquivos de um candidato")
+def get_candidate_detail(
+    workspace_id: str,
+    candidate_id: int,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    detail = service.get_candidate_detail(db, workspace_id, candidate_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail="Candidato ou metadados não encontrados")
+    return detail
