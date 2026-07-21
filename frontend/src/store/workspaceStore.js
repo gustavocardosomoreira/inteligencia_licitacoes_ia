@@ -210,6 +210,7 @@ export const useWorkspaceStore = create((set, get) => ({
     if (!targetIds || targetIds.length === 0) return;
 
     set({ isEvaluatingBatch: true });
+    let hasError = false;
     try {
       // Process 1 candidate at a time sequentially so the visual accent highlights strictly 1 card at a time
       for (const candId of targetIds) {
@@ -219,13 +220,20 @@ export const useWorkspaceStore = create((set, get) => ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ limit: 1, candidate_ids: [candId] })
         });
-        if (!res.ok) break;
+        if (!res.ok) {
+          hasError = true;
+          break;
+        }
       }
-      await get().loadCandidates(ws.id);
     } catch (err) {
       console.error("Error evaluating batch:", err);
+      hasError = true;
     } finally {
       set({ isEvaluatingBatch: false, evaluatingCandidateIds: [] });
+    }
+
+    if (!hasError) {
+      await get().loadCandidates(ws.id);
     }
   },
 

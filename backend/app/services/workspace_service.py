@@ -195,23 +195,34 @@ class WorkspaceService:
         db.commit()
         db.refresh(workspace)
 
-        # Trigger polite sequential background prefetch for candidate metadata (300ms delay)
+        # Trigger polite sequential background prefetch for candidate metadata (5 fast @ 300ms, up to 30 @ 5s, rest @ 10s)
         import threading
         thread = threading.Thread(
             target=self.prefetch_candidate_values_sequential,
-            args=(workspace.id, 30),
+            kwargs={"workspace_id": workspace.id, "fast_n": 5, "slow_n": 30},
             daemon=True
         )
         thread.start()
 
         return workspace
 
-    def prefetch_candidate_values_sequential(self, workspace_id: str, top_n: int = 30, db_session: Optional[Session] = None):
+    def prefetch_candidate_values_sequential(
+        self,
+        workspace_id: str,
+        fast_n: int = 5,
+        slow_n: int = 30,
+        db_session: Optional[Session] = None,
+        top_n: Optional[int] = None
+    ):
         """
-        Two-stage polite background worker:
-        - Stage 1 (top_n items, default 30): 300ms pause per candidate for fast initial loading.
-        - Stage 2 (remaining items #31+): 10.0s pause per candidate for ultra-polite continuous background fetching.
+        Three-stage polite background worker:
+        - Stage 1 (first fast_n items, default 5): 300ms pause per candidate for fast initial loading.
+        - Stage 2 (items fast_n to slow_n, default #6-30): 5.0s pause per candidate for moderate background loading.
+        - Stage 3 (remaining items #31+): 10.0s pause per candidate for ultra-polite continuous background fetching.
         """
+        if top_n is not None:
+            fast_n = top_n
+
         import time
         from app.db.session import SessionLocal
         
@@ -241,9 +252,11 @@ class WorkspaceService:
                 except Exception as e:
                     logger.error(f"Error in sequential prefetch for {cand.numero_controle_pncp}: {e}")
                 
-                # Apply Stage 1 delay (300ms for #1-30) vs Stage 2 delay (10s for #31+)
-                if idx < top_n:
+                # Apply Stage 1 delay (300ms for #1-5), Stage 2 delay (5s for #6-30), vs Stage 3 delay (10s for #31+)
+                if idx < fast_n:
                     time.sleep(0.3)
+                elif idx < slow_n:
+                    time.sleep(5.0)
                 else:
                     time.sleep(10.0)
         finally:
@@ -470,8 +483,14 @@ class WorkspaceService:
             return []
 
         # Parse criteria
-        criterios_dict = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json
-        criterios_obj = CriteriosBusca(**criterios_dict) if isinstance(criterios_dict, dict) else CriteriosBusca(objeto=ws.descricao_necessidade)
+        if isinstance(ws.criterios_json, dict):
+            criterios_dict = ws.criterios_json
+        else:
+            try:
+                criterios_dict = json.loads(ws.criterios_json) if ws.criterios_json else {}
+            except Exception:
+                criterios_dict = {}
+        criterios_obj = CriteriosBusca(**criterios_dict) if isinstance(criterios_dict, dict) and criterios_dict else CriteriosBusca(objeto=ws.descricao_necessidade)
 
         query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
         if candidate_ids:

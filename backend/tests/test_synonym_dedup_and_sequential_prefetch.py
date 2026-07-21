@@ -83,7 +83,7 @@ def test_sequential_polite_prefetch(db_session):
 
     with patch.object(ingestion, "buscar_metadados_com_cache", return_value=mock_meta):
         start_time = time.time()
-        service.prefetch_candidate_values_sequential(ws.id, top_n=5, db_session=db_session)
+        service.prefetch_candidate_values_sequential(ws.id, fast_n=5, slow_n=30, db_session=db_session)
         elapsed = time.time() - start_time
 
         # Verify candidate updated
@@ -92,6 +92,47 @@ def test_sequential_polite_prefetch(db_session):
         assert cand.metadata_json is not None
         # Verify polite delay was applied (>= 0.25s)
         assert elapsed >= 0.25
+
+
+def test_sequential_prefetch_three_tier_delays(db_session):
+    ingestion = IngestionService(db_session=db_session)
+    service = WorkspaceService(ingestion_service=ingestion)
+
+    ws = Workspace(descricao_necessidade="Test Multi-tier", criterios_json="{}", total_candidates=35)
+    db_session.add(ws)
+    db_session.commit()
+
+    # Add candidates: 0..4 (fast), 5..29 (slow), 30..34 (very slow)
+    for i in range(35):
+        cand = WorkspaceCandidate(
+            workspace_id=ws.id,
+            numero_controle_pncp=f"PNCP-{i}",
+            title=f"Candidate {i}",
+            valor_estimado=None
+        )
+        db_session.add(cand)
+    db_session.commit()
+
+    mock_meta = MagicMock()
+    mock_meta.valorTotalEstimado = 1000.0
+    mock_meta.itens = []
+    mock_meta.model_dump.return_value = {"valorTotalEstimado": 1000.0}
+
+    sleep_calls = []
+    def mock_sleep(seconds):
+        sleep_calls.append(seconds)
+
+    with patch.object(ingestion, "buscar_metadados_com_cache", return_value=mock_meta), \
+         patch("time.sleep", side_effect=mock_sleep):
+        service.prefetch_candidate_values_sequential(ws.id, fast_n=5, slow_n=30, db_session=db_session)
+
+    assert len(sleep_calls) == 35
+    # First 5 items (idx 0..4) should sleep 0.3s
+    assert sleep_calls[0:5] == [0.3, 0.3, 0.3, 0.3, 0.3]
+    # Next 25 items (idx 5..29) should sleep 5.0s
+    assert sleep_calls[5:30] == [5.0] * 25
+    # Remaining items (idx 30..34) should sleep 10.0s
+    assert sleep_calls[30:35] == [10.0] * 5
 
 
 def test_search_scope_atas(db_session):
