@@ -9,13 +9,14 @@ export const useWorkspaceStore = create((set, get) => ({
   isPreviewOpen: false,
   activeTab: 'home',
   workspacesHistory: [],
+  evaluatingCandidateIds: [],
 
-  
   isLoadingWorkspace: false,
   isLoadingCandidates: false,
   isEvaluatingBatch: false,
   isFetchingDetail: false,
   error: null,
+
 
   setActiveTab: (tab) => set({ activeTab: tab }),
 
@@ -168,7 +169,16 @@ export const useWorkspaceStore = create((set, get) => ({
     const ws = get().currentWorkspace;
     if (!ws) return;
 
-    set({ isEvaluatingBatch: true });
+    let targetIds = candidateIds;
+    if (!targetIds) {
+      const candidates = get().candidates;
+      targetIds = candidates
+        .filter((c) => c.slm_tier === null || c.slm_tier === undefined)
+        .slice(0, limit)
+        .map((c) => c.id);
+    }
+
+    set({ isEvaluatingBatch: true, evaluatingCandidateIds: targetIds || [] });
     try {
       const res = await fetch(`${API_BASE}/workspace/${ws.id}/evaluate-batch`, {
         method: 'POST',
@@ -182,9 +192,10 @@ export const useWorkspaceStore = create((set, get) => ({
     } catch (err) {
       console.error("Error evaluating batch:", err);
     } finally {
-      set({ isEvaluatingBatch: false });
+      set({ isEvaluatingBatch: false, evaluatingCandidateIds: [] });
     }
   },
+
 
   openCandidateDetail: async (candidateId) => {
     const ws = get().currentWorkspace;

@@ -1,10 +1,13 @@
 import React from 'react';
-import { ThumbsUp, ThumbsDown, Eye, FileText, CheckCircle2, AlertTriangle, XCircle, Clock } from 'lucide-react';
+import { ThumbsUp, ThumbsDown, Eye, FileText, CheckCircle2, AlertTriangle, XCircle, Clock, Loader2, Cpu } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 export function CandidateCard({ candidate }) {
   const flagCandidate = useWorkspaceStore((state) => state.flagCandidate);
   const openCandidateDetail = useWorkspaceStore((state) => state.openCandidateDetail);
+  const evaluatingCandidateIds = useWorkspaceStore((state) => state.evaluatingCandidateIds || []);
+
+  const isBeingEvaluated = evaluatingCandidateIds.includes(candidate.id) || candidate.is_evaluating;
 
   const formatCurrency = (val) => {
     if (val === null || val === undefined) return 'Não informado';
@@ -42,17 +45,33 @@ export function CandidateCard({ candidate }) {
   };
 
   return (
-    <div className={`codex-card ${candidate.user_flag === 'applicable' ? 'border-success' : candidate.user_flag === 'unapplicable' ? 'opacity-60' : ''}`} style={{ marginBottom: '12px' }}>
+    <div
+      className={`codex-card ${candidate.user_flag === 'applicable' ? 'border-success' : candidate.user_flag === 'unapplicable' ? 'opacity-60' : ''}`}
+      style={{
+        marginBottom: '12px',
+        backgroundColor: isBeingEvaluated ? '#eff6ff' : undefined,
+        borderColor: isBeingEvaluated ? 'var(--color-primary)' : undefined,
+        boxShadow: isBeingEvaluated ? '0 0 12px rgba(99, 102, 241, 0.25)' : undefined,
+        transition: 'all 0.3s ease'
+      }}
+    >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', marginBottom: '8px' }}>
         <div style={{ flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-            {getTierBadge()}
+            {isBeingEvaluated ? (
+              <span className="codex-badge" style={{ backgroundColor: 'var(--color-primary)', color: '#fff', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '600' }}>
+                <Loader2 size={11} className="animate-spin" /> 🧠 SLM Avaliando...
+              </span>
+            ) : (
+              getTierBadge()
+            )}
             {candidate.user_flag === 'applicable' && (
               <span className="codex-badge codex-badge-match" style={{ backgroundColor: '#16a34a', color: '#fff' }}>
                 👍 Selecionado
               </span>
             )}
             {candidate.user_flag === 'unapplicable' && (
+
               <span className="codex-badge codex-badge-discard" style={{ backgroundColor: '#6b7280', color: '#fff' }}>
                 👎 Descartado
               </span>
