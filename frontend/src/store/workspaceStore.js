@@ -255,5 +255,34 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  closeCandidateDetail: () => set({ isPreviewOpen: false, selectedCandidateDetail: null })
+  closeCandidateDetail: () => set({ isPreviewOpen: false, selectedCandidateDetail: null }),
+
+  isDownloadingZip: false,
+  downloadAllFilesZip: async () => {
+    const ws = get().currentWorkspace;
+    if (!ws) return;
+
+    set({ isDownloadingZip: true });
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/download-all-files`);
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `workspace_${ws.id.slice(0, 8)}_arquivos.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+      } else {
+        alert("Nenhum arquivo encontrado para baixar ou erro ao gerar pacote ZIP.");
+      }
+    } catch (err) {
+      console.error("Erro ao baixar arquivos do workspace:", err);
+      alert("Erro ao realizar o download dos arquivos.");
+    } finally {
+      set({ isDownloadingZip: false });
+    }
+  }
 }));

@@ -1,5 +1,5 @@
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -240,3 +240,22 @@ def get_candidate_detail(
     if not detail:
         raise HTTPException(status_code=404, detail="Candidato ou metadados não encontrados")
     return detail
+
+@router.get("/{workspace_id}/download-all-files", summary="Baixar e compactar (ZIP) todos os arquivos anexos dos candidatos")
+def download_all_files_zip(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    result = service.download_all_files_zip(db, workspace_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="Nenhum arquivo encontrado para os candidatos deste workspace")
+    
+    zip_bytes, filename = result
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"'
+        }
+    )

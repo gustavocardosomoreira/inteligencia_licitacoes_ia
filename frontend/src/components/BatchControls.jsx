@@ -1,6 +1,6 @@
 import React from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { Bot, Play, Sparkles, Loader2 } from 'lucide-react';
+import { Bot, Play, Sparkles, Loader2, Archive } from 'lucide-react';
 
 export function BatchControls() {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
@@ -8,6 +8,8 @@ export function BatchControls() {
   const evaluateBatch = useWorkspaceStore((state) => state.evaluateBatch);
   const toggleAutoTriage = useWorkspaceStore((state) => state.toggleAutoTriage);
   const isEvaluatingBatch = useWorkspaceStore((state) => state.isEvaluatingBatch);
+  const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
+  const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
 
   if (!currentWorkspace) return null;
 
@@ -30,6 +32,25 @@ export function BatchControls() {
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        {/* Download All Files ZIP Button */}
+        <button
+          onClick={downloadAllFilesZip}
+          disabled={isDownloadingZip}
+          className="codex-pill-btn codex-pill-btn-secondary"
+          style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}
+          title="Baixar e compactar em formato ZIP todos os anexos e editais dos candidatos com download seguro e cadenciado"
+        >
+          {isDownloadingZip ? (
+            <>
+              <Loader2 size={13} className="animate-spin" /> Baixando Anexos...
+            </>
+          ) : (
+            <>
+              <Archive size={13} /> Baixar Arquivos (ZIP)
+            </>
+          )}
+        </button>
+
         {/* Toggle Auto-Triagem */}
         <button
           onClick={() => toggleAutoTriage(!isAutoTriageOn)}
