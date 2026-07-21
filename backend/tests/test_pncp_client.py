@@ -68,25 +68,30 @@ def test_buscar_contratacoes_por_texto_status_invalido_usa_todos(pncp_client):
 # ──────────────────────────────────────────────────────────────────────────────
 
 def test_search_atas_rp_success(pncp_client):
-    """Garante que search_atas_rp aciona /api/consulta/v1/atas."""
+    """Garante que search_atas_rp aciona /api/search/ com tipos_documento=ata."""
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.json.return_value = {
-        "data": [
+        "items": [
             {
-                "numeroControlePNCPAta": "111-1-1/2026",
-                "objetoContratacao": "Aquisicao de software",
+                "numero_controle_pncp": "111-1-1/2026-000001",
+                "title": "Ata nº 01/2026",
+                "description": "Aquisicao de software",
                 "cancelado": False,
-                "vigenciaFim": "2099-12-31"
+                "data_fim_vigencia": "2099-12-31"
             }
         ],
-        "totalRegistros": 1
+        "total": 1
     }
 
     with patch.object(pncp_client, '_request_with_retry', return_value=mock_response) as mock_req:
-        res = pncp_client.search_atas_rp("20260101", "20260720", palavra_chave="software")
+        res = pncp_client.search_atas_rp(palavra_chave="software", permite_adesao=True)
         assert len(res["items"]) == 1
         assert res["total"] == 1
+        called_params = mock_req.call_args[1]["params"]
+        assert called_params["tipos_documento"] == "ata"
+        assert called_params["permite_adesao"] == "true"
+
 
 
 # ──────────────────────────────────────────────────────────────────────────────

@@ -7,8 +7,9 @@ export const useWorkspaceStore = create((set, get) => ({
   candidates: [],
   selectedCandidateDetail: null,
   isPreviewOpen: false,
-  activeTab: 'workspace',
+  activeTab: 'home',
   workspacesHistory: [],
+
   
   isLoadingWorkspace: false,
   isLoadingCandidates: false,
@@ -30,7 +31,7 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  createWorkspace: async (descricaoNecessidade, criterios, maxResults = 200) => {
+  createWorkspace: async (descricaoNecessidade, criterios, maxResults = 200, tipoBusca = 'editais') => {
     set({ isLoadingWorkspace: true, error: null });
     try {
       const res = await fetch(`${API_BASE}/workspace`, {
@@ -39,7 +40,8 @@ export const useWorkspaceStore = create((set, get) => ({
         body: JSON.stringify({
           descricao_necessidade: descricaoNecessidade,
           criterios: criterios,
-          max_pncp_results: maxResults
+          max_pncp_results: maxResults,
+          tipo_busca: tipoBusca
         })
       });
 
@@ -58,18 +60,43 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
+  toggleAutoTriage: async (enabled) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/auto-triage`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled })
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        set(state => ({
+          currentWorkspace: state.currentWorkspace ? { ...state.currentWorkspace, auto_triage_enabled: data.auto_triage_enabled } : null
+        }));
+      }
+    } catch (err) {
+      console.error("Error toggling auto-triage:", err);
+    }
+  },
+
   loadWorkspace: async (workspaceId) => {
     set({ isLoadingWorkspace: true, error: null });
     try {
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}`);
       if (!res.ok) throw new Error("Workspace não encontrado");
       const ws = await res.json();
-      set({ currentWorkspace: ws, isLoadingWorkspace: false });
+      set({ currentWorkspace: ws, isLoadingWorkspace: false, activeTab: 'workspace' });
       await get().loadCandidates(workspaceId);
     } catch (err) {
       set({ error: err.message, isLoadingWorkspace: false });
     }
   },
+
+
+
 
   loadCandidates: async (workspaceId, slmTier = null, userFlag = null) => {
     set({ isLoadingCandidates: true });

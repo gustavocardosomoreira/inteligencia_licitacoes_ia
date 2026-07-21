@@ -58,22 +58,27 @@ def _parse_ata_item(item: dict) -> AtaRegistroPrecoPNCP:
     orgao_data = item.get("orgaoEntidade") or {}
     unidade_data = item.get("unidadeOrgao") or {}
 
+    permite_adesao_raw = item.get("permite_adesao") or item.get("permiteAdesao")
+    permite_adesao = bool(permite_adesao_raw) if permite_adesao_raw is not None else None
+
     return AtaRegistroPrecoPNCP(
-        numero_controle_pncp_ata=item.get("numeroControlePNCPAta") or item.get("numeroControlePNCP") or "",
-        numero_ata=item.get("numeroAtaRegistroPreco"),
-        objeto=item.get("objetoContratacao") or item.get("objeto") or "",
+        numero_controle_pncp_ata=item.get("numero_controle_pncp") or item.get("numeroControlePNCPAta") or "",
+        numero_ata=item.get("numeroAtaRegistroPreco") or item.get("title") or item.get("numero"),
+        objeto=item.get("description") or item.get("objetoContratacao") or item.get("objeto") or "",
         valor_estimado=float(item.get("valorTotalEstimado")) if item.get("valorTotalEstimado") is not None else None,
         valor_homologado=float(item.get("valorTotalHomologado")) if item.get("valorTotalHomologado") is not None else None,
-        orgao_nome=orgao_data.get("razaoSocial") or item.get("orgao_nome") or "",
-        cnpj_orgao=orgao_data.get("cnpj") or item.get("cnpj_orgao"),
-        uf=unidade_data.get("ufSigla") or item.get("uf"),
-        municipio=unidade_data.get("municipioNome") or item.get("municipio"),
-        data_assinatura=item.get("dataAssinatura"),
-        vigencia_inicio=item.get("vigenciaInicio") or item.get("dataVigenciaInicio"),
-        vigencia_fim=item.get("vigenciaFim") or item.get("dataVigenciaFim"),
+        orgao_nome=item.get("orgao_nome") or orgao_data.get("razaoSocial") or "",
+        cnpj_orgao=item.get("orgao_cnpj") or orgao_data.get("cnpj"),
+        uf=item.get("uf") or unidade_data.get("ufSigla"),
+        municipio=item.get("municipio_nome") or unidade_data.get("municipioNome"),
+        data_assinatura=item.get("data_assinatura") or item.get("dataAssinatura"),
+        vigencia_inicio=item.get("data_inicio_vigencia") or item.get("vigenciaInicio"),
+        vigencia_fim=item.get("data_fim_vigencia") or item.get("vigenciaFim"),
         cancelado=bool(item.get("cancelado") or item.get("cancelada")),
-        situacao=item.get("situacaoAtaNome") or item.get("situacao")
+        situacao=item.get("situacao_nome") or item.get("situacaoAtaNome"),
+        permite_adesao=permite_adesao
     )
+
 
 
 def _parse_arquivo_item(item: dict) -> ArquivoPNCP:
@@ -111,44 +116,70 @@ class IngestionService:
         data_final: Optional[str] = None,
         pagina: int = 1,
         tamanho_pagina: int = 20,
-        status: str = "todos"
+        status: str = "todos",
+        max_resultados: Optional[int] = None
     ) -> List[ContratacaoPNCP]:
         """
         1. Busca por Relevância via /api/search/ do PNCP.
+        Suporta max_resultados para buscar múltiplas páginas se necessário.
         """
-        resultados = self.pncp_client.buscar_contratacoes_por_texto(
-            query=termo_busca,
-            data_inicial=data_inicial,
-            data_final=data_final,
-            pagina=pagina,
-            tamanho_pagina=tamanho_pagina,
-            status=status
-        )
+        target_limit = max_resultados if max_resultados else tamanho_pagina
 
-        contratacoes = []
-        items = resultados.get("items") or resultados.get("data", [])
+        contratacoes: List[ContratacaoPNCP] = []
+        current_page = pagina
 
-        for item in items:
-            try:
-                c = _parse_search_item(item)
-                contratacoes.append(c)
-            except Exception as e:
-                print(f"Erro de validação Pydantic no item da busca por texto: {e}")
+        while len(contratacoes) < target_limit:
+            fetch_size = min(50, target_limit - len(contratacoes))
+            if fetch_size < 1:
+                break
+
+            resultados = self.pncp_client.buscar_contratacoes_por_texto(
+                query=termo_busca,
+                data_inicial=data_inicial,
+                data_final=data_final,
+                pagina=current_page,
+                tamanho_pagina=fetch_size,
+                status=status
+            )
+
+            items = resultados.get("items") or resultados.get("data", [])
+            if not items:
+                break
+
+            initial_count = len(contratacoes)
+            for item in items:
+                try:
+                    c = _parse_search_item(item)
+                    contratacoes.append(c)
+                    if len(contratacoes) >= target_limit:
+                        break
+                except Exception as e:
+                    print(f"Erro de validação Pydantic no item da busca por texto: {e}")
+
+            if len(contratacoes) == initial_count:
+                break
+
+            current_page += 1
+            if max_resultados is None:
+                break
 
         return contratacoes
 
+
     def buscar_atas_rp(
         self,
-        data_inicial: str,
-        data_final: str,
+        data_inicial: Optional[str] = None,
+        data_final: Optional[str] = None,
         cnpj_orgao: Optional[str] = None,
         somente_vigentes: bool = True,
         palavra_chave: Optional[str] = None,
         pagina: int = 1,
-        tamanho_pagina: int = 20
+        tamanho_pagina: int = 20,
+        permite_adesao: Optional[bool] = None,
+        uf: Optional[str] = None
     ) -> List[AtaRegistroPrecoPNCP]:
         """
-        2. Busca de Atas de Registro de Preço vigentes via /api/consulta/v1/atas.
+        2. Busca de Atas de Registro de Preço por relevância via /api/search/?tipos_documento=ata.
         """
         resultado = self.pncp_client.search_atas_rp(
             data_inicial=data_inicial,
@@ -157,7 +188,9 @@ class IngestionService:
             somente_vigentes=somente_vigentes,
             palavra_chave=palavra_chave,
             pagina=pagina,
-            tamanho_pagina=tamanho_pagina
+            tamanho_pagina=tamanho_pagina,
+            permite_adesao=permite_adesao,
+            uf=uf
         )
 
         atas = []
@@ -170,6 +203,7 @@ class IngestionService:
                 print(f"Erro ao parsear Ata de Registro de Preço: {e}")
 
         return atas
+
 
     def buscar_metadados_com_cache(self, numero_controle_pncp: str) -> Optional[ContratacaoPNCP]:
         """

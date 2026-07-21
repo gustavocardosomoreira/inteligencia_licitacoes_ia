@@ -135,10 +135,18 @@ class PNCPClient:
         data_final: Optional[str] = None,
         pagina: int = 1,
         tamanho_pagina: int = 20,
-        status: str = "todos"
+        status: str = "todos",
+        uf: Optional[str] = None,
+        modalidade_id: Optional[int] = None,
+        esfera_id: Optional[str] = None,
+        poder_id: Optional[str] = None,
+        codigo_municipio_ibge: Optional[str] = None,
+        exigencia_conteudo_nacional: Optional[bool] = None,
+        possui_emenda_parlamentar: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
         1. search_licitacoes (Busca por Relevância/Scoring via Elasticsearch do /api/search/)
+        Suporta sintaxe rica do Elasticsearch: aspas "" para termo exato, AND, OR, NOT.
         """
         if status not in PNCP_STATUS_VALUES:
             status = "todos"
@@ -153,6 +161,20 @@ class PNCPClient:
             "pagina": max(pagina, 1),
             "tam_pagina": tam_pag_seguro,
         }
+        if uf:
+            params["uf"] = uf
+        if modalidade_id:
+            params["modalidade_licitacao_id"] = modalidade_id
+        if esfera_id:
+            params["esfera_id"] = esfera_id
+        if poder_id:
+            params["poder_id"] = poder_id
+        if codigo_municipio_ibge:
+            params["municipio_id"] = codigo_municipio_ibge
+        if exigencia_conteudo_nacional is not None:
+            params["exigencia_conteudo_nacional"] = "true" if exigencia_conteudo_nacional else "false"
+        if possui_emenda_parlamentar is not None:
+            params["possui_emenda_parlamentar"] = "true" if possui_emenda_parlamentar else "false"
 
         try:
             resp = self._request_with_retry(self.search_session, "GET", SEARCH_BASE_URL, params=params)
@@ -164,68 +186,78 @@ class PNCPClient:
 
     def search_atas_rp(
         self,
-        data_inicial: str,
-        data_final: str,
+        data_inicial: Optional[str] = None,
+        data_final: Optional[str] = None,
         cnpj_orgao: Optional[str] = None,
         somente_vigentes: bool = True,
         palavra_chave: Optional[str] = None,
         pagina: int = 1,
-        tamanho_pagina: int = 20
+        tamanho_pagina: int = 20,
+        permite_adesao: Optional[bool] = None,
+        uf: Optional[str] = None,
+        esfera_id: Optional[str] = None,
+        poder_id: Optional[str] = None,
+        modalidade_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        2. search_atas_rp (Busca de Atas de Registro de Preços via /api/consulta/v1/atas)
+        2. search_atas_rp (Busca por Relevância de Atas de Registro de Preço via /api/search/?tipos_documento=ata)
+        Suporta sintaxe rica do Elasticsearch: aspas "" para termo exato, AND, OR, NOT, além de filtros de permite_adesao, uf, esfera, etc.
         """
-        url = f"{CONSULTA_BASE_URL}/atas"
-        tam_pag_seguro = clamp_page_size(tamanho_pagina, min_val=10, max_val=50)
+        tam_pag_seguro = clamp_page_size(tamanho_pagina, min_val=1, max_val=50)
+
+        status_param = "vigentes" if somente_vigentes else "todos"
 
         params = {
-            "dataInicial": data_inicial,
-            "dataFinal": data_final,
+            "q": palavra_chave if palavra_chave else "",
+            "tipos_documento": "ata",
+            "status": status_param,
             "pagina": max(pagina, 1),
-            "tamanhoPagina": tam_pag_seguro,
+            "tam_pagina": tam_pag_seguro,
         }
+        if permite_adesao is not None:
+            params["permite_adesao"] = "true" if permite_adesao else "false"
+        if uf:
+            params["uf"] = uf
         if cnpj_orgao:
-            params["cnpjOrgao"] = cnpj_orgao
+            params["orgao_cnpj"] = cnpj_orgao
+        if esfera_id:
+            params["esfera_id"] = esfera_id
+        if poder_id:
+            params["poder_id"] = poder_id
+        if modalidade_id:
+            params["modalidade_licitacao_id"] = modalidade_id
 
         try:
-            resp = self._request_with_retry(self.pncp_session, "GET", url, params=params)
+            resp = self._request_with_retry(self.search_session, "GET", SEARCH_BASE_URL, params=params)
             resp.raise_for_status()
             data = resp.json()
 
-            items = data.get("data", [])
+            items = data.get("items", [])
             
-            # Filtros adicionais client-side se solicitado
-            if somente_vigentes or palavra_chave:
+            # Filtro adicional de vigência se solicitado
+            if somente_vigentes:
                 filtered_items = []
                 today_str = time.strftime("%Y-%m-%d")
                 for ata in items:
-                    # Filtro de vigência
-                    if somente_vigentes:
-                        cancelado = ata.get("cancelado") or ata.get("cancelada") or False
-                        fim_vigencia = ata.get("vigenciaFim") or ata.get("dataVigenciaFim")
-                        if cancelado:
-                            continue
-                        if fim_vigencia and str(fim_vigencia)[:10] < today_str:
-                            continue
-                    
-                    # Filtro de palavra-chave
-                    if palavra_chave:
-                        objeto = (ata.get("objetoContratacao") or "").lower()
-                        if palavra_chave.lower() not in objeto:
-                            continue
-
+                    cancelado = bool(ata.get("cancelado"))
+                    fim_vigencia = ata.get("data_fim_vigencia") or ata.get("vigenciaFim")
+                    if cancelado:
+                        continue
+                    if fim_vigencia and str(fim_vigencia)[:10] < today_str:
+                        continue
                     filtered_items.append(ata)
                 items = filtered_items
 
             return {
                 "items": items,
-                "total": data.get("totalRegistros", len(items)),
-                "pagina": data.get("numeroPagina", pagina),
-                "total_paginas": data.get("totalPaginas", 1)
+                "total": data.get("total", len(items)),
+                "pagina": pagina,
+                "total_paginas": (data.get("total", len(items)) // tam_pag_seguro) + 1
             }
         except Exception as e:
             print(f"Erro ao buscar Atas de Registro de Preço no PNCP: {e}")
             return {"items": [], "total": 0, "error": str(e)}
+
 
     def buscar_metadados_contratacao(self, numero_controle_pncp: str) -> Optional[Dict[str, Any]]:
         """

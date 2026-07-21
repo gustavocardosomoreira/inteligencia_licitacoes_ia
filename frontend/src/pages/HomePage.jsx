@@ -4,6 +4,7 @@ import { Search, Folder, ArrowRight, Loader2, Sparkles } from 'lucide-react';
 
 export function HomePage() {
   const [prompt, setPrompt] = useState('');
+  const [tipoBusca, setTipoBusca] = useState('editais'); // 'editais', 'atas', 'ambos'
   const createWorkspace = useWorkspaceStore((state) => state.createWorkspace);
   const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
   const workspacesHistory = useWorkspaceStore((state) => state.workspacesHistory);
@@ -17,7 +18,7 @@ export function HomePage() {
   const handleSubmit = (e) => {
     e.preventDefault();
     if (prompt.trim()) {
-      createWorkspace(prompt.trim(), { objeto: prompt.trim() });
+      createWorkspace(prompt.trim(), { objeto: prompt.trim() }, 200, tipoBusca);
     }
   };
 
@@ -48,7 +49,36 @@ export function HomePage() {
             style={{ width: '100%', padding: '14px', fontSize: '14px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-card)', resize: 'vertical', fontFamily: 'var(--font-sans)', marginBottom: '16px' }}
           />
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
+            {/* Scope Pill Buttons */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span style={{ fontSize: '12px', fontWeight: '600', color: 'var(--color-text-muted)', marginRight: '4px' }}>Âmbito:</span>
+              <button
+                type="button"
+                onClick={() => setTipoBusca('editais')}
+                className={`codex-pill-btn ${tipoBusca === 'editais' ? '' : 'codex-pill-btn-secondary'}`}
+                style={{ padding: '4px 12px', fontSize: '12px' }}
+              >
+                📄 Editais Vivos
+              </button>
+              <button
+                type="button"
+                onClick={() => setTipoBusca('atas')}
+                className={`codex-pill-btn ${tipoBusca === 'atas' ? '' : 'codex-pill-btn-secondary'}`}
+                style={{ padding: '4px 12px', fontSize: '12px' }}
+              >
+                📜 Atas de RP (Vigentes)
+              </button>
+              <button
+                type="button"
+                onClick={() => setTipoBusca('ambos')}
+                className={`codex-pill-btn ${tipoBusca === 'ambos' ? '' : 'codex-pill-btn-secondary'}`}
+                style={{ padding: '4px 12px', fontSize: '12px' }}
+              >
+                🔀 Ambos
+              </button>
+            </div>
+
             <button
               type="submit"
               disabled={isLoadingWorkspace || !prompt.trim()}
@@ -68,6 +98,7 @@ export function HomePage() {
           </div>
         </form>
       </div>
+
 
       {/* Recent Workspaces Section */}
       <div>

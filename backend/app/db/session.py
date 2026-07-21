@@ -43,7 +43,23 @@ def inicializar_banco():
     """Cria as tabelas no banco de dados se elas não existirem e popula dados iniciais se necessário"""
     Base.metadata.create_all(bind=engine)
     
+    # Safe migration for new columns on existing SQLite databases
+    from sqlalchemy import text
+    with engine.connect() as conn:
+        for stmt in [
+            "ALTER TABLE workspaces ADD COLUMN tipo_busca VARCHAR DEFAULT 'editais'",
+            "ALTER TABLE workspaces ADD COLUMN auto_triage_enabled BOOLEAN DEFAULT 0",
+            "ALTER TABLE workspace_candidates ADD COLUMN tipo_documento VARCHAR DEFAULT 'edital'",
+            "ALTER TABLE workspace_candidates ADD COLUMN permite_adesao BOOLEAN"
+        ]:
+            try:
+                conn.execute(text(stmt))
+            except Exception:
+                pass
+        conn.commit()
+
     db: Session = SessionLocal()
+
     try:
         from app.db.models import LLMProvider
         if db.query(LLMProvider).count() == 0:

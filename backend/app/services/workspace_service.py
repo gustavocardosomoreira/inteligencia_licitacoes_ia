@@ -20,8 +20,13 @@ logger = logging.getLogger(__name__)
 
 class WorkspaceService:
     def __init__(self, ingestion_service: Optional[IngestionService] = None, triage_service: Optional[TriageService] = None):
-        self.ingestion_service = ingestion_service or IngestionService()
+        self._ingestion_service = ingestion_service
         self._triage_service = triage_service
+
+    def get_ingestion_service(self, db: Optional[Session] = None) -> IngestionService:
+        if self._ingestion_service is not None:
+            return self._ingestion_service
+        return IngestionService(db_session=db)
 
     @property
     def triage_service(self) -> TriageService:
@@ -36,13 +41,24 @@ class WorkspaceService:
         descricao_necessidade: str,
         criterios: Dict[str, Any],
         max_pncp_results: int = 200,
+        tipo_busca: str = "editais",
         estimated_value_min: Optional[float] = None,
         estimated_value_max: Optional[float] = None
     ) -> Workspace:
         """
-        Creates a new Workspace, fetches candidates from PNCP up to max_pncp_results,
+        Creates a new Workspace, calls LLM to generate structured criteria,
+        fetches candidates from PNCP across primary query and synonyms, deduplicates them,
         computes embeddings, calculates initial blended ranks, and persists candidates.
         """
+        # Call LLM to generate criteria if not provided or incomplete
+        if not criterios or list(criterios.keys()) == ["objeto"] or "criterio_completo" not in criterios:
+            try:
+                criterios_obj = self.triage_service.gerar_criterios_de_busca(descricao_necessidade)
+                if criterios_obj:
+                    criterios = criterios_obj.model_dump()
+            except Exception as e:
+                logger.warning(f"Could not generate criteria via LLM, using fallback: {e}")
+
         criterios_str = json.dumps(criterios, ensure_ascii=False) if isinstance(criterios, dict) else str(criterios)
         
         workspace = Workspace(
@@ -50,52 +66,100 @@ class WorkspaceService:
             criterios_json=criterios_str,
             estimated_value_min=estimated_value_min,
             estimated_value_max=estimated_value_max,
-            status="fetching"
+            status="fetching",
+            tipo_busca=tipo_busca,
+            auto_triage_enabled=False
         )
         db.add(workspace)
         db.commit()
         db.refresh(workspace)
 
-        # Extract search term from criteria
-        termo_busca = criterios.get("objeto") if isinstance(criterios, dict) else descricao_necessidade
+        # Extract search terms: primary object + up to 3 synonyms
+        termo_busca = criterios.get("objeto") if isinstance(criterios, dict) and criterios.get("objeto") else descricao_necessidade
         sinonimos = criterios.get("sinonimos_tecnicos", []) if isinstance(criterios, dict) else []
+        search_terms = [termo_busca] + [s for s in sinonimos if s and s != termo_busca][:3]
 
-        # Fetch candidates from PNCP
-        candidatos_brutos: List[ContratacaoPNCP] = []
-        try:
-            candidatos_brutos = self.ingestion_service.buscar_lista_contratacoes(
-                termo_busca=termo_busca,
-                max_resultados=max_pncp_results
-            )
-            if not candidatos_brutos and sinonimos:
-                for sin in sinonimos:
-                    novos = self.ingestion_service.buscar_lista_contratacoes(
-                        termo_busca=sin,
-                        max_resultados=max_pncp_results
-                    )
-                    candidatos_brutos.extend(novos)
-                    if len(candidatos_brutos) >= max_pncp_results:
-                        break
-        except Exception as e:
-            logger.error(f"Error fetching candidates for workspace {workspace.id}: {e}")
+        ingestion_svc = self.get_ingestion_service(db)
+        candidatos_brutos_map: Dict[str, Dict[str, Any]] = {}
+        limit_per_term = min(100, max_pncp_results)
 
-        # Limit candidates to max requested
-        candidatos_brutos = candidatos_brutos[:max_pncp_results]
+        def parse_ata_to_dict(ata):
+            return {
+                "numero_controle_pncp": ata.numero_controle_pncp,
+                "title": ata.title or f"Ata de RP nº {ata.numero_ata_rp or ''}",
+                "description": ata.description or f"Objeto da Ata: {ata.objeto or ''}",
+                "valor_estimado": ata.valor_estimado,
+                "orgao_nome": ata.orgao_nome,
+                "uf": ata.uf,
+                "data_publicacao": ata.data_publicacao_pncp,
+                "tipo_documento": "ata",
+                "permite_adesao": ata.permite_adesao
+            }
 
-        # Compute query embedding
+        def parse_edital_to_dict(ed):
+            return {
+                "numero_controle_pncp": ed.numero_controle_pncp,
+                "title": ed.title,
+                "description": ed.description,
+                "valor_estimado": ed.valorTotalEstimado,
+                "orgao_nome": ed.orgao_nome,
+                "uf": ed.uf,
+                "data_publicacao": ed.data_publicacao_pncp,
+                "tipo_documento": "edital",
+                "permite_adesao": None
+            }
+
+        # Multi-term fetch & deduplication across search terms
+        for term in search_terms:
+            if len(candidatos_brutos_map) >= max_pncp_results:
+                break
+            try:
+                if tipo_busca in ("editais", "ambos"):
+                    eds = ingestion_svc.buscar_lista_contratacoes(termo_busca=term, max_resultados=limit_per_term)
+                    for ed in eds:
+                        if ed.numero_controle_pncp not in candidatos_brutos_map:
+                            candidatos_brutos_map[ed.numero_controle_pncp] = parse_edital_to_dict(ed)
+
+                if tipo_busca in ("atas", "ambos"):
+                    atas = ingestion_svc.buscar_atas_rp(palavra_chave=term, tamanho_pagina=limit_per_term)
+                    for ata in atas:
+                        if ata.numero_controle_pncp not in candidatos_brutos_map:
+                            candidatos_brutos_map[ata.numero_controle_pncp] = parse_ata_to_dict(ata)
+            except Exception as e:
+                logger.error(f"Error searching for term '{term}': {e}")
+
+        # Fallback if 0 candidates found: extract key words
+        if not candidatos_brutos_map:
+            import re
+            STOP_WORDS = {"compra", "contratacao", "empresa", "especializada", "prestacao", "servicos", "para", "festa", "cidade", "estado", "orgao", "municipio", "aquisicao", "projeto", "fornecimento"}
+            words = [w.lower() for w in re.findall(r'\b[a-zA-ZáéíóúãõâêîôûçÁÉÍÓÚÃÕÂÊÎÔÛÇ]{4,}\b', termo_busca) if w.lower() not in STOP_WORDS]
+            for kw in words:
+                try:
+                    eds = ingestion_svc.buscar_lista_contratacoes(termo_busca=kw, max_resultados=limit_per_term)
+                    for ed in eds:
+                        if ed.numero_controle_pncp not in candidatos_brutos_map:
+                            candidatos_brutos_map[ed.numero_controle_pncp] = parse_edital_to_dict(ed)
+                            if len(candidatos_brutos_map) >= max_pncp_results:
+                                break
+                except Exception as e:
+                    logger.error(f"Error in keyword fallback '{kw}': {e}")
+
+        candidatos_list = list(candidatos_brutos_map.values())[:max_pncp_results]
+
+        # Compute query embedding against full necessity description
         query_text = f"{termo_busca}. {descricao_necessidade}"
         query_vec = embed_single_text(query_text)
 
-        # Batch compute description embeddings for all candidates
+        # Batch compute description embeddings for all deduplicated candidates
         descriptions = [
-            f"{c.title or ''}. {c.description or ''}"
-            for c in candidatos_brutos
+            f"{c['title'] or ''}. {c['description'] or ''}"
+            for c in candidatos_list
         ]
         candidate_vecs = embed_texts(descriptions) if descriptions else []
 
         # Create WorkspaceCandidate DB objects
-        total_candidates = len(candidatos_brutos)
-        for idx, cand in enumerate(candidatos_brutos):
+        total_candidates = len(candidatos_list)
+        for idx, cand_dict in enumerate(candidatos_list):
             es_rank = idx + 1
             cand_vec = candidate_vecs[idx] if idx < len(candidate_vecs) else None
             
@@ -110,13 +174,15 @@ class WorkspaceService:
 
             db_cand = WorkspaceCandidate(
                 workspace_id=workspace.id,
-                numero_controle_pncp=cand.numero_controle_pncp,
-                title=cand.title,
-                description=cand.description,
-                valor_estimado=cand.valorTotalEstimado,
-                orgao_nome=cand.orgao_nome,
-                uf=cand.uf,
-                data_publicacao=cand.data_publicacao_pncp,
+                numero_controle_pncp=cand_dict["numero_controle_pncp"],
+                title=cand_dict["title"],
+                description=cand_dict["description"],
+                valor_estimado=cand_dict["valor_estimado"],
+                orgao_nome=cand_dict["orgao_nome"],
+                uf=cand_dict["uf"],
+                data_publicacao=cand_dict["data_publicacao"],
+                tipo_documento=cand_dict["tipo_documento"],
+                permite_adesao=cand_dict["permite_adesao"],
                 es_rank=es_rank,
                 semantic_similarity=sim_score,
                 blended_rank=blended_rank,
@@ -128,9 +194,60 @@ class WorkspaceService:
         workspace.status = "ready"
         db.commit()
         db.refresh(workspace)
+
+        # Trigger polite sequential background prefetch for candidate metadata (300ms delay)
+        import threading
+        thread = threading.Thread(
+            target=self.prefetch_candidate_values_sequential,
+            args=(workspace.id, 30),
+            daemon=True
+        )
+        thread.start()
+
         return workspace
 
+    def prefetch_candidate_values_sequential(self, workspace_id: str, top_n: int = 30, db_session: Optional[Session] = None):
+        """
+        Polite, strictly sequential background worker (1 request at a time with 300ms sleep)
+        to prefetch PNCP detail metadata and populate valor_estimado.
+        """
+        import time
+        from app.db.session import SessionLocal
+        
+        db = db_session if db_session is not None else SessionLocal()
+        should_close = db_session is None
+        try:
+            candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).order_by(WorkspaceCandidate.blended_rank.asc()).limit(top_n).all()
+            
+            for cand in candidates:
+                if cand.metadata_json is not None and cand.valor_estimado is not None:
+                    continue
+                
+                try:
+                    ingestion_svc = self.get_ingestion_service(db)
+                    meta_obj = ingestion_svc.buscar_metadados_com_cache(cand.numero_controle_pncp)
+                    if meta_obj:
+                        cand.metadata_json = json.dumps(meta_obj.model_dump(), ensure_ascii=False)
+                        cand.metadata_fetched_at = datetime.utcnow()
+                        
+                        val = meta_obj.valorTotalEstimado
+                        if not val and meta_obj.itens:
+                            val = sum((it.valorUnitarioEstimado or 0.0) * (it.quantidade or 1.0) for it in meta_obj.itens if it.valorUnitarioEstimado)
+                        if val and (cand.valor_estimado is None or cand.valor_estimado == 0.0):
+                            cand.valor_estimado = val
+                        
+                        db.commit()
+                except Exception as e:
+                    logger.error(f"Error in sequential prefetch for {cand.numero_controle_pncp}: {e}")
+                
+                time.sleep(0.3)  # 300ms polite pause
+        finally:
+            if should_close:
+                db.close()
+
+
     def get_workspace(self, db: Session, workspace_id: str) -> Optional[Workspace]:
+
         """
         Retrieves a workspace by ID.
         """
@@ -279,21 +396,30 @@ class WorkspaceService:
         # Fetch metadata if missing
         if not cand.metadata_json:
             try:
-                meta_obj = self.ingestion_service.buscar_metadados_com_cache(cand.numero_controle_pncp)
+                meta_obj = self.get_ingestion_service(db).buscar_metadados_com_cache(cand.numero_controle_pncp)
                 if meta_obj:
                     cand.metadata_json = json.dumps(meta_obj.model_dump(), ensure_ascii=False)
                     cand.metadata_fetched_at = datetime.utcnow()
+                    
+                    # Update valor_estimado if missing on candidate
+                    val = meta_obj.valorTotalEstimado
+                    if not val and meta_obj.itens:
+                        val = sum((it.valorUnitarioEstimado or 0.0) * (it.quantidade or 1.0) for it in meta_obj.itens if it.valorUnitarioEstimado)
+                    if val and (cand.valor_estimado is None or cand.valor_estimado == 0.0):
+                        cand.valor_estimado = val
             except Exception as e:
                 logger.error(f"Error fetching metadata for {cand.numero_controle_pncp}: {e}")
+
 
         # Fetch files if missing
         if not cand.arquivos_json:
             try:
-                arquivos = self.ingestion_service.listar_arquivos(cand.numero_controle_pncp)
+                arquivos = self.get_ingestion_service(db).listar_arquivos(cand.numero_controle_pncp)
                 if arquivos:
                     cand.arquivos_json = json.dumps([a.model_dump() for a in arquivos], ensure_ascii=False)
             except Exception as e:
                 logger.error(f"Error fetching files for {cand.numero_controle_pncp}: {e}")
+
 
         db.commit()
 

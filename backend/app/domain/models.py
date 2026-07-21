@@ -81,6 +81,25 @@ class AtaRegistroPrecoPNCP(BaseModel):
     vigencia_fim: Optional[str] = None
     cancelado: bool = False
     situacao: Optional[str] = None
+    permite_adesao: Optional[bool] = None
+
+    @property
+    def numero_controle_pncp(self) -> str:
+        return self.numero_controle_pncp_ata
+
+    @property
+    def title(self) -> str:
+        return f"Ata de RP nº {self.numero_ata or ''} - {self.orgao_nome}"
+
+    @property
+    def description(self) -> str:
+        return self.objeto
+
+    @property
+    def data_publicacao_pncp(self) -> str:
+        return self.vigencia_inicio or self.data_assinatura or ""
+
+
 
 class ArquivoPNCP(BaseModel):
     id: int

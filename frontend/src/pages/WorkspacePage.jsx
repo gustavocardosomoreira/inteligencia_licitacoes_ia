@@ -1,16 +1,18 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CriteriaPanel } from '../components/CriteriaPanel';
 import { BatchControls } from '../components/BatchControls';
 import { AgentTaskInput } from '../components/AgentTaskInput';
 import { CandidateQueue } from '../components/CandidateQueue';
 import { PreviewPanel } from '../components/PreviewPanel';
-import { ArrowLeft, RefreshCw } from 'lucide-react';
+import { ArrowLeft, RefreshCw, EyeOff, Eye } from 'lucide-react';
 
 export function WorkspacePage() {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
   const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);
+
+  const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(false);
 
   if (!currentWorkspace) {
     return (
@@ -21,36 +23,48 @@ export function WorkspacePage() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 64px)', padding: '24px 32px' }}>
-      {/* Top Banner */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <button onClick={() => setActiveTab('home')} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '6px 12px', fontSize: '12px' }}>
-            <ArrowLeft size={14} /> Voltar
+    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 48px)', padding: '12px 20px' }}>
+      {/* Top Streamlined Bar */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', paddingBottom: '8px', borderBottom: '1px solid var(--color-border)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+          <button onClick={() => setActiveTab('home')} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
+            <ArrowLeft size={13} /> Voltar
           </button>
-          <div>
-            <h2 style={{ fontSize: '20px', fontWeight: '700', color: 'var(--color-text)' }}>
+
+          <div style={{ minWidth: 0 }}>
+            <h2 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {currentWorkspace.descricao_necessidade}
             </h2>
-            <span style={{ fontSize: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)' }}>
-              ID: {currentWorkspace.id} | Total de Editais: {currentWorkspace.total_candidates}
-            </span>
           </div>
+
+          <span style={{ fontSize: '11px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
+            [{currentWorkspace.total_candidates} editais]
+          </span>
         </div>
 
-        <button
-          onClick={() => loadWorkspace(currentWorkspace.id)}
-          className="codex-pill-btn codex-pill-btn-secondary"
-          style={{ padding: '6px 12px', fontSize: '12px' }}
-        >
-          <RefreshCw size={13} /> Atualizar Fila
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+          <button
+            onClick={() => setIsPanelsCollapsed(!isPanelsCollapsed)}
+            className="codex-pill-btn codex-pill-btn-secondary"
+            style={{ padding: '4px 10px', fontSize: '12px' }}
+          >
+            {isPanelsCollapsed ? <Eye size={13} /> : <EyeOff size={13} />} {isPanelsCollapsed ? 'Exibir Filtros' : 'Esconder Filtros'}
+          </button>
+
+          <button
+            onClick={() => loadWorkspace(currentWorkspace.id)}
+            className="codex-pill-btn codex-pill-btn-secondary"
+            style={{ padding: '4px 10px', fontSize: '12px' }}
+          >
+            <RefreshCw size={13} /> Atualizar Fila
+          </button>
+        </div>
       </div>
 
       {/* Main Content Layout (Criteria Sidebar + Workspace Queue) */}
-      <div style={{ display: 'flex', gap: '24px', flex: 1, minHeight: 0 }}>
-        {/* Left: Criteria Panel */}
-        <CriteriaPanel />
+      <div style={{ display: 'flex', gap: '16px', flex: 1, minHeight: 0 }}>
+        {/* Left: Criteria Panel (Collapsible) */}
+        {!isPanelsCollapsed && <CriteriaPanel />}
 
         {/* Right: Agent Task Input + Batch Controls + Queue */}
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
@@ -65,3 +79,4 @@ export function WorkspacePage() {
     </div>
   );
 }
+

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime, Text, ForeignKey
+from sqlalchemy import Column, Integer, String, Float, DateTime, Text, ForeignKey, Boolean
 from sqlalchemy.orm import relationship
 from datetime import datetime
 import uuid
@@ -15,6 +15,8 @@ class Workspace(Base):
     estimated_value_max = Column(Float, nullable=True)
     total_candidates = Column(Integer, default=0)
     status = Column(String, default="ready")  # "fetching", "ready", "archived"
+    tipo_busca = Column(String, default="editais") # "editais", "atas", "ambos"
+    auto_triage_enabled = Column(Boolean, default=False) # Auto-triagem contínua via SLM
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -33,6 +35,9 @@ class WorkspaceCandidate(Base):
     orgao_nome = Column(String, nullable=True)
     uf = Column(String, nullable=True)
     data_publicacao = Column(String, nullable=True)
+    tipo_documento = Column(String, default="edital") # "edital" ou "ata"
+    permite_adesao = Column(Boolean, nullable=True)   # Para Atas RP
+
     
     es_rank = Column(Integer, nullable=True)           # Initial rank position from PNCP
     semantic_similarity = Column(Float, nullable=True) # Cosine similarity score (0.0 to 1.0)

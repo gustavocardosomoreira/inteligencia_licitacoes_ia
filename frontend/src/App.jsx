@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { useWorkspaceStore } from './store/workspaceStore';
 import { HomePage } from './pages/HomePage';
 import { WorkspacePage } from './pages/WorkspacePage';
+import { ConfigPage } from './pages/ConfigPage';
 import { LayoutGrid, FolderGit2, Settings, Sparkles } from 'lucide-react';
 
 export default function App() {
@@ -11,15 +12,17 @@ export default function App() {
 
   return (
     <div className="app-container">
+
       {/* Header */}
-      <header className="codex-header">
-        <div className="codex-brand" style={{ cursor: 'pointer' }} onClick={() => setActiveTab('home')}>
-          <Sparkles size={20} color="var(--color-primary)" />
-          <span>LICITAÇÕES IA</span>
-          <span style={{ fontSize: '10px', padding: '2px 6px', backgroundColor: 'var(--color-primary)', color: '#fff', borderRadius: 'var(--radius-pill)', fontFamily: 'var(--font-mono)' }}>
-            WORKSPACES v2
+      <header className="codex-header" style={{ height: '44px', minHeight: '44px', padding: '0 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)' }}>
+        <div className="codex-brand" style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }} onClick={() => setActiveTab('home')}>
+          <Sparkles size={18} color="var(--color-primary)" />
+          <span style={{ fontWeight: '700', fontSize: '15px' }}>LICITAÇÕES IA</span>
+          <span style={{ fontSize: '9px', padding: '1px 5px', backgroundColor: 'var(--color-primary)', color: '#fff', borderRadius: 'var(--radius-pill)', fontFamily: 'var(--font-mono)' }}>
+            v2
           </span>
         </div>
+
 
         <nav style={{ display: 'flex', gap: '8px' }}>
           <button
@@ -39,6 +42,14 @@ export default function App() {
               <FolderGit2 size={14} /> Workspace Ativo
             </button>
           )}
+
+          <button
+            onClick={() => setActiveTab('config')}
+            className={`codex-pill-btn ${activeTab === 'config' ? '' : 'codex-pill-btn-secondary'}`}
+            style={{ padding: '6px 14px', fontSize: '13px' }}
+          >
+            <Settings size={14} /> Configurações
+          </button>
         </nav>
       </header>
 
@@ -46,7 +57,9 @@ export default function App() {
       <main style={{ flex: 1, backgroundColor: 'var(--color-surface-subtle)' }}>
         {activeTab === 'home' && <HomePage />}
         {activeTab === 'workspace' && <WorkspacePage />}
+        {activeTab === 'config' && <ConfigPage />}
       </main>
     </div>
   );
 }
+

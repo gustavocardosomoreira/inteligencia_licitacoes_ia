@@ -13,8 +13,12 @@ class CreateWorkspaceRequest(BaseModel):
     descricao_necessidade: str
     criterios: Dict[str, Any]
     max_pncp_results: int = Field(default=200, ge=10, le=2000)
+    tipo_busca: str = Field(default="editais", description="editais, atas, ou ambos")
     estimated_value_min: Optional[float] = None
     estimated_value_max: Optional[float] = None
+
+class ToggleAutoTriageRequest(BaseModel):
+    enabled: bool
 
 class UpdateCriteriaRequest(BaseModel):
     criterios: Dict[str, Any]
@@ -28,8 +32,11 @@ class FlagCandidateRequest(BaseModel):
     user_flag: Optional[str] = Field(default=None, description="applicable, unapplicable, or null")
 
 # Dependency
-def get_workspace_service() -> WorkspaceService:
-    return WorkspaceService()
+def get_workspace_service(db: Session = Depends(get_db)) -> WorkspaceService:
+    from app.services.ingestion import IngestionService
+    ingestion = IngestionService(db_session=db)
+    return WorkspaceService(ingestion_service=ingestion)
+
 
 @router.post("", summary="Criar um novo Workspace")
 def create_workspace(
@@ -42,10 +49,27 @@ def create_workspace(
         descricao_necessidade=req.descricao_necessidade,
         criterios=req.criterios,
         max_pncp_results=req.max_pncp_results,
+        tipo_busca=req.tipo_busca,
         estimated_value_min=req.estimated_value_min,
         estimated_value_max=req.estimated_value_max
     )
     return ws
+
+@router.patch("/{workspace_id}/auto-triage", summary="Alternar auto-triagem contínua via SLM")
+def toggle_auto_triage(
+    workspace_id: str,
+    req: ToggleAutoTriageRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    ws.auto_triage_enabled = req.enabled
+    db.commit()
+    db.refresh(ws)
+    return {"workspace_id": workspace_id, "auto_triage_enabled": ws.auto_triage_enabled}
+
 
 @router.get("s", summary="Listar todos os Workspaces")
 def list_workspaces(
