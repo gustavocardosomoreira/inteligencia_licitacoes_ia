@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CriteriaPanel } from '../components/CriteriaPanel';
 import { BatchControls } from '../components/BatchControls';
@@ -9,10 +9,26 @@ import { ArrowLeft, RefreshCw, EyeOff, Eye } from 'lucide-react';
 
 export function WorkspacePage() {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
+  const candidates = useWorkspaceStore((state) => state.candidates);
   const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
+  const silentReloadCandidates = useWorkspaceStore((state) => state.silentReloadCandidates);
   const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);
 
   const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(false);
+
+  // Silent 10s auto-sync for background metadata & estimated values updates
+  useEffect(() => {
+    if (!currentWorkspace) return;
+    
+    const interval = setInterval(() => {
+      const hasMissingValues = candidates.some(c => c.valor_estimado === null || c.valor_estimado === undefined);
+      if (hasMissingValues) {
+        silentReloadCandidates(currentWorkspace.id);
+      }
+    }, 10000);
+
+    return () => clearInterval(interval);
+  }, [currentWorkspace, candidates, silentReloadCandidates]);
 
   if (!currentWorkspace) {
     return (
@@ -21,6 +37,7 @@ export function WorkspacePage() {
       </div>
     );
   }
+
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 48px)', padding: '12px 20px' }}>

@@ -104,7 +104,20 @@ export const useWorkspaceStore = create((set, get) => ({
 
 
 
+  silentReloadCandidates: async (workspaceId) => {
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/candidates?limit=200`);
+      if (res.ok) {
+        const data = await res.json();
+        set({ candidates: data });
+      }
+    } catch (err) {
+      console.error("Error silently reloading candidates:", err);
+    }
+  },
+
   loadCandidates: async (workspaceId, slmTier = null, userFlag = null) => {
+
     set({ isLoadingCandidates: true });
     try {
       let url = `${API_BASE}/workspace/${workspaceId}/candidates?limit=200`;

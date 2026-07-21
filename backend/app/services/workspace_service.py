@@ -208,8 +208,9 @@ class WorkspaceService:
 
     def prefetch_candidate_values_sequential(self, workspace_id: str, top_n: int = 30, db_session: Optional[Session] = None):
         """
-        Polite, strictly sequential background worker (1 request at a time with 300ms sleep)
-        to prefetch PNCP detail metadata and populate valor_estimado.
+        Two-stage polite background worker:
+        - Stage 1 (top_n items, default 30): 300ms pause per candidate for fast initial loading.
+        - Stage 2 (remaining items #31+): 10.0s pause per candidate for ultra-polite continuous background fetching.
         """
         import time
         from app.db.session import SessionLocal
@@ -217,9 +218,9 @@ class WorkspaceService:
         db = db_session if db_session is not None else SessionLocal()
         should_close = db_session is None
         try:
-            candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).order_by(WorkspaceCandidate.blended_rank.asc()).limit(top_n).all()
+            candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).order_by(WorkspaceCandidate.blended_rank.asc()).all()
             
-            for cand in candidates:
+            for idx, cand in enumerate(candidates):
                 if cand.metadata_json is not None and cand.valor_estimado is not None:
                     continue
                 
@@ -240,10 +241,15 @@ class WorkspaceService:
                 except Exception as e:
                     logger.error(f"Error in sequential prefetch for {cand.numero_controle_pncp}: {e}")
                 
-                time.sleep(0.3)  # 300ms polite pause
+                # Apply Stage 1 delay (300ms for #1-30) vs Stage 2 delay (10s for #31+)
+                if idx < top_n:
+                    time.sleep(0.3)
+                else:
+                    time.sleep(10.0)
         finally:
             if should_close:
                 db.close()
+
 
 
     def get_workspace(self, db: Session, workspace_id: str) -> Optional[Workspace]:
