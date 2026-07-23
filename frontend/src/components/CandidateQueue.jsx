@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useLayoutEffect } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CandidateCard } from './CandidateCard';
 import { Filter, Layers, CheckCircle2, AlertTriangle, ThumbsUp, Trash2 } from 'lucide-react';
@@ -7,6 +7,27 @@ export function CandidateQueue() {
   const candidates = useWorkspaceStore((state) => state.candidates);
   const isLoadingCandidates = useWorkspaceStore((state) => state.isLoadingCandidates);
   const [activeFilter, setActiveFilter] = useState('all');
+
+  const listContainerRef = useRef(null);
+  const savedScrollTopRef = useRef(0);
+
+  const handleFilterChange = (newFilter) => {
+    savedScrollTopRef.current = 0;
+    if (listContainerRef.current) {
+      listContainerRef.current.scrollTop = 0;
+    }
+    setActiveFilter(newFilter);
+  };
+
+  const handleScroll = (e) => {
+    savedScrollTopRef.current = e.currentTarget.scrollTop;
+  };
+
+  useLayoutEffect(() => {
+    if (listContainerRef.current) {
+      listContainerRef.current.scrollTop = savedScrollTopRef.current;
+    }
+  }, [candidates]);
 
   const filteredCandidates = candidates.filter((c) => {
     if (activeFilter === 'match') return c.slm_tier === 'MATCH' || c.slm_tier === 'COMPLETO';
@@ -26,7 +47,7 @@ export function CandidateQueue() {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)', paddingBottom: '12px', marginBottom: '16px' }}>
         <div style={{ display: 'flex', gap: '8px' }}>
           <button
-            onClick={() => setActiveFilter('all')}
+            onClick={() => handleFilterChange('all')}
             className={`codex-pill-btn ${activeFilter === 'all' ? '' : 'codex-pill-btn-secondary'}`}
             style={{ padding: '6px 14px', fontSize: '13px' }}
           >
@@ -34,7 +55,7 @@ export function CandidateQueue() {
           </button>
 
           <button
-            onClick={() => setActiveFilter('match')}
+            onClick={() => handleFilterChange('match')}
             className={`codex-pill-btn ${activeFilter === 'match' ? '' : 'codex-pill-btn-secondary'}`}
             style={{ padding: '6px 14px', fontSize: '13px' }}
           >
@@ -42,7 +63,7 @@ export function CandidateQueue() {
           </button>
 
           <button
-            onClick={() => setActiveFilter('parcial')}
+            onClick={() => handleFilterChange('parcial')}
             className={`codex-pill-btn ${activeFilter === 'parcial' ? '' : 'codex-pill-btn-secondary'}`}
             style={{ padding: '6px 14px', fontSize: '13px' }}
           >
@@ -50,7 +71,7 @@ export function CandidateQueue() {
           </button>
 
           <button
-            onClick={() => setActiveFilter('applicable')}
+            onClick={() => handleFilterChange('applicable')}
             className={`codex-pill-btn ${activeFilter === 'applicable' ? '' : 'codex-pill-btn-secondary'}`}
             style={{ padding: '6px 14px', fontSize: '13px' }}
           >
@@ -64,7 +85,11 @@ export function CandidateQueue() {
       </div>
 
       {/* Candidate List Container */}
-      <div style={{ flex: 1, overflowY: 'auto', paddingRight: '4px' }}>
+      <div
+        ref={listContainerRef}
+        onScroll={handleScroll}
+        style={{ flex: 1, overflowY: 'auto', paddingRight: '4px' }}
+      >
         {isLoadingCandidates ? (
           <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
             Carregando fila de candidatos...

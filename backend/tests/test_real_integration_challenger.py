@@ -227,3 +227,21 @@ def test_real_router_token_limit_skipping(mock_completion, temp_db):
     assert mock_completion.call_count == 1
     assert mock_completion.call_args[1]["model"] == "ollama/llama3"
 
+
+
+@patch("litellm.completion")
+def test_grok_provider_integration(mock_completion, temp_db):
+    mock_response = MockModelResponse("Response from xAI Grok", "xai/grok-4.5")
+    mock_completion.return_value = mock_response
+
+    router = RouterLLM(models_config=[{"model": "xai/grok-4.5", "api_key": "test-grok-key"}])
+    res = router.invoke([HumanMessage(content="Responda apenas com 'OK'.")])
+
+    assert res.content == "Response from xAI Grok"
+    mock_completion.assert_called_once()
+    assert mock_completion.call_args[1]["model"] == "xai/grok-4.5"
+    assert mock_completion.call_args[1]["api_key"] == "test-grok-key"
+
+
+
+

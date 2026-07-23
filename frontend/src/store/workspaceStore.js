@@ -117,8 +117,9 @@ export const useWorkspaceStore = create((set, get) => ({
   },
 
   loadCandidates: async (workspaceId, slmTier = null, userFlag = null) => {
-
-    set({ isLoadingCandidates: true });
+    if (get().candidates.length === 0) {
+      set({ isLoadingCandidates: true });
+    }
     try {
       let url = `${API_BASE}/workspace/${workspaceId}/candidates?limit=200`;
       if (slmTier) url += `&slm_tier=${slmTier}`;

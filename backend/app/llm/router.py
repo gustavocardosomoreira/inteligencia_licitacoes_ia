@@ -232,6 +232,10 @@ class RouterLLM(BaseChatModel):
                                 api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
                             elif model_lower.startswith("openrouter/"):
                                 api_key = os.getenv("OPENROUTER_API_KEY")
+                            elif model_lower.startswith("xai/") or model_lower.startswith("grok/"):
+                                api_key = os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY")
+                            elif model_lower.startswith("xiaomi_mimo/") or model_lower.startswith("mimo/"):
+                                api_key = os.getenv("XIAOMI_MIMO_API_KEY")
                             else:
                                 if "openai" in model_lower:
                                     api_key = os.getenv("OPENAI_API_KEY")
@@ -241,6 +245,10 @@ class RouterLLM(BaseChatModel):
                                     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
                                 elif "openrouter" in model_lower:
                                     api_key = os.getenv("OPENROUTER_API_KEY")
+                                elif "xai" in model_lower or "grok" in model_lower:
+                                    api_key = os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY")
+                                elif "xiaomi" in model_lower or "mimo" in model_lower:
+                                    api_key = os.getenv("XIAOMI_MIMO_API_KEY")
 
                         cfg = {
                             "model": p.model,
@@ -288,6 +296,8 @@ class RouterLLM(BaseChatModel):
         # Exceções que justificam fallback para o próximo provedor
         FALLBACK_EXCEPTIONS = (
             litellm.exceptions.APIError,
+            litellm.exceptions.BadRequestError,
+            litellm.exceptions.AuthenticationError,
             litellm.exceptions.RateLimitError,
             litellm.exceptions.Timeout,
             litellm.exceptions.ServiceUnavailableError,
@@ -303,6 +313,9 @@ class RouterLLM(BaseChatModel):
             if not model_name:
                 continue
                 
+            if model_name.lower().startswith("grok/"):
+                model_name = "xai/" + model_name[5:]
+                
             # Check input token limit
             input_limit = config.get("input_token_limit")
             if input_limit and estimated_tokens > input_limit:
@@ -315,6 +328,7 @@ class RouterLLM(BaseChatModel):
             model_params.pop("model", None)
             model_params.pop("input_token_limit", None)
             model_params.pop("output_token_limit", None)
+            model_params.pop("retries", None)
             
             merged_params = {**model_params, **kwargs}
             timeout = merged_params.pop("timeout", 30)
@@ -414,6 +428,8 @@ class RouterLLM(BaseChatModel):
         # Exceções que justificam fallback para o próximo provedor
         FALLBACK_EXCEPTIONS = (
             litellm.exceptions.APIError,
+            litellm.exceptions.BadRequestError,
+            litellm.exceptions.AuthenticationError,
             litellm.exceptions.RateLimitError,
             litellm.exceptions.Timeout,
             litellm.exceptions.ServiceUnavailableError,
@@ -429,6 +445,9 @@ class RouterLLM(BaseChatModel):
             if not model_name:
                 continue
                 
+            if model_name.lower().startswith("grok/"):
+                model_name = "xai/" + model_name[5:]
+                
             # Check input token limit
             input_limit = config.get("input_token_limit")
             if input_limit and estimated_tokens > input_limit:
@@ -441,6 +460,7 @@ class RouterLLM(BaseChatModel):
             model_params.pop("model", None)
             model_params.pop("input_token_limit", None)
             model_params.pop("output_token_limit", None)
+            model_params.pop("retries", None)
             
             merged_params = {**model_params, **kwargs}
             timeout = merged_params.pop("timeout", 30)

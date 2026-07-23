@@ -32,7 +32,8 @@ class TriageService:
         candidate_title: Optional[str],
         candidate_description: Optional[str],
         candidate_valor: Optional[float],
-        metadata_dict: Optional[Dict[str, Any]] = None
+        metadata_dict: Optional[Dict[str, Any]] = None,
+        reasoning_effort: Optional[str] = None
     ) -> ResultadoTriagem:
         """
         Avalia um único candidato recebendo seus dados enriquecidos (incluindo metadados/itens).
@@ -54,7 +55,13 @@ class TriageService:
         sinonimos_str = ", ".join(criterios.sinonimos_tecnicos) if criterios.sinonimos_tecnicos else "Nenhum"
         tipo_val = criterios.tipo_classificacao.value if hasattr(criterios.tipo_classificacao, 'value') else int(criterios.tipo_classificacao)
 
-        avaliacao: ResultadoTriagem = self.chain_triagem.invoke({
+        chain = (
+            self.prompt_triagem | self.llm.bind(reasoning_effort=reasoning_effort) | parser_triagem
+            if reasoning_effort
+            else self.chain_triagem
+        )
+
+        avaliacao: ResultadoTriagem = chain.invoke({
             "contexto_base_conhecimento": contexto,
             "objeto_referencia": criterios.objeto,
             "sinonimos_tecnicos": sinonimos_str,
@@ -66,16 +73,24 @@ class TriageService:
         })
         return avaliacao
 
-
-
-    def gerar_criterios_de_busca(self, descricao_necessidade: str) -> CriteriosBusca:
+    def gerar_criterios_de_busca(
+        self,
+        descricao_necessidade: str,
+        reasoning_effort: Optional[str] = None
+    ) -> CriteriosBusca:
         """
         Recebe a descrição do usuário (Ex: Termo de Referência) e gera 
         os critérios técnicos estruturados para a busca.
         """
         contexto = rag_conhecimento.obter_contexto()
         
-        resultado_pydantic = self.chain_criterios.invoke({
+        chain = (
+            self.prompt_criterios | self.llm.bind(reasoning_effort=reasoning_effort) | parser_criterios
+            if reasoning_effort
+            else self.chain_criterios
+        )
+
+        resultado_pydantic = chain.invoke({
             "contexto_base_conhecimento": contexto,
             "user_input": descricao_necessidade
         })
@@ -87,7 +102,8 @@ class TriageService:
         criterios: CriteriosBusca,
         candidatos: List[ContratacaoPNCP],
         thread_id: Optional[str] = None,
-        already_evaluated_ids: Optional[Set[str]] = None
+        already_evaluated_ids: Optional[Set[str]] = None,
+        reasoning_effort: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """
         Avalia uma lista de contratações do PNCP contra os critérios gerados.
@@ -101,6 +117,12 @@ class TriageService:
         contexto = rag_conhecimento.obter_contexto()
         resultados_finais = []
         
+        chain = (
+            self.prompt_triagem | self.llm.bind(reasoning_effort=reasoning_effort) | parser_triagem
+            if reasoning_effort
+            else self.chain_triagem
+        )
+
         total_items = len(candidatos)
         for idx, candidato in enumerate(candidatos):
 
@@ -110,7 +132,7 @@ class TriageService:
                 continue
 
             # Invoca o LLM para classificar cada candidato
-            avaliacao: ResultadoTriagem = self.chain_triagem.invoke({
+            avaliacao: ResultadoTriagem = chain.invoke({
                 "contexto_base_conhecimento": contexto,
                 "objeto_referencia": criterios.objeto,
                 "sinonimos_tecnicos": ", ".join(criterios.sinonimos_tecnicos),

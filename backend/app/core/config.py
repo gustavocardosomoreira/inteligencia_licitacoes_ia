@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     # Chaves de API para provedores pagos (opcionais no desenvolvimento local)
     OPENAI_API_KEY: str = ""
     ANTHROPIC_API_KEY: str = ""
+    XIAOMI_MIMO_API_KEY: str = ""
 
     # ID da pasta do backup no Google Drive (opcional)
     GOOGLE_DRIVE_FOLDER_ID: str = ""
@@ -38,6 +39,8 @@ class Settings(BaseSettings):
     # Chaves do dicionário são substrings do nome do modelo (case-insensitive).
     LLM_RATE_LIMITS: Dict[str, Dict[str, int]] = {
         "ollama": {"RPM": 60, "RPD": 10000, "MAX_CONCURRENCY": 1},
+        "xiaomi_mimo": {"RPM": 60, "RPD": 10000},
+        "mimo": {"RPM": 60, "RPD": 10000},
         "openrouter/qwen/qwen-2.5-72b-instruct:free": {"RPM": 20, "RPD": 50},
         "openrouter/meta-llama/llama-3.1-8b-instruct:free": {"RPM": 20, "RPD": 50},
         "openrouter/google/gemma-3-9b-it:free": {"RPM": 20, "RPD": 50},

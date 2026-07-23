@@ -103,3 +103,56 @@ def test_avaliar_candidatos_success(mock_completion, triage_service):
     assert "Serviço de Nuvem" in prompt_content
     assert "Contratação de infraestrutura de nuvem AWS" in prompt_content
     assert "150000" in prompt_content
+
+@patch("litellm.completion")
+def test_avaliar_candidatos_passes_reasoning_effort_none(mock_completion, triage_service):
+    """Garante que a passagem de reasoning_effort='none' em avaliar_candidatos atinge o litellm.completion."""
+    mock_json = {
+        "analysis": "Item descartado.",
+        "resultado": "DISCARD"
+    }
+    mock_completion.return_value = MockModelResponse(json.dumps(mock_json))
+    
+    criterios = CriteriosBusca(
+        objeto="Serviço de Nuvem",
+        sinonimos_tecnicos=["cloud"],
+        tipo_classificacao=TipoClassificacao.SIMPLES,
+        criterio_completo="AWS",
+        criterio_parcial="Cloud"
+    )
+    
+    candidatos = [
+        ContratacaoPNCP(
+            numero_controle_pncp="9999-2026-0001",
+            orgao_nome="Órgão Exemplo",
+            modalidade_id=1,
+            data_publicacao_pncp="2026-07-05",
+            valorTotalEstimado=100.0,
+            title="Outro Objeto",
+            description="Aquisição de cadeiras"
+        )
+    ]
+    
+    res = triage_service.avaliar_candidatos(
+        criterios=criterios, 
+        candidatos=candidatos, 
+        reasoning_effort="none"
+    )
+    
+    assert len(res) == 1
+    assert res[0]["triagem_ia"]["resultado"] == "DISCARD"
+    
+    mock_completion.assert_called_once()
+    called_kwargs = mock_completion.call_args[1]
+    assert called_kwargs.get("reasoning_effort") == "none"
+
+@patch("litellm.completion")
+def test_reasoning_effort_levels_supported(mock_completion, triage_service):
+    """Garante que todos os 4 níveis de reasoning_effort (none, low, medium, high) são suportados."""
+    mock_json = {"objeto": "Teste", "sinonimos_tecnicos": [], "tipo_classificacao": 1, "criterio_completo": "", "criterio_parcial": ""}
+    mock_completion.return_value = MockModelResponse(json.dumps(mock_json))
+    
+    for level in ["none", "low", "medium", "high"]:
+        triage_service.gerar_criterios_de_busca("Descrição de teste", reasoning_effort=level)
+        last_call_kwargs = mock_completion.call_args[1]
+        assert last_call_kwargs.get("reasoning_effort") == level

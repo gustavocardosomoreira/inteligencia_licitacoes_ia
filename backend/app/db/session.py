@@ -65,11 +65,29 @@ def inicializar_banco():
         if db.query(LLMProvider).count() == 0:
             default_providers = [
                 LLMProvider(
+                    name="Xiaomi MiMo (mimo-v2.5)",
+                    model="xiaomi_mimo/mimo-v2.5",
+                    api_key="",  # Editable in GUI / Stored in DB
+                    enabled=True,
+                    priority=0,
+                    timeout=30,
+                    retries=1
+                ),
+                LLMProvider(
+                    name="xAI (Grok)",
+                    model="xai/grok-4.5",
+                    api_key="mock-grok-key",
+                    enabled=True,
+                    priority=1,
+                    timeout=30,
+                    retries=1
+                ),
+                LLMProvider(
                     name="Google AI Studio (Gemini Flash)",
                     model="gemini/gemini-1.5-flash",
                     api_key="",  # Editable in GUI
                     enabled=True,
-                    priority=1,
+                    priority=2,
                     timeout=30,
                     retries=1
                 ),
@@ -78,7 +96,7 @@ def inicializar_banco():
                     model="openrouter/qwen/qwen-2.5-72b-instruct:free",
                     api_key="",  # Editable in GUI
                     enabled=True,
-                    priority=2,
+                    priority=3,
                     timeout=30,
                     retries=1
                 ),
@@ -87,7 +105,7 @@ def inicializar_banco():
                     model="ollama/llama3",
                     api_base="http://localhost:11434",
                     enabled=True,
-                    priority=3,
+                    priority=4,
                     timeout=30,
                     retries=1
                 )
