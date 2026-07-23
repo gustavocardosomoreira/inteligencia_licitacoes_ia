@@ -12,12 +12,12 @@ import argparse
 # Add the 'backend' directory to sys.path to resolve imports correctly
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-# The 5 objects requested by the user
+# The 6 objects requested by the user
 OBJECTS = [
     {
         "id": 1,
-        "query": "licenciamento microsoft",
-        "user_input": "Licenciamento de software de escritório e colaboração em nuvem (ex: Microsoft 365 ou Google Workspace)"
+        "query": "manutenção ar condicionado",
+        "user_input": "Prestação de serviços de manutenção de ar condicionado"
     },
     {
         "id": 2,
@@ -38,6 +38,11 @@ OBJECTS = [
         "id": 5,
         "query": "fábrica de software",
         "user_input": "Contratação de serviços de desenvolvimento de software sob demanda (fábrica de software)"
+    },
+    {
+        "id": 6,
+        "query": "manutenção predial",
+        "user_input": "Contratação de serviços de engenharia contínuos de manutenção predial preventiva e corretiva"
     }
 ]
 
@@ -167,15 +172,18 @@ def run_heuristic_label(cand, criterios) -> str:
         if "ust" in title_desc or "ponto de função" in title_desc or "pontos de função" in title_desc:
             return "COMPLETO"
         return "PARCIAL"
+    
+    # Check building maintenance
+        if "manutenção predial" in title_desc:
+            return "COMPLETO"
         
     return "DISCARD"
 
 def generate_ground_truth(input_path: str, output_path: str):
-    """Carrega os dados do input_path, executa a triagem via SLM para cada candidato
-
-    e enriquece o JSON com expected_classificacao (slm_tier) e expected_justificativa (slm_reasoning).
+    """Carrega os dados do input_path, executa a triagem via IA para cada candidato
+    e enriquece o JSON com triagem_resultado e triagem_justificativa.
     """
-    print("=== Iniciando Geração de Ground Truth via SLM ===")
+    print("=== Iniciando Geração de Ground Truth via Triagem IA ===")
     print(f"Lendo dados de entrada: {input_path}")
     
     if not os.path.exists(input_path):
@@ -235,8 +243,8 @@ def generate_ground_truth(input_path: str, output_path: str):
                         else triagem.get("resultado")
                     )
                     reasoning = triagem.get("analysis") or triagem.get("justificativa") or ""
-                    orig_cand["expected_classificacao"] = outcome
-                    orig_cand["expected_justificativa"] = reasoning
+                    orig_cand["triagem_resultado"] = outcome
+                    orig_cand["triagem_justificativa"] = reasoning
                     print(f"    [+] Batch {batch_start // BATCH_SIZE + 1} candidato {orig_cand.get('numero_controle_pncp')} rotulado.")
             except Exception as e:
                 print(f"    [-] Erro ao avaliar batch starting at {batch_start}: {e}")
@@ -257,10 +265,8 @@ def generate_ground_truth(input_path: str, output_path: str):
                         )
                         outcome = res_triagem.resultado.value if hasattr(res_triagem.resultado, "value") else str(res_triagem.resultado)
                         reasoning = res_triagem.analysis
-                        cand["expected_classificacao"] = outcome
-                        cand["expected_justificativa"] = reasoning
-                        cand["slm_tier"] = outcome
-                        cand["slm_reasoning"] = reasoning
+                        cand["triagem_resultado"] = outcome
+                        cand["triagem_justificativa"] = reasoning
                         print(f"    [+] Resultado individual: {outcome}")
                     except Exception as e2:
                         print(f"    [-] Erro ao avaliar candidato {num}: {e2}")
@@ -274,10 +280,8 @@ def generate_ground_truth(input_path: str, output_path: str):
                             description=desc,
                         )
                         heuristic_outcome = run_heuristic_label(cand_obj, criterios_obj)
-                        cand["expected_classificacao"] = heuristic_outcome
-                        cand["expected_justificativa"] = "Classificação gerada via heurística de fallback por falha de chamada LLM."
-                        cand["slm_tier"] = heuristic_outcome
-                        cand["slm_reasoning"] = cand["expected_justificativa"]
+                        cand["triagem_resultado"] = heuristic_outcome
+                        cand["triagem_justificativa"] = "Classificação gerada via heurística de fallback por falha de chamada LLM."
                         print(f"    [!] Fallback Heurístico: {heuristic_outcome}")
         # Simple sleep to prevent rapid requests
         time.sleep(2)

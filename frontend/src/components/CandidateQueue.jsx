@@ -30,15 +30,19 @@ export function CandidateQueue() {
   }, [candidates]);
 
   const filteredCandidates = candidates.filter((c) => {
-    if (activeFilter === 'match') return c.slm_tier === 'MATCH' || c.slm_tier === 'COMPLETO';
-    if (activeFilter === 'parcial') return c.slm_tier === 'PARCIAL';
+    const tier = c.triagem_resultado || c.slm_tier;
+    if (activeFilter === 'match') return tier === 'MATCH' || tier === 'COMPLETO';
+    if (activeFilter === 'parcial') return tier === 'PARCIAL';
     if (activeFilter === 'applicable') return c.user_flag === 'applicable';
     if (activeFilter === 'unapplicable') return c.user_flag === 'unapplicable';
     return true;
   });
 
-  const countMatch = candidates.filter((c) => c.slm_tier === 'MATCH' || c.slm_tier === 'COMPLETO').length;
-  const countParcial = candidates.filter((c) => c.slm_tier === 'PARCIAL').length;
+  const countMatch = candidates.filter((c) => {
+    const tier = c.triagem_resultado || c.slm_tier;
+    return tier === 'MATCH' || tier === 'COMPLETO';
+  }).length;
+  const countParcial = candidates.filter((c) => (c.triagem_resultado || c.slm_tier) === 'PARCIAL').length;
   const countApplicable = candidates.filter((c) => c.user_flag === 'applicable').length;
 
   return (

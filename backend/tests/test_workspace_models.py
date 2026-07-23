@@ -45,8 +45,8 @@ def test_workspace_candidate_relationship(db_session):
         valor_estimado=150000.0,
         es_rank=1,
         blended_rank=1.0,
-        slm_tier="MATCH",
-        slm_reasoning="Escopo e valor compatíveis"
+        triagem_resultado="MATCH",
+        triagem_justificativa="Escopo e valor compatíveis"
     )
     db_session.add(cand)
     db_session.commit()
@@ -54,4 +54,4 @@ def test_workspace_candidate_relationship(db_session):
     retrieved_ws = db_session.query(Workspace).filter_by(id=ws.id).first()
     assert len(retrieved_ws.candidates) == 1
     assert retrieved_ws.candidates[0].numero_controle_pncp == "12345678000199-1-000001/2026"
-    assert retrieved_ws.candidates[0].slm_tier == "MATCH"
+    assert retrieved_ws.candidates[0].triagem_resultado == "MATCH"

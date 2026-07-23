@@ -146,7 +146,7 @@ class TriageService:
             # Anexa o resultado da IA ao candidato
             resultados_finais.append({
                 "contratacao": candidato.model_dump(),
-                "triagem_ia": avaliacao.model_dump()
+                "triagem_ia": avaliacao.model_dump(by_alias=True)
             })
             
             # Incrementa o progresso e verifica sinal de pausa

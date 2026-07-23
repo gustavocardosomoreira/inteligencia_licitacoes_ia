@@ -278,6 +278,7 @@ class WorkspaceService:
         workspace_id: str,
         limit: int = 50,
         offset: int = 0,
+        triagem_resultado: Optional[str] = None,
         slm_tier: Optional[str] = None,
         user_flag: Optional[str] = None
     ) -> List[WorkspaceCandidate]:
@@ -285,8 +286,9 @@ class WorkspaceService:
         Retrieves workspace candidates ordered by blended_rank ASC.
         """
         query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
-        if slm_tier:
-            query = query.filter_by(slm_tier=slm_tier)
+        effective_filter = triagem_resultado or slm_tier
+        if effective_filter:
+            query = query.filter_by(triagem_resultado=effective_filter)
         if user_flag:
             query = query.filter_by(user_flag=user_flag)
             
@@ -391,7 +393,7 @@ class WorkspaceService:
                 total_count=max(total_candidates, 1),
                 semantic_similarity=cand.semantic_similarity,
                 user_flag=cand.user_flag,
-                slm_tier=cand.slm_tier
+                triagem_resultado=cand.triagem_resultado
             )
 
             
@@ -457,8 +459,10 @@ class WorkspaceService:
                 "orgao_nome": cand.orgao_nome,
                 "uf": cand.uf,
                 "data_publicacao": cand.data_publicacao,
-                "slm_tier": cand.slm_tier,
-                "slm_reasoning": cand.slm_reasoning,
+                "triagem_resultado": cand.triagem_resultado,
+                "triagem_justificativa": cand.triagem_justificativa,
+                "slm_tier": cand.triagem_resultado,
+                "slm_reasoning": cand.triagem_justificativa,
                 "user_flag": cand.user_flag,
                 "blended_rank": cand.blended_rank
             },
@@ -624,7 +628,7 @@ class WorkspaceService:
         if candidate_ids:
             candidates = query.filter(WorkspaceCandidate.id.in_(candidate_ids)).all()
         else:
-            candidates = query.filter(WorkspaceCandidate.slm_tier.is_(None)).order_by(WorkspaceCandidate.blended_rank.asc()).limit(limit).all()
+            candidates = query.filter(WorkspaceCandidate.triagem_resultado.is_(None)).order_by(WorkspaceCandidate.blended_rank.asc()).limit(limit).all()
 
         evaluated_candidates = []
         for cand in candidates:
@@ -641,25 +645,23 @@ class WorkspaceService:
                     metadata_dict=meta_dict
                 )
                 
-                cand.slm_tier = triagem.resultado.value
-                cand.slm_reasoning = triagem.analysis
-                cand.slm_evaluated_at = datetime.utcnow()
+                cand.triagem_resultado = triagem.resultado.value
+                cand.triagem_justificativa = triagem.analysis
+                cand.triagem_avaliado_em = datetime.utcnow()
 
-                # Re-calculate blended rank score with slm_tier modifier (DISCARD candidates pushed to bottom)
+                # Re-calculate blended rank score with triagem_resultado modifier (DISCARD candidates pushed to bottom)
                 score = compute_blended_score(
                     es_rank=cand.es_rank or 999,
                     total_count=max(ws.total_candidates or 100, 1),
                     semantic_similarity=cand.semantic_similarity,
                     user_flag=cand.user_flag,
-                    slm_tier=cand.slm_tier
+                    triagem_resultado=cand.triagem_resultado
                 )
                 cand.blended_rank = 1000.0 - score * 100.0 + ((cand.es_rank or 999) * 0.1)
 
                 evaluated_candidates.append(cand)
             except Exception as e:
-                logger.error(f"Error evaluating candidate {cand.id} with SLM: {e}")
+                logger.error(f"Error evaluating candidate {cand.id} with triage service: {e}")
 
         db.commit()
         return evaluated_candidates
-
-

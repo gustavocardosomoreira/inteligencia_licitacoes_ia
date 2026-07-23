@@ -117,6 +117,6 @@ def test_evaluate_batch(db_session, mock_ingestion):
 
     evaluated = service.evaluate_batch(db_session, ws.id, limit=2)
     assert len(evaluated) == 2
-    assert evaluated[0].slm_tier == "MATCH"
-    assert evaluated[0].slm_reasoning == "Escopo compatível com fornecimento de água"
+    assert evaluated[0].triagem_resultado == "MATCH"
+    assert evaluated[0].triagem_justificativa == "Escopo compatível com fornecimento de água"
 

@@ -72,15 +72,15 @@ export function PreviewPanel() {
               </div>
             </div>
 
-            {/* SLM Analysis */}
-            {candidate.slm_tier && (
+            {/* Triagem IA Analysis */}
+            {(candidate.triagem_resultado || candidate.slm_tier) && (
               <div className="codex-card" style={{ marginBottom: '16px' }}>
                 <h4 style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', fontFamily: 'var(--font-mono)', color: 'var(--color-text-muted)', marginBottom: '8px' }}>
-                  Resultado da Triagem SLM
+                  Resultado da Triagem IA
                 </h4>
                 <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-                  <strong>Classificação:</strong> {candidate.slm_tier}
-                  <p style={{ marginTop: '4px' }}>{candidate.slm_reasoning}</p>
+                  <strong>Classificação:</strong> {candidate.triagem_resultado || candidate.slm_tier}
+                  <p style={{ marginTop: '4px' }}>{candidate.triagem_justificativa || candidate.slm_reasoning}</p>
                 </div>
               </div>
             )}

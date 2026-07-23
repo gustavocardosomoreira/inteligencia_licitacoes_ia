@@ -13,7 +13,7 @@ export function BatchControls() {
 
   if (!currentWorkspace) return null;
 
-  const evaluatedCount = candidates.filter((c) => c.slm_tier !== null && c.slm_tier !== undefined).length;
+  const evaluatedCount = candidates.filter((c) => (c.triagem_resultado ?? c.slm_tier) !== null && (c.triagem_resultado ?? c.slm_tier) !== undefined).length;
   const pendingCount = candidates.length - evaluatedCount;
   const isAutoTriageOn = !!currentWorkspace.auto_triage_enabled;
 
@@ -23,7 +23,7 @@ export function BatchControls() {
         <Bot size={20} color="var(--color-primary)" />
         <div>
           <h4 style={{ fontSize: '14px', fontWeight: '600', color: 'var(--color-text)' }}>
-            Triagem por SLM em Blocos
+            Triagem IA em Blocos
           </h4>
           <p style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
             {evaluatedCount} avaliados | <strong style={{ color: 'var(--color-primary)' }}>{pendingCount} pendentes</strong> na fila

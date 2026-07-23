@@ -43,9 +43,9 @@ class WorkspaceCandidate(Base):
     semantic_similarity = Column(Float, nullable=True) # Cosine similarity score (0.0 to 1.0)
     blended_rank = Column(Float, nullable=True, index=True) # Computed composite sort key
     
-    slm_tier = Column(String, nullable=True)           # "MATCH", "PARCIAL", "DISCARD"
-    slm_reasoning = Column(Text, nullable=True)        # SLM justification
-    slm_evaluated_at = Column(DateTime, nullable=True)
+    triagem_resultado = Column(String, nullable=True)     # "MATCH", "COMPLETO", "PARCIAL", "DISCARD"
+    triagem_justificativa = Column(Text, nullable=True)  # Justificativa de triagem IA
+    triagem_avaliado_em = Column(DateTime, nullable=True)
     
     user_flag = Column(String, nullable=True)          # "applicable", "unapplicable"
     user_flag_at = Column(DateTime, nullable=True)

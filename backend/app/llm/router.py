@@ -289,6 +289,7 @@ class RouterLLM(BaseChatModel):
         import litellm
         import litellm.exceptions
         litellm.telemetry = False
+        litellm.drop_params = True
         
         litellm_messages = convert_to_litellm_messages(messages)
         last_exception = None
@@ -421,6 +422,7 @@ class RouterLLM(BaseChatModel):
         import litellm
         import litellm.exceptions
         litellm.telemetry = False
+        litellm.drop_params = True
         
         litellm_messages = convert_to_litellm_messages(messages)
         last_exception = None

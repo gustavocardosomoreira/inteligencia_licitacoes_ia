@@ -31,14 +31,14 @@ def test_evaluate_batch_candidate_highlight_and_slm_tier(db_session):
         numero_controle_pncp="CARD-001",
         title="Canetas e Papel A4",
         description="Forncimento de canetas esferográficas",
-        slm_tier=None
+        triagem_resultado=None
     )
     cand2 = WorkspaceCandidate(
         workspace_id=ws.id,
         numero_controle_pncp="CARD-002",
         title="Construção de Ponte",
         description="Obras civis pesadas",
-        slm_tier=None
+        triagem_resultado=None
     )
     db_session.add_all([cand1, cand2])
     db_session.commit()
@@ -55,11 +55,11 @@ def test_evaluate_batch_candidate_highlight_and_slm_tier(db_session):
         assert len(evaluated) == 1
         assert evaluated[0].id == cand1.id
         
-        # Verify candidate1 was updated with SLM result
+        # Verify candidate1 was updated with triage result
         db_session.refresh(cand1)
-        assert cand1.slm_tier == "MATCH"
-        assert cand1.slm_reasoning == "Atende plenamente aos requisitos de material de escritório."
+        assert cand1.triagem_resultado == "MATCH"
+        assert cand1.triagem_justificativa == "Atende plenamente aos requisitos de material de escritório."
 
         # Verify candidate2 remains unevaluated in queue
         db_session.refresh(cand2)
-        assert cand2.slm_tier is None
+        assert cand2.triagem_resultado is None

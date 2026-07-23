@@ -153,7 +153,7 @@ class MockChatModel(BaseChatModel):
                     for search in data:
                         for cand in search.get("candidatos", []):
                             num = cand.get("numero_controle_pncp")
-                            expected = cand.get("expected_classificacao")
+                            expected = cand.get("triagem_resultado") or cand.get("expected_classificacao") or cand.get("slm_tier")
                             if num and expected:
                                 mapping[num] = expected
             except Exception:
@@ -328,7 +328,7 @@ def run_individual_benchmark(
         
         # Verify classification
         predicted = evaluation.resultado.value if hasattr(evaluation.resultado, "value") else str(evaluation.resultado)
-        expected = cand["expected_classificacao"]
+        expected = cand.get("triagem_resultado") or cand.get("expected_classificacao") or cand.get("slm_tier")
         
         is_correct = predicted == expected
         if is_correct:
@@ -435,7 +435,7 @@ def run_batch_benchmark(
         for cand in batch:
             num = cand["numero_controle_pncp"]
             predicted = eval_map.get(num, "DISCARD")
-            expected = cand["expected_classificacao"]
+            expected = cand.get("triagem_resultado") or cand.get("expected_classificacao") or cand.get("slm_tier")
             
             is_correct = predicted == expected
             if is_correct:

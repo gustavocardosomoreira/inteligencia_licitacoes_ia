@@ -36,8 +36,16 @@ class ContratacaoPNCP(BaseModel):
     description: Optional[str] = None
 
 class ResultadoTriagem(BaseModel):
-    analysis: str = Field(..., description="Explicação da análise em 1 parágrafo curto.")
-    resultado: ResultadoTriagemEnum = Field(..., description="A classificação final.")
+    triagem_justificativa: str = Field(..., alias="analysis", description="Explicação da análise em 1 parágrafo curto.")
+    triagem_resultado: ResultadoTriagemEnum = Field(..., alias="resultado", description="A classificação de triagem final.")
+
+    @property
+    def analysis(self) -> str:
+        return self.triagem_justificativa
+
+    @property
+    def resultado(self) -> ResultadoTriagemEnum:
+        return self.triagem_resultado
 
 class DocumentoLicitatorio(BaseModel):
     id: int

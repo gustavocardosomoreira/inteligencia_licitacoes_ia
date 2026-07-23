@@ -18,12 +18,13 @@ export function CandidateCard({ candidate }) {
   };
 
   const getTierBadge = () => {
-    switch (candidate.slm_tier) {
+    const tier = candidate.triagem_resultado || candidate.slm_tier;
+    switch (tier) {
       case 'MATCH':
       case 'COMPLETO':
         return (
           <span className="codex-badge codex-badge-match">
-            <CheckCircle2 size={12} /> {candidate.slm_tier}
+            <CheckCircle2 size={12} /> {tier}
           </span>
         );
       case 'PARCIAL':

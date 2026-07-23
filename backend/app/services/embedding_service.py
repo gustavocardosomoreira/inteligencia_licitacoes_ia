@@ -109,14 +109,16 @@ def compute_blended_score(
     total_count: int = 2000,
     semantic_similarity: Optional[float] = None,
     user_flag: Optional[str] = None,
+    triagem_resultado: Optional[str] = None,
     slm_tier: Optional[str] = None
 ) -> float:
     """
     Computes composite blended score.
     ES rank is primary foundation. Semantic similarity acts as a +/- 0.20 nudge modifier.
     User flags act as an aggressive modifier (+0.50 for applicable, -0.50 for unapplicable).
-    SLM tier acts as a strong re-ranking modifier (+0.50 for MATCH/COMPLETO, +0.20 for PARCIAL, -1.0 for DISCARD).
+    Triagem resultado acts as a strong re-ranking modifier (+0.50 for MATCH/COMPLETO, +0.20 for PARCIAL, -1.0 for DISCARD).
     """
+    effective_triagem = triagem_resultado or slm_tier
     safe_total = max(total_count, 1)
     base_es_score = 1.0 - ((es_rank - 1) / safe_total)  # 1.0 for rank 1 down to 0.0 for max rank
     
@@ -132,13 +134,13 @@ def compute_blended_score(
     elif user_flag == "unapplicable":
         flag_modifier = -0.50
 
-    # SLM tier re-ranking modifier (+0.50 MATCH, +0.20 PARCIAL, -1.0 DISCARD)
+    # Triagem resultado re-ranking modifier (+0.50 MATCH/COMPLETO, +0.20 PARCIAL, -1.0 DISCARD)
     tier_modifier = 0.0
-    if slm_tier in ("MATCH", "COMPLETO"):
+    if effective_triagem in ("MATCH", "COMPLETO"):
         tier_modifier = 0.50
-    elif slm_tier == "PARCIAL":
+    elif effective_triagem == "PARCIAL":
         tier_modifier = 0.20
-    elif slm_tier == "DISCARD":
+    elif effective_triagem == "DISCARD":
         tier_modifier = -1.0
 
     return base_es_score + semantic_modifier + flag_modifier + tier_modifier

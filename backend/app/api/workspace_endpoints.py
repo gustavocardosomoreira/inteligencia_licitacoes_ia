@@ -98,7 +98,8 @@ def get_workspace_candidates(
     workspace_id: str,
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
-    slm_tier: Optional[str] = Query(default=None, description="Filtra por MATCH, PARCIAL, DISCARD"),
+    triagem_resultado: Optional[str] = Query(default=None, description="Filtra por MATCH, COMPLETO, PARCIAL, DISCARD"),
+    slm_tier: Optional[str] = Query(default=None, description="Deprecated alias para triagem_resultado"),
     user_flag: Optional[str] = Query(default=None, description="Filtra por applicable, unapplicable"),
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
@@ -112,7 +113,7 @@ def get_workspace_candidates(
         workspace_id=workspace_id,
         limit=limit,
         offset=offset,
-        slm_tier=slm_tier,
+        triagem_resultado=triagem_resultado or slm_tier,
         user_flag=user_flag
     )
     return candidates
@@ -129,7 +130,7 @@ def update_criteria(
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
     return ws
 
-@router.post("/{workspace_id}/evaluate-batch", summary="Executar triagem SLM em bloco")
+@router.post("/{workspace_id}/evaluate-batch", summary="Executar triagem IA em bloco")
 def evaluate_batch(
     workspace_id: str,
     req: EvaluateBatchRequest,

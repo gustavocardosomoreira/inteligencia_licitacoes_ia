@@ -116,13 +116,13 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  loadCandidates: async (workspaceId, slmTier = null, userFlag = null) => {
+  loadCandidates: async (workspaceId, triagemResultado = null, userFlag = null) => {
     if (get().candidates.length === 0) {
       set({ isLoadingCandidates: true });
     }
     try {
       let url = `${API_BASE}/workspace/${workspaceId}/candidates?limit=200`;
-      if (slmTier) url += `&slm_tier=${slmTier}`;
+      if (triagemResultado) url += `&triagem_resultado=${triagemResultado}`;
       if (userFlag) url += `&user_flag=${userFlag}`;
 
       const res = await fetch(url);
@@ -134,7 +134,7 @@ export const useWorkspaceStore = create((set, get) => ({
         const ws = get().currentWorkspace;
         const isEvaluating = get().isEvaluatingBatch;
         if (ws && ws.auto_triage_enabled && !isEvaluating) {
-          const pending = data.filter(c => c.slm_tier === null || c.slm_tier === undefined);
+          const pending = data.filter(c => (c.triagem_resultado ?? c.slm_tier) === null || (c.triagem_resultado ?? c.slm_tier) === undefined);
           if (pending.length > 0) {
             get().evaluateBatch(1);
           }

@@ -55,7 +55,7 @@ class WorkspaceAgent:
                 "title": c.title,
                 "description": c.description[:200] if c.description else "",
                 "valor_estimado": c.valor_estimado,
-                "tier": c.slm_tier,
+                "triagem_resultado": c.triagem_resultado,
                 "user_flag": c.user_flag
             }
             for c in candidates[:10]
