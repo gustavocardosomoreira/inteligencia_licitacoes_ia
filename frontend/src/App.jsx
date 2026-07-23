@@ -3,6 +3,7 @@ import { useWorkspaceStore } from './store/workspaceStore';
 import { HomePage } from './pages/HomePage';
 import { WorkspacePage } from './pages/WorkspacePage';
 import { ConfigPage } from './pages/ConfigPage';
+import { LLMStatusBar } from './components/LLMStatusBar';
 import { LayoutGrid, FolderGit2, Settings, Sparkles } from 'lucide-react';
 
 export default function App() {
@@ -22,6 +23,8 @@ export default function App() {
             v2
           </span>
         </div>
+
+        <LLMStatusBar />
 
 
         <nav style={{ display: 'flex', gap: '8px' }}>

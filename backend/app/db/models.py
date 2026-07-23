@@ -35,6 +35,12 @@ class LLMProvider(Base):
     monthly_cost_limit = Column(Float, nullable=True)
     timeout = Column(Integer, nullable=True, default=30)
     retries = Column(Integer, nullable=True, default=1)
+    max_retries = Column(Integer, nullable=True, default=3)
+    base_backoff_seconds = Column(Float, nullable=True, default=1.0)
+    circuit_state = Column(String, nullable=False, default="closed")
+    circuit_failure_count = Column(Integer, nullable=False, default=0)
+    circuit_last_failure_at = Column(DateTime, nullable=True)
+    circuit_opened_at = Column(DateTime, nullable=True)
     enabled = Column(Boolean, default=True)
     priority = Column(Integer, default=0)
 
@@ -49,6 +55,7 @@ class LLMCallLog(Base):
     error = Column(String, nullable=True)
     prompt_tokens = Column(Integer, nullable=True)
     completion_tokens = Column(Integer, nullable=True)
+    estimated_cost = Column(Float, nullable=True)
     latency = Column(Float, nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow)
 

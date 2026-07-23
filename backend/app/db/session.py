@@ -50,7 +50,16 @@ def inicializar_banco():
             "ALTER TABLE workspaces ADD COLUMN tipo_busca VARCHAR DEFAULT 'editais'",
             "ALTER TABLE workspaces ADD COLUMN auto_triage_enabled BOOLEAN DEFAULT 0",
             "ALTER TABLE workspace_candidates ADD COLUMN tipo_documento VARCHAR DEFAULT 'edital'",
-            "ALTER TABLE workspace_candidates ADD COLUMN permite_adesao BOOLEAN"
+            "ALTER TABLE workspace_candidates ADD COLUMN permite_adesao BOOLEAN",
+            "ALTER TABLE workspace_candidates ADD COLUMN triagem_resultado VARCHAR",
+            "ALTER TABLE workspace_candidates ADD COLUMN triagem_justificativa VARCHAR",
+            "ALTER TABLE llm_providers ADD COLUMN max_retries INTEGER DEFAULT 3",
+            "ALTER TABLE llm_providers ADD COLUMN base_backoff_seconds FLOAT DEFAULT 1.0",
+            "ALTER TABLE llm_providers ADD COLUMN circuit_state VARCHAR DEFAULT 'closed'",
+            "ALTER TABLE llm_providers ADD COLUMN circuit_failure_count INTEGER DEFAULT 0",
+            "ALTER TABLE llm_providers ADD COLUMN circuit_last_failure_at DATETIME",
+            "ALTER TABLE llm_providers ADD COLUMN circuit_opened_at DATETIME",
+            "ALTER TABLE llm_call_logs ADD COLUMN estimated_cost FLOAT"
         ]:
             try:
                 conn.execute(text(stmt))

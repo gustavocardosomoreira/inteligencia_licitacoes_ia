@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Plus, Trash2, ArrowUp, ArrowDown, Edit2, CheckCircle2, XCircle, ShieldAlert, Cpu } from 'lucide-react';
+import { Settings, Plus, Trash2, ArrowUp, ArrowDown, Edit2, CheckCircle2, XCircle, ShieldAlert, Cpu, ExternalLink, Activity, Power, DollarSign, Layers } from 'lucide-react';
 
 const API_BASE = 'http://localhost:8000/api';
 
 export function ConfigPage() {
   const [providers, setProviders] = useState([]);
+  const [statusData, setStatusData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [period, setPeriod] = useState('today'); // 'today' | 'week' | 'month'
 
   // Form State
   const [showForm, setShowForm] = useState(false);
@@ -21,20 +23,31 @@ export function ConfigPage() {
     monthly_cost_limit: 100.0,
     timeout: 30,
     retries: 1,
+    max_retries: 3,
+    base_backoff_seconds: 1.0,
     enabled: true,
     priority: 1
   });
 
-  const fetchProviders = async () => {
+  const fetchData = async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE}/config/llm`);
-      if (res.ok) {
-        const data = await res.json();
+      const [provRes, statusRes] = await Promise.all([
+        fetch(`${API_BASE}/config/llm`),
+        fetch(`${API_BASE}/llm/status`)
+      ]);
+
+      if (provRes.ok) {
+        const data = await provRes.json();
         setProviders(data);
       } else {
         throw new Error('Falha ao carregar provedores de LLM.');
+      }
+
+      if (statusRes.ok) {
+        const sData = await statusRes.json();
+        setStatusData(sData.providers || []);
       }
     } catch (err) {
       setError(err.message);
@@ -44,7 +57,9 @@ export function ConfigPage() {
   };
 
   useEffect(() => {
-    fetchProviders();
+    fetchData();
+    const interval = setInterval(fetchData, 15000);
+    return () => clearInterval(interval);
   }, []);
 
   const handleOpenNew = () => {
@@ -59,6 +74,8 @@ export function ConfigPage() {
       monthly_cost_limit: 100.0,
       timeout: 30,
       retries: 1,
+      max_retries: 3,
+      base_backoff_seconds: 1.0,
       enabled: true,
       priority: providers.length + 1
     });
@@ -77,6 +94,8 @@ export function ConfigPage() {
       monthly_cost_limit: provider.monthly_cost_limit || 100.0,
       timeout: provider.timeout || 30,
       retries: provider.retries || 1,
+      max_retries: provider.max_retries !== undefined ? provider.max_retries : 3,
+      base_backoff_seconds: provider.base_backoff_seconds !== undefined ? provider.base_backoff_seconds : 1.0,
       enabled: provider.enabled !== undefined ? provider.enabled : true,
       priority: provider.priority || 1
     });
@@ -88,12 +107,28 @@ export function ConfigPage() {
     try {
       const res = await fetch(`${API_BASE}/config/llm/${id}`, { method: 'DELETE' });
       if (res.ok) {
-        fetchProviders();
+        fetchData();
       } else {
         alert('Erro ao excluir provedor.');
       }
     } catch (err) {
       alert(`Erro: ${err.message}`);
+    }
+  };
+
+  const handleToggle = async (id, currentEnabled) => {
+    const nextState = !currentEnabled;
+    try {
+      const res = await fetch(`${API_BASE}/config/llm/${id}/toggle`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextState })
+      });
+      if (res.ok) {
+        fetchData();
+      }
+    } catch (err) {
+      console.error('Erro ao alternar status:', err);
     }
   };
 
@@ -111,7 +146,7 @@ export function ConfigPage() {
 
       if (res.ok) {
         setShowForm(false);
-        fetchProviders();
+        fetchData();
       } else {
         const errData = await res.json();
         alert(`Erro ao salvar: ${errData.detail || 'Falha na requisição'}`);
@@ -140,29 +175,56 @@ export function ConfigPage() {
         body: JSON.stringify({ ids: orderedIds })
       });
       if (res.ok) {
-        fetchProviders();
+        fetchData();
       }
     } catch (err) {
       console.error('Error updating order:', err);
     }
   };
 
+  const getStatusObj = (id) => statusData.find((s) => s.id === id);
+
   return (
-    <div style={{ padding: '32px 40px', maxWidth: '1100px', margin: '0 auto' }}>
+    <div style={{ padding: '32px 40px', maxWidth: '1150px', margin: '0 auto' }}>
       {/* Page Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '28px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
         <div>
           <h1 style={{ fontSize: '24px', fontWeight: '700', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Cpu size={24} color="var(--color-primary)" /> Configuração do LiteLLM Router
+            <Cpu size={24} color="var(--color-primary)" /> Router LLM — Resiliência & Telemetria
           </h1>
           <p style={{ fontSize: '14px', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
-            Gerencie os provedores LLM (OpenAI, Anthropic, Gemini, Groq, Ollama, vLLM) com suporte a rotação dinâmica e fallback.
+            Monitoramento em tempo real de Circuit Breaker, Exponential Backoff, Contador de Tokens e Estimador de Custo.
           </p>
         </div>
 
-        <button onClick={handleOpenNew} className="codex-pill-btn" style={{ padding: '8px 16px', fontSize: '13px' }}>
-          <Plus size={16} /> Adicionar Provedor
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          {/* Period Selector */}
+          <div style={{ display: 'flex', backgroundColor: 'var(--color-surface)', borderRadius: 'var(--radius-pill)', border: '1px solid var(--color-border)', padding: '2px' }}>
+            {['today', 'week', 'month'].map((p) => (
+              <button
+                key={p}
+                onClick={() => setPeriod(p)}
+                style={{
+                  padding: '4px 12px',
+                  borderRadius: 'var(--radius-pill)',
+                  fontSize: '12px',
+                  fontWeight: '600',
+                  border: 'none',
+                  backgroundColor: period === p ? 'var(--color-primary)' : 'transparent',
+                  color: period === p ? '#fff' : 'var(--color-text-muted)',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                {p === 'today' ? 'Hoje' : p === 'week' ? '7 Dias' : '30 Dias'}
+              </button>
+            ))}
+          </div>
+
+          <button onClick={handleOpenNew} className="codex-pill-btn" style={{ padding: '8px 16px', fontSize: '13px' }}>
+            <Plus size={16} /> Adicionar Provedor
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -184,7 +246,7 @@ export function ConfigPage() {
               <input
                 type="text"
                 className="codex-input"
-                placeholder="Ex: OpenAI GPT-4o ou Groq Llama 3"
+                placeholder="Ex: Gemini 1.5 Flash ou Groq Llama 3"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                 required
@@ -196,7 +258,7 @@ export function ConfigPage() {
               <input
                 type="text"
                 className="codex-input"
-                placeholder="Ex: openai/gpt-4o, groq/llama-3.3-70b-versatile, gemini/gemini-1.5-pro"
+                placeholder="Ex: gemini/gemini-1.5-flash, openai/gpt-4o, groq/llama-3.3-70b-versatile"
                 value={formData.model}
                 onChange={(e) => setFormData({ ...formData, model: e.target.value })}
                 required
@@ -208,7 +270,7 @@ export function ConfigPage() {
               <input
                 type="password"
                 className="codex-input"
-                placeholder="sk-..."
+                placeholder="sk-... / AIza..."
                 value={formData.api_key}
                 onChange={(e) => setFormData({ ...formData, api_key: e.target.value })}
               />
@@ -219,9 +281,30 @@ export function ConfigPage() {
               <input
                 type="text"
                 className="codex-input"
-                placeholder="Ex: http://localhost:11434 ou https://api.openai.com/v1"
+                placeholder="Ex: http://localhost:11434"
                 value={formData.api_base}
                 onChange={(e) => setFormData({ ...formData, api_base: e.target.value })}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>Max Retries (Intra-Provedor Backoff)</label>
+              <input
+                type="number"
+                className="codex-input"
+                value={formData.max_retries}
+                onChange={(e) => setFormData({ ...formData, max_retries: parseInt(e.target.value) || 3 })}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>Base Backoff (segundos)</label>
+              <input
+                type="number"
+                step="0.5"
+                className="codex-input"
+                value={formData.base_backoff_seconds}
+                onChange={(e) => setFormData({ ...formData, base_backoff_seconds: parseFloat(e.target.value) || 1.0 })}
               />
             </div>
 
@@ -235,24 +318,14 @@ export function ConfigPage() {
               />
             </div>
 
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>Tentativas de Retry</label>
-              <input
-                type="number"
-                className="codex-input"
-                value={formData.retries}
-                onChange={(e) => setFormData({ ...formData, retries: parseInt(e.target.value) || 1 })}
-              />
-            </div>
-
-            <div style={{ gridColumn: 'span 2', display: 'flex', alignItems: 'center', gap: '12px', marginTop: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '20px' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '500' }}>
                 <input
                   type="checkbox"
                   checked={formData.enabled}
                   onChange={(e) => setFormData({ ...formData, enabled: e.target.checked })}
                 />
-                Habilitar este provedor no Router
+                Habilitar no Router
               </label>
             </div>
 
@@ -273,93 +346,205 @@ export function ConfigPage() {
         </div>
       )}
 
-      {/* Providers Table / List */}
-      {loading ? (
-        <div style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-muted)' }}>Carregando provedores...</div>
+      {/* Providers Detailed List */}
+      {loading && providers.length === 0 ? (
+        <div style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-muted)' }}>Carregando dados de telemetria...</div>
       ) : providers.length === 0 ? (
         <div className="codex-card" style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
           Nenhum provedor de LLM cadastrado. Clique em <strong>"Adicionar Provedor"</strong> para cadastrar.
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {providers.map((p, idx) => (
-            <div
-              key={p.id}
-              className="codex-card"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justify: 'space-between',
-                padding: '16px 20px',
-                opacity: p.enabled ? 1 : 0.6
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <button
-                    disabled={idx === 0}
-                    onClick={() => handleMovePriority(idx, 'up')}
-                    className="codex-pill-btn codex-pill-btn-secondary"
-                    style={{ padding: '2px 6px', opacity: idx === 0 ? 0.3 : 1 }}
-                    title="Aumentar prioridade"
-                  >
-                    <ArrowUp size={12} />
-                  </button>
-                  <button
-                    disabled={idx === providers.length - 1}
-                    onClick={() => handleMovePriority(idx, 'down')}
-                    className="codex-pill-btn codex-pill-btn-secondary"
-                    style={{ padding: '2px 6px', opacity: idx === providers.length - 1 ? 0.3 : 1 }}
-                    title="Diminuir prioridade"
-                  >
-                    <ArrowDown size={12} />
-                  </button>
-                </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {providers.map((p, idx) => {
+            const st = getStatusObj(p.id);
+            const usageObj = st?.usage?.[period] || { total_tokens: 0, estimated_cost: 0.0, call_count: 0 };
+            const cbState = st?.circuit_state || 'closed';
+            const isRateLimited = st?.rate_limited || false;
 
-                <div style={{ minWidth: '32px', textAlign: 'center', fontWeight: '700', fontFamily: 'var(--font-mono)', color: 'var(--color-primary)' }}>
-                  #{idx + 1}
-                </div>
+            return (
+              <div
+                key={p.id}
+                className="codex-card"
+                style={{
+                  padding: '20px 24px',
+                  borderLeft: `4px solid ${
+                    !p.enabled ? '#6b7280' : cbState === 'open' ? '#ef4444' : cbState === 'half_open' || isRateLimited ? '#eab308' : '#22c55e'
+                  }`,
+                  opacity: p.enabled ? 1 : 0.65
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                  {/* Left Column: Priority & Identity */}
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '16px' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '2px' }}>
+                      <button
+                        disabled={idx === 0}
+                        onClick={() => handleMovePriority(idx, 'up')}
+                        className="codex-pill-btn codex-pill-btn-secondary"
+                        style={{ padding: '2px 6px', opacity: idx === 0 ? 0.3 : 1 }}
+                        title="Aumentar prioridade"
+                      >
+                        <ArrowUp size={12} />
+                      </button>
+                      <button
+                        disabled={idx === providers.length - 1}
+                        onClick={() => handleMovePriority(idx, 'down')}
+                        className="codex-pill-btn codex-pill-btn-secondary"
+                        style={{ padding: '2px 6px', opacity: idx === providers.length - 1 ? 0.3 : 1 }}
+                        title="Diminuir prioridade"
+                      >
+                        <ArrowDown size={12} />
+                      </button>
+                    </div>
 
-                <div>
+                    <div style={{ minWidth: '32px', textAlign: 'center', fontWeight: '700', fontFamily: 'var(--font-mono)', color: 'var(--color-primary)', fontSize: '18px', marginTop: '2px' }}>
+                      #{idx + 1}
+                    </div>
+
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <h4 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)' }}>{p.name}</h4>
+
+                        {/* Toggle Button */}
+                        <button
+                          onClick={() => handleToggle(p.id, p.enabled)}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '3px 8px',
+                            borderRadius: 'var(--radius-pill)',
+                            fontSize: '11px',
+                            fontWeight: '600',
+                            border: 'none',
+                            backgroundColor: p.enabled ? 'rgba(34, 197, 94, 0.15)' : 'rgba(107, 114, 128, 0.15)',
+                            color: p.enabled ? '#22c55e' : '#9ca3af',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <Power size={11} /> {p.enabled ? 'ATIVO' : 'DESATIVADO'}
+                        </button>
+
+                        {/* Circuit State Badge */}
+                        <span
+                          style={{
+                            fontSize: '10px',
+                            padding: '2px 8px',
+                            borderRadius: 'var(--radius-pill)',
+                            fontFamily: 'var(--font-mono)',
+                            fontWeight: '600',
+                            backgroundColor:
+                              cbState === 'open' ? 'rgba(239, 68, 68, 0.2)' : cbState === 'half_open' ? 'rgba(234, 179, 8, 0.2)' : 'rgba(34, 197, 94, 0.15)',
+                            color: cbState === 'open' ? '#ef4444' : cbState === 'half_open' ? '#eab308' : '#22c55e'
+                          }}
+                        >
+                          CIRCUIT: {cbState.toUpperCase()}
+                        </span>
+
+                        {isRateLimited && (
+                          <span style={{ fontSize: '10px', padding: '2px 8px', borderRadius: 'var(--radius-pill)', backgroundColor: 'rgba(234, 179, 8, 0.2)', color: '#eab308', fontWeight: '600' }}>
+                            ⚡ RATE LIMITED
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', marginTop: '4px' }}>
+                        Modelo: <span style={{ color: 'var(--color-text-secondary)' }}>{p.model}</span>
+                        <span> | Retries: {p.max_retries || 3}x</span>
+                        <span> | Base Backoff: {p.base_backoff_seconds || 1.0}s</span>
+                        <span> | Timeout: {p.timeout || 30}s</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Actions & Links */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <h4 style={{ fontSize: '15px', fontWeight: '600', color: 'var(--color-text)' }}>{p.name}</h4>
-                    {p.enabled ? (
-                      <span className="codex-badge codex-badge-match" style={{ fontSize: '10px' }}>
-                        <CheckCircle2 size={10} /> Ativo
-                      </span>
-                    ) : (
-                      <span className="codex-badge codex-badge-discard" style={{ fontSize: '10px' }}>
-                        <XCircle size={10} /> Inativo
-                      </span>
+                    {st?.dashboard_url && (
+                      <a
+                        href={st.dashboard_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="codex-pill-btn codex-pill-btn-secondary"
+                        style={{ padding: '5px 10px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px', textDecoration: 'none' }}
+                        title="Verificar limites e consumo no site do provedor"
+                      >
+                        <ExternalLink size={12} /> Provider Dashboard
+                      </a>
                     )}
+
+                    <button
+                      onClick={() => handleEdit(p)}
+                      className="codex-pill-btn codex-pill-btn-secondary"
+                      style={{ padding: '5px 10px', fontSize: '11px' }}
+                    >
+                      <Edit2 size={12} /> Editar
+                    </button>
+
+                    <button
+                      onClick={() => handleDelete(p.id)}
+                      className="codex-pill-btn codex-pill-btn-secondary"
+                      style={{ padding: '5px 10px', fontSize: '11px', color: '#ef4444' }}
+                    >
+                      <Trash2 size={12} /> Excluir
+                    </button>
                   </div>
-                  <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', marginTop: '2px' }}>
-                    Modelo: <span style={{ color: 'var(--color-text-secondary)' }}>{p.model}</span>
-                    {p.api_base && <span> | Base: {p.api_base}</span>}
-                    <span> | Timeout: {p.timeout || 30}s</span>
+                </div>
+
+                {/* Telemetry Metrics Row */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px', marginTop: '16px', paddingTop: '16px', borderTop: '1px solid var(--color-border)' }}>
+                  {/* Tokens */}
+                  <div style={{ backgroundColor: 'var(--color-surface)', padding: '10px 14px', borderRadius: 'var(--radius-md)' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <Layers size={12} color="var(--color-primary)" /> Tokens Consumidos
+                    </div>
+                    <div style={{ fontSize: '16px', fontWeight: '700', fontFamily: 'var(--font-mono)', marginTop: '2px', color: 'var(--color-text)' }}>
+                      {usageObj.total_tokens.toLocaleString('pt-BR')}
+                    </div>
+                    <div style={{ fontSize: '10px', color: 'var(--color-text-muted)', marginTop: '2px' }}>
+                      P: {usageObj.prompt_tokens.toLocaleString()} | C: {usageObj.completion_tokens.toLocaleString()}
+                    </div>
+                  </div>
+
+                  {/* Estimated Cost */}
+                  <div style={{ backgroundColor: 'var(--color-surface)', padding: '10px 14px', borderRadius: 'var(--radius-md)' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <DollarSign size={12} color="#22c55e" /> Custo Estimado
+                    </div>
+                    <div style={{ fontSize: '16px', fontWeight: '700', fontFamily: 'var(--font-mono)', marginTop: '2px', color: '#22c55e' }}>
+                      ${usageObj.estimated_cost.toFixed(4)} USD
+                    </div>
+                    <div style={{ fontSize: '10px', color: 'var(--color-text-muted)', marginTop: '2px' }}>
+                      {usageObj.call_count} chamadas realizadas
+                    </div>
+                  </div>
+
+                  {/* Last Call Latency */}
+                  <div style={{ backgroundColor: 'var(--color-surface)', padding: '10px 14px', borderRadius: 'var(--radius-md)' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <Activity size={12} color="#3b82f6" /> Útima Latência
+                    </div>
+                    <div style={{ fontSize: '16px', fontWeight: '700', fontFamily: 'var(--font-mono)', marginTop: '2px', color: 'var(--color-text)' }}>
+                      {st?.last_call?.latency ? `${st.last_call.latency}s` : 'N/A'}
+                    </div>
+                    <div style={{ fontSize: '10px', color: 'var(--color-text-muted)', marginTop: '2px' }}>
+                      Status: {st?.last_call?.status || 'Sem chamadas'}
+                    </div>
+                  </div>
+
+                  {/* Health / Circuit Status */}
+                  <div style={{ backgroundColor: 'var(--color-surface)', padding: '10px 14px', borderRadius: 'var(--radius-md)' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>Status de Recuperação</div>
+                    <div style={{ fontSize: '14px', fontWeight: '700', marginTop: '4px', color: cbState === 'open' ? '#ef4444' : '#22c55e' }}>
+                      {cbState === 'open' ? `Cooldown: ${st?.circuit_cooldown_remaining || 0}s` : 'OK'}
+                    </div>
+                    <div style={{ fontSize: '10px', color: 'var(--color-text-muted)', marginTop: '2px' }}>
+                      Falhas na janela: {st?.circuit_failure_count || 0}/3
+                    </div>
                   </div>
                 </div>
               </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <button
-                  onClick={() => handleEdit(p)}
-                  className="codex-pill-btn codex-pill-btn-secondary"
-                  style={{ padding: '6px 12px', fontSize: '12px' }}
-                >
-                  <Edit2 size={13} /> Editar
-                </button>
-
-                <button
-                  onClick={() => handleDelete(p.id)}
-                  className="codex-pill-btn codex-pill-btn-secondary"
-                  style={{ padding: '6px 12px', fontSize: '12px', color: '#ef4444' }}
-                >
-                  <Trash2 size={13} /> Excluir
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

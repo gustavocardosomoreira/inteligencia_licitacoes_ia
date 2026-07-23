@@ -2,6 +2,7 @@ import logging
 import time
 import threading
 import asyncio
+import random
 from datetime import datetime, timedelta
 from typing import Any, List, Dict, Optional, Tuple
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -9,6 +10,8 @@ from langchain_core.messages import BaseMessage, AIMessage
 from langchain_core.outputs import ChatResult, ChatGeneration
 from langchain_core.callbacks.manager import CallbackManagerForLLMRun, AsyncCallbackManagerForLLMRun
 from pydantic import Field
+
+from app.llm.circuit_breaker import circuit_breaker
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +185,7 @@ class RouterLLM(BaseChatModel):
         error: Optional[str] = None,
         prompt_tokens: Optional[int] = None,
         completion_tokens: Optional[int] = None,
+        estimated_cost: Optional[float] = None,
         latency: Optional[float] = None
     ) -> None:
         if log_id is None:
@@ -196,6 +200,7 @@ class RouterLLM(BaseChatModel):
                     "error": error,
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,
+                    "estimated_cost": estimated_cost,
                     "latency": latency
                 })
                 db.commit()
@@ -258,6 +263,8 @@ class RouterLLM(BaseChatModel):
                             "output_token_limit": p.output_token_limit,
                             "timeout": p.timeout,
                             "retries": p.retries,
+                            "max_retries": p.max_retries if p.max_retries is not None else 3,
+                            "base_backoff_seconds": p.base_backoff_seconds if p.base_backoff_seconds is not None else 1.0,
                         }
                         cfg = {k: v for k, v in cfg.items() if v is not None and v != ""}
                         active_configs.append(cfg)
@@ -304,6 +311,11 @@ class RouterLLM(BaseChatModel):
             litellm.exceptions.ServiceUnavailableError,
             litellm.exceptions.APIConnectionError,
         )
+
+        RETRYABLE_EXCEPTIONS = (
+            litellm.exceptions.RateLimitError,
+            litellm.exceptions.ServiceUnavailableError,
+        )
         
         active_configs = self._get_active_configs()
         estimated_tokens = self._estimate_tokens(messages)
@@ -316,30 +328,30 @@ class RouterLLM(BaseChatModel):
                 
             if model_name.lower().startswith("grok/"):
                 model_name = "xai/" + model_name[5:]
+
+            log_id = self._create_log_entry(model_name, idx + 1)
+
+            # 1. Circuit Breaker Check
+            cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(model_name)
+            if not cb_allowed:
+                logger.warning(
+                    f"Circuit Breaker [{model_name}] is OPEN. Cooldown: {cb_cooldown:.0f}s remaining. Skipping."
+                )
+                self._update_log_entry(
+                    log_id,
+                    status="skipped_circuit_breaker",
+                    error=f"Circuit Breaker OPEN | Cooldown: {cb_cooldown:.0f}s"
+                )
+                continue
                 
-            # Check input token limit
+            # 2. Check input token limit
             input_limit = config.get("input_token_limit")
             if input_limit and estimated_tokens > input_limit:
                 logger.warning(f"Skipping model {model_name}: prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
-                log_id = self._create_log_entry(model_name, idx + 1)
                 self._update_log_entry(log_id, status="skipped", error=f"Excede limite: {estimated_tokens} > {input_limit} tokens")
                 continue
                 
-            model_params = config.copy()
-            model_params.pop("model", None)
-            model_params.pop("input_token_limit", None)
-            model_params.pop("output_token_limit", None)
-            model_params.pop("retries", None)
-            
-            merged_params = {**model_params, **kwargs}
-            timeout = merged_params.pop("timeout", 30)
-            
-            logger.info(f"Routing request to model {model_name} (Attempt {idx+1}/{len(active_configs)})")
-            
-            log_id = self._create_log_entry(model_name, idx + 1)
-            start_time = time.time()
-            
-            # Check rate limit before attempting the call
+            # 3. Check rate limit before attempting the call
             is_limited, rl_reason, rl_remaining = check_model_rate_limit(model_name)
             if is_limited:
                 logger.warning(
@@ -352,60 +364,108 @@ class RouterLLM(BaseChatModel):
                     error=f"{rl_reason} | Cooldown: {rl_remaining:.0f}s"
                 )
                 continue
+
+            model_params = config.copy()
+            model_params.pop("model", None)
+            model_params.pop("input_token_limit", None)
+            model_params.pop("output_token_limit", None)
+            model_params.pop("retries", None)
+            max_retries = model_params.pop("max_retries", 3)
+            base_backoff = model_params.pop("base_backoff_seconds", 1.0)
             
-            try:
-                if "ollama" in model_name.lower():
-                    with OLLAMA_LOCK:
+            merged_params = {**model_params, **kwargs}
+            timeout = merged_params.pop("timeout", 30)
+            
+            logger.info(f"Routing request to model {model_name} (Attempt {idx+1}/{len(active_configs)})")
+            start_time = time.time()
+            
+            # Intra-provider exponential backoff retry loop
+            for retry in range(max_retries + 1):
+                try:
+                    if "ollama" in model_name.lower():
+                        with OLLAMA_LOCK:
+                            response = litellm.completion(
+                                model=model_name,
+                                messages=litellm_messages,
+                                timeout=timeout,
+                                **merged_params
+                            )
+                    else:
                         response = litellm.completion(
                             model=model_name,
                             messages=litellm_messages,
                             timeout=timeout,
                             **merged_params
                         )
-                else:
-                    response = litellm.completion(
-                        model=model_name,
-                        messages=litellm_messages,
-                        timeout=timeout,
-                        **merged_params
+                    
+                    latency = time.time() - start_time
+                    content = response.choices[0].message.content or ""
+                    model_used = response.get("model", model_name)
+                    
+                    usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
+                    prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
+                    completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
+                    
+                    # Estimate cost using litellm
+                    try:
+                        estimated_cost = litellm.completion_cost(completion_response=response)
+                    except Exception:
+                        estimated_cost = None
+
+                    circuit_breaker.record_success(model_name)
+                    
+                    self._update_log_entry(
+                        log_id,
+                        status="success",
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        estimated_cost=estimated_cost,
+                        latency=latency
                     )
-                
-                latency = time.time() - start_time
-                content = response.choices[0].message.content or ""
-                model_used = response.get("model", model_name)
-                
-                usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
-                prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
-                completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
-                
-                self._update_log_entry(
-                    log_id,
-                    status="success",
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    latency=latency
-                )
-                
-                ai_message = AIMessage(
-                    content=content,
-                    additional_kwargs={
-                        "model_used": model_used,
-                        "response_metadata": dict(response)
-                    }
-                )
-                return ChatResult(generations=[ChatGeneration(message=ai_message)])
-                
-            except FALLBACK_EXCEPTIONS as e:
-                latency = time.time() - start_time
-                logger.warning(f"Model {model_name} failed with recoverable error. Trying next. Error: {type(e).__name__} - {str(e)}")
-                self._update_log_entry(
-                    log_id,
-                    status="failed",
-                    error=f"{type(e).__name__}: {str(e)}",
-                    latency=latency
-                )
-                last_exception = e
-                continue
+                    
+                    ai_message = AIMessage(
+                        content=content,
+                        additional_kwargs={
+                            "model_used": model_used,
+                            "response_metadata": dict(response)
+                        }
+                    )
+                    return ChatResult(generations=[ChatGeneration(message=ai_message)])
+                    
+                except RETRYABLE_EXCEPTIONS as e:
+                    if retry < max_retries:
+                        delay = base_backoff * (2 ** retry) + random.uniform(0.0, 0.5)
+                        logger.warning(
+                            f"Model {model_name} encountered transient error: {type(e).__name__} - {e}. "
+                            f"Retrying in {delay:.2f}s (Retry {retry+1}/{max_retries})..."
+                        )
+                        time.sleep(delay)
+                        continue
+                    else:
+                        latency = time.time() - start_time
+                        circuit_breaker.record_failure(model_name)
+                        logger.warning(f"Model {model_name} exhausted retries ({max_retries}). Error: {type(e).__name__} - {str(e)}")
+                        self._update_log_entry(
+                            log_id,
+                            status="failed",
+                            error=f"{type(e).__name__}: {str(e)}",
+                            latency=latency
+                        )
+                        last_exception = e
+                        break
+
+                except FALLBACK_EXCEPTIONS as e:
+                    latency = time.time() - start_time
+                    circuit_breaker.record_failure(model_name)
+                    logger.warning(f"Model {model_name} failed with non-retryable error. Trying next. Error: {type(e).__name__} - {str(e)}")
+                    self._update_log_entry(
+                        log_id,
+                        status="failed",
+                        error=f"{type(e).__name__}: {str(e)}",
+                        latency=latency
+                    )
+                    last_exception = e
+                    break
                 
         if last_exception:
             raise last_exception
@@ -437,6 +497,11 @@ class RouterLLM(BaseChatModel):
             litellm.exceptions.ServiceUnavailableError,
             litellm.exceptions.APIConnectionError,
         )
+
+        RETRYABLE_EXCEPTIONS = (
+            litellm.exceptions.RateLimitError,
+            litellm.exceptions.ServiceUnavailableError,
+        )
         
         active_configs = self._get_active_configs()
         estimated_tokens = self._estimate_tokens(messages)
@@ -449,30 +514,30 @@ class RouterLLM(BaseChatModel):
                 
             if model_name.lower().startswith("grok/"):
                 model_name = "xai/" + model_name[5:]
+
+            log_id = self._create_log_entry(model_name, idx + 1)
+
+            # 1. Circuit Breaker Check
+            cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(model_name)
+            if not cb_allowed:
+                logger.warning(
+                    f"Async Circuit Breaker [{model_name}] is OPEN. Cooldown: {cb_cooldown:.0f}s remaining. Skipping."
+                )
+                self._update_log_entry(
+                    log_id,
+                    status="skipped_circuit_breaker",
+                    error=f"Circuit Breaker OPEN | Cooldown: {cb_cooldown:.0f}s"
+                )
+                continue
                 
-            # Check input token limit
+            # 2. Check input token limit
             input_limit = config.get("input_token_limit")
             if input_limit and estimated_tokens > input_limit:
                 logger.warning(f"Skipping model {model_name} (async): prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
-                log_id = self._create_log_entry(model_name, idx + 1)
                 self._update_log_entry(log_id, status="skipped", error=f"Excede limite: {estimated_tokens} > {input_limit} tokens")
                 continue
-                
-            model_params = config.copy()
-            model_params.pop("model", None)
-            model_params.pop("input_token_limit", None)
-            model_params.pop("output_token_limit", None)
-            model_params.pop("retries", None)
-            
-            merged_params = {**model_params, **kwargs}
-            timeout = merged_params.pop("timeout", 30)
-            
-            logger.info(f"Routing async request to model {model_name} (Attempt {idx+1}/{len(active_configs)})")
-            
-            log_id = self._create_log_entry(model_name, idx + 1)
-            start_time = time.time()
-            
-            # Check rate limit before attempting the async call
+
+            # 3. Check rate limit before attempting the async call
             is_limited, rl_reason, rl_remaining = check_model_rate_limit(model_name)
             if is_limited:
                 logger.warning(
@@ -486,60 +551,106 @@ class RouterLLM(BaseChatModel):
                 )
                 continue
 
-            try:
-                if "ollama" in model_name.lower():
-                    async with ASYNC_OLLAMA_LOCK:
+            model_params = config.copy()
+            model_params.pop("model", None)
+            model_params.pop("input_token_limit", None)
+            model_params.pop("output_token_limit", None)
+            model_params.pop("retries", None)
+            max_retries = model_params.pop("max_retries", 3)
+            base_backoff = model_params.pop("base_backoff_seconds", 1.0)
+            
+            merged_params = {**model_params, **kwargs}
+            timeout = merged_params.pop("timeout", 30)
+            
+            logger.info(f"Routing async request to model {model_name} (Attempt {idx+1}/{len(active_configs)})")
+            start_time = time.time()
+            
+            for retry in range(max_retries + 1):
+                try:
+                    if "ollama" in model_name.lower():
+                        async with ASYNC_OLLAMA_LOCK:
+                            response = await litellm.acompletion(
+                                model=model_name,
+                                messages=litellm_messages,
+                                timeout=timeout,
+                                **merged_params
+                            )
+                    else:
                         response = await litellm.acompletion(
                             model=model_name,
                             messages=litellm_messages,
                             timeout=timeout,
                             **merged_params
                         )
-                else:
-                    response = await litellm.acompletion(
-                        model=model_name,
-                        messages=litellm_messages,
-                        timeout=timeout,
-                        **merged_params
-                    )
 
-                
-                latency = time.time() - start_time
-                content = response.choices[0].message.content or ""
-                model_used = response.get("model", model_name)
-                
-                usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
-                prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
-                completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
-                
-                self._update_log_entry(
-                    log_id,
-                    status="success",
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    latency=latency
-                )
-                
-                ai_message = AIMessage(
-                    content=content,
-                    additional_kwargs={
-                        "model_used": model_used,
-                        "response_metadata": dict(response)
-                    }
-                )
-                return ChatResult(generations=[ChatGeneration(message=ai_message)])
-                
-            except FALLBACK_EXCEPTIONS as e:
-                latency = time.time() - start_time
-                logger.warning(f"Async model {model_name} failed with recoverable error. Trying next. Error: {type(e).__name__} - {str(e)}")
-                self._update_log_entry(
-                    log_id,
-                    status="failed",
-                    error=f"{type(e).__name__}: {str(e)}",
-                    latency=latency
-                )
-                last_exception = e
-                continue
+                    
+                    latency = time.time() - start_time
+                    content = response.choices[0].message.content or ""
+                    model_used = response.get("model", model_name)
+                    
+                    usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
+                    prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
+                    completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
+                    
+                    try:
+                        estimated_cost = litellm.completion_cost(completion_response=response)
+                    except Exception:
+                        estimated_cost = None
+
+                    circuit_breaker.record_success(model_name)
+                    
+                    self._update_log_entry(
+                        log_id,
+                        status="success",
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        estimated_cost=estimated_cost,
+                        latency=latency
+                    )
+                    
+                    ai_message = AIMessage(
+                        content=content,
+                        additional_kwargs={
+                            "model_used": model_used,
+                            "response_metadata": dict(response)
+                        }
+                    )
+                    return ChatResult(generations=[ChatGeneration(message=ai_message)])
+                    
+                except RETRYABLE_EXCEPTIONS as e:
+                    if retry < max_retries:
+                        delay = base_backoff * (2 ** retry) + random.uniform(0.0, 0.5)
+                        logger.warning(
+                            f"Async model {model_name} encountered transient error: {type(e).__name__} - {e}. "
+                            f"Retrying in {delay:.2f}s (Retry {retry+1}/{max_retries})..."
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    else:
+                        latency = time.time() - start_time
+                        circuit_breaker.record_failure(model_name)
+                        logger.warning(f"Async model {model_name} exhausted retries ({max_retries}). Error: {type(e).__name__} - {str(e)}")
+                        self._update_log_entry(
+                            log_id,
+                            status="failed",
+                            error=f"{type(e).__name__}: {str(e)}",
+                            latency=latency
+                        )
+                        last_exception = e
+                        break
+
+                except FALLBACK_EXCEPTIONS as e:
+                    latency = time.time() - start_time
+                    circuit_breaker.record_failure(model_name)
+                    logger.warning(f"Async model {model_name} failed with non-retryable error. Trying next. Error: {type(e).__name__} - {str(e)}")
+                    self._update_log_entry(
+                        log_id,
+                        status="failed",
+                        error=f"{type(e).__name__}: {str(e)}",
+                        latency=latency
+                    )
+                    last_exception = e
+                    break
                 
         if last_exception:
             raise last_exception

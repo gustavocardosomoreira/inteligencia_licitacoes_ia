@@ -65,6 +65,12 @@ class LLMProviderSchema(BaseModel):
     monthly_cost_limit: Optional[float] = None
     timeout: Optional[int] = 30
     retries: Optional[int] = 1
+    max_retries: Optional[int] = 3
+    base_backoff_seconds: Optional[float] = 1.0
+    circuit_state: Optional[str] = "closed"
+    circuit_failure_count: Optional[int] = 0
+    circuit_last_failure_at: Optional[datetime] = None
+    circuit_opened_at: Optional[datetime] = None
     enabled: bool = True
     priority: int = 0
 
@@ -73,6 +79,40 @@ class LLMProviderSchema(BaseModel):
 
 class LLMProviderOrderSchema(BaseModel):
     ids: List[int]
+
+class LLMToggleSchema(BaseModel):
+    enabled: bool
+
+class LLMUsagePeriodSchema(BaseModel):
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost: float = 0.0
+    call_count: int = 0
+
+class LLMUsageSummarySchema(BaseModel):
+    today: LLMUsagePeriodSchema = Field(default_factory=LLMUsagePeriodSchema)
+    week: LLMUsagePeriodSchema = Field(default_factory=LLMUsagePeriodSchema)
+    month: LLMUsagePeriodSchema = Field(default_factory=LLMUsagePeriodSchema)
+
+class LLMProviderStatusSchema(BaseModel):
+    id: int
+    name: str
+    model: str
+    enabled: bool
+    priority: int
+    circuit_state: str = "closed"
+    circuit_failure_count: int = 0
+    circuit_cooldown_remaining: Optional[float] = None
+    rate_limited: bool = False
+    rate_limit_reason: Optional[str] = None
+    rate_limit_remaining_seconds: Optional[float] = None
+    usage: LLMUsageSummarySchema = Field(default_factory=LLMUsageSummarySchema)
+    last_call: Optional[dict] = None
+    dashboard_url: Optional[str] = None
+
+class LLMStatusResponseSchema(BaseModel):
+    providers: List[LLMProviderStatusSchema]
 
 class AtaRegistroPrecoPNCP(BaseModel):
     numero_controle_pncp_ata: str

@@ -10,10 +10,14 @@ import sqlite3
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
+from datetime import datetime, timedelta
+from sqlalchemy import func
 from app.db.session import get_db, DB_PATH
-from app.db.models import LLMProvider
-from app.domain.models import CriteriosBusca, LLMProviderSchema, LLMProviderOrderSchema
+from app.db.models import LLMProvider, LLMCallLog
+from app.domain.models import CriteriosBusca, LLMProviderSchema, LLMProviderOrderSchema, LLMToggleSchema
 from app.llm.factory import obter_llm
+from app.llm.circuit_breaker import circuit_breaker
+from app.llm.router import check_model_rate_limit
 from app.services.triage import TriageService
 from app.services.ingestion import IngestionService
 from app.services.files import FiltragemArquivosService
@@ -150,6 +154,8 @@ def criar_provedor_llm(provider: LLMProviderSchema, db: Session = Depends(get_db
         monthly_cost_limit=provider.monthly_cost_limit,
         timeout=provider.timeout or 30,
         retries=provider.retries or 1,
+        max_retries=provider.max_retries if provider.max_retries is not None else 3,
+        base_backoff_seconds=provider.base_backoff_seconds if provider.base_backoff_seconds is not None else 1.0,
         enabled=provider.enabled,
         priority=priority
     )
@@ -188,9 +194,27 @@ def atualizar_provedor_llm(provider_id: int, provider: LLMProviderSchema, db: Se
     db_provider.monthly_cost_limit = provider.monthly_cost_limit
     db_provider.timeout = provider.timeout if provider.timeout is not None else 30
     db_provider.retries = provider.retries if provider.retries is not None else 1
+    if provider.max_retries is not None:
+        db_provider.max_retries = provider.max_retries
+    if provider.base_backoff_seconds is not None:
+        db_provider.base_backoff_seconds = provider.base_backoff_seconds
     db_provider.enabled = provider.enabled
     db_provider.priority = provider.priority
 
+    db.commit()
+    db.refresh(db_provider)
+    return db_provider
+
+@router.patch("/config/llm/{provider_id}/toggle", response_model=LLMProviderSchema)
+def toggle_provedor_llm(provider_id: int, payload: LLMToggleSchema, db: Session = Depends(get_db)):
+    """
+    Alterna rapidamente o status enabled (ativo/inativo) de um provedor LLM.
+    """
+    db_provider = db.query(LLMProvider).filter(LLMProvider.id == provider_id).first()
+    if not db_provider:
+        raise HTTPException(status_code=404, detail="Provedor de LLM não encontrado")
+
+    db_provider.enabled = payload.enabled
     db.commit()
     db.refresh(db_provider)
     return db_provider
@@ -207,6 +231,104 @@ def excluir_provedor_llm(provider_id: int, db: Session = Depends(get_db)):
     db.delete(db_provider)
     db.commit()
     return {"message": f"Provedor {provider_id} excluído com sucesso"}
+
+@router.get("/llm/status")
+def obter_status_llm(db: Session = Depends(get_db)):
+    """
+    Retorna o status de saúde em tempo real, circuito e telemetria de uso dos provedores de LLM.
+    """
+    providers = db.query(LLMProvider).order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
+    now = datetime.utcnow()
+    start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    seven_days_ago = now - timedelta(days=7)
+    thirty_days_ago = now - timedelta(days=30)
+
+    result_providers = []
+
+    for p in providers:
+        # 1. Circuit breaker state
+        cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(p.model)
+        
+        # 2. Rate limit check
+        is_limited, rl_reason, rl_remaining = check_model_rate_limit(p.model)
+
+        # 3. Aggregated token usage & cost helper
+        def get_usage(since_date):
+            logs = db.query(
+                func.coalesce(func.sum(LLMCallLog.prompt_tokens), 0),
+                func.coalesce(func.sum(LLMCallLog.completion_tokens), 0),
+                func.coalesce(func.sum(LLMCallLog.estimated_cost), 0.0),
+                func.count(LLMCallLog.id)
+            ).filter(
+                LLMCallLog.model == p.model,
+                LLMCallLog.status == "success",
+                LLMCallLog.timestamp >= since_date
+            ).first()
+
+            p_tok = int(logs[0]) if logs else 0
+            c_tok = int(logs[1]) if logs else 0
+            cost = float(logs[2]) if logs else 0.0
+            count = int(logs[3]) if logs else 0
+            return {
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": p_tok + c_tok,
+                "estimated_cost": round(cost, 6),
+                "call_count": count
+            }
+
+        usage_data = {
+            "today": get_usage(start_of_day),
+            "week": get_usage(seven_days_ago),
+            "month": get_usage(thirty_days_ago)
+        }
+
+        # 4. Last call details
+        last_log = db.query(LLMCallLog).filter(
+            LLMCallLog.model == p.model
+        ).order_by(LLMCallLog.timestamp.desc()).first()
+
+        last_call_data = None
+        if last_log:
+            last_call_data = {
+                "status": last_log.status,
+                "latency": round(last_log.latency, 2) if last_log.latency else None,
+                "timestamp": last_log.timestamp.isoformat() if last_log.timestamp else None,
+                "error": last_log.error
+            }
+
+        # 5. External dashboard URL resolution
+        model_lower = p.model.lower()
+        dashboard_url = None
+        if "gemini" in model_lower or "google" in model_lower:
+            dashboard_url = "https://aistudio.google.com/apikey"
+        elif "openai" in model_lower:
+            dashboard_url = "https://platform.openai.com/usage"
+        elif "anthropic" in model_lower:
+            dashboard_url = "https://console.anthropic.com/settings/billing"
+        elif "openrouter" in model_lower:
+            dashboard_url = "https://openrouter.ai/credits"
+        elif "groq" in model_lower:
+            dashboard_url = "https://console.groq.com/keys"
+
+        result_providers.append({
+            "id": p.id,
+            "name": p.name,
+            "model": p.model,
+            "enabled": p.enabled,
+            "priority": p.priority,
+            "circuit_state": cb_state,
+            "circuit_failure_count": p.circuit_failure_count or 0,
+            "circuit_cooldown_remaining": round(cb_cooldown, 1) if cb_cooldown else None,
+            "rate_limited": is_limited,
+            "rate_limit_reason": rl_reason,
+            "rate_limit_remaining_seconds": round(rl_remaining, 1) if rl_remaining else None,
+            "usage": usage_data,
+            "last_call": last_call_data,
+            "dashboard_url": dashboard_url
+        })
+
+    return {"providers": result_providers}
 
 # ==========================================
 # HITL Workflow Endpoints
