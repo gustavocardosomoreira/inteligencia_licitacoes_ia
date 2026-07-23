@@ -25,6 +25,7 @@ export function ConfigPage() {
     retries: 1,
     max_retries: 3,
     base_backoff_seconds: 1.0,
+    tier: 'any',
     enabled: true,
     priority: 1
   });
@@ -76,6 +77,7 @@ export function ConfigPage() {
       retries: 1,
       max_retries: 3,
       base_backoff_seconds: 1.0,
+      tier: 'any',
       enabled: true,
       priority: providers.length + 1
     });
@@ -96,6 +98,7 @@ export function ConfigPage() {
       retries: provider.retries || 1,
       max_retries: provider.max_retries !== undefined ? provider.max_retries : 3,
       base_backoff_seconds: provider.base_backoff_seconds !== undefined ? provider.base_backoff_seconds : 1.0,
+      tier: provider.tier || 'any',
       enabled: provider.enabled !== undefined ? provider.enabled : true,
       priority: provider.priority || 1
     });
@@ -131,6 +134,23 @@ export function ConfigPage() {
       console.error('Erro ao alternar status:', err);
     }
   };
+
+  const handleTierChange = async (provider, newTier) => {
+    try {
+      const updated = { ...provider, tier: newTier };
+      const res = await fetch(`${API_BASE}/config/llm/${provider.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated)
+      });
+      if (res.ok) {
+        fetchData();
+      }
+    } catch (err) {
+      console.error('Erro ao atualizar tier:', err);
+    }
+  };
+
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -309,13 +329,16 @@ export function ConfigPage() {
             </div>
 
             <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>Timeout (segundos)</label>
-              <input
-                type="number"
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>Tier do Provedor (Papel Agêntico)</label>
+              <select
                 className="codex-input"
-                value={formData.timeout}
-                onChange={(e) => setFormData({ ...formData, timeout: parseInt(e.target.value) || 30 })}
-              />
+                value={formData.tier}
+                onChange={(e) => setFormData({ ...formData, tier: e.target.value })}
+              >
+                <option value="any">Qualquer / Fallback Geral (any)</option>
+                <option value="maestro">Maestro / Orquestrador Pro (maestro)</option>
+                <option value="worker">Worker / Micro-Skill Flash (worker)</option>
+              </select>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '20px' }}>
@@ -328,6 +351,7 @@ export function ConfigPage() {
                 Habilitar no Router
               </label>
             </div>
+
 
             <div style={{ gridColumn: 'span 2', display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '16px' }}>
               <button
@@ -357,7 +381,14 @@ export function ConfigPage() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {providers.map((p, idx) => {
             const st = getStatusObj(p.id);
-            const usageObj = st?.usage?.[period] || { total_tokens: 0, estimated_cost: 0.0, call_count: 0 };
+            const rawUsage = st?.usage?.[period];
+            const usageObj = {
+              total_tokens: rawUsage?.total_tokens || 0,
+              prompt_tokens: rawUsage?.prompt_tokens || 0,
+              completion_tokens: rawUsage?.completion_tokens || 0,
+              estimated_cost: rawUsage?.estimated_cost || 0.0,
+              call_count: rawUsage?.call_count || 0
+            };
             const cbState = st?.circuit_state || 'closed';
             const isRateLimited = st?.rate_limited || false;
 
@@ -441,11 +472,33 @@ export function ConfigPage() {
                           CIRCUIT: {cbState.toUpperCase()}
                         </span>
 
+                        {/* Tier Selector Badge */}
+                        <select
+                          value={p.tier || 'any'}
+                          onChange={(e) => handleTierChange(p, e.target.value)}
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: '600',
+                            padding: '2px 8px',
+                            borderRadius: 'var(--radius-pill)',
+                            border: '1px solid var(--color-border)',
+                            backgroundColor:
+                              p.tier === 'maestro' ? 'rgba(239, 68, 68, 0.15)' : p.tier === 'worker' ? 'rgba(59, 130, 246, 0.15)' : 'rgba(107, 114, 128, 0.15)',
+                            color: p.tier === 'maestro' ? '#ef4444' : p.tier === 'worker' ? '#3b82f6' : '#9ca3af',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <option value="any">TIER: ANY</option>
+                          <option value="maestro">TIER: MAESTRO (PRO)</option>
+                          <option value="worker">TIER: WORKER (FLASH)</option>
+                        </select>
+
                         {isRateLimited && (
                           <span style={{ fontSize: '10px', padding: '2px 8px', borderRadius: 'var(--radius-pill)', backgroundColor: 'rgba(234, 179, 8, 0.2)', color: '#eab308', fontWeight: '600' }}>
                             ⚡ RATE LIMITED
                           </span>
                         )}
+
                       </div>
 
                       <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', marginTop: '4px' }}>

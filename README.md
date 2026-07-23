@@ -12,14 +12,14 @@ O objetivo do software é automatizar o processo de **Pesquisa de Mercado** (Art
    - O usuário fornece um descritivo (Ex: Termo de Referência).
    - O sistema usa a LLM para derivar as melhores palavras-chave e critérios de busca.
    - O sistema varre o PNCP, aplica Regex inteligente para resgatar apenas arquivos válidos (Editais e Anexos) descartando lixo burocrático.
-   - O sistema realiza uma "Triagem Semântica" avaliando quem deu `MATCH` perfeito ou `COMPLETO` em escopo.
+   - O sistema realiza a **Triagem Semântica** avaliando quem deu `MATCH` perfeito ou `COMPLETO` em escopo, suportando modo individual e **Triagem em Lote de Prompts LLM (Batch Multiple Requests)** com fallback gracioso automático.
 2. **Benchmarking para ETP:**
    - Similar à pesquisa de mercado, mas o sistema aceita também referências `PARCIAIS` para que o pregoeiro ou agente de contratação tenha base técnica de comparação na construção de seus estudos.
 3. **Roteador Híbrido de LLMs (LLM Router):**
    - Roteamento inteligente de prompts via LiteLLM SDK com resiliência automática.
    - Detecção de limite de tokens de entrada para saltar modelos incompatíveis antes da chamada.
    - Redundância e fallback sequencial automático para provedores secundários (Cloud ou Ollama local).
-   - Painel web para reordenação dinâmica de prioridade e cadastro de provedores.
+   - Painel web para reordenação dinâmica de prioridade, cadastro de provedores e telemetria de consumo em tempo real.
 4. **Workflow Human-in-the-Loop (HITL v2):**
    - Grafo LangGraph controlando a máquina de estados, com checkpoints no SQLite (`SqliteSaver`).
    - Pausa para aprovação humana na geração de critérios (Etapa 1) e na triagem de contratos (Etapa 2).

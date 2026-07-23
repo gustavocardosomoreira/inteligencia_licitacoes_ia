@@ -2,9 +2,9 @@ from typing import List, Dict, Any, Optional, Set
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.runnables import RunnableSequence
 
-from app.domain.models import CriteriosBusca, ContratacaoPNCP, ResultadoTriagem
-from app.llm.prompts import prompt_geracao_criterios, prompt_triagem
-from app.llm.parsers import parser_criterios, parser_triagem, injetar_instrucoes_de_formato
+from app.domain.models import CriteriosBusca, ContratacaoPNCP, ResultadoTriagem, ResultadoTriagemBatch, ItemResultadoTriagemBatch
+from app.llm.prompts import prompt_geracao_criterios, prompt_triagem, prompt_triagem_batch
+from app.llm.parsers import parser_criterios, parser_triagem, parser_triagem_batch, injetar_instrucoes_de_formato
 from app.llm.knowledge.rag import rag_conhecimento
 
 import logging
@@ -21,10 +21,12 @@ class TriageService:
         # Prepara os prompts injetando as instruções Pydantic
         self.prompt_criterios = injetar_instrucoes_de_formato(prompt_geracao_criterios, parser_criterios)
         self.prompt_triagem = injetar_instrucoes_de_formato(prompt_triagem, parser_triagem)
+        self.prompt_triagem_batch = injetar_instrucoes_de_formato(prompt_triagem_batch, parser_triagem_batch)
         
         # Cria as Chains
         self.chain_criterios = self.prompt_criterios | self.llm | parser_criterios
         self.chain_triagem = self.prompt_triagem | self.llm | parser_triagem
+        self.chain_triagem_batch = self.prompt_triagem_batch | self.llm | parser_triagem_batch
 
     def avaliar_candidato_single(
         self,
@@ -96,6 +98,117 @@ class TriageService:
         })
         
         return resultado_pydantic
+
+    def avaliar_candidatos_batch_llm(
+        self,
+        criterios: CriteriosBusca,
+        candidates_data: List[Dict[str, Any]],
+        llm_batch_size: int = 10,
+        reasoning_effort: Optional[str] = None
+    ) -> Dict[str, ResultadoTriagem]:
+        """
+        Avalia múltiplos candidatos em lote agrupando até `llm_batch_size` candidatos em uma única chamada de prompt LLM.
+        
+        `candidates_data` é uma lista de dicionários contendo:
+          - "id": str ou int (ID único do candidato)
+          - "title": Optional[str]
+          - "description": Optional[str]
+          - "valor": Optional[float]
+          - "metadata_dict": Optional[Dict[str, Any]] (opcional)
+
+        Retorna um dicionário mapeando `str(candidate_id)` para `ResultadoTriagem`.
+        Possui fallback automático para `avaliar_candidato_single` caso um lote falhe ou omita algum candidato.
+        """
+        contexto = rag_conhecimento.obter_contexto()
+        sinonimos_str = ", ".join(criterios.sinonimos_tecnicos) if criterios.sinonimos_tecnicos else "Nenhum"
+        tipo_val = criterios.tipo_classificacao.value if hasattr(criterios.tipo_classificacao, 'value') else int(criterios.tipo_classificacao)
+
+        chain_batch = (
+            self.prompt_triagem_batch | self.llm.bind(reasoning_effort=reasoning_effort) | parser_triagem_batch
+            if reasoning_effort
+            else self.chain_triagem_batch
+        )
+
+        resultados_map: Dict[str, ResultadoTriagem] = {}
+        batch_size = max(1, llm_batch_size)
+
+        for i in range(0, len(candidates_data), batch_size):
+            chunk = candidates_data[i:i + batch_size]
+            chunk_map: Dict[str, Dict[str, Any]] = {}
+            prompt_candidatos_lines = []
+
+            for cand_dict in chunk:
+                cand_id = str(cand_dict.get("id"))
+                chunk_map[cand_id] = cand_dict
+                
+                candidate_title = cand_dict.get("title")
+                candidate_description = cand_dict.get("description")
+                candidate_valor = cand_dict.get("valor")
+                metadata_dict = cand_dict.get("metadata_dict")
+
+                descricao_full = candidate_description or candidate_title or "Sem descrição"
+                if metadata_dict and isinstance(metadata_dict, dict):
+                    itens = metadata_dict.get("itens", [])
+                    if itens and isinstance(itens, list):
+                        resumo_itens = "; ".join([
+                            f"{it.get('descricao', '')} (Qtd: {it.get('quantidade', '')}, Valor: R$ {it.get('valorUnitarioEstimado', '')})"
+                            for it in itens[:10]
+                        ])
+                        if resumo_itens:
+                            descricao_full += f" | ITENS DO EDITAL: {resumo_itens}"
+
+                valor_str = str(candidate_valor) if candidate_valor is not None else "Não Informado"
+
+                prompt_candidatos_lines.append(
+                    f"- CANDIDATO ID: {cand_id}\n"
+                    f"  Objeto da Licitação: {descricao_full}\n"
+                    f"  Valor Estimado: R$ {valor_str}\n"
+                )
+
+            candidatos_lote_str = "\n".join(prompt_candidatos_lines)
+
+            try:
+                logger.info(f"[triage_batch] Enviando lote LLM de {len(chunk)} candidatos (IDs: {list(chunk_map.keys())})...")
+                res_batch: ResultadoTriagemBatch = chain_batch.invoke({
+                    "contexto_base_conhecimento": contexto,
+                    "objeto_referencia": criterios.objeto,
+                    "sinonimos_tecnicos": sinonimos_str,
+                    "tipo_classificacao": tipo_val,
+                    "criterio_completo": criterios.criterio_completo or "Não especificado",
+                    "criterio_parcial": criterios.criterio_parcial or "Não especificado",
+                    "candidatos_lote": candidatos_lote_str
+                })
+
+                if res_batch and getattr(res_batch, "avaliacoes", None):
+                    for item in res_batch.avaliacoes:
+                        cid = str(item.candidate_id)
+                        if cid in chunk_map:
+                            resultados_map[cid] = ResultadoTriagem(
+                                analysis=item.triagem_justificativa,
+                                resultado=item.triagem_resultado
+                            )
+
+            except Exception as e:
+                logger.warning(f"[triage_batch] Falha na chamada em lote LLM para os candidatos {list(chunk_map.keys())}: {e}. Acionando fallback individual...")
+
+            # Fallback individual para qualquer candidato não retornado pelo lote LLM
+            for cand_id, cand_dict in chunk_map.items():
+                if cand_id not in resultados_map:
+                    logger.info(f"[triage_batch] Fallback individual acionado para o candidato ID: {cand_id}")
+                    try:
+                        res_single = self.avaliar_candidato_single(
+                            criterios=criterios,
+                            candidate_title=cand_dict.get("title"),
+                            candidate_description=cand_dict.get("description"),
+                            candidate_valor=cand_dict.get("valor"),
+                            metadata_dict=cand_dict.get("metadata_dict"),
+                            reasoning_effort=reasoning_effort
+                        )
+                        resultados_map[cand_id] = res_single
+                    except Exception as fallback_err:
+                        logger.error(f"[triage_batch] Erro no fallback individual para candidato {cand_id}: {fallback_err}")
+
+        return resultados_map
 
     def avaliar_candidatos(
         self,

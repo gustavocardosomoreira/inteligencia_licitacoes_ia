@@ -20,6 +20,10 @@ class CreateWorkspaceRequest(BaseModel):
 class ToggleAutoTriageRequest(BaseModel):
     enabled: bool
 
+class ToggleLlmBatchRequest(BaseModel):
+    enabled: bool
+    batch_size: Optional[int] = Field(default=None, ge=1, le=50)
+
 class UpdateCriteriaRequest(BaseModel):
     criterios: Dict[str, Any]
 
@@ -69,6 +73,27 @@ def toggle_auto_triage(
     db.commit()
     db.refresh(ws)
     return {"workspace_id": workspace_id, "auto_triage_enabled": ws.auto_triage_enabled}
+
+@router.patch("/{workspace_id}/llm-batch", summary="Alternar agrupamento de chamadas LLM por lote na triagem")
+def toggle_llm_batch(
+    workspace_id: str,
+    req: ToggleLlmBatchRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    ws.llm_batch_enabled = req.enabled
+    if req.batch_size is not None:
+        ws.llm_batch_size = req.batch_size
+    db.commit()
+    db.refresh(ws)
+    return {
+        "workspace_id": workspace_id,
+        "llm_batch_enabled": ws.llm_batch_enabled,
+        "llm_batch_size": ws.llm_batch_size
+    }
 
 
 @router.get("s", summary="Listar todos os Workspaces")
@@ -280,3 +305,39 @@ def download_candidate_files_zip(
             "Content-Disposition": f'attachment; filename="{filename}"'
         }
     )
+
+
+class DeepAnalysisSampleRequest(BaseModel):
+    limit: int = Field(default=10, ge=1, le=50)
+    potencial: Optional[str] = Field(default="ALTO", description="ALTO, MÉDIO, BAIXO ou null")
+
+@router.post("/{workspace_id}/deep_analysis/scan", summary="Executar Fase 1: Varredura Rápida de documentos do workspace")
+def deep_analysis_scan(
+    workspace_id: str,
+    db: Session = Depends(get_db)
+):
+    from app.services.maestro_agent import MaestroAgentService
+    agent = MaestroAgentService()
+    res = agent.executar_varredura_rapida(db, workspace_id)
+    return res
+
+@router.post("/{workspace_id}/deep_analysis/sample", summary="Executar Fase 2: Análise Profunda em lote/amostra dos PDFs")
+def deep_analysis_sample(
+    workspace_id: str,
+    req: DeepAnalysisSampleRequest,
+    db: Session = Depends(get_db)
+):
+    from app.services.maestro_agent import MaestroAgentService
+    agent = MaestroAgentService()
+    resultados = agent.executar_analise_profunda_amostra(
+        db=db,
+        workspace_id=workspace_id,
+        limit=req.limit,
+        apenas_potencial=req.potencial
+    )
+    return {
+        "workspace_id": workspace_id,
+        "analisados": len(resultados),
+        "resultados": resultados
+    }
+

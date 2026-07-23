@@ -16,12 +16,32 @@
 ---
 
 ### 🤖 Arquitetura de Agentes & Análise Profunda
-- [ ] **Orquestrador Antigravity SDK + Subagentes**:
-  - [ ] Configurar Maestro em modelo topo de linha via assinatura fixa (*Gemini Pro*) para gestão do fluxo e *Grill-Me*.
-  - [ ] Implementar subagentes paralelos descartáveis (*Workers*) utilizando modelos Open-Source ultrabaratos  (*Qwen 2.5 32B/72B* via Together AI/Groq/Ollama) se já estiverem implementados no routerllm OU (preferencialmente) o modelo Gemini barato.
-  - [ ] Desenvolver *Skill System* em Markdown (`.md`) para regra de licitação aos subagentes sem alterar código do harness.
+- [x] **Orquestrador Antigravity SDK + Subagentes**:
+  - [x] Configurar RouterLLM Tier System (`maestro` vs `worker` vs `any`) para isolar o orquestrador (modelos Pro) de micro-skills descartáveis (modelos Flash).
+  - [x] Implementar subagentes/workers descartáveis utilizando modelos Gemini baratos (*Gemini Flash*) para execução paralela de micro-skills.
+  - [x] Desenvolver *Skill System* em Markdown (`.md`) no diretório `backend/app/skills/` para regras de licitação e análises técnicas.
+- [x] **Análise Profunda dos Arquivos da Contratação (Sistema Agêntico)**:
+  - [x] **Pipeline de Extração de Texto**: Integrar `pdfplumber` + GCP Vision API (fallback `pytesseract`) para extrair texto dos PDFs filtrados pelo `FiltragemArquivosService`.
+  - [x] **Análise em 2 Fases**:
+    - [x] Fase 1 (Varredura Rápida): Classificar potencial de aprofundamento (`ALTO`, `MÉDIO`, `BAIXO`) de todos os aprovados usando metadados e nomes de anexos.
+    - [x] Fase 2 (Análise Profunda Seletiva): Amostra inteligente com diversidade (UF, valor, órgão), expansável sob demanda pelo usuário via checkpoints intermediários HITL.
+  - [x] **Micro-Skills Modulares (Antigravity SDK compatível)**:
+    - [x] `extrair_texto_pdf` — Extração programática de texto de PDFs.
+    - [x] `extrair_precos` — Valores, quantitativos, regime de execução, vigência.
+    - [x] `analisar_escopo` — Delimitação do perímetro, inclusões/exclusões.
+    - [x] `comparar_specs` — Comparação técnica com objeto referência.
+    - [x] `avaliar_compatibilidade` — Grau ALTA/MÉDIA/BAIXA com justificativa.
+    - [ ] `gerar_relatorio` — Síntese consolidada em PDF/JSON *(Próxima Fase 3)*.
+  - [x] **Skills de Modo**: `pesquisa_mercado` (precificação Art. 23) implementado; `benchmarking` *(Próxima Fase 4)*.
+  - [x] **Componente HITL & Checkpoints**: Endpoint SSE + `AnalysisProgressPanel` com opções `Expandir`, `Redirecionar Foco` e `Parar Aqui`.
+  - [x] **UX de Verificação**: `DeepAnalysisView` (accordion inline nos cards) + `PdfCitation` com tooltip no hover e clique direto na página do PDF.
+  - [x] **Acionamento Híbrido**: Botão em lote no workspace + botão individual em cada card.
+- [ ] **Fase 3 — Relatório de Síntese Consolidado**:
+  - [ ] Endpoint de geração do relatório consolidado (PDF + JSON) de Pesquisa de Mercado (Art. 23).
+  - [ ] Cálculo estatístico automático (média, mediana, P25, P75, desvio padrão).
 - [ ] **Integração de Banco de Arquivos Filtrados**:
   - [ ] Conectar os arquivos das contratações aprovadas (*PASS*) a um repositório centralizado (*Open Notebook* ou API do *NotebookLM*) para consultas com citação direta de páginas.
+
 
 ---
 
@@ -41,9 +61,12 @@
   
   Frontend bugs
   [x] Atualmente, o resultado de filtros tipo match/partial/discarded when updates the classification resets the viewport back to top, it should preserve the position of the viewport.
-  
+  [ ] BUG, quando clico em configuracoes a tela fica branca vazia.
+  [ ] O agente ORCHESTRATOR DEVERIA USAR uM MODELO FORTE DO GOOGLE.
   Backend bugs
   [ ] OS prompts usados pelo classificador estão faltando os exemplos que eu criei, encontrado em data/knowledgebase/manual_classificacao_objetos.md.
+  Bug
+  [ ] 
   
   
 

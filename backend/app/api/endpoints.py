@@ -157,7 +157,8 @@ def criar_provedor_llm(provider: LLMProviderSchema, db: Session = Depends(get_db
         max_retries=provider.max_retries if provider.max_retries is not None else 3,
         base_backoff_seconds=provider.base_backoff_seconds if provider.base_backoff_seconds is not None else 1.0,
         enabled=provider.enabled,
-        priority=priority
+        priority=priority,
+        tier=provider.tier or "any"
     )
     db.add(db_provider)
     db.commit()
@@ -198,12 +199,15 @@ def atualizar_provedor_llm(provider_id: int, provider: LLMProviderSchema, db: Se
         db_provider.max_retries = provider.max_retries
     if provider.base_backoff_seconds is not None:
         db_provider.base_backoff_seconds = provider.base_backoff_seconds
+    if provider.tier is not None:
+        db_provider.tier = provider.tier
     db_provider.enabled = provider.enabled
     db_provider.priority = provider.priority
 
     db.commit()
     db.refresh(db_provider)
     return db_provider
+
 
 @router.patch("/config/llm/{provider_id}/toggle", response_model=LLMProviderSchema)
 def toggle_provedor_llm(provider_id: int, payload: LLMToggleSchema, db: Session = Depends(get_db)):

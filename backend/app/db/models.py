@@ -43,6 +43,8 @@ class LLMProvider(Base):
     circuit_opened_at = Column(DateTime, nullable=True)
     enabled = Column(Boolean, default=True)
     priority = Column(Integer, default=0)
+    tier = Column(String, default="any")  # "maestro", "worker", or "any"
+
 
 class LLMCallLog(Base):
     __tablename__ = "llm_call_logs"

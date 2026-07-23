@@ -16,3 +16,8 @@ requests
 litellm>=1.40.0
 langgraph-checkpoint-sqlite
 python-dateutil
+google-cloud-vision
+pytesseract
+pdf2image
+antigravity-sdk
+sse-starlette

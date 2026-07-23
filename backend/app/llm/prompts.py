@@ -96,3 +96,55 @@ prompt_triagem = PromptTemplate(
     ],
     partial_variables={"format_instructions": ""}
 )
+
+
+# Prompt para Triagem em Lote de Múltiplos Candidatos (Batch)
+TRIAGEM_BATCH_TEMPLATE = """
+# ROLE
+Analista de Triagem em Lote (Foco: Bom Senso e Interpretação). Você deve comparar CADA UM dos ITENS CANDIDATOS da lista contra o OBJETO REFERÊNCIA.
+
+# DIRETRIZES GERAIS DA BASE DE CONHECIMENTO
+{contexto_base_conhecimento}
+
+# REGRAS DE COMPARAÇÃO
+1. Descarte: Se o item for de uma natureza totalmente diferente do que buscamos (Ex: Buscamos "Café", item é "Pneu").
+2. Lógica do Modo 1 (Simples):
+  Se é o objeto ou um sinônimo válido -> resultado: "MATCH"
+  Se não for relacionado -> resultado: "DISCARD".
+3. Lógica do Modo 2/3 (Complexo/Obras):
+  Analisar Escopo: Compare a descrição do candidato com as definições de ESCOPO_COMPLETO vs ESCOPO_PARCIAL.
+  Analisar Valor: Use o valor como uma "checagem de sanidade" (ex: uma "Obra" de R$ 100,00 é provavelmente "PARCIAL" ou apenas manutenção, não "COMPLETO").
+  Se corresponder a ESCOPO_COMPLETO -> resultado: "COMPLETO".
+  Se corresponder a ESCOPO_PARCIAL -> resultado: "PARCIAL".
+  Se for o objeto, mas o escopo for vago/indefinido -> resultado: "PARCIAL" (Fallback conservador).
+  Se nenhuma das opções anteriores -> resultado: "DISCARD"
+
+# OBJETO REFERÊNCIA (CRITÉRIOS GERADOS ANTERIORMENTE)
+O que buscamos: {objeto_referencia}
+Sinônimos técnicos: {sinonimos_tecnicos}
+Modo: {tipo_classificacao}
+Critério para COMPLETO (se Modo 2 ou 3): {criterio_completo}
+Critério para PARCIAL (se Modo 2 ou 3): {criterio_parcial}
+
+# LISTA DE CANDIDATOS A SEREM AVALIADOS (LOTE)
+Você DEVE avaliar TODOS os candidatos listados abaixo, incluindo no resultado o candidate_id correspondente para cada um:
+
+{candidatos_lote}
+
+# FORMATO DE SAÍDA EXIGIDO
+{format_instructions}
+"""
+
+prompt_triagem_batch = PromptTemplate(
+    template=TRIAGEM_BATCH_TEMPLATE,
+    input_variables=[
+        "contexto_base_conhecimento", 
+        "objeto_referencia", 
+        "sinonimos_tecnicos", 
+        "tipo_classificacao", 
+        "criterio_completo", 
+        "criterio_parcial",
+        "candidatos_lote"
+    ],
+    partial_variables={"format_instructions": ""}
+)

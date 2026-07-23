@@ -156,3 +156,87 @@ def test_reasoning_effort_levels_supported(mock_completion, triage_service):
         triage_service.gerar_criterios_de_busca("Descrição de teste", reasoning_effort=level)
         last_call_kwargs = mock_completion.call_args[1]
         assert last_call_kwargs.get("reasoning_effort") == level
+
+
+@patch("litellm.completion")
+def test_avaliar_candidatos_batch_llm_success(mock_completion, triage_service):
+    """Garante que avaliar_candidatos_batch_llm agrupa candidatos em 1 só chamada LLM e faz parse das avaliações."""
+    mock_batch_json = {
+        "avaliacoes": [
+            {
+                "candidate_id": "101",
+                "resultado": "MATCH",
+                "analysis": "Atende totalmente ao escopo de nuvem."
+            },
+            {
+                "candidate_id": "102",
+                "resultado": "DISCARD",
+                "analysis": "Fornecimento de merenda escolar não é relacionado."
+            }
+        ]
+    }
+    mock_completion.return_value = MockModelResponse(json.dumps(mock_batch_json))
+
+    criterios = CriteriosBusca(
+        objeto="Serviço de Nuvem",
+        sinonimos_tecnicos=["cloud", "aws"],
+        tipo_classificacao=TipoClassificacao.SIMPLES
+    )
+
+    candidates_data = [
+        {"id": 101, "title": "Licitação AWS", "description": "Servidores de nuvem", "valor": 50000.0},
+        {"id": 102, "title": "Aquisição de Alimentos", "description": "Merenda escolar", "valor": 12000.0}
+    ]
+
+    res_map = triage_service.avaliar_candidatos_batch_llm(
+        criterios=criterios,
+        candidates_data=candidates_data,
+        llm_batch_size=10
+    )
+
+    assert len(res_map) == 2
+    assert res_map["101"].resultado.value == "MATCH"
+    assert res_map["101"].analysis == "Atende totalmente ao escopo de nuvem."
+    assert res_map["102"].resultado.value == "DISCARD"
+    assert res_map["102"].analysis == "Fornecimento de merenda escolar não é relacionado."
+
+    # Deve ter chamado litellm.completion exatamente 1 vez
+    mock_completion.assert_called_once()
+
+
+@patch("litellm.completion")
+def test_avaliar_candidatos_batch_llm_fallback(mock_completion, triage_service):
+    """Garante que se a chamada em lote falhar, o fallback individual é acionado automaticamente."""
+    mock_single_json = {
+        "resultado": "MATCH",
+        "analysis": "Avaliação via fallback individual."
+    }
+
+    # Primeira chamada (batch) gera exceção, segunda e terceira chamadas (fallback single) retornam sucesso
+    mock_completion.side_effect = [
+        Exception("LLM Batch error"),
+        MockModelResponse(json.dumps(mock_single_json)),
+        MockModelResponse(json.dumps(mock_single_json))
+    ]
+
+    criterios = CriteriosBusca(
+        objeto="Serviço de Nuvem",
+        sinonimos_tecnicos=["cloud"],
+        tipo_classificacao=TipoClassificacao.SIMPLES
+    )
+
+    candidates_data = [
+        {"id": 201, "title": "Candidato 1", "description": "Desc 1", "valor": 1000.0},
+        {"id": 202, "title": "Candidato 2", "description": "Desc 2", "valor": 2000.0}
+    ]
+
+    res_map = triage_service.avaliar_candidatos_batch_llm(
+        criterios=criterios,
+        candidates_data=candidates_data,
+        llm_batch_size=10
+    )
+
+    assert len(res_map) == 2
+    assert res_map["201"].resultado.value == "MATCH"
+    assert res_map["202"].resultado.value == "MATCH"
+    assert mock_completion.call_count == 3  # 1 batch + 2 single fallbacks

@@ -44,7 +44,8 @@ def test_synonym_dedup_and_multi_term_search(db_session):
         return [edital_2]
 
     with patch.object(service.triage_service, "gerar_criterios_de_busca", return_value=mock_criterios), \
-         patch.object(ingestion, "buscar_lista_contratacoes", side_effect=mock_buscar):
+         patch.object(ingestion, "buscar_lista_contratacoes", side_effect=mock_buscar), \
+         patch("threading.Thread"):
 
         ws = service.create_workspace(
             db=db_session,
@@ -154,7 +155,8 @@ def test_search_scope_atas(db_session):
 
 
     with patch.object(ingestion, "buscar_atas_rp", return_value=[ata_mock]), \
-         patch.object(service.triage_service, "gerar_criterios_de_busca", return_value=None):
+         patch.object(service.triage_service, "gerar_criterios_de_busca", return_value=None), \
+         patch("threading.Thread"):
 
         ws = service.create_workspace(
             db=db_session,

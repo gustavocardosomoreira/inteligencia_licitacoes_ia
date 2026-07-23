@@ -6,6 +6,44 @@ import { ConfigPage } from './pages/ConfigPage';
 import { LLMStatusBar } from './components/LLMStatusBar';
 import { LayoutGrid, FolderGit2, Settings, Sparkles } from 'lucide-react';
 
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error, errorInfo) {
+    console.error("ErrorBoundary caught an error:", error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text)' }}>
+          <h2 style={{ fontSize: '18px', fontWeight: '700', marginBottom: '12px', color: '#ef4444' }}>
+            Ops! Algo deu errado ao carregar esta tela.
+          </h2>
+          <p style={{ fontSize: '14px', color: 'var(--color-text-secondary)', marginBottom: '20px' }}>
+            {this.state.error?.message || 'Erro inesperado de renderização.'}
+          </p>
+          <button
+            onClick={() => this.setState({ hasError: false, error: null })}
+            className="codex-pill-btn"
+            style={{ padding: '8px 16px', fontSize: '13px' }}
+          >
+            Tentar Novamente
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const activeTab = useWorkspaceStore((state) => state.activeTab);
   const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);
@@ -58,9 +96,11 @@ export default function App() {
 
       {/* Main View Container */}
       <main style={{ flex: 1, backgroundColor: 'var(--color-surface-subtle)' }}>
-        {activeTab === 'home' && <HomePage />}
-        {activeTab === 'workspace' && <WorkspacePage />}
-        {activeTab === 'config' && <ConfigPage />}
+        <ErrorBoundary key={activeTab}>
+          {activeTab === 'home' && <HomePage />}
+          {activeTab === 'workspace' && <WorkspacePage />}
+          {activeTab === 'config' && <ConfigPage />}
+        </ErrorBoundary>
       </main>
     </div>
   );

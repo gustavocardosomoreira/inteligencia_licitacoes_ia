@@ -17,6 +17,14 @@ export const useWorkspaceStore = create((set, get) => ({
   isFetchingDetail: false,
   error: null,
 
+  // Deep Analysis SSE State
+  analysisStatus: 'idle',
+  analysisProgress: { atual: 0, total: 0 },
+  analysisMessage: '',
+  checkpointData: null,
+  activeEventSource: null,
+
+
 
   setActiveTab: (tab) => set({ activeTab: tab }),
 
@@ -87,6 +95,32 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
+  toggleLlmBatch: async (enabled, batchSize = null) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/llm-batch`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled, batch_size: batchSize })
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        set(state => ({
+          currentWorkspace: state.currentWorkspace ? {
+            ...state.currentWorkspace,
+            llm_batch_enabled: data.llm_batch_enabled,
+            llm_batch_size: data.llm_batch_size
+          } : null
+        }));
+      }
+    } catch (err) {
+      console.error("Error toggling LLM batch mode:", err);
+    }
+  },
+
 
   loadWorkspace: async (workspaceId) => {
     set({ isLoadingWorkspace: true, error: null });
@@ -130,13 +164,14 @@ export const useWorkspaceStore = create((set, get) => ({
         const data = await res.json();
         set({ candidates: data, isLoadingCandidates: false });
 
-        // Lazy Auto-Triagem Trigger: Strictly 1 candidate at a time when idle
+        // Lazy Auto-Triagem Trigger: respeita as configurações de Prompt Lote LLM se ativadas
         const ws = get().currentWorkspace;
         const isEvaluating = get().isEvaluatingBatch;
         if (ws && ws.auto_triage_enabled && !isEvaluating) {
           const pending = data.filter(c => (c.triagem_resultado ?? c.slm_tier) === null || (c.triagem_resultado ?? c.slm_tier) === undefined);
           if (pending.length > 0) {
-            get().evaluateBatch(1);
+            const autoBatchSize = ws.llm_batch_enabled ? (ws.llm_batch_size || 10) : 1;
+            get().evaluateBatch(autoBatchSize);
           }
         }
       }
@@ -203,7 +238,7 @@ export const useWorkspaceStore = create((set, get) => ({
     if (!targetIds) {
       const candidates = get().candidates;
       targetIds = candidates
-        .filter((c) => c.slm_tier === null || c.slm_tier === undefined)
+        .filter((c) => (c.triagem_resultado ?? c.slm_tier) === null || (c.triagem_resultado ?? c.slm_tier) === undefined)
         .slice(0, limit)
         .map((c) => c.id);
     }
@@ -213,17 +248,35 @@ export const useWorkspaceStore = create((set, get) => ({
     set({ isEvaluatingBatch: true });
     let hasError = false;
     try {
-      // Process 1 candidate at a time sequentially so the visual accent highlights strictly 1 card at a time
-      for (const candId of targetIds) {
-        set({ evaluatingCandidateIds: [candId] });
+      const isLlmBatchOn = !!ws.llm_batch_enabled;
+      const stepSize = isLlmBatchOn ? (ws.llm_batch_size || 10) : 1;
+
+      // Agrupa targetIds em sublotes de tamanho stepSize (1 por 1 se Lote LLM DESLIGADO, ou N por N se LIGADO)
+      for (let i = 0; i < targetIds.length; i += stepSize) {
+        const chunkIds = targetIds.slice(i, i + stepSize);
+        set({ evaluatingCandidateIds: chunkIds });
+
         const res = await fetch(`${API_BASE}/workspace/${ws.id}/evaluate-batch`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ limit: 1, candidate_ids: [candId] })
+          body: JSON.stringify({ limit: chunkIds.length, candidate_ids: chunkIds })
         });
+
         if (!res.ok) {
           hasError = true;
           break;
+        }
+
+        const evaluatedChunk = await res.json();
+
+        // Atualiza otimisticamente os candidatos na interface assim que o sublote retorna
+        if (Array.isArray(evaluatedChunk) && evaluatedChunk.length > 0) {
+          set(state => {
+            const evalMap = new Map(evaluatedChunk.map(c => [c.id, c]));
+            return {
+              candidates: state.candidates.map(c => evalMap.get(c.id) || c)
+            };
+          });
         }
       }
     } catch (err) {
@@ -319,5 +372,138 @@ export const useWorkspaceStore = create((set, get) => ({
         downloadingCandidateZipIds: (state.downloadingCandidateZipIds || []).filter(id => id !== candidateId)
       }));
     }
+  },
+
+  startDeepAnalysis: async (candidateIds = null) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return;
+
+    // Close any previous EventSource
+    if (get().activeEventSource) {
+      get().activeEventSource.close();
+    }
+
+    set({
+      analysisStatus: 'iniciando',
+      analysisProgress: { atual: 0, total: 0 },
+      analysisMessage: 'Conectando ao agente de análise profunda...',
+      checkpointData: null
+    });
+
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/deep_analysis/iniciar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ candidate_ids: candidateIds })
+      });
+
+      if (!res.ok) throw new Error('Falha ao iniciar análise profunda');
+
+      const data = await res.json();
+      const sseUrl = `${API_BASE.replace('/api', '')}${data.stream_url}`;
+      const es = new EventSource(sseUrl);
+
+      set({ activeEventSource: es });
+
+      es.addEventListener('iniciando', (e) => {
+        const payload = JSON.parse(e.data);
+        set({ analysisStatus: 'iniciando', analysisMessage: payload.mensagem });
+      });
+
+      es.addEventListener('varredura', (e) => {
+        const payload = JSON.parse(e.data);
+        set({ analysisStatus: 'varredura', analysisMessage: payload.mensagem });
+        get().loadCandidates(ws.id);
+      });
+
+      es.addEventListener('checkpoint', (e) => {
+        const payload = JSON.parse(e.data);
+        set({
+          analysisStatus: 'checkpoint',
+          checkpointData: payload,
+          analysisMessage: payload.mensagem
+        });
+      });
+
+      es.addEventListener('analisando', (e) => {
+        const payload = JSON.parse(e.data);
+        set({
+          analysisStatus: 'analisando',
+          analysisProgress: payload.progresso,
+          analysisMessage: `Analisando PDFs de: ${payload.orgao_nome}...`
+        });
+      });
+
+      es.addEventListener('candidato', (e) => {
+        const payload = JSON.parse(e.data);
+        set(state => ({
+          analysisProgress: payload.progresso,
+          candidates: state.candidates.map(c =>
+            c.id === payload.candidato_id
+              ? {
+                  ...c,
+                  analise_profunda_json: payload.analise ? JSON.stringify(payload.analise) : c.analise_profunda_json,
+                  analise_profunda_status: payload.status
+                }
+              : c
+          )
+        }));
+      });
+
+      es.addEventListener('concluido', (e) => {
+        const payload = JSON.parse(e.data);
+        set({
+          analysisStatus: 'concluido',
+          analysisMessage: payload.mensagem,
+          activeEventSource: null
+        });
+        es.close();
+        get().loadCandidates(ws.id);
+      });
+
+      es.addEventListener('erro', (e) => {
+        const payload = JSON.parse(e.data);
+        set({
+          analysisStatus: 'erro',
+          analysisMessage: `Erro na análise: ${payload.mensagem}`,
+          activeEventSource: null
+        });
+        es.close();
+      });
+
+      es.onerror = (err) => {
+        console.error('SSE Error:', err);
+        set({ activeEventSource: null });
+        es.close();
+      };
+    } catch (err) {
+      console.error('Erro ao conectar SSE:', err);
+      set({ analysisStatus: 'erro', analysisMessage: err.message, activeEventSource: null });
+    }
+  },
+
+  respondCheckpoint: async (payload) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return;
+
+    try {
+      set({ analysisStatus: 'analisando', analysisMessage: 'Processando sua decisão...' });
+      await fetch(`${API_BASE}/workspace/${ws.id}/deep_analysis/checkpoint`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    } catch (err) {
+      console.error('Erro ao responder checkpoint:', err);
+    }
+  },
+
+  cancelDeepAnalysis: () => {
+    const es = get().activeEventSource;
+    if (es) {
+      es.close();
+    }
+    set({ analysisStatus: 'idle', activeEventSource: null });
   }
 }));
+

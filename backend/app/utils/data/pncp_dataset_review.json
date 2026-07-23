@@ -306,9 +306,9 @@
         "Manutenção Predial",
         "Housekeeping (setor hoteleiro/corporativo)"
       ],
-      "tipo_classificacao": 2,
-      "criterio_completo": "Contrato que abrange a prestação de todos os serviços de limpeza (em todos os turnos), asseio e conservação para todas as áreas do imóvel, incluindo a mão de obra e os materiais/equipamentos necessários.",
-      "criterio_parcial": "Contrato que prevê a prestação de apenas parte dos serviços (ex.: apenas limpeza noturna, ou apenas conservação de áreas comuns), ou que reparte a prestação em contratos distintos para áreas ou serviços específicos do mesmo imóvel."
+      "tipo_classificacao": 1,
+      "criterio_completo": "",
+      "criterio_parcial": ""
     },
     "candidatos": [
       {
@@ -1197,9 +1197,9 @@
         "desenvolvimento ágil de software",
         "serviço de desenvolvimento de software"
       ],
-      "tipo_classificacao": 2,
-      "criterio_completo": "Serviço que gerencia e executa todo o ciclo de desenvolvimento de software do contratante, incluindo análise, design, codificação, testes e implantação, sob um modelo contínuo ou por projetos integrados.",
-      "criterio_parcial": "Prestação de mão de obra especializada para atividades pontuais do ciclo de desenvolvimento (ex.: apenas codificação ou apenas testes), ou atuação em projetos isolados sem gestão integrada."
+      "tipo_classificacao": 1,
+      "criterio_completo": "",
+      "criterio_parcial": ""
     },
     "candidatos": [
       {

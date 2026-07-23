@@ -104,10 +104,11 @@ class IngestionService:
     5. download_e_armazenar_arquivo (Download binário e armazenamento no filesystem local)
     """
 
-    def __init__(self, db_session: Session):
+    def __init__(self, db_session: Optional[Session] = None):
         self.pncp_client = PNCPClient()
         self.db = db_session
         self.CACHE_TTL_MESES = 3
+
 
     def buscar_lista_contratacoes(
         self,

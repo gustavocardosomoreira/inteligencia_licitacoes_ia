@@ -47,6 +47,22 @@ class ResultadoTriagem(BaseModel):
     def resultado(self) -> ResultadoTriagemEnum:
         return self.triagem_resultado
 
+class ItemResultadoTriagemBatch(BaseModel):
+    candidate_id: str = Field(..., description="ID do candidato fornecido no lote.")
+    triagem_justificativa: str = Field(..., alias="analysis", description="Explicação da análise em 1 parágrafo curto.")
+    triagem_resultado: ResultadoTriagemEnum = Field(..., alias="resultado", description="A classificação de triagem final.")
+
+    @property
+    def analysis(self) -> str:
+        return self.triagem_justificativa
+
+    @property
+    def resultado(self) -> ResultadoTriagemEnum:
+        return self.triagem_resultado
+
+class ResultadoTriagemBatch(BaseModel):
+    avaliacoes: List[ItemResultadoTriagemBatch] = Field(..., description="Lista contendo as avaliações de cada candidato do lote.")
+
 class DocumentoLicitatorio(BaseModel):
     id: int
     nome_arquivo: str
@@ -73,6 +89,8 @@ class LLMProviderSchema(BaseModel):
     circuit_opened_at: Optional[datetime] = None
     enabled: bool = True
     priority: int = 0
+    tier: Optional[str] = "any"  # "maestro", "worker", or "any"
+
 
     class Config:
         from_attributes = True
@@ -156,4 +174,26 @@ class ArquivoPNCP(BaseModel):
     tipo_documento_id: Optional[int] = None
     tipo_documento_nome: Optional[str] = None
     sequencial_documento: Optional[int] = None
+
+
+class ValorExtraido(BaseModel):
+    descricao_item: str = Field(..., description="Descrição resumida do item precificado")
+    quantidade: Optional[float] = Field(None, description="Quantidade total estipulada")
+    unidade: Optional[str] = Field(None, description="Unidade de medida (un, serv, m², etc.)")
+    valor_unitario: Optional[float] = Field(None, description="Valor estimado unitário")
+    valor_total: Optional[float] = Field(None, description="Valor estimado total do item")
+    referencia_clausula: Optional[str] = Field(None, description="Trecho/cláusula/anexo de onde o valor foi extraído")
+
+
+class ResultadoPesquisaMercado(BaseModel):
+    escopo_contratado: str = Field(..., description="Resumo do escopo em 2-3 frases")
+    especificacoes_tecnicas: List[str] = Field(default_factory=list, description="Especificações chave que impactam preço")
+    valores_encontrados: bool = Field(..., description="True se o documento contém valores monetários explicitados")
+    valores_em_anexo_externo: bool = Field(default=False, description="True se a planilha é anexo não incluído no texto")
+    itens_precificados: List[ValorExtraido] = Field(default_factory=list)
+    valor_global_estimado: Optional[float] = Field(None, description="Valor global consolidado se houver")
+    regime_execucao: Optional[str] = Field(None, description="Regime de execução (empreitada global, unitário, etc.)")
+    vigencia_meses: Optional[int] = Field(None, description="Duração do contrato em meses")
+    observacoes: Optional[str] = Field(None, description="Ressalvas, premissas ou incompatividades")
+    compatibilidade_referencia: str = Field(..., description="ALTA | MÉDIA | BAIXA - grau de comparabilidade com o objeto referência")
 

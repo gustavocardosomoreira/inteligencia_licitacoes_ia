@@ -631,37 +631,80 @@ class WorkspaceService:
             candidates = query.filter(WorkspaceCandidate.triagem_resultado.is_(None)).order_by(WorkspaceCandidate.blended_rank.asc()).limit(limit).all()
 
         evaluated_candidates = []
-        for cand in candidates:
-            # Lazy fetch metadata detail first to enrich prompt
-            detail = self.get_candidate_detail(db, workspace_id, cand.id)
-            meta_dict = detail.get("metadata") if detail else None
+        
+        # Verifica se o agrupamento por lote LLM está ativado na workspace ou passado explicitamente
+        use_llm_batch = getattr(ws, "llm_batch_enabled", False)
+        batch_size = getattr(ws, "llm_batch_size", 10) or 10
 
-            try:
-                triagem = self.triage_service.avaliar_candidato_single(
-                    criterios=criterios_obj,
-                    candidate_title=cand.title,
-                    candidate_description=cand.description,
-                    candidate_valor=cand.valor_estimado,
-                    metadata_dict=meta_dict
-                )
-                
-                cand.triagem_resultado = triagem.resultado.value
-                cand.triagem_justificativa = triagem.analysis
-                cand.triagem_avaliado_em = datetime.utcnow()
+        if use_llm_batch:
+            logger.info(f"[workspace_service] Triando {len(candidates)} candidatos via Lote LLM (batch_size={batch_size})")
+            candidates_data = []
+            for cand in candidates:
+                detail = self.get_candidate_detail(db, workspace_id, cand.id)
+                meta_dict = detail.get("metadata") if detail else None
+                candidates_data.append({
+                    "id": cand.id,
+                    "title": cand.title,
+                    "description": cand.description,
+                    "valor": cand.valor_estimado,
+                    "metadata_dict": meta_dict
+                })
 
-                # Re-calculate blended rank score with triagem_resultado modifier (DISCARD candidates pushed to bottom)
-                score = compute_blended_score(
-                    es_rank=cand.es_rank or 999,
-                    total_count=max(ws.total_candidates or 100, 1),
-                    semantic_similarity=cand.semantic_similarity,
-                    user_flag=cand.user_flag,
-                    triagem_resultado=cand.triagem_resultado
-                )
-                cand.blended_rank = 1000.0 - score * 100.0 + ((cand.es_rank or 999) * 0.1)
+            resultados_map = self.triage_service.avaliar_candidatos_batch_llm(
+                criterios=criterios_obj,
+                candidates_data=candidates_data,
+                llm_batch_size=batch_size
+            )
 
-                evaluated_candidates.append(cand)
-            except Exception as e:
-                logger.error(f"Error evaluating candidate {cand.id} with triage service: {e}")
+            for cand in candidates:
+                cand_id_str = str(cand.id)
+                if cand_id_str in resultados_map:
+                    triagem = resultados_map[cand_id_str]
+                    cand.triagem_resultado = triagem.resultado.value
+                    cand.triagem_justificativa = triagem.analysis
+                    cand.triagem_avaliado_em = datetime.utcnow()
+
+                    score = compute_blended_score(
+                        es_rank=cand.es_rank or 999,
+                        total_count=max(ws.total_candidates or 100, 1),
+                        semantic_similarity=cand.semantic_similarity,
+                        user_flag=cand.user_flag,
+                        triagem_resultado=cand.triagem_resultado
+                    )
+                    cand.blended_rank = 1000.0 - score * 100.0 + ((cand.es_rank or 999) * 0.1)
+                    evaluated_candidates.append(cand)
+        else:
+            for cand in candidates:
+                # Lazy fetch metadata detail first to enrich prompt
+                detail = self.get_candidate_detail(db, workspace_id, cand.id)
+                meta_dict = detail.get("metadata") if detail else None
+
+                try:
+                    triagem = self.triage_service.avaliar_candidato_single(
+                        criterios=criterios_obj,
+                        candidate_title=cand.title,
+                        candidate_description=cand.description,
+                        candidate_valor=cand.valor_estimado,
+                        metadata_dict=meta_dict
+                    )
+                    
+                    cand.triagem_resultado = triagem.resultado.value
+                    cand.triagem_justificativa = triagem.analysis
+                    cand.triagem_avaliado_em = datetime.utcnow()
+
+                    # Re-calculate blended rank score with triagem_resultado modifier (DISCARD candidates pushed to bottom)
+                    score = compute_blended_score(
+                        es_rank=cand.es_rank or 999,
+                        total_count=max(ws.total_candidates or 100, 1),
+                        semantic_similarity=cand.semantic_similarity,
+                        user_flag=cand.user_flag,
+                        triagem_resultado=cand.triagem_resultado
+                    )
+                    cand.blended_rank = 1000.0 - score * 100.0 + ((cand.es_rank or 999) * 0.1)
+
+                    evaluated_candidates.append(cand)
+                except Exception as e:
+                    logger.error(f"Error evaluating candidate {cand.id} with triage service: {e}")
 
         db.commit()
         return evaluated_candidates

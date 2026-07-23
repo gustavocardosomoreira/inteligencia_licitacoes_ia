@@ -17,6 +17,10 @@ class Workspace(Base):
     status = Column(String, default="ready")  # "fetching", "ready", "archived"
     tipo_busca = Column(String, default="editais") # "editais", "atas", "ambos"
     auto_triage_enabled = Column(Boolean, default=False) # Auto-triagem contínua via SLM
+    llm_batch_enabled = Column(Boolean, default=False)   # Se ativado, agrupamento de chamadas LLM por lote
+    llm_batch_size = Column(Integer, default=10)         # Quantidade de candidatos por prompt LLM em lote
+    maestro_instructions = Column(Text, nullable=True)   # Prompt / instruções evoluídas do Maestro para o workspace
+    maestro_instructions_updated_at = Column(DateTime, nullable=True) # Timestamp da última evolução do prompt do Maestro
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -55,7 +59,14 @@ class WorkspaceCandidate(Base):
     arquivos_json = Column(Text, nullable=True)        # Cached list of attached files
     embedding_json = Column(Text, nullable=True)       # Vector embedding serialized as JSON list
 
+    # Análise Profunda Agêntica
+    potencial_aprofundamento = Column(String, nullable=True) # "ALTO", "MÉDIO", "BAIXO" (Fase 1: Varredura Rápida)
+    analise_profunda_json = Column(Text, nullable=True)     # Serialized ResultadoPesquisaMercado (Fase 2)
+    analise_profunda_status = Column(String, nullable=True)   # "pending", "scanning", "analyzed"
+    analise_profunda_updated_at = Column(DateTime, nullable=True) # Data/hora da última análise realizada
+
     workspace = relationship("Workspace", back_populates="candidates")
+
 
 class WorkspaceChat(Base):
     __tablename__ = "workspace_chats"

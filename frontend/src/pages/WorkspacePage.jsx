@@ -5,7 +5,8 @@ import { BatchControls } from '../components/BatchControls';
 import { AgentTaskInput } from '../components/AgentTaskInput';
 import { CandidateQueue } from '../components/CandidateQueue';
 import { PreviewPanel } from '../components/PreviewPanel';
-import { ArrowLeft, RefreshCw, EyeOff, Eye } from 'lucide-react';
+import { AnalysisProgressPanel } from '../components/AnalysisProgressPanel';
+import { ArrowLeft, RefreshCw, EyeOff, Eye, Sparkles } from 'lucide-react';
 
 export function WorkspacePage() {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
@@ -14,12 +15,21 @@ export function WorkspacePage() {
   const silentReloadCandidates = useWorkspaceStore((state) => state.silentReloadCandidates);
   const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);
 
+  // Deep Analysis Store State & Actions
+  const analysisStatus = useWorkspaceStore((state) => state.analysisStatus);
+  const analysisProgress = useWorkspaceStore((state) => state.analysisProgress);
+  const analysisMessage = useWorkspaceStore((state) => state.analysisMessage);
+  const checkpointData = useWorkspaceStore((state) => state.checkpointData);
+  const startDeepAnalysis = useWorkspaceStore((state) => state.startDeepAnalysis);
+  const respondCheckpoint = useWorkspaceStore((state) => state.respondCheckpoint);
+  const cancelDeepAnalysis = useWorkspaceStore((state) => state.cancelDeepAnalysis);
+
   const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(false);
 
   // Silent 10s auto-sync for background metadata & estimated values updates
   useEffect(() => {
     if (!currentWorkspace) return;
-    
+
     const interval = setInterval(() => {
       const hasMissingValues = candidates.some(c => c.valor_estimado === null || c.valor_estimado === undefined);
       if (hasMissingValues) {
@@ -37,7 +47,6 @@ export function WorkspacePage() {
       </div>
     );
   }
-
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 48px)', padding: '12px 20px' }}>
@@ -61,6 +70,16 @@ export function WorkspacePage() {
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
           <button
+            onClick={() => startDeepAnalysis(null)}
+            disabled={analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
+            className="codex-pill-btn"
+            style={{ padding: '4px 12px', fontSize: '12px', backgroundColor: 'var(--color-primary)', color: '#fff' }}
+            title="Inicia varredura rápida e análise profunda dos PDFs das contratações aprovadas"
+          >
+            <Sparkles size={13} /> 🔬 Análise Profunda (Lote)
+          </button>
+
+          <button
             onClick={() => setIsPanelsCollapsed(!isPanelsCollapsed)}
             className="codex-pill-btn codex-pill-btn-secondary"
             style={{ padding: '4px 10px', fontSize: '12px' }}
@@ -77,6 +96,16 @@ export function WorkspacePage() {
           </button>
         </div>
       </div>
+
+      {/* Floating Analysis Progress & HITL Checkpoint Panel */}
+      <AnalysisProgressPanel
+        status={analysisStatus}
+        progresso={analysisProgress}
+        mensagemStatus={analysisMessage}
+        checkpointData={checkpointData}
+        onResponderCheckpoint={respondCheckpoint}
+        onCancelar={cancelDeepAnalysis}
+      />
 
       {/* Main Content Layout (Criteria Sidebar + Workspace Queue) */}
       <div style={{ display: 'flex', gap: '16px', flex: 1, minHeight: 0 }}>
@@ -96,4 +125,5 @@ export function WorkspacePage() {
     </div>
   );
 }
+
 

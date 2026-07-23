@@ -1,6 +1,8 @@
 import React from 'react';
-import { ThumbsUp, ThumbsDown, Eye, FileText, CheckCircle2, AlertTriangle, XCircle, Clock, Loader2, Cpu, Archive } from 'lucide-react';
+import { ThumbsUp, ThumbsDown, Eye, FileText, CheckCircle2, AlertTriangle, XCircle, Clock, Loader2, Cpu, Archive, Sparkles } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { DeepAnalysisView } from './DeepAnalysisView';
+
 
 export function CandidateCard({ candidate }) {
   const flagCandidate = useWorkspaceStore((state) => state.flagCandidate);
@@ -48,6 +50,26 @@ export function CandidateCard({ candidate }) {
     }
   };
 
+  const [isDeepAnalysisExpanded, setIsDeepAnalysisExpanded] = React.useState(false);
+
+  let analiseParsed = null;
+  if (candidate.analise_profunda_json) {
+    try {
+      analiseParsed = typeof candidate.analise_profunda_json === 'string'
+        ? JSON.parse(candidate.analise_profunda_json)
+        : candidate.analise_profunda_json;
+    } catch (e) {
+      console.error("Erro ao fazer parse do analise_profunda_json:", e);
+    }
+  }
+
+  const startDeepAnalysis = useWorkspaceStore((state) => state.startDeepAnalysis);
+  const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
+
+  const isOutdated = currentWorkspace?.maestro_instructions_updated_at && candidate.analise_profunda_updated_at
+    ? new Date(candidate.analise_profunda_updated_at) < new Date(currentWorkspace.maestro_instructions_updated_at)
+    : false;
+
   return (
     <div
       className={`codex-card ${candidate.user_flag === 'applicable' ? 'border-success' : candidate.user_flag === 'unapplicable' ? 'opacity-60' : ''}`}
@@ -69,6 +91,28 @@ export function CandidateCard({ candidate }) {
               </span>
             ) : (
               getTierBadge()
+            )}
+            {candidate.potencial_aprofundamento && (
+              <span
+                className="codex-badge"
+                style={{
+                  backgroundColor: candidate.potencial_aprofundamento === 'ALTO' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)',
+                  color: candidate.potencial_aprofundamento === 'ALTO' ? '#22c55e' : '#eab308',
+                  fontSize: '10px'
+                }}
+              >
+                DOC: {candidate.potencial_aprofundamento}
+              </span>
+            )}
+            {candidate.analise_profunda_status === 'analyzed' && !isOutdated && (
+              <span className="codex-badge codex-badge-match" style={{ backgroundColor: '#0284c7', color: '#fff' }}>
+                🔬 Analisado
+              </span>
+            )}
+            {isOutdated && (
+              <span className="codex-badge codex-badge-parcial" style={{ backgroundColor: '#d97706', color: '#fff' }} title="O Maestro recebeu novas instruções desde a última análise deste card.">
+                ⚠️ Desatualizada
+              </span>
             )}
             {candidate.user_flag === 'applicable' && (
               <span className="codex-badge codex-badge-match" style={{ backgroundColor: '#16a34a', color: '#fff' }}>
@@ -99,9 +143,28 @@ export function CandidateCard({ candidate }) {
             <span>💰 {formatCurrency(candidate.valor_estimado)}</span>
             <span>📅 {candidate.data_publicacao || 'Sem data'}</span>
           </div>
+
+          {/* Deep Analysis Accordion View */}
+          {analiseParsed && (
+            <DeepAnalysisView
+              analiseData={analiseParsed}
+              isExpanded={isDeepAnalysisExpanded}
+              onToggleExpand={() => setIsDeepAnalysisExpanded(!isDeepAnalysisExpanded)}
+              onOpenDrawer={() => openCandidateDetail(candidate.id)}
+            />
+          )}
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          <button
+            onClick={() => startDeepAnalysis([candidate.id])}
+            className="codex-pill-btn"
+            style={{ padding: '4px 10px', fontSize: '11px', backgroundColor: '#6366f1', color: '#fff', display: 'flex', alignItems: 'center', gap: '4px' }}
+            title="Executar análise profunda individual com o Maestro e subagentes"
+          >
+            <Sparkles size={12} /> {candidate.analise_profunda_status === 'analyzed' ? (isOutdated ? 'Reanalisar (⚠️)' : 'Reanalisar') : '🔬 Análise'}
+          </button>
+
           <button
             onClick={() => flagCandidate(candidate.id, candidate.user_flag === 'applicable' ? null : 'applicable')}
             className={`codex-pill-btn ${candidate.user_flag === 'applicable' ? '' : 'codex-pill-btn-secondary'}`}
@@ -143,4 +206,6 @@ export function CandidateCard({ candidate }) {
     </div>
   );
 }
+
+
 

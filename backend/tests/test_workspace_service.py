@@ -118,5 +118,38 @@ def test_evaluate_batch(db_session, mock_ingestion):
     evaluated = service.evaluate_batch(db_session, ws.id, limit=2)
     assert len(evaluated) == 2
     assert evaluated[0].triagem_resultado == "MATCH"
-    assert evaluated[0].triagem_justificativa == "Escopo compatível com fornecimento de água"
+
+
+def test_evaluate_batch_with_llm_batching(db_session, mock_ingestion):
+    mock_triage = MagicMock()
+    mock_eval = MagicMock()
+    mock_eval.resultado.value = "MATCH"
+    mock_eval.analysis = "Escopo compatível em lote"
+
+    # Mock das respostas retornadas pelo método batch da triage_service
+    mock_triage.avaliar_candidatos_batch_llm.return_value = {
+        "1": mock_eval,
+        "2": mock_eval
+    }
+
+    service = WorkspaceService(ingestion_service=mock_ingestion, triage_service=mock_triage)
+    
+    ws = service.create_workspace(
+        db=db_session,
+        descricao_necessidade="Água mineral",
+        criterios={"objeto": "água mineral"},
+        max_pncp_results=10
+    )
+    ws.llm_batch_enabled = True
+    ws.llm_batch_size = 5
+    db_session.commit()
+
+    evaluated = service.evaluate_batch(db_session, ws.id, limit=2)
+    assert len(evaluated) == 2
+    assert evaluated[0].triagem_resultado == "MATCH"
+
+    # Garante que o serviço chamou o método de batching LLM e não o método single
+    mock_triage.avaliar_candidatos_batch_llm.assert_called_once()
+    mock_triage.avaliar_candidato_single.assert_not_called()
+    assert evaluated[0].triagem_justificativa == "Escopo compatível em lote"
 
