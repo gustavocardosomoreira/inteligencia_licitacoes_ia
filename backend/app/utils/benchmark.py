@@ -261,6 +261,12 @@ def run_individual_benchmark(
     dry_run: bool,
     reasoning_effort: Optional[str] = "none"
 ) -> Dict[str, Any]:
+    # Append \n/no_think exclusively for benchmark runs
+    if not triage_service.prompt_triagem.template.endswith("\n/no_think"):
+        triage_service.prompt_triagem.template += "\n/no_think"
+        from app.llm.parsers import parser_triagem
+        triage_service.chain_triagem = triage_service.prompt_triagem | triage_service.llm | parser_triagem
+
     criterios = CriteriosBusca(**search_data["criterios"])
     candidatos = search_data["candidatos"]
     
@@ -400,7 +406,7 @@ def run_batch_benchmark(
             criterio_completo=criterios.criterio_completo or "Não se aplica",
             criterio_parcial=criterios.criterio_parcial or "Não se aplica",
             candidatos_lote=candidates_lote_str
-        )
+        ) + "\n/no_think"
         
         start_time = time.perf_counter()
         

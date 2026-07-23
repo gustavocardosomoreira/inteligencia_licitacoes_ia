@@ -200,6 +200,11 @@ def generate_ground_truth(input_path: str, output_path: str):
     print("[...] Inicializando o RouterLLM e TriageService da aplicação...")
     router = RouterLLM()
     triage_service = TriageService(llm=router)
+    
+    # Append \n/no_think exclusively for generate_ground_truth to support models without reasoning effort support (e.g. Xiaomi)
+    triage_service.prompt_triagem.template += "\n/no_think"
+    triage_service.chain_triagem = triage_service.prompt_triagem | triage_service.llm | parser_triagem
+
     total_scenarios = len(data)
     for s_idx, scenario in enumerate(data):
         print(f"\n---> Processando Busca {s_idx + 1}/{total_scenarios}: '{scenario.get('descricao_necessidade', '')[:50]}...'")
