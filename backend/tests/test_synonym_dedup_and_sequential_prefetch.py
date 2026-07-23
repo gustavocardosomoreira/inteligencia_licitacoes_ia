@@ -4,7 +4,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from unittest.mock import patch, MagicMock
 
-from app.db.workspace_models import Base, Workspace, WorkspaceCandidate
+from app.db.models import Base as AppBase
+from app.db.workspace_models import Base as WorkspaceBase, Workspace, WorkspaceCandidate
 from app.domain.models import CriteriosBusca, TipoClassificacao, ContratacaoPNCP, AtaRegistroPrecoPNCP
 from app.services.ingestion import IngestionService
 from app.services.workspace_service import WorkspaceService
@@ -12,7 +13,8 @@ from app.services.workspace_service import WorkspaceService
 @pytest.fixture
 def db_session():
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(bind=engine)
+    AppBase.metadata.create_all(bind=engine)
+    WorkspaceBase.metadata.create_all(bind=engine)
     TestingSessionLocal = sessionmaker(bind=engine)
     db = TestingSessionLocal()
     yield db
