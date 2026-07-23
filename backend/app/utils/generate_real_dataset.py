@@ -195,6 +195,7 @@ def generate_ground_truth(input_path: str, output_path: str):
         
     from app.services.triage import TriageService
     from app.llm.router import RouterLLM
+    from app.llm.parsers import parser_triagem
     from app.domain.models import CriteriosBusca
     
     print("[...] Inicializando o RouterLLM e TriageService da aplicação...")
