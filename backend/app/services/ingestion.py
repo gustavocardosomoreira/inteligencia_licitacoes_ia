@@ -38,6 +38,13 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
     title = item.get("title") or item.get("objetoCompra") or item.get("objetoContratacao") or ""
     description = item.get("description") or item.get("informacaoComplementar")
 
+    data_encerramento = (
+        item.get("data_encerramento_proposta")
+        or item.get("dataEncerramentoProposta")
+        or item.get("data_fim_propostas")
+    )
+    existe_resultado = bool(item.get("existeResultado") or item.get("existe_resultado"))
+
     return ContratacaoPNCP(
         numero_controle_pncp=item.get("numero_controle_pncp") or item.get("numeroControlePNCP") or "",
         orgao_nome=orgao_nome,
@@ -51,6 +58,8 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
         linkSistemaOrigem=link,
         title=title,
         description=description,
+        data_encerramento_proposta=data_encerramento,
+        existe_resultado=existe_resultado,
     )
 
 

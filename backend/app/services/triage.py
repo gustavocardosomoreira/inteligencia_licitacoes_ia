@@ -10,6 +10,47 @@ from app.llm.knowledge.rag import rag_conhecimento
 import logging
 logger = logging.getLogger(__name__)
 
+def _format_item_summary(metadata_dict: Optional[Dict[str, Any]], objeto_referencia: str = "", sinonimos: Optional[List[str]] = None, max_k: int = 7) -> str:
+    if not metadata_dict or not isinstance(metadata_dict, dict):
+        return ""
+    
+    itens = metadata_dict.get("itens", [])
+    if not itens or not isinstance(itens, list):
+        return ""
+
+    total_count = len(itens)
+    if total_count == 0:
+        return ""
+
+    terms = [t.lower() for t in (objeto_referencia.split() + (sinonimos or [])) if len(t) > 2]
+
+    def score_item(it: dict) -> float:
+        desc = str(it.get("descricao") or "").lower()
+        cat = str(it.get("materialOuServicoNome") or "").lower()
+        if not terms:
+            return 0.0
+        return sum(1.0 for term in terms if term in desc or term in cat)
+
+    if total_count > max_k:
+        sorted_itens = sorted(itens, key=score_item, reverse=True)
+        selected_itens = sorted_itens[:max_k]
+    else:
+        selected_itens = itens
+
+    formatted = "; ".join([
+        f"Item {it.get('numeroItem', '?')}: {it.get('descricao', '')} (Qtd: {it.get('quantidade', '')}, Valor: R$ {it.get('valorUnitarioEstimado', '')})"
+        for it in selected_itens
+    ])
+
+    if total_count > max_k:
+        valores = [float(it.get("valorUnitarioEstimado")) for it in itens if it.get("valorUnitarioEstimado") is not None]
+        min_v = f"R$ {min(valores):.2f}" if valores else "N/I"
+        max_v = f"R$ {max(valores):.2f}" if valores else "N/I"
+        formatted += f" | [Resumo Estatístico: {total_count} itens cadastrados no total; faixa de valor unitário: {min_v} a {max_v}]"
+
+    return formatted
+
+
 class TriageService:
     """
     Serviço que orquestra a lógica de inteligência artificial (LangChain) 
@@ -44,15 +85,14 @@ class TriageService:
         
         # Constrói o texto descritivo enriquecido com os itens do edital se disponíveis
         descricao_full = candidate_description or candidate_title or "Sem descrição"
-        if metadata_dict and isinstance(metadata_dict, dict):
-            itens = metadata_dict.get("itens", [])
-            if itens and isinstance(itens, list):
-                resumo_itens = "; ".join([
-                    f"{it.get('descricao', '')} (Qtd: {it.get('quantidade', '')}, Valor: R$ {it.get('valorUnitarioEstimado', '')})"
-                    for it in itens[:10]  # Limita aos primeiros 10 itens
-                ])
-                if resumo_itens:
-                    descricao_full += f" | ITENS DO EDITAL: {resumo_itens}"
+        resumo_itens = _format_item_summary(
+            metadata_dict,
+            objeto_referencia=criterios.objeto,
+            sinonimos=criterios.sinonimos_tecnicos,
+            max_k=7
+        )
+        if resumo_itens:
+            descricao_full += f" | ITENS DO EDITAL: {resumo_itens}"
 
         sinonimos_str = ", ".join(criterios.sinonimos_tecnicos) if criterios.sinonimos_tecnicos else "Nenhum"
         tipo_val = criterios.tipo_classificacao.value if hasattr(criterios.tipo_classificacao, 'value') else int(criterios.tipo_classificacao)
@@ -147,15 +187,14 @@ class TriageService:
                 metadata_dict = cand_dict.get("metadata_dict")
 
                 descricao_full = candidate_description or candidate_title or "Sem descrição"
-                if metadata_dict and isinstance(metadata_dict, dict):
-                    itens = metadata_dict.get("itens", [])
-                    if itens and isinstance(itens, list):
-                        resumo_itens = "; ".join([
-                            f"{it.get('descricao', '')} (Qtd: {it.get('quantidade', '')}, Valor: R$ {it.get('valorUnitarioEstimado', '')})"
-                            for it in itens[:10]
-                        ])
-                        if resumo_itens:
-                            descricao_full += f" | ITENS DO EDITAL: {resumo_itens}"
+                resumo_itens = _format_item_summary(
+                    metadata_dict,
+                    objeto_referencia=criterios.objeto,
+                    sinonimos=criterios.sinonimos_tecnicos,
+                    max_k=7
+                )
+                if resumo_itens:
+                    descricao_full += f" | ITENS DO EDITAL: {resumo_itens}"
 
                 valor_str = str(candidate_valor) if candidate_valor is not None else "Não Informado"
 

@@ -34,6 +34,9 @@ class ContratacaoPNCP(BaseModel):
     linkSistemaOrigem: Optional[str] = None
     title: Optional[str] = None
     description: Optional[str] = None
+    data_encerramento_proposta: Optional[str] = None
+    existe_resultado: Optional[bool] = False
+    resultados: Optional[List[dict]] = None
 
 class ResultadoTriagem(BaseModel):
     triagem_justificativa: str = Field(..., alias="analysis", description="Explicação da análise em 1 parágrafo curto.")

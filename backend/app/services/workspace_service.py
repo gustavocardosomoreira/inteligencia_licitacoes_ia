@@ -85,15 +85,17 @@ class WorkspaceService:
 
         def parse_ata_to_dict(ata):
             return {
-                "numero_controle_pncp": ata.numero_controle_pncp,
-                "title": ata.title or f"Ata de RP nº {ata.numero_ata_rp or ''}",
-                "description": ata.description or f"Objeto da Ata: {ata.objeto or ''}",
+                "numero_controle_pncp": ata.numero_controle_pncp_ata,
+                "title": f"Ata {ata.numero_ata or ''}",
+                "description": ata.objeto,
                 "valor_estimado": ata.valor_estimado,
                 "orgao_nome": ata.orgao_nome,
                 "uf": ata.uf,
-                "data_publicacao": ata.data_publicacao_pncp,
+                "data_publicacao": ata.data_publicacao_pncp if hasattr(ata, 'data_publicacao_pncp') else None,
                 "tipo_documento": "ata",
-                "permite_adesao": ata.permite_adesao
+                "permite_adesao": ata.permite_adesao,
+                "data_encerramento_proposta": None,
+                "tem_resultado": True
             }
 
         def parse_edital_to_dict(ed):
@@ -106,7 +108,9 @@ class WorkspaceService:
                 "uf": ed.uf,
                 "data_publicacao": ed.data_publicacao_pncp,
                 "tipo_documento": "edital",
-                "permite_adesao": None
+                "permite_adesao": None,
+                "data_encerramento_proposta": getattr(ed, "data_encerramento_proposta", None),
+                "tem_resultado": getattr(ed, "existe_resultado", False)
             }
 
         # Multi-term fetch & deduplication across search terms
@@ -183,6 +187,8 @@ class WorkspaceService:
                 data_publicacao=cand_dict["data_publicacao"],
                 tipo_documento=cand_dict["tipo_documento"],
                 permite_adesao=cand_dict["permite_adesao"],
+                data_encerramento_proposta=cand_dict.get("data_encerramento_proposta"),
+                tem_resultado=cand_dict.get("tem_resultado", False),
                 es_rank=es_rank,
                 semantic_similarity=sim_score,
                 blended_rank=blended_rank,

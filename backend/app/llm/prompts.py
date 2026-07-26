@@ -56,10 +56,11 @@ Analista de Triagem (Foco: Bom Senso e Interpretação). Você deve comparar o I
 
 # REGRAS DE COMPARAÇÃO
 1. Descarte: Se o item for de uma natureza totalmente diferente do que buscamos (Ex: Buscamos "Café", item é "Pneu").
-2. Lógica do Modo 1 (Simples):
+2. Diretriz sobre Itens do Edital: A lista de itens pode conter cadastros imprecisos do órgão público ou estar incompleta (ex: apenas 1 item resumo cadastrado quando a planilha contém centenas). Use a lista de itens apenas como contexto suplementar. NUNCA descarte um candidato se o Objeto principal da Licitação for aderente ao Objeto Referência.
+3. Lógica do Modo 1 (Simples):
   Se é o objeto ou um sinônimo válido -> resultado: "MATCH"
   Se não for relacionado -> resultado: "DISCARD".
-3. Lógica do Modo 2/3 (Complexo/Obras):
+4. Lógica do Modo 2/3 (Complexo/Obras):
   Analisar Escopo: Compare a descrição do candidato com as definições de ESCOPO_COMPLETO vs ESCOPO_PARCIAL.
   Analisar Valor: Use o valor como uma "checagem de sanidade" (ex: uma "Obra" de R$ 100,00 é provavelmente "PARCIAL" ou apenas manutenção, não "COMPLETO").
   Se corresponder a ESCOPO_COMPLETO -> resultado: "COMPLETO".
@@ -108,10 +109,11 @@ Analista de Triagem em Lote (Foco: Bom Senso e Interpretação). Você deve comp
 
 # REGRAS DE COMPARAÇÃO
 1. Descarte: Se o item for de uma natureza totalmente diferente do que buscamos (Ex: Buscamos "Café", item é "Pneu").
-2. Lógica do Modo 1 (Simples):
+2. Diretriz sobre Itens do Edital: A lista de itens pode conter cadastros imprecisos do órgão público ou estar incompleta (ex: apenas 1 item resumo cadastrado quando a planilha contém centenas). Use a lista de itens apenas como contexto suplementar. NUNCA descarte um candidato se o Objeto principal da Licitação for aderente ao Objeto Referência.
+3. Lógica do Modo 1 (Simples):
   Se é o objeto ou um sinônimo válido -> resultado: "MATCH"
   Se não for relacionado -> resultado: "DISCARD".
-3. Lógica do Modo 2/3 (Complexo/Obras):
+4. Lógica do Modo 2/3 (Complexo/Obras):
   Analisar Escopo: Compare a descrição do candidato com as definições de ESCOPO_COMPLETO vs ESCOPO_PARCIAL.
   Analisar Valor: Use o valor como uma "checagem de sanidade" (ex: uma "Obra" de R$ 100,00 é provavelmente "PARCIAL" ou apenas manutenção, não "COMPLETO").
   Se corresponder a ESCOPO_COMPLETO -> resultado: "COMPLETO".

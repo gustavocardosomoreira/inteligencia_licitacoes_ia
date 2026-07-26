@@ -288,6 +288,25 @@ class PNCPClient:
 
         return None
 
+    def list_licitacao_resultados(self, numero_controle_pncp: str, numero_item: int) -> List[Dict[str, Any]]:
+        """
+        Listagem dos resultados (fornecedor vencedor, valor homologado, etc.) para um item específico de uma licitação.
+        GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens/{numero_item}/resultados
+        """
+        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        if not (cnpj and ano and sequencial):
+            return []
+
+        url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens/{numero_item}/resultados"
+        try:
+            resp = self._request_with_retry(self.pncp_session, "GET", url)
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception as e:
+            print(f"Aviso ao consultar resultados do item {numero_item} para {numero_controle_pncp}: {e}")
+
+        return []
+
     def list_licitacao_arquivos(self, numero_controle_pncp: str) -> List[Dict[str, Any]]:
         """
         4. list_licitacao_arquivos (Listagem de anexos como Editais/TRs)

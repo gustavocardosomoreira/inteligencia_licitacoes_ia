@@ -27,6 +27,7 @@
   - [x] UX de Verificação Agêntica (DeepAnalysisView, PdfCitation, Badge Desatualizada).
 - [x] **Evolução da Ingestão e Buscas (Fase Inicial)**:
   - [x] Garantir o disparo simultâneo e consistente de **3 queries distintas** (baseadas na compreensão do objeto e sinônimos) no PNCP e Atas RP, integrando os resultados num pool único de candidatos.
+  - [x] Enriquecimento de Metadados PNCP & Triagem Adaptativa (Top-K seleção inteligente de itens, Suporte a Resultados/Vencedores de itens, Diretriz de Ruído de Itens em Prompts e extração de prazos `dataEncerramentoProposta`).
 - [x] **Integração NotebookLM & Roteamento**:
   - [x] Consolidar o acionamento híbrido: particionamento de queries (Chunked Map-Reduce) para API do NotebookLM vs. Workers Locais (Flash).
   - [x] Integração de Banco de Arquivos Filtrados (conectar os aprovados à API do NotebookLM).

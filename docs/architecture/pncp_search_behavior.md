@@ -39,3 +39,17 @@ O módulo `backend/app/integrations/pncp.py` disponibiliza duas funções utilit
   Retorna `"BOTH_TITLE_DESC"`, `"TITLE"`, `"DESCRIPTION"`, `"ANNEX_ONLY"` ou `"NO_MATCH"`.
 - `avaliar_relevancia_campos_resultado(items: List[Dict[str, Any]], termo: str) -> Dict[str, Any]`:
   Calcula a porcentagem de itens com match no título/descrição vs anexos e as posições médias na ranking.
+
+---
+
+## 4. Metadados Enriquecidos do PNCP & Estratégias de Triagem IA
+
+### A. Estrutura de Metadados de Contratações e Atas
+- **Prazos e Histórico (`dataEncerramentoProposta`, `existeResultado`)**:
+  Contratações homologadas e encerradas são preservadas para inteligência competitiva e consulta de preços históricos. O parâmetro `existeResultado` sinaliza se o edital/item já possui homologação de vencedores.
+- **Resultados de Itens (`/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{seq}/itens/{numero_item}/resultados`)**:
+  Retorna a identidade do fornecedor vencedor (`niFornecedor`, `nomeRazaoSocialFornecedor`, `porteFornecedorNome`), quantidade e valor unitário homologado (`valorUnitarioHomologado`).
+
+### B. Tratamento de Lista de Itens Ruidosa (Top-K Selection)
+- Editais com grande quantidade de itens (>10 itens) passam por uma seleção dos **Top-K itens mais relevantes** (`max_k=7`) priorizando a similaridade textual contra o objeto e sinônimos pesquisados, acompanhados de resumo estatístico da licitação (`total de itens`, `faixa de valor unitário`).
+- Prompts de triagem IA contêm uma diretriz explícita de tolerância a ruído: itens cadastrados erroneamente ou incompletos pelo servidor público não devem causar o descarte do candidato caso o Objeto da Licitação principal seja aderente.

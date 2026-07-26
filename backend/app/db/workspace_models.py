@@ -41,6 +41,8 @@ class WorkspaceCandidate(Base):
     data_publicacao = Column(String, nullable=True)
     tipo_documento = Column(String, default="edital") # "edital" ou "ata"
     permite_adesao = Column(Boolean, nullable=True)   # Para Atas RP
+    data_encerramento_proposta = Column(String, nullable=True) # Prazo final para recebimento de propostas
+    tem_resultado = Column(Boolean, default=False, nullable=True) # Indica se edital/item possui vencedor homologado
 
     
     es_rank = Column(Integer, nullable=True)           # Initial rank position from PNCP

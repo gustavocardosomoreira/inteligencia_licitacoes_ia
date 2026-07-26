@@ -53,6 +53,8 @@ def inicializar_banco():
             "ALTER TABLE workspaces ADD COLUMN llm_batch_size INTEGER DEFAULT 10",
             "ALTER TABLE workspace_candidates ADD COLUMN tipo_documento VARCHAR DEFAULT 'edital'",
             "ALTER TABLE workspace_candidates ADD COLUMN permite_adesao BOOLEAN",
+            "ALTER TABLE workspace_candidates ADD COLUMN data_encerramento_proposta VARCHAR",
+            "ALTER TABLE workspace_candidates ADD COLUMN tem_resultado BOOLEAN DEFAULT 0",
             "ALTER TABLE workspace_candidates ADD COLUMN triagem_resultado VARCHAR",
             "ALTER TABLE workspace_candidates ADD COLUMN triagem_justificativa VARCHAR",
             "ALTER TABLE workspace_candidates ADD COLUMN triagem_avaliado_em DATETIME",
