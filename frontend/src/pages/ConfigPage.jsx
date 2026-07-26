@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Plus, Trash2, ArrowUp, ArrowDown, Edit2, CheckCircle2, XCircle, ShieldAlert, Cpu, ExternalLink, Activity, Power, DollarSign, Layers } from 'lucide-react';
+import { Settings, Plus, Trash2, ArrowUp, ArrowDown, Edit2, CheckCircle2, XCircle, ShieldAlert, Cpu, ExternalLink, Activity, Power, DollarSign, Layers, GripVertical } from 'lucide-react';
 
 const API_BASE = 'http://localhost:8000/api';
 
@@ -9,6 +9,10 @@ export function ConfigPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [period, setPeriod] = useState('today'); // 'today' | 'week' | 'month'
+
+  // Drag-and-Drop state
+  const [draggedIndex, setDraggedIndex] = useState(null);
+  const [dragOverIndex, setDragOverIndex] = useState(null);
 
   // Form State
   const [showForm, setShowForm] = useState(false);
@@ -176,15 +180,16 @@ export function ConfigPage() {
     }
   };
 
-  const handleMovePriority = async (index, direction) => {
-    if (direction === 'up' && index === 0) return;
-    if (direction === 'down' && index === providers.length - 1) return;
+  const handleReorder = async (fromIndex, toIndex) => {
+    if (fromIndex === null || toIndex === null || fromIndex === toIndex) return;
+    if (fromIndex < 0 || fromIndex >= providers.length) return;
+    if (toIndex < 0 || toIndex >= providers.length) return;
 
     const newProviders = [...providers];
-    const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    const temp = newProviders[index];
-    newProviders[index] = newProviders[targetIndex];
-    newProviders[targetIndex] = temp;
+    const [movedItem] = newProviders.splice(fromIndex, 1);
+    newProviders.splice(toIndex, 0, movedItem);
+
+    setProviders(newProviders);
 
     const orderedIds = newProviders.map((p) => p.id);
 
@@ -196,10 +201,20 @@ export function ConfigPage() {
       });
       if (res.ok) {
         fetchData();
+      } else {
+        fetchData();
       }
     } catch (err) {
       console.error('Error updating order:', err);
+      fetchData();
     }
+  };
+
+  const handleMovePriority = (index, direction) => {
+    if (direction === 'up' && index === 0) return;
+    if (direction === 'down' && index === providers.length - 1) return;
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    handleReorder(index, targetIndex);
   };
 
   const getStatusObj = (id) => statusData.find((s) => s.id === id);
@@ -395,19 +410,61 @@ export function ConfigPage() {
             return (
               <div
                 key={p.id}
+                draggable
+                onDragStart={(e) => {
+                  setDraggedIndex(idx);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', idx.toString());
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverIndex !== idx) {
+                    setDragOverIndex(idx);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverIndex === idx) {
+                    setDragOverIndex(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (draggedIndex !== null && draggedIndex !== idx) {
+                    handleReorder(draggedIndex, idx);
+                  }
+                  setDraggedIndex(null);
+                  setDragOverIndex(null);
+                }}
+                onDragEnd={() => {
+                  setDraggedIndex(null);
+                  setDragOverIndex(null);
+                }}
                 className="codex-card"
                 style={{
                   padding: '20px 24px',
                   borderLeft: `4px solid ${
                     !p.enabled ? '#6b7280' : cbState === 'open' ? '#ef4444' : cbState === 'half_open' || isRateLimited ? '#eab308' : '#22c55e'
                   }`,
-                  opacity: p.enabled ? 1 : 0.65
+                  opacity: draggedIndex === idx ? 0.4 : p.enabled ? 1 : 0.65,
+                  borderTop: dragOverIndex === idx && draggedIndex !== idx ? '2px dashed var(--color-primary)' : undefined,
+                  borderRight: dragOverIndex === idx && draggedIndex !== idx ? '2px dashed var(--color-primary)' : undefined,
+                  borderBottom: dragOverIndex === idx && draggedIndex !== idx ? '2px dashed var(--color-primary)' : undefined,
+                  boxShadow: dragOverIndex === idx && draggedIndex !== idx ? '0 0 12px rgba(59, 130, 246, 0.4)' : undefined,
+                  transition: 'all 0.15s ease'
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   {/* Left Column: Priority & Identity */}
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '16px' }}>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '2px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <div
+                      style={{ cursor: 'grab', color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center' }}
+                      title="Arrastar para reordenar prioridade"
+                    >
+                      <GripVertical size={20} />
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                       <button
                         disabled={idx === 0}
                         onClick={() => handleMovePriority(idx, 'up')}

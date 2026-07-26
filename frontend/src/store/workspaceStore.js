@@ -24,9 +24,12 @@ export const useWorkspaceStore = create((set, get) => ({
   checkpointData: null,
   activeEventSource: null,
 
+  // Relatório Consolidado (Fase 3 - Art. 23)
+  isReportModalOpen: false,
+  isFetchingReportPreview: false,
+  reportPreviewData: null,
 
-
-  setActiveTab: (tab) => set({ activeTab: tab }),
+  setReportModalOpen: (open) => set({ isReportModalOpen: open }),
 
   fetchWorkspacesHistory: async () => {
     try {
@@ -504,6 +507,78 @@ export const useWorkspaceStore = create((set, get) => ({
       es.close();
     }
     set({ analysisStatus: 'idle', activeEventSource: null });
+  },
+
+  fetchReportPreview: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '') => {
+    const ws = get().currentWorkspace;
+    if (!ws) return null;
+
+    set({ isFetchingReportPreview: true });
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/relatorio/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidate_ids: candidateIds,
+          metrica_referencia: metricaReferencia,
+          observacoes_usuario: observacoesUsuario
+        })
+      });
+
+      if (!res.ok) {
+        throw new Error(`Erro ao gerar prévia do relatório: ${res.statusText}`);
+      }
+
+      const data = await res.json();
+      set({ reportPreviewData: data, isFetchingReportPreview: false });
+      return data;
+    } catch (err) {
+      console.error('Erro no preview do relatório:', err);
+      set({ isFetchingReportPreview: false });
+      return null;
+    }
+  },
+
+  exportReport: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', format = 'excel') => {
+    const ws = get().currentWorkspace;
+    if (!ws) return false;
+
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/relatorio/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidate_ids: candidateIds,
+          metrica_referencia: metricaReferencia,
+          observacoes_usuario: observacoesUsuario,
+          format: format
+        })
+      });
+
+      if (!res.ok) {
+        throw new Error(`Erro ao exportar relatório: ${res.statusText}`);
+      }
+
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+
+      let ext = 'xlsx';
+      if (format === 'pdf') ext = 'pdf';
+      if (format === 'json') ext = 'json';
+
+      a.download = `Relatorio_Pesquisa_Mercado_${ws.id.substring(0, 8)}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      return true;
+    } catch (err) {
+      console.error('Erro na exportação do relatório:', err);
+      alert(`Falha ao exportar relatório: ${err.message}`);
+      return false;
+    }
   }
 }));
 

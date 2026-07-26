@@ -1,0 +1,1223 @@
+[
+  {
+    "query": "Manutenção de ar condicionado",
+    "objeto": "Prestação de serviços de manutenção preventiva e corretiva em sistemas de ar-condicionado",
+    "sinonimos": [
+      "climatização",
+      "manutenção de a/c",
+      "refrigeração",
+      "split"
+    ],
+    "total_candidatos_retornados": 20,
+    "candidatos": [
+      {
+        "numero_controle_pncp": "00394452000103-1-010136/2026",
+        "orgao_nome": "COMANDO DO EXERCITO",
+        "title": "Aviso de Contratação Direta nº 26/2026",
+        "description": "Termo de Abertura do Processo licitatório de contratação de Serviços de Instalação,Desinstalação e Manutenção Preventiva e Corretiva nos Aparelhos de Ar-condicionado.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394452000103-1-022956/2024",
+        "orgao_nome": "COMANDO DO EXERCITO",
+        "title": "Edital nº 90060/2024",
+        "description": "Eventual contratação de serviço de manutenção preventiva e corretiva dos aparelhos de ar condicionado das organizações militares do Comando de Aviação do Exército",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394452000103-1-004792/2024",
+        "orgao_nome": "COMANDO DO EXERCITO",
+        "title": "Edital nº 90003/2024",
+        "description": "Contratação do serviço de manutenção de ar-condicionado.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394452000103-1-022984/2024",
+        "orgao_nome": "COMANDO DO EXERCITO",
+        "title": "Edital nº 90026/2024",
+        "description": "Manutenção preventiva e corretiva de ar-condicionado.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "03277610000125-1-000632/2024",
+        "orgao_nome": "MINISTERIO DA DEFESA",
+        "title": "Edital nº 90020/2024",
+        "description": "Contratação de serviço para instalação, desinstalação e manutenção (preventiva e corretiva) de ar-condicionado, em prol da Operação Acolhida.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394452000103-1-009823/2023",
+        "orgao_nome": "COMANDO DO EXERCITO",
+        "title": "Edital nº 00030/2023",
+        "description": "Eventual contratação de empresa para prestação de serviços de manutenção em aparelhos de ar condicionado",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "10729992000146-1-000030/2025",
+        "orgao_nome": "INSTITUTO FEDERAL DE EDUCACAO, CIENCIA E TECNOLOGIA SUL-RIO-GRANDENSE - RS",
+        "title": "Ato que autoriza a Contratação Direta nº 22/2025",
+        "description": "Manutenção preventiva e corretiva dos aparelhos de ar condicionado do Câmpus Lajeado.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "05055128000176-1-000005/2026",
+        "orgao_nome": "UNIVERSIDADE FEDERAL DE CAMPINA GRANDE",
+        "title": "Aviso de Contratação Direta nº 17/2026",
+        "description": "Contratação de empresa especializada para manutenção preventiva, corretiva e instalação de equipamentos de refrigeração e climatização.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394502000144-1-003511/2025",
+        "orgao_nome": "COMANDO DA MARINHA",
+        "title": "Edital nº 90005/2025",
+        "description": "Contratação de serviços de manutenção preventiva e corretiva, com reposição de peças, componentes/acessórios de condicionadores de ar de janela e condicionadores de ar tipo Split  ",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394429000100-1-003329/2025",
+        "orgao_nome": "COMANDO DA AERONAUTICA",
+        "title": "Edital nº 90043/2025",
+        "description": "Contratação de empresa especializada na prestação dos serviços de manutenção de ar-condicionado para atender às necessidades da Central de Produção dos Afonsos.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394577000125-1-000082/2024",
+        "orgao_nome": "ESTADO DO AMAPA",
+        "title": "Edital nº 90009/2024",
+        "description": "Contratação de empresa especializada na prestação de serviços de instalação, desinstalação, manutenção preventiva e corretiva de condicionadores de ar, com reposição de peças, componentes e acessórios, visando atender as necessidades da Defensoria Pública do Estado do Amapá.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "24134488000108-1-000032/2026",
+        "orgao_nome": "UNIVERSIDADE FEDERAL DE PERNAMBUCO",
+        "title": "Edital nº 90011/2026",
+        "description": "Contratação de empresa especializada na prestação de serviços continuados de manutenção preventiva e corretiva, sob demanda, em ar-condicionado do tipo ACJ (nas faixas de capacidade de 7.000 a 10.000 BTU/h, 11.000 a 20.000 BTU/h e 21.000 a 30.000 BTU/h), Split (nas faixas de capacidade de 7.000 a 13.000 BTU/h, 14.000 a 25.000 BTU/h, 26.000 a 37.000 BTU/h e 38.000 a 60.000 BTU/h), instalados no Campus Recife - Campus Joaquim Amazonas e unidades administrativas e acadêmicas descentralizada",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "24134488000108-1-000036/2026",
+        "orgao_nome": "UNIVERSIDADE FEDERAL DE PERNAMBUCO",
+        "title": "Edital nº 90013/2026",
+        "description": "Contratação de serviços de manutenção preventiva e corretiva, bem como de instalação e remoção de aparelhos de ar-condicionado, dos tipos Janela e Split (nas modalidades Piso Teto, Cassete e Hi-Wall), caracterizados como serviços de engenharia, incluindo o fornecimento de peças de reposição, mão de obra (sem regime de dedicação exclusiva), suprimentos e equipamentos necessários à execução dos serviços, a fim de atender às necessidades da UFPE.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394452000103-1-011665/2026",
+        "orgao_nome": "COMANDO DO EXERCITO",
+        "title": "Edital nº 90022/2026",
+        "description": "Contratação de empresa especializada para prestação de serviços de manutenção de aparelhos de ar-condicionado",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "24098477000110-1-000003/2024",
+        "orgao_nome": "UNIVERSIDADE FEDERAL DA PARAIBA",
+        "title": "Edital nº 90002/2024",
+        "description": "O objeto da presente licitação é o registro de preços para contratação de empresa especializada em serviços de manutenção preventiva e corretiva com fornecimento e substituição de peças. instalação e desinstalação em aparelhos de ar condicionado sem dedicação exclusiva de mão de obra.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "10729992000146-1-000229/2024",
+        "orgao_nome": "INSTITUTO FEDERAL DE EDUCACAO, CIENCIA E TECNOLOGIA SUL-RIO-GRANDENSE - RS",
+        "title": "Ato que autoriza a Contratação Direta nº 8/2024",
+        "description": "Serviços de manutenção preventiva e corretiva de aparelhos de ar condicionado, tipo Split e piso/teto, com fornecimento de todos os materiais e insumos necessários a demanda, de acordo com o quadro abaixo e com as demais especificações do termo de referência.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394452000103-1-021130/2024",
+        "orgao_nome": "COMANDO DO EXERCITO",
+        "title": "Edital nº 90031/2024",
+        "description": "Contratação de empresa especializada para prestação de serviço de manutenção preventiva e  corretiva de aparelhos de ares-condicionados, com fornecimento de peças.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00348003000110-1-001232/2024",
+        "orgao_nome": "EMPRESA BRASILEIRA DE PESQUISA AGROPECUARIA",
+        "title": "Edital nº 90013/2024",
+        "description": "Prestação de serviços de manutenção preventiva, corretiva, instalação e desisntalação dos aparelhos de ar condicionados para a Embrapa Rondônia.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394429000100-1-002384/2025",
+        "orgao_nome": "COMANDO DA AERONAUTICA",
+        "title": "Edital nº 90063/2025",
+        "description": "Registro de Preços para eventual contratação de empresa para manutenção preventiva, corretiva e instalação de  equipamentos de climatização  para a Guarnição de Aeronáutica de Curitiba - GUARNAE-CT",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "33663683000116-1-000553/2025",
+        "orgao_nome": "UNIVERSIDADE FEDERAL DO RIO DE JANEIRO",
+        "title": "Aviso de Contratação Direta nº 58/2025",
+        "description": "Serviços de manutenção preventiva e corretiva de aparelhos de ar-condicionado instalados no prédio do Centro de Ciências da Saúde (CCS),\nespecificamente no Instituto de Microbiologia Paulo de Góes (IMPG), Instituto de Pesquisa de Produtos Naturais (IPPN), Programa de Pós-Graduação\nem Neurociência Translacional (PGNET), Faculdade de Farmácia (FF), Instituto de Ciências Biomédicas (ICB) e Instituto de Bioquímica Médica (IBqM) da UFRJ.",
+        "valorTotalEstimado": null
+      }
+    ]
+  },
+  {
+    "query": "Licenciamento de software e nuvem",
+    "objeto": "Contratação de licenças de software e serviços de computação em nuvem",
+    "sinonimos": [
+      "cloud computing",
+      "saas",
+      "software sob demanda",
+      "subscrição de software"
+    ],
+    "total_candidatos_retornados": 20,
+    "candidatos": [
+      {
+        "numero_controle_pncp": "06621791000153-1-000023/2025",
+        "orgao_nome": "MUNICIPIO DE FORTALEZA - CAMARA MUNICIPAL",
+        "title": "Ato que autoriza a Contratação Direta nº DISPENSA DE LICITAÇÃO Nº 15/2025-DL/2025",
+        "description": "CONTRATAÇÃO DE SERVIÇOS DE TECNOLOGIA DA INFORMAÇÃO E COMUNICAÇÃO (TIC) EM NUVEM E LICENCIAMENTO DE SOFTWARE DESTINADO A CÂMARA MUNICIPAL DE FORTALEZA.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "13694658000192-1-000015/2026",
+        "orgao_nome": "MUNICIPIO DE PIRIPA",
+        "title": "Aviso de Contratação Direta nº 006/2026",
+        "description": "[LICITANET] - Contratação de empresa para licenciamento de softwares de gestão pública, com suporte, manutenção e hospedagem em nuvem, destinados ao atendimento das demandas do município de Piripá-BA.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "33781055000135-1-000848/2025",
+        "orgao_nome": "FUNDACAO OSWALDO CRUZ",
+        "title": "Ato que autoriza a Contratação Direta nº 21/2025",
+        "description": "SERV. DE LICENCIAMENTO E CONTRATOS DE TRANSFERÊNCIA DE TECNOLOGIA – Serviço para DETI - TI - VDG",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "41563628000182-1-000109/2025",
+        "orgao_nome": "MUNICIPIO DE ITAITINGA",
+        "title": "Edital nº 2025.12.23-09PE/2025",
+        "description": "CONTRATAÇÃO DE SERVIÇOS DE CESSÃO DE USO DE DIREITO DE SOFTWARE/SISTEMAS DE INFORMAÇÕES PARA GESTÃO, MONITORAMENTO, FISCALIZAÇÃO AMBIENTAL, INTEGRADO COM O LICENCIAMENTO URBANÍSTICO, INCLUINDO SERVIÇOS DE IMPLANTAÇÃO, PARAMETRIZAÇÃO, CUSTOMIZAÇÃO, MIGRAÇÃO DE DADOS, TREINAMENTO, TESTES, HOSPEDAGEM EM NUVEM E SUPORTE TÉCNICO, PARA ATENDER AS DEMANDAS DA SECRETARIA DE MEIO AMBIENTE E CONTROLE URBANO DO MUNICÍPIO DE ITAITINGA - CE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "03442597000112-1-000120/2024",
+        "orgao_nome": "MUNICIPIO DE MARACAJU",
+        "title": "Edital nº 025/2025/2024",
+        "description": "CONTRATAÇÃO DE EMPRESA ESPECIALIZADA PARA LICENCIAMENTO, IMPLANTAÇÃO, INTEGRAÇÃO E SUPORTE TÉCNICO DE SOFTWARE DE GESTÃO EM SAÚDE PÚBLICA, COM HOSPEDAGEM EM NUVEM, QUE CONTEMPLE A PLATAFORMA E-SUS APS E DICOM/PACS PARA GESTÃO DE IMAGENS E DIAGNÓSTICOS DIGITAIS, INTEGRADOS ENTRE SI, PARA ATENDER A DEMANDA DA SECRETARIA MUNICIPAL DE SAÚDE.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "03073673000160-1-000055/2026",
+        "orgao_nome": "MUNICIPIO DE BONITO",
+        "title": "Edital nº 24/2026",
+        "description": "Contratação de empresa especializada para cessão de direito de uso/licenciamento de solução tecnológica integrada para gestão previdenciária de Regime Próprio de Previdência Social — RPPS, em ambiente web/nuvem, composta por software de gestão previdenciária, software/módulo de compensação previdenciária — COMPREV e serviço de hospedagem em nuvem, incluindo implantação, parametrização, migração/conversão de dados quando aplicável, treinamento de usuários, suporte técnico, manutenção corretiva e ",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "83891283000136-1-001658/2025",
+        "orgao_nome": "FUNDACAO UNIVERSIDADE DO ESTADO DE SC UDESC",
+        "title": "Ato que autoriza a Contratação Direta nº 1733/2025",
+        "description": "Contratação de Sistema de Planejamento e Gestão de Contratações públicas, incluindo Implantação e Licenciamento do sistema Startbid no formato SaaS, em plataforma web (on-line) com backup diário com armazenamento em nuvem durante todo o período do licenciamento, pelo prazo de 12 meses.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "12459632000105-1-000001/2026",
+        "orgao_nome": "MUNICIPIO DE BARREIRA",
+        "title": "Edital nº 001/2026-PE/2026",
+        "description": "Contração de serviços especializados de fornecimento mensal de solução integrada de software, locação e manutenção de equipamentos, hospedagem em nuvem, suporte técnico e capacitação de servidores e prestadores de serviços para todas as Unidades de Saúde que compõem o sistema municipal de saúde do Município de BARREIRA-CE.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "63762033000199-1-000046/2025",
+        "orgao_nome": "MUNICIPIO DE CAMPO NOVO DE RONDONIA",
+        "title": "Ato que autoriza a Contratação Direta nº 14/2025",
+        "description": "Contratação empresa Software para auxílio na formação e elaboração de documentos, sendo ferramenta de gerenciamento de processos no âmbito municipal, o sistema Startbid em Plataforma Web (On-line) com backup diário e armazenamento em nuvem.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "28305936000140-1-000222/2026",
+        "orgao_nome": "MINISTERIO PUBLICO DO ESTADO DO RIO DE JANEIRO",
+        "title": "Ato que autoriza a Contratação Direta nº 195/2026",
+        "description": "Licenciamento perpétuo da solução de digitalização e automação de processos corporativos MTI Simplifica, com direito de atualização anual, prestação de serviços de suporte técnico especializado, serviços de infraestrutura em nuvem e consultoria para o desenvolvimento e implantação de processos",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45122603000102-1-000296/2025",
+        "orgao_nome": "MUNICIPIO DE CATANDUVA",
+        "title": "Ato que autoriza a Contratação Direta nº 258/2025",
+        "description": "Contratação de empresa especializada para prestação de serviços contínuos de continuados de computação em nuvem, na modalidade “infraestrutura de hardware e software como serviço (IaaS)”, incluindo hospedagem, armazenamento, processamento, comunicação de dados, licenciamento,  segurança e backup, para a Secretaria Municipal de Inovação e Tecnologia, nos termos e condições estabelecidas neste Termo de Referência",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "49345911000140-1-000022/2026",
+        "orgao_nome": "MUNICIPIO DE IEPE",
+        "title": "Ato que autoriza a Contratação Direta nº 7/2026",
+        "description": "Contratação de empresa por 12 meses para fornecer Software de Ponto online para tratamento, registro e apuração de ponto com integração a folha de pagamento, compreendendo licenciamento de software em nuvem, suporte técnico e múltiplos métodos de registro de jornada",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "33781055000135-1-000533/2026",
+        "orgao_nome": "FUNDACAO OSWALDO CRUZ",
+        "title": "Aviso de Contratação Direta nº 428/2026",
+        "description": "Licença de uso Software Gestão Contábil com integração ao SAP",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "41563628000182-1-000035/2025",
+        "orgao_nome": "MUNICIPIO DE ITAITINGA",
+        "title": "Edital nº 2025.05.22.13PE/2025",
+        "description": "REGISTRO DE PREÇOS PARA FUTURA E EVENTUTAL CONTRAÇÃO DE SERVIÇOS ESPECIALIZADOS DE FORNECIMENTO MENSAL DE SOLUÇÃO INTEGRADA DE SOFTWARE, LOCAÇÃO E MANUTENÇÃO DE EQUIPAMENTOS, HOSPEDAGEM EM NUVEM, SUPORTE TÉCNICO E CAPACITAÇÃO DE SERVIDORES E PRESTADORES DE SERVIÇOS PARA TODAS AS UNIDADES DE SAÚDE QUE COMPÕEM O SISTEMA MUNICIPAL DE SAÚDE DO MUNICÍPIO DE ITAITINGA-CE, PARA ATENDER AS DEMANDAS DA SECRETARIA DE SAÚDE DO MUNICÍPIO DE ITAITINGA – CE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "95719449000110-1-000154/2026",
+        "orgao_nome": "MUNICIPIO DE ENTRE RIOS DO OESTE",
+        "title": "Edital nº PCE 29/2026",
+        "description": "Contratação de empresa especializada em softwares nativos de plataforma web para fornecimento de soluções de gestão pública integrada, no modo de locação mensal de licenças de uso, sem limite de usuários, para a Administração Geral, incluindo implantação e treinamento de usuários e todas as demais condições, quantitativos e exigências estabelecidas no Instrumento Convocatório, Termo de Referência e demais anexos e peças técnicas integrantes do processo",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "82939380000199-1-000215/2025",
+        "orgao_nome": "MUNICIPIO DE JOACABA",
+        "title": "Edital nº 35/2025",
+        "description": "[Portal de Compras Públicas] - Contratação de serviços técnicos especializados para fornecimento de licença de uso temporário de sistema informatizado integrado para gestão eletrônica de processos em nuvem (cloud), com funcionalidades de protocolo, análise, aprovação e emissão de documentos, visando atender aos fluxos de licenciamento de obras e meio ambiente da Prefeitura Municipal de Joaçaba.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "08996378000107-1-000008/2025",
+        "orgao_nome": "CONSORCIO INTERMUNICIPAL DE SAUDE 8 DE ABRIL",
+        "title": "Edital nº 03/2025/2025",
+        "description": "Contratação de empresa especializada para prestação de serviço técnico e contínuo de fornecimento da licença de uso de software por prazo determinado (locação), hospedagem em nuvem, com implantação, migração de dados, treinamento, suporte remoto e presencial para atender aos setores de Recursos Humanos, Suprimentos, Contabilidade, Tesouraria, Protocolo e ainda, atender ao Portal Transparência, contemplando evoluções tecnológicas em consonância com a legislação vigente e suas alterações posteriores, visando atender as necessidades da Sede Administrativa do Consórcio Intermunicipal de Saúde “8 de Abril”.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "82854670000130-1-000082/2026",
+        "orgao_nome": "MUNICIPIO DE XAXIM",
+        "title": "Edital nº 9/2026",
+        "description": "[Portal de Compras Públicas] - contratação de empresa especializada para o licenciamento de software de gestão de desempenho, integrado à gestão da rotina administrativa, compreendendo objetivos estratégicos, indicadores de desempenho, projetos, tarefas e agenda corporativa, disponibilizado em ambiente de computação em nuvem, no modelo Software as a Service (SaaS), incluindo serviços de implantação, suporte técnico, manutenção, atualizações e acompanhamento, em solução tecnológica única, sem limitação de usuários",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46634432000155-1-000155/2026",
+        "orgao_nome": "MUNICIPIO DE CABREUVA",
+        "title": "Edital nº 047/2026/2026",
+        "description": "CONTRATAÇÃO DE EMPRESA ESPECIALIZADA EM SISTEMA ELETRÔNICO PARA APROVAÇÃO DE PROJETOS E LICENCIAMENTO DE OBRAS E AMBIENTAL PARA FORNECIMENTO DE SOLUÇÃO TECNOLÓGICA EM NUVEM (SOFTWARE AS A SERVICE – SAAS)",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07416704000199-1-000026/2025",
+        "orgao_nome": "MUNICIPIO DE CAMPOS SALES",
+        "title": "Ato que autoriza a Contratação Direta nº 20.01.02/2025",
+        "description": "CONTRATAÇÃO DE SISTEMA DE PLANEJAMENTO E GESTÃO DE CONTRATAÇÕES PÚBLICAS, INCLUINDO IMPLANTAÇÃO E LICENCIAMENTO DE SISTEMA NO FORMATO SAAS,EM PLATAFORMA WEB (ON-LINE) COM BACKUP DIÁRIO, ARMAZENAMENTO EM NUVEM DURANTE O PERÍODO DO LICENCIAMENTO, COM ATUALIZAÇÕES PARA ADEQUAÇÃO A LEI 14.133/2021.",
+        "valorTotalEstimado": null
+      }
+    ]
+  },
+  {
+    "query": "Obras de pavimentação asfáltica",
+    "objeto": "Execução de serviços de engenharia para pavimentação asfáltica e recapeamento urbano",
+    "sinonimos": [
+      "asfalto",
+      "recapeamento",
+      "massa asfáltica",
+      "tapa-buraco"
+    ],
+    "total_candidatos_retornados": 20,
+    "candidatos": [
+      {
+        "numero_controle_pncp": "45332095000189-1-000094/2026",
+        "orgao_nome": "MUNICIPIO DE MOGI-MIRIM",
+        "title": "Edital nº 90075/2026",
+        "description": "Contratação de empresa especializada em engenharia para pavimentação da Estrada Sebastião Domingues de Freitas e da Estrada AC. FEPASA, no Jardim Brasília, no município de Mogi Mirim/SP, com recursos provenientes do FINISA X.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45332095000189-1-000032/2026",
+        "orgao_nome": "MUNICIPIO DE MOGI-MIRIM",
+        "title": "Edital nº 90016/2026",
+        "description": "Contratação de empresa especializada em pavimentação asfáltico com cbuq para execução da pavimentação e iluminação da quadra h no distrito industrial, do município de Mogi Mirim/sp",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45332095000189-1-000174/2025",
+        "orgao_nome": "MUNICIPIO DE MOGI-MIRIM",
+        "title": "Edital nº 90164/2025",
+        "description": "Contratação dede serviços de empresa especializada em pavimentação asfáltico com cbuq para execução da pavimentação da Rua Dr. Jose Carlos Tonon, Rua Manoel Gambardella, Rua Dr. Antonio Carlos Salvato e Rua Dr. José Fabiano de C. Gurjão, no Distrito Industrial II, no município de Mogi Mirim/SP, com recursos provenientes do FINISA X",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45332095000189-1-000022/2024",
+        "orgao_nome": "MUNICIPIO DE MOGI-MIRIM",
+        "title": "Edital nº 90027/2024",
+        "description": "Contratação de empresa especializada para realização de obra de pavimentação asfáltica com CBUQ, incluindo  sinalização horizontal, guias, sarjetas e calçada em concreto na Av. Antônio Carlos de Oliveira, s/n, Pq. do Estado, no município de Mogi Mirim/SP",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45332095000189-1-000062/2024",
+        "orgao_nome": "MUNICIPIO DE MOGI-MIRIM",
+        "title": "Edital nº 90058/2024",
+        "description": "Contratação de empresa especializada para execução de serviços de pavimentação asfáltica com  CBUQ incluindo sinalização horizontal, guias e sarjetas, visando implementar a continuidade da Avenida  Brasil, no município de Mogi Mirim/SP, com recursos do FINISA VI",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "49269236000117-1-000010/2025",
+        "orgao_nome": "SECRETARIA MUNICIPAL DAS SUBPREFEITURAS",
+        "title": "Edital nº 90004/2025",
+        "description": "Registro de Preços para a Contratação de serviços de pavimentação de calçadas na Cidade de São Paulo, inseridas no Plano Emergencial de Calçadas - PEC, submetidas exclusivamente ao tráfego de pedestres ou tráfego leve de veículos, quando da entrada dos mesmos junto aos lotes, de acordo com as especificações técnicas do Anexo I - Termo de Referência e seus Anexos.  ",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01409580000138-1-000115/2023",
+        "orgao_nome": "ESTADO DE GOIAS",
+        "title": "Edital nº 00001/2023",
+        "description": "A presente licitação tem por objeto o Registro de Preços para a eventual e futura contratação de empresa especializada na prestação de serviços de execução de manutenção de vias e revitalização de capa asfáltica, incluindo remendo profundo, reciclagem de base, base de solo estabilizado granulometricamente, fresagem, reforço da pavimentação com geogrelha, whitetopping (pavimento de concreto), pintura de ligação, concreto betuminoso usinado a quente – CBUQ.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45332095000189-1-000157/2025",
+        "orgao_nome": "MUNICIPIO DE MOGI-MIRIM",
+        "title": "Edital nº 90150/2025",
+        "description": "Contratação de empresa especializada em recapeamento asfáltico com CBUQ para execução do recapeamento da Rua Belo Horizonte e do estacionamento do Complexo 3 Marias, faixa elevada e jardinagem, no município de Mogi Mirim/SP, com recursos provenientes do FINISA V",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "75771477000170-1-000106/2023",
+        "orgao_nome": "MUNICIPIO DE LONDRINA",
+        "title": "Edital nº 00134/2023",
+        "description": "Registro de Preços para eventual prestação de serviços de fornecimento, transporte e aplicação de capa asfáltica, pintura de ligação com emulsão asfáltica RR-1C e adequação de tampa de poços de visitas.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46523056000121-1-000048/2025",
+        "orgao_nome": "MUNICIPIO DE SUZANO",
+        "title": "Edital nº 90025/2025",
+        "description": "Contratação de empresa de engenharia para prestação de serviços de conservação de pavimentos viários “tapa buraco” e serviços complementares, em logradouros públicos, com caminhão silo térmico, com fresa, fornecimento e aplicação de concreto betuminoso usinado a quente (CBUQ) e outros materiais, maquinário, mão-de-obra, veículos e equipamentos",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45332095000189-1-000073/2026",
+        "orgao_nome": "MUNICIPIO DE MOGI-MIRIM",
+        "title": "Edital nº 90058/2026",
+        "description": "Contratação de empresa especializada em obras para execução de pavimentação da estrada Orlando de Arruda - MM 049, no município de Mogi Mirim/SP.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "75771477000170-1-000408/2023",
+        "orgao_nome": "MUNICIPIO DE LONDRINA",
+        "title": "Edital nº 00234/2023",
+        "description": "Registro de Preço para eventual prestação de serviços de transporte e Aplicação de Concreto Betuminoso e Usinado a Quente - C.B.U.Q., com limpeza e pintura de ligação com emulsão asfáltica RR-1C.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45332095000189-1-000072/2026",
+        "orgao_nome": "MUNICIPIO DE MOGI-MIRIM",
+        "title": "Edital nº 90056/2026",
+        "description": "Contratação de empresa especializada para prestação de serviços de recapeamento asfáltico em ruas da Vila São José no município de Mogi Mirim/SP.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "82963216000117-1-000049/2024",
+        "orgao_nome": "MUNICIPIO DE SOMBRIO",
+        "title": "Edital nº 90057/2024",
+        "description": "O objeto da presente licitação é a execução de pavimentações em pavimentação asfáltica de Ruas e Rodovias Municipais, no município de Sombrio/SC, conforme condições, quantidades e exigências estabelecidas neste Edital e seus anexos",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01607539000176-1-000026/2024",
+        "orgao_nome": "MUNICIPIO DE CAMPO MAGRO",
+        "title": "Edital nº 90001/2024",
+        "description": "Contratação de empresa especializada para a execução de recapeamento em vias urbanas do Município de Campo Magro, de acordo com as especificações técnicas e condições estabelecidas neste edital.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45332095000189-1-000158/2025",
+        "orgao_nome": "MUNICIPIO DE MOGI-MIRIM",
+        "title": "Edital nº 90152/2025",
+        "description": "Contratação de serviços de empresa especializada em recapeamento asfáltico com CBUQ para execução do recapeamento da Avenida Adib Chaib, no município de Mogi Mirim/SP, com recursos provenientes da Emenda Parlamentar nº 27960009 do Deputado Federal Alexandre Leite",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "49269236000117-1-000012/2025",
+        "orgao_nome": "SECRETARIA MUNICIPAL DAS SUBPREFEITURAS",
+        "title": "Edital nº 90005/2025",
+        "description": "Registro de preços para contratação de serviços técnicos especializados de elaboração de Projeto Executivo e Execução de Obras de Drenagem e Pavimentação em ruas de terra.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45332095000189-1-000156/2025",
+        "orgao_nome": "MUNICIPIO DE MOGI-MIRIM",
+        "title": "Edital nº 90149/2025",
+        "description": "Contratação de empresa especializada em serviços de recapeamento asfáltico com CBUQ para realização de recapeamento asfáltico em ruas do bairro Maria Beatriz e bairro Maria Bonatti Bordignon, no município de Mogi Mirim/SP, com recursos provenientes do FINISA VI",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00043711000143-1-000066/2024",
+        "orgao_nome": "DEPARTAMENTO NACIONAL DE OBRAS CONTRA AS SECAS",
+        "title": "Edital nº 90008/2024",
+        "description": "CONTRATAÇÃO DE EMPRESA ESPECIALIZADA PARA A EXECUÇÃO DOS SERVIÇOS COMUNS DE ENGENHARIA PARA PAVIMENTAÇÃO COM CAPA ASFÁLTICA EM CONCRETO BETUMINOSO USINADO A QUENTE (CBUQ) EM DIVERSOS MUNÍCIPIOS NA ÁREA DE ATUAÇÃO DO DNOCS (Alagoas, Bahia, Ceará, Minas Gerais, Paraíba, Pernambuco, Piauí, Rio Grande do Norte e Sergipe), POR SISTEMA DE REGISTRO DE PREÇOS.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "76958966000106-1-000287/2026",
+        "orgao_nome": "MUNICIPIO DE ARAPONGAS",
+        "title": "Edital nº 4/2026",
+        "description": "Contratação tem por objeto a execução, por empreitada por preço global, de RECAPEAMENTO ASFÁLTICO em atendimento a Secretaria Municipal de Obras, Transporte e Desenvolvimento Urbano – SEODUR.",
+        "valorTotalEstimado": null
+      }
+    ]
+  },
+  {
+    "query": "Fornecimento de merenda escolar",
+    "objeto": "Aquisição de gêneros alimentícios hortifrúti e perecíveis para alimentação escolar",
+    "sinonimos": [
+      "alimentos para merenda",
+      "cesta básica escolar",
+      "hortifruti"
+    ],
+    "total_candidatos_retornados": 20,
+    "candidatos": [
+      {
+        "numero_controle_pncp": "46680500000112-1-000023/2026",
+        "orgao_nome": "MUNICIPIO DE GUARATINGUETA",
+        "title": "Edital nº 16/2026",
+        "description": "PREGÃO ELETRÔNICO 016/2026 - CONTRATAÇAO DE EMPRESA ESPECIALIZADA PARA O FORNECIMENTO, PREPARO E DISTRIBUIÇÃO DE ALIMENTAÇÃO ESCOLAR DESTINADA AOS ALUNOS DA REDE MUNICIPAL DE ENISNO DE GUARATINGUETÁ",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "76105535000199-1-000335/2025",
+        "orgao_nome": "MUNICIPIO DE ARAUCARIA",
+        "title": "Edital nº PCE 54/2025",
+        "description": "Contratação de empresa especializada para a execução de serviços contínuos de fornecimento de alimentação escolar, incluindo pré-preparo, preparo e distribuição da merenda, com fornecimento de todos os gêneros alimentícios e demais insumos necessários, logística e supervisão técnica, para atender ao programa de alimentação escolar das unidades educacionais e multidisciplinares - CAEM",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07620396000119-1-000018/2025",
+        "orgao_nome": "MUNICIPIO DE BARRO",
+        "title": "Edital nº 2025.03.12.1/2025",
+        "description": "Fornecimento de gêneros alimentícios para compor a merenda escolar dos alunos da Rede Municipal de Ensino no ano letivo de 2025, junto à Secretaria de Educação de Barro/CE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "16417784000198-1-000024/2026",
+        "orgao_nome": "MUNICIPIO DE SERRA DO RAMALHO",
+        "title": "Edital nº PE018/2026/2026",
+        "description": "Contratação de empresa para o Fornecimento de Gêneros Alimentícios para Merenda Escolar das Unidades de Ensino do município de Serra do Ramalho.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46634481000198-1-000032/2024",
+        "orgao_nome": "MUNICIPIO DE PORTO FELIZ",
+        "title": "Edital de Chamamento Público nº 3 | Processo 3366/2024",
+        "description": "Credenciamento de Associacoes ou Cooperativas da Agricultura Familiar visando a posterior contratacao para fornecimento de hortifrutis para atendimento aos alunos matriculados na Rede Publica de Ensino  em conformidade com o Programa Nacional de Alimentacao Escolar   PNAE.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46181376000140-1-000125/2024",
+        "orgao_nome": "MUNICIPIO DE BARIRI",
+        "title": "Edital nº 55/2024",
+        "description": "Contratação de empresa especializada para prestação de serviços no preparo da alimentação escolar, com o fornecimento de todos os gêneros e demais insumos, transporte e distribuição nos locais de consumo, logística, supervisão, prestação de serviços de manutenção preventiva e corretiva dos equipamentos e utensílios utilizados e limpeza e conservação das áreas abrangidas, para atender ao programa de merenda escolar nas unidades educacionais do município de Bariri.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "13693122000152-1-000009/2026",
+        "orgao_nome": "MUNICIPIO DE CASTRO ALVES",
+        "title": "Edital nº CD 001/2026/2026",
+        "description": "FORNECIMENTO DE ALIMENTAÇÃO ESCOLAR (Merenda) para o atendimento ao PROGRAMA DE ALIMENTAÇÃO ESCOLAR / PNAE/ FNDE.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07620396000119-1-000033/2025",
+        "orgao_nome": "MUNICIPIO DE BARRO",
+        "title": "Edital nº 2025.06.25.1/2025",
+        "description": "Fornecimento de gêneros alimentícios para compor a merenda escolar dos alunos da Rede Municipal de Ensino no ano letivo de 2025, junto à Secretaria de Educação de Barro/CE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46634481000198-1-000167/2025",
+        "orgao_nome": "MUNICIPIO DE PORTO FELIZ",
+        "title": "Edital de Chamamento Público nº 1 | Processo 5959/2025",
+        "description": "Credenciamento de Associacoes ou Cooperativas da Agricultura Familiar visando a posterior contratacao para fornecimento de hortifrutis para atendimento aos alunos matriculados na Rede Publica de Ensino  em conformidade com o Programa Nacional de Alimentacao Escolar   PNAE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07539273000158-1-000004/2025",
+        "orgao_nome": "MUNICIPIO DE VARZEA ALEGRE",
+        "title": "Edital nº 2025.01.20.1/2025",
+        "description": "Contratação para fornecimento de gêneros alimentícios que compõem a merenda escolar, para atender as necessidades da Rede de Ensino Público Municipal e Creches, referente ao ano letivo de 2025, junto à Secretaria de Educação do Município de Várzea Alegre/CE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07539273000158-1-000029/2026",
+        "orgao_nome": "MUNICIPIO DE VARZEA ALEGRE",
+        "title": "Edital nº 2026.03.20.1/2026",
+        "description": "Contratação para fornecimento de gêneros alimentícios destinados à compõem a merenda escolar, da Rede de Ensino Público Fundamental, Creches e Tempo Integral, junto à Secretaria de Educação do Município de Várzea Alegre/CE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45331196000135-1-000090/2026",
+        "orgao_nome": "MUNICIPIO DE SANTO ANTONIO DE POSSE",
+        "title": "Edital nº 051/2026-REPUBL/2026",
+        "description": "Contratação de empresa especializada para a execução, de forma contínua, dos serviços de preparo e distribuição de refeições destinadas à alimentação escolar ",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "16417784000198-1-000022/2025",
+        "orgao_nome": "MUNICIPIO DE SERRA DO RAMALHO",
+        "title": "Edital nº PE021/2025/2025",
+        "description": "Contratação de empresa para o Fornecimento de Gêneros Alimentícios para Merenda Escolar das Unidades de Ensino do município de Serra do Ramalho.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "03184066000177-1-000026/2024",
+        "orgao_nome": "MUNICIPIO DE AGUA CLARA",
+        "title": "Ato que autoriza a Contratação Direta nº 9/2024",
+        "description": "Contratação Emergencial de empresas especializadas para fornecimento de Gêneros Alimentícios (MERENDA ESCOLAR) perecíveis ou não-perecíveis, bem como o fornecimento de pães (PRODUTOS DE PADARIA), visando o atendimento às necessidades diárias das Unidades Escolares da Rede Municipal de Ensino do município de Água Clara – MS para elaboração de merenda escolar aos alunos, conforme calendário escolar do ano letivo de 2024.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "29989385000143-1-000001/2024",
+        "orgao_nome": "FUNDO DE MANUTENCAO E DESENVOLVIMENTO DA EDUCACAO BASICA E DE VALORIZACAO DOS PROFISSIONAIS DA EDUCACAO - FUNDEB - REDENCAO-PA",
+        "title": "Ato que autoriza a Contratação Direta nº 24/2024",
+        "description": "CONTRATAÇÃO DE EMPRESA PARA FORNECIMENTO DE ITENS DE UTENSÍLIOS PARA MERENDA ESCOLAR (COLHER, E PRATO), PARA ATENDER AS UNIDADES DE ENSINO DE REDENÇÃO-PA JUNTO AO FUNDEB.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45787660000100-1-000091/2024",
+        "orgao_nome": "MUNICIPIO DE SUMARE",
+        "title": "Edital nº 019/2024/2024",
+        "description": "Contratação de serviços de empresa especializada para o fornecimento de alimentação escolar, executado através de serviços contínuos, incluindo o pré-preparo e preparo da merenda escolar, com o fornecimento de todos os gêneros, e demais insumos, distribuição nos locais de consumo, logística, supervisão, prestação de serviços de manutenção preventiva e corretiva dos equipamentos e utensílios utilizados, para atender ao programa de merenda escolar nas unidades educacionais, assistenciais e creches, no município de Sumaré/SP",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46634481000198-1-000138/2026",
+        "orgao_nome": "MUNICIPIO DE PORTO FELIZ",
+        "title": "Edital de Chamamento Público nº 1 | Processo 7681/2026",
+        "description": "Credenciamento de Associacoes ou Cooperativas da Agricultura Familiar visando a posterior contratacao para fornecimento de hortifrutis para atendimento aos alunos matriculados na Rede Publica de Ensino  em conformidade com o Programa Nacional de Alimentacao Escolar   PNAE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07539273000158-1-000116/2025",
+        "orgao_nome": "MUNICIPIO DE VARZEA ALEGRE",
+        "title": "Edital nº 2025.09.11.1/2025",
+        "description": "Contratação para fornecimento de gêneros alimentícios destinado à complementação da merenda escolar, para atender as necessidades da Rede de Ensino Público Municipal e Creches, junto à Secretaria de Educação do Município de Várzea Alegre/CE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01181585000156-1-000011/2024",
+        "orgao_nome": "MUNICIPIO DE PIRES DO RIO",
+        "title": "Edital nº 3/2024",
+        "description": "REGISTRO DE PREÇOS PARA EVENTUAL CONTRATAÇÃO DE EMPRESA ESPECIALIZADA NO FORNECIMENTO DE GÊNEROS ALIMENTÍCIOS DESTINADOS À MERENDA ESCOLAR.\n\n\n\n\n\n\n\n\n\n\n\n\n\nREGISTRO DE PREÇOS PARA EVENTUAL CONTRATAÇÃO DE EMPRESA ESPECIALIZADA NO FORNECIMENTO DE GÊNEROS ALIMENTÍCIOS DESTINADOS À MERENDA ESCOLAR.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01612337000112-1-000015/2026",
+        "orgao_nome": "MUNICIPIO DE LAGOA GRANDE DO MARANHAO",
+        "title": "Edital nº 4/2026",
+        "description": "Contratação de empresa para o fornecimento de gêneros alimentícios destinados ao preparo da merenda escolar dos alunos da rede municipal de ensino, em\nconformidade com as diretrizes do Programa Nacional de Alimentação Escolar (PNAE), do município de Lagoa Grande do Maranhão/MA",
+        "valorTotalEstimado": null
+      }
+    ]
+  },
+  {
+    "query": "Serviços de vigilância armada",
+    "objeto": "Prestação de serviços contínuos de vigilância armada e segurança patrimonial",
+    "sinonimos": [
+      "segurança patrimonial",
+      "vigilância desarmada",
+      "vigilante"
+    ],
+    "total_candidatos_retornados": 20,
+    "candidatos": [
+      {
+        "numero_controle_pncp": "19843929000100-1-000319/2026",
+        "orgao_nome": "FUNDACAO HOSPITALAR DO ESTADO DE MINAS GERAIS",
+        "title": "Edital nº 40/2026",
+        "description": "Contratação de Empresa Especializada na Prestação de Serviços Contínuos de Segurança Patrimonial e Vigilância Armada",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00396895000125-1-000203/2025",
+        "orgao_nome": "MINISTERIO DA AGRICULTURA, PECUARIA E ABASTECIMENTO",
+        "title": "Edital nº 90003/2025",
+        "description": "Contratação de serviços contínuos de vigilância armada e desarmada para as unidades da CEPLAC, localizadas nos estados do Amazonas, Bahia e Pará,",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "05599094000180-1-000105/2024",
+        "orgao_nome": "DEFENSORIA PUBLICA DO ESTADO DE MINAS GERAIS",
+        "title": "Edital nº 386/2024",
+        "description": "VIGILÂNCIA E SEGURANÇA ARMADA",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "78206307000130-1-000192/2026",
+        "orgao_nome": "MINISTERIO PUBLICO DO ESTADO DO PARANA",
+        "title": "Edital nº 189/2026",
+        "description": "Contratação de empresa especializada na prestação de serviços de vigilância armada para atender o Ministério Público do Estado do Paraná (MPPR) nas cidades de Campo Mourão, Guarapuava, Apucarana, Cianorte, Maringá e Curitiba.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "62463005000108-1-000048/2024",
+        "orgao_nome": "CIA.DE ENTREPOSTOS E ARMAZENS GER.DE S.PAULO",
+        "title": "Edital nº 90005/2024",
+        "description": "Contratação de empresa para prestação de serviços de vigilância e segurança patrimonial armada e desarmada, diurna e noturna nas dependências dos Entrepostos da CEAGESP localizados nos municípios de Araçatuba, Araraquara, Bauru, Franca, Marília, Piracicaba, Presidente Prudente, Ribeirão Preto, São José do Rio Preto, São José dos Campos e Sorocaba, conforme especificações constantes do ANEXO I – TERMO DE REFERÊNCIA.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "05599094000180-1-000026/2025",
+        "orgao_nome": "DEFENSORIA PUBLICA DO ESTADO DE MINAS GERAIS",
+        "title": "Edital nº 124/2025",
+        "description": "SEGURANÇA ARMADA - CAPITAL E INTERIOR",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "04564530000113-1-000003/2026",
+        "orgao_nome": "RONDONIA SECRETARIA DE ESTADO DA EDUCACAO",
+        "title": "Ato que autoriza a Contratação Direta nº 7/2026",
+        "description": " serviços contínuos de Vigilância Patrimonial Ostensiva (armada), com vistas a atender a necessidade das Unidades Escolares sob responsabilidade da SEDUC/RO, nos municípios de Cerejeiras, Corumbiara, Guajará-Mirim e Nova Mamoré, por um período de 12 (doze) meses.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00043711000143-1-000034/2025",
+        "orgao_nome": "DEPARTAMENTO NACIONAL DE OBRAS CONTRA AS SECAS",
+        "title": "Ato que autoriza a Contratação Direta nº 25/2025",
+        "description": "O objeto do presente instrumento é a contratação de empresa especializada para prestação dos serviços de execução indireta de vigilância ostensiva e armada, nas dependências das diversas Unidades da Coordenadoria Estadual do DNOCS em Pernambuco, com disponibilização de mão de obra em regime de dedicação exclusiva, que serão prestados nas condições estabelecidas no Termo de Referência, anexo do Edital.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394445000101-1-000198/2024",
+        "orgao_nome": "MINISTERIO DA EDUCACAO",
+        "title": "Edital nº 90011/2024",
+        "description": "Contratação de empresa especializada na prestação dos serviços continuados de vigilância patrimonial, armada e desarmada, monitoramento em CFTV, com dedicação exclusiva de mão de obra e fornecimento de todos os insumos, materiais e equipamentos necessários à execução dos serviços.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "03682401000167-1-000002/2026",
+        "orgao_nome": "SECRETARIA DE ESTADO DA AGRICULTURA - SEAGRI",
+        "title": "Ato que autoriza a Contratação Direta nº 6/2026",
+        "description": "Contratação Emergencial Prestação de Serviços de Vigilância Armada para prestação de serviços de vigilância armada com seus respectivos insumos, acessórios e equipamentos necessários ao bom desempenho das atividades, de forma a atender às necessidades de proteção e segurança no ambiente da Regional de Ji-Paraná localizada na Avenida Seringueiras, nº 1266, Bairro: Cafezinho - Ji-Paraná, CEP: 76.913-112 e na Reginal de Vilhena",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00508903000188-1-000766/2025",
+        "orgao_nome": "JUSTICA FEDERAL DE PRIMEIRA INSTANCIA",
+        "title": "Edital nº 90006/2025",
+        "description": "Contratação de serviços comuns de vigilância armada a serem prestados na sede da seção judiciária da Bahia e nas Subseções Judiciárias, nos municípios do interior da Bahia, conforme especificações e quantitativos definidos no Anexo I do Edital.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "02528193000183-1-000057/2025",
+        "orgao_nome": "DEFENSORIA PUBLICA DO ESTADO DE MATO GROSSO",
+        "title": "Edital nº 90020/2025",
+        "description": "SEGURANÇA PATRIMONIAL ARMADA - Futura e eventual contratação de empresa especializada e qualificada na prestação de serviços de segurança patrimonial armada.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "26989715000102-1-001755/2025",
+        "orgao_nome": "MINISTERIO PUBLICO DA UNIAO",
+        "title": "Edital nº 90001/2025",
+        "description": "Contratação de serviços continuados com dedicação exclusiva de mão de obra, na categoria VIGILÂNCIA (armada) para a Procuradoria da República em Mato Grosso e PRMs vinculadas, conforme condições e exigências estabelecidas neste instrumento e em seus anexos.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00396895000125-1-000248/2025",
+        "orgao_nome": "MINISTERIO DA AGRICULTURA, PECUARIA E ABASTECIMENTO",
+        "title": "Edital nº 90007/2025",
+        "description": "Contratação de Serviços de Vigilância Armada para as unidades da Comissão Executiva do Plano da Lavoura Cacaueira - CEPLAC, localizadas nos estados do Amazonas e Pará.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "15126437000143-1-002751/2024",
+        "orgao_nome": "EMPRESA BRASILEIRA DE SERVIÇOS HOSPITALARES",
+        "title": "Edital nº 90087/2024",
+        "description": "Contratação de serviços continuados de vigilância com dedicação exclusiva de de mão de obra",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "10806496000149-1-000071/2023",
+        "orgao_nome": "INSTITUTO FEDERAL DE EDUCACAO, CIENCIA E TECNOLOGIA DO PIAUI",
+        "title": "Edital nº 00078/2023",
+        "description": "Contratação de empresa especializada para prestação de serviços continuados de vigilância patrimonial armada, diurna e noturna, em regime de empreitada global, a serem executados nas dependências do Instituto Federal do Piauí - Campus de São Raimundo Nonato e demais órgãos participantes.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "09283185000163-1-000010/2026",
+        "orgao_nome": "JOAO PESSOA TRIBUNAL DE JUSTICA DO ESTADO DA PARAIBA",
+        "title": "Ato que autoriza a Contratação Direta nº 116/2026",
+        "description": "Contratação para prestação de serviços de vigilância armada, que compreenderá o fornecimento de mão de obra, EPIs e equipamentos necessários e adequados à execução dos serviços",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "10820882000195-1-000056/2024",
+        "orgao_nome": "INSTITUTO FEDERAL DE EDUCACAO, CIENCIA E TECNOLOGIA DO AMAPA",
+        "title": "Edital nº 90014/2024",
+        "description": "Contratação de Serviços de Vigilância Patrimonial Armada a serem executados com regime de dedicação exclusiva de mão de obra.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "82951351000142-1-000458/2025",
+        "orgao_nome": "SECRETARIA DE ESTADO DA ADMINISTRACAO",
+        "title": "Edital nº 464/2025",
+        "description": "Contratação de empresa especializada na prestação de serviços continuados de vigilância armada para a Fundação Catarinense de Educação Especial.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "10830301000104-1-000017/2025",
+        "orgao_nome": "INSTITUTO FEDERAL DE EDUCACAO, CIENCIA E TECNOLOGIA DO SERTAO PERNAMBUCANO",
+        "title": "Edital nº 90007/2025",
+        "description": "Contratação de serviços contínuos de vigilância armada, motorizada ou não, para atender aos campi e Reitoria do IFSertãoPE.",
+        "valorTotalEstimado": null
+      }
+    ]
+  },
+  {
+    "query": "Material de expediente e escritório",
+    "objeto": "Aquisição de materiais de expediente, papelaria e suprimentos de escritório",
+    "sinonimos": [
+      "papel a4",
+      "caneta",
+      "suprimentos de escritório",
+      "papelaria"
+    ],
+    "total_candidatos_retornados": 20,
+    "candidatos": [
+      {
+        "numero_controle_pncp": "14218952000190-1-000094/2025",
+        "orgao_nome": "MUNICIPIO DE QUEIMADAS",
+        "title": "Edital nº 040/2025",
+        "description": "EVENTUAL CONTRATAÇÃO DE EMPRESA PARA FORNECIMENTO DE MATERIAL DE EXPEDIENTE E ESCRITÓRIO PARA ATENDER AS NECESSIDADES DAS SECRETARIAS DESTE MUNICÍPIO.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "31010615000122-1-000003/2025",
+        "orgao_nome": "FUNDO MUNICIPAL DE EDUCACAO",
+        "title": "Ato que autoriza a Contratação Direta nº DISPEMG002-2025/2025",
+        "description": "Contratação de empresa especializada para aquisição de material de escritório e expediente para atender as necessidades do fundo municipal de educação.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394502000144-1-003212/2022",
+        "orgao_nome": "COMANDO DA MARINHA",
+        "title": "Aviso de Contratação Direta nº 00041/2022",
+        "description": "Aquisição de material de escritório e expediente para repor o estoque do Paiol de Material comum deste Centro",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07570518000100-1-000015/2025",
+        "orgao_nome": "MUNICIPIO DE PEREIRO",
+        "title": "Edital nº 0606.01/2025/2025",
+        "description": "AQUISIÇÃO DE MATERIAL DE EXPEDIENTE DESTINADOS A ATENDER AS NECESSIDADES DAS DIVERSAS SECRETARIAS DO MUNICÍPIO DE PEREIRO-CE, CONFORME ANEXO I.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "83602151000147-1-000006/2024",
+        "orgao_nome": "CAMARA MUNICIPAL DE BRUSQUE",
+        "title": "Ato que autoriza a Contratação Direta nº PRD 4/2024",
+        "description": "Material de expediente/escritório",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "12200176000176-1-000110/2024",
+        "orgao_nome": "ESTADO DE ALAGOAS",
+        "title": "Aviso de Contratação Direta nº 90007/2024",
+        "description": "Material de Expediente​ e Escritório",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07954480000179-1-005444/2024",
+        "orgao_nome": "ESTADO DO CEARA",
+        "title": "Aviso de Contratação Direta nº 202412411/2024",
+        "description": "Material de expediente (escritório) ",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "18307512000160-1-000024/2025",
+        "orgao_nome": "MUNICIPIO DE VIRGINOPOLIS",
+        "title": "Edital nº 4/2025",
+        "description": "MATERIAL DE ESCRITÓRIO E EXPEDIENTE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "42498733000148-1-001494/2025",
+        "orgao_nome": "MUNICIPIO DE RIO DE JANEIRO",
+        "title": "Aviso de Contratação Direta nº 90815/2025",
+        "description": "Material escritório e expediente.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "49559628000110-1-000019/2025",
+        "orgao_nome": "MAIRINQUE CAMARA MUNICIPAL",
+        "title": "Aviso de Contratação Direta nº 7/2025",
+        "description": "Material de Expediente e Escritório´´",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45276128000110-1-000730/2024",
+        "orgao_nome": "MUNICIPIO DE ARARAQUARA",
+        "title": "Ato que autoriza a Contratação Direta nº 2296/2024",
+        "description": "MATERIAL DE CONSUMO: MATERIAL DE EXPEDIENTE/ESCRITÓRIO",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "78640489000153-1-001013/2025",
+        "orgao_nome": "UNIVERSIDADE ESTADUAL DE LONDRINA",
+        "title": "Aviso de Contratação Direta nº 23/2025",
+        "description": "MATERIAL DE ESCRITÓRIO, ETIQUETAS E MATERIAL DE EXPEDIENTE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "13894878000160-1-000009/2025",
+        "orgao_nome": "MUNICIPIO DE JEQUIE",
+        "title": "Edital nº 003/2025",
+        "description": "AQUISIÇÃO DE MATERIAL DE EXPEDIENTE/ESCRITÓRIO DESTINADO ÀS NECESSIDADES DA SMS.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "92871532000112-1-000050/2025",
+        "orgao_nome": "MUNICIPIO DE NOVA PADUA",
+        "title": "Edital nº 7/2025",
+        "description": "AQUISIÇÃO DE MATERIAL DE EXPEDIENTE, DE ESCRITÓRIO E ESPORTIVO",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "74068982000190-1-000012/2024",
+        "orgao_nome": "CAMARA MUNICIPAL DE BORDA DA MATA",
+        "title": "Ato que autoriza a Contratação Direta nº 12/2024",
+        "description": "Aquisição de material de escritório/expediente Câmara Municipal de Borda da Mata.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "13606702000165-1-000015/2025",
+        "orgao_nome": "MUNICIPIO DE AGUA FRIA",
+        "title": "Edital nº 012-2025/2025",
+        "description": "REGISTRO DE PREÇOS PARA FUTURA E EVENTUAL CONTRATAÇÃO DE EMPRESA PARA FORNECIMENTO DE MATERIAL DE ESCRITÓRIO E EXPEDIENTE PARA ATENDER AS NECESSIDADES DO MUNICÍPIO DE ÁGUA FRIA-BAHIA",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01613770000172-1-000041/2022",
+        "orgao_nome": "MUNICIPIO DE IMBAU",
+        "title": "Edital nº 37/2022",
+        "description": "aquisição de material de expediente e escritório",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "77778744000166-1-000009/2023",
+        "orgao_nome": "SANTO ANTONIO DA PLATINA CAMARA DE VEREADORES",
+        "title": "Aviso de Contratação Direta nº PRD 8/2023",
+        "description": "Aquisição de material de expediente e de escritório.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01002322000132-1-000022/2023",
+        "orgao_nome": "PROCURADORIA GERAL DO ESTADO DO AMAPA",
+        "title": "Edital nº 0144/2023",
+        "description": "AQUISIÇÃO DE MATERIAL DE EXPEDIENTE E ESCRITÓRIO",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "00394452000103-1-011486/2023",
+        "orgao_nome": "COMANDO DO EXERCITO",
+        "title": "Aviso de Contratação Direta nº 00049/2023",
+        "description": "Aquisição de material de expediente e escritório",
+        "valorTotalEstimado": null
+      }
+    ]
+  },
+  {
+    "query": "Aquisição de veículos automotores",
+    "objeto": "Aquisição de veículos automotores utilitários e motocicletas para frota municipal",
+    "sinonimos": [
+      "automóveis",
+      "veículos zero km",
+      "frota de veículos",
+      "motocicleta"
+    ],
+    "total_candidatos_retornados": 20,
+    "candidatos": [
+      {
+        "numero_controle_pncp": "01409580000138-1-003420/2025",
+        "orgao_nome": "ESTADO DE GOIAS",
+        "title": "Edital nº 115767/2025",
+        "description": "Registro de preços para eventual contratação de empresa especializada no fornecimento de veículos novos (zero quilômetro) de diversos tipos — incluindo carros hatch, sedã, SUV, picape média, motocicletas e ônibus — destinados a atender às necessidades dos órgãos da Administração Pública do Estado de Goiás, conforme especificações técnicas estabelecidas no Termo de Referência.\r\n \r\n\r\n ",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01409580000138-1-002289/2025",
+        "orgao_nome": "ESTADO DE GOIAS",
+        "title": "Edital nº 115434/2025",
+        "description": "Aquisição de Veículos tipo Passeio, Caminhonete, Ambulância e Van de vacinação - Programa Goiás do Crescimento",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01409580000138-1-002414/2025",
+        "orgao_nome": "ESTADO DE GOIAS",
+        "title": "Edital nº 114373/2025",
+        "description": "Aquisição de veículos do tipo Hatch, SUV e Picape.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "95640736000130-1-000022/2026",
+        "orgao_nome": "MUNICIPIO DE ALTO PARAISO",
+        "title": "Edital nº 13 | Processo 24/2026",
+        "description": "REGISTRO DE PRECOS PARA FUTURA E EVENTUAL CONTRATACAO DE EMPRESA ESPECIALIZADA PARA FORNECIMENTO DE PECAS AUTOMOTIVAS  NOVAS  ORIGINAIS  GENUINAS OU DE PRIMEIRA LINHA   PNEUS  FILTROS E LUBRIFICANTES  BEM COMO PRESTACAO DE SERVICOS DE MANUTENCAO COM REPOSICAO DE PECAS  PARA VEICULOS LEVES E PESADOS",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "95640553000115-1-000091/2024",
+        "orgao_nome": "MUNICIPIO DE IVATE",
+        "title": "Edital nº 31/2024",
+        "description": "aquisição de peças para veículos automotores categorizados como leves e pesados. Surge a necessidade pela  demanda contínua por manutenção e atualização da frota da Prefeitura municipal de Ivaté/PR.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "95640736000130-1-000010/2025",
+        "orgao_nome": "MUNICIPIO DE ALTO PARAISO",
+        "title": "Edital nº 6 | Processo 9/2025",
+        "description": "REGISTRO DE PRECO PARA FUTURA E EVENTUAL AQUISICAO DE PECAS NOVAS  ORIGINAIS  GENUINAS OU PRIMEIRA LINHA  PNEUS  FILTROS  LUBRIFICANTES E PRESTACAO DE SERVICOS DE REPOSICAO DE PECAS EM QUALIDADE PARA VEICULOS AUTOMOTORES CATEGORIZADOS COMO LEVES E PESADOS DA FROTA DA PREFEITURA MUNICIPAL DE ALTO PAR",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01409580000138-1-002508/2024",
+        "orgao_nome": "ESTADO DE GOIAS",
+        "title": "Edital nº 107898/2024",
+        "description": "Aquisição de 5 (cinco) veículos de passeio e 1 (um) veículo de passageiros tipo van para atendimento das demandas das Unidades Universitárias de Anápólis - CSEH - Nelson de Abreu Júnior, Niquelândia, Posse e Luziânia, com recursos oriundos de emendas impositivas estaduais e convênio federal.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01409580000138-1-001231/2025",
+        "orgao_nome": "ESTADO DE GOIAS",
+        "title": "Edital nº 112126/2025",
+        "description": "Aquisição de veículos Hatch.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-002155/2025",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 281/2025",
+        "description": "CREDENCIAMENTO- AQUISIÇÃO DE COMBUSTÍVEIS PARA VEÍCULOS DA SECRETARIA DE ASSISTÊNCIA SOCIAL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-000035/2026",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 10/2026",
+        "description": "AQUISIÇÃO DE COMBUSTÍVEL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-000043/2026",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 56/2026",
+        "description": "AQUISIÇÃO DE COMBUSTÍVEL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-000049/2026",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 58/2026",
+        "description": "AQUISIÇÃO DE COMBUSTÍVEL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-000050/2026",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 53/2026",
+        "description": "AQUISIÇÃO DE COMBUSTÍVEL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-000051/2026",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 55/2026",
+        "description": "AQUISIÇÃO DE COMBUSTÍVEL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-000052/2026",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 57/2026",
+        "description": "AQUISIÇÃO DE COMBUSTÍVEL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-000054/2026",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 54/2026",
+        "description": "AQUISIÇÃO DE COMBUSTÍVEL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-000055/2026",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 51/2026",
+        "description": "AQUISIÇÃO DE COMBUSTÍVEL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-002264/2025",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 0012/2025",
+        "description": "AQUISIÇÃO DE COMBUSTÍVEL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "46596151000155-1-002265/2025",
+        "orgao_nome": "MUNICIPIO DA ESTANCIA TURISTICA DE OLIMPIA",
+        "title": "Ato que autoriza a Contratação Direta nº 0011/2025",
+        "description": "AQUISIÇÃO DE COMBUSTÍVEL",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "08876104000176-1-000019/2025",
+        "orgao_nome": "MUNICIPIO DE PASSAGEM",
+        "title": "Edital nº 020/2025",
+        "description": "[Portal de Compras Públicas] - Aquisição parcelada de peças para veículos automotores (1ª linha), para manutenção preventiva e corretiva da frota (máquinas pesadas) do município de Passagem – PB, até o final do exercício de 2025, que obedecerá às disposições da Lei Federal nº 14.133 de 01 de abril de 2021",
+        "valorTotalEstimado": null
+      }
+    ]
+  },
+  {
+    "query": "Locação de impressoras multifuncionais",
+    "objeto": "Locação de impressoras e multifuncionais com outsourcing de impressão e bilhetagem",
+    "sinonimos": [
+      "outsourcing de impressão",
+      "locação de equipamentos de impressão",
+      "copiadoras"
+    ],
+    "total_candidatos_retornados": 20,
+    "candidatos": [
+      {
+        "numero_controle_pncp": "01612163000198-1-000016/2026",
+        "orgao_nome": "MUNICIPIO DE PICARRA",
+        "title": "Edital nº 9.2026-009/2026",
+        "description": "[Portal de Compras Públicas] - Contratação de empresa especializada em locação de impressoras multifuncinais, com fornecimento de todo material de consumo, troca de toner,  peças e assistência técnica, para atender as necessidades dessas unidades gestoras, deste municipio.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01612163000198-1-000009/2026",
+        "orgao_nome": "MUNICIPIO DE PICARRA",
+        "title": "Edital nº 9.2026-006/2026",
+        "description": "[Portal de Compras Públicas] - Contratação de empresa especializada em locação de impressoras  multifuncinais, com fornecimento de todo material de consumo, troca de toner,  peças e assistência técnica, para atender as necessidades dessas unidades gestoras, deste municipio.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "08916124000123-1-000024/2026",
+        "orgao_nome": "MUNICIPIO DE SAO VICENTE DO SERIDO",
+        "title": "Aviso de Contratação Direta nº 6/2026",
+        "description": "CONTRATAÇÃO DE EMPRESA PARA LOCAÇÕES DE IMPRESSORAS MULTIFUNCIONAIS",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "77001329000100-1-000017/2025",
+        "orgao_nome": "MUNICIPIO DE PIRAI DO SUL",
+        "title": "Edital nº 08/2025",
+        "description": "Contratação de empresa especializada na locação de Impressoras Multifuncionais Laser Monocromáticas, Multifuncionais Laser Coloridas, Laser Monocromáticas, Impressoras Térmicas, Impressoras Matriciais, Impressoras Plotter e Scanners, incluindo Assistência Técnica Preventiva e Corretiva, com Fornecimento de Peças e Suprimentos.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45663556000104-1-000104/2025",
+        "orgao_nome": "MUNICIPIO DE CASTILHO",
+        "title": "Ato que autoriza a Contratação Direta nº 58/2025",
+        "description": "Contratação de empresa especializada na locação de impressoras multifuncionais, para atender diversas Secretarias deste Município.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "96484134000102-1-000064/2025",
+        "orgao_nome": "INSTITUTO DE PREVIDENCIA DO MUNICIPIO DE JACAREI",
+        "title": "Ato que autoriza a Contratação Direta nº 47/2025",
+        "description": "contratação de empresa especializada de locação de 04 quatro) impressoras multifuncionais, sendo 03 impressoras multifuncionais monocromáticas e 01 (uma) multifuncional colorida, também denominado de outsourcing de impressão, com fornecimento de assistência técnica para manutenção corretiva e preventiva, incluindo substituição de peças, insumos, suprimentos e materiais de consumo (tonner ilimitado, revelador, cilindros, entre outros), exceto papel. ",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01729464000104-1-000004/2024",
+        "orgao_nome": "CAMARA MUNICIPAL DE SAO JOSE DA BARRA",
+        "title": "Ato que autoriza a Contratação Direta nº 000010/2024",
+        "description": "Contratação de empresa especializada para locação de impressoras multifuncionais para atende a necessidade da Câmara Municipal de São José da Barra/MG",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07544786000157-1-000009/2026",
+        "orgao_nome": "SERVICO AUTONOMO DE AGUA E ESGOSTO DE ITAPAGE",
+        "title": "Aviso de Contratação Direta nº 2026.02.27.01DL/2026",
+        "description": "Contratação de empresa para  locação de impressoras multifuncionais para suprir  \nas necessidades do Serviço Autônomo de Água e Esgoto de Itapajé-CE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "08778268000160-1-001224/2025",
+        "orgao_nome": "SECRETARIA DE ESTADO DA SAUDE - SES",
+        "title": "Ato que autoriza a Contratação Direta nº 25213-025/2025",
+        "description": "Locação e Manutenção de Impressoras Multifuncionais e Monocromáticas",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "17730011000120-1-000059/2025",
+        "orgao_nome": "MUNICIPIO DE ARGIRITA",
+        "title": "Edital nº 86/2025",
+        "description": "Registro de preço para futura e eventual contratação de empresa especializada em locação de impressoras multifuncionais, sem franquia mínima, incluindo a manutenção preventiva e corretiva dos equipamentos com substituição de peças e componentes e materiais utilizados na manutenção  e fornecimento de insumos,exceto papel,pelo período de 12 meses, em atendimento às Secretarias Municipais",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "08778268000160-1-000214/2026",
+        "orgao_nome": "SECRETARIA DE ESTADO DA SAUDE - SES",
+        "title": "Ato que autoriza a Contratação Direta nº 25235-004/2026",
+        "description": "Contratação de empresa especializada na locação e manutenção de impressoras multifuncionais e monocromáticas",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "41779117000100-1-000027/2026",
+        "orgao_nome": "DEPARTAMENTO MUNICIPAL AUTONOMO DE AGUA E ESGOTO",
+        "title": "Ato que autoriza a Contratação Direta nº 12/2026",
+        "description": "Prestação de serviços de locação de impressoras multifuncionais para uso na sede do DMAAE de Ouro Fino.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "95996104000104-1-000021/2025",
+        "orgao_nome": "MUNICIPIO DE MONTE CARLO",
+        "title": "Edital nº 012/2025",
+        "description": "-  A CONTRATAÇÃO DE EMPRESA PARA LOCAÇÃO DE IMPRESSORAS MULTIFUNCIONAIS LASER COM SUPORTE TÉCNICO E FORNECIMENTO DE SUPRIMENTOS, (TONER PEÇAS PARA AS MAQUINAS), MAQUINAS INSTALADAS SUPORTE TÉCNICO ATÉ 24 HORAS\r\n1.1\t, conforme quantidades e características técnicas descritas nos Anexos I e II deste edital.\r\n",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07185524000143-1-000013/2024",
+        "orgao_nome": "FUNDACAO DJALMA MARINHO",
+        "title": "Ato que autoriza a Contratação Direta nº DL10/2024",
+        "description": "Contratação de empresa para prestação de serviço de locação de impressoras multifuncionais, para atender às necessidades da Fundação Djalma Marinho.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "45728326000178-1-000022/2026",
+        "orgao_nome": "MUNICIPIO DE GUAPIACU",
+        "title": "Edital nº 9/2026",
+        "description": "Contratação de serviço de locação de impressoras multifuncionais",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "07756646000142-1-000028/2026",
+        "orgao_nome": "MUNICIPIO DE REDENCAO",
+        "title": "Edital nº 016/2026PESRP/2026",
+        "description": "REGISTRO DE PREÇO PARA CONTRATAÇÃO DE EMPRESAS ESPECIALIZADAS NA LOCAÇÃO DE IMPRESSORAS MULTIFUNCIONAIS E MÁQUINAS COPIADORAS PARA ATENDER AS NECESSIDADES DAS DIVERSAS SECRETARIAS DO MUNICIPIO DE REDENÇÃO/CE",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "91900381000110-1-000059/2026",
+        "orgao_nome": "MUNICIPIO DE MINAS DO LEAO",
+        "title": "Edital nº 066/2026",
+        "description": "[Portal de Compras Públicas] - Contratação de empresa especializada para a prestação de serviços continuados de locação de impressoras multifuncionais corporativas.",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "01612489000115-1-000032/2026",
+        "orgao_nome": "MUNICIPIO DE CHAPADA GAUCHA",
+        "title": "Edital nº 11/2026",
+        "description": "CONTRATAÇÃO DE EMPRESA PARA LOCAÇÃO DE MÁQUINAS COPIADORAS SEM AVARIAS EM PERFEITA CONDIÇÃO DE FUNCIONAMENTO PARA ADMINISTRAÇAO MUNICIPAL, COM MANUTENÇÃO PREVENTIVA E CORRETIVA COM FORNECIMENTO DE PEÇAS E COMPONENTES NECESSÁRIOS À MANUTENÇÃO, TREINAMENTO DOS OPERADORES DOS EQUIPAMENTOS, FORNECIMENTO DE MATERIAL DE CONSUMO PARA UTILIZAÇÃO, EXCETO PAPEL E GRAMPO",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "50333624000107-1-000003/2023",
+        "orgao_nome": "VOTORANTIM CAMARA MUNICIPAL",
+        "title": "Edital nº 2/2023",
+        "description": "Locação de impressoras multifuncionais",
+        "valorTotalEstimado": null
+      },
+      {
+        "numero_controle_pncp": "24659161000150-1-000001/2023",
+        "orgao_nome": "CAMARA MUNICIPAL DE SONORA",
+        "title": "Edital nº 2/2023",
+        "description": "CONTRATAÇÃO DE EMPRESA NO RAMO PERTINENTE PARA A LOCAÇÃO DE 07 (SETE) IMPRESSORAS MULTIFUNCIONAIS NOVAS, COM OS SERVIÇOS DE INSTALAÇÃO, MANUTENÇÃO PREVENTIVA E CORRETIVA DURANTE O PERÍODO DE VIGÊNCIA CONTRATUAL.\r\n",
+        "valorTotalEstimado": null
+      }
+    ]
+  }
+]

@@ -7,7 +7,12 @@ class BaseDeConhecimento:
     existam milhares de documentos. Por enquanto, lê os arquivos em disco e injeta o texto.
     """
     def __init__(self, diretorio_base: str = "data/knowledge_base"):
-        self.diretorio_base = os.path.abspath(os.path.join(os.getcwd(), '..', diretorio_base))
+        if os.path.isabs(diretorio_base):
+            self.diretorio_base = diretorio_base
+        else:
+            self.diretorio_base = os.path.abspath(
+                os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", diretorio_base)
+            )
         
         # Garante que o diretório exista
         if not os.path.exists(self.diretorio_base):

@@ -1,11 +1,37 @@
 import asyncio
 import logging
+import re
 from typing import List, Dict, Any, Optional
 
 from sqlalchemy.orm import Session
 from notebooklm import NotebookLMClient
 
 logger = logging.getLogger(__name__)
+
+def clean_json_response(text: str) -> str:
+    """
+    Sanitiza a resposta da LLM do NotebookLM extraindo o bloco JSON.
+    Tenta primeiro localizar blocos ```json ... ``` ou ``` ... ```.
+    Se não encontrar, tenta localizar do primeiro '{' até o último '}'.
+    """
+    if not text:
+        return ""
+    
+    json_block_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.IGNORECASE)
+    if json_block_match:
+        extracted = json_block_match.group(1).strip()
+        start = extracted.find('{')
+        end = extracted.rfind('}')
+        if start != -1 and end != -1 and end >= start:
+            return extracted[start:end+1]
+        return extracted
+
+    start = text.find('{')
+    end = text.rfind('}')
+    if start != -1 and end != -1 and end >= start:
+        return text[start:end+1]
+
+    return text.strip()
 
 class NotebookLMService:
     """
@@ -109,29 +135,27 @@ class NotebookLMService:
                 logger.info(f"Fazendo upload da fonte {filename} para o Notebook {notebook_id}...")
                 new_source = await client.sources.add_file(notebook_id, file_path)
                 uploaded_source_ids.append(new_source.id)
+                current_source_names[filename] = new_source.id
                 
         return uploaded_source_ids
 
     async def query_candidate(self, notebook_id: str, source_ids: List[str], prompt: str) -> str:
         """
         Faz uma query ao NotebookLM explicitamente filtrando pelos source_ids do candidato.
+        Sanitiza a resposta via Regex para garantir um JSON limpo.
         """
         client = await self.get_client()
         logger.info(f"Consultando Notebook {notebook_id} com filtro para {len(source_ids)} fontes...")
         
-        from notebooklm.types import CitedSourceSelection
-        
-        # Cria a seleção de fontes filtrada (a API exata pode requerer instanciar CitedSourceSelection)
-        # O argumento source_ids em chat.ask() geralmente aceita uma lista de IDs.
-        # Caso precise ser `selected_sources`, a assinatura real de `client.chat.ask` da lib notebooklm_py é:
-        # ask(notebook_id: str, query: str, selected_sources: list[str] = None)
         try:
             response = await client.chat.ask(
                 notebook_id=notebook_id,
                 query=prompt,
                 selected_sources=source_ids
             )
-            return response.text
+            raw_text = response.text if hasattr(response, "text") else str(response)
+            return clean_json_response(raw_text)
         except Exception as e:
             logger.error(f"Erro ao consultar NotebookLM: {e}")
             raise
+

@@ -1,0 +1,308 @@
+import React, { useState, useEffect } from 'react';
+import { useWorkspaceStore } from '../store/workspaceStore';
+
+export function ReportModal() {
+  const {
+    currentWorkspace,
+    candidates,
+    isReportModalOpen,
+    setReportModalOpen,
+    isFetchingReportPreview,
+    reportPreviewData,
+    fetchReportPreview,
+    exportReport
+  } = useWorkspaceStore();
+
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [metricaRef, setMetricaRef] = useState('mediana');
+  const [observacoes, setObservacoes] = useState('');
+  const [isExporting, setIsExporting] = useState(false);
+
+  // Inicializa a seleção com candidatos não descartados
+  useEffect(() => {
+    if (isReportModalOpen && candidates) {
+      const initialSelected = candidates
+        .filter(c => c.user_flag === 'applicable' || (!c.user_flag && c.triagem_resultado !== 'DISCARD'))
+        .map(c => c.id);
+      setSelectedIds(initialSelected);
+    }
+  }, [isReportModalOpen, candidates]);
+
+  // Recarrega a prévia quando os selecionados ou a métrica mudam
+  useEffect(() => {
+    if (isReportModalOpen && currentWorkspace) {
+      fetchReportPreview(selectedIds, metricaRef, observacoes);
+    }
+  }, [isReportModalOpen, selectedIds, metricaRef]);
+
+  if (!isReportModalOpen) return null;
+
+  const handleToggleCandidate = (id) => {
+    setSelectedIds(prev =>
+      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleSelectAll = () => {
+    if (selectedIds.length === candidates.length) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(candidates.map(c => c.id));
+    }
+  };
+
+  const handleExport = async (format) => {
+    setIsExporting(true);
+    await exportReport(selectedIds, metricaRef, observacoes, format);
+    setIsExporting(false);
+  };
+
+  const stats = reportPreviewData?.estatisticas || {
+    quantidade_amostras: 0,
+    media: 0,
+    mediana: 0,
+    percentil_25: 0,
+    percentil_75: 0,
+    desvio_padrao: 0,
+    referencia_recomendada: 0
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col border border-slate-100 overflow-hidden text-slate-800">
+        
+        {/* Modal Header */}
+        <div className="bg-slate-900 text-white p-6 flex justify-between items-center shrink-0">
+          <div>
+            <div className="flex items-center space-x-2">
+              <span className="text-2xl">📊</span>
+              <h2 className="text-xl font-bold tracking-tight">Relatório de Fechamento & Pesquisa de Mercado</h2>
+            </div>
+            <p className="text-slate-400 text-xs mt-1">Consolidação Estatística (Art. 23 da Lei 14.133/2021) e Parecer Auditável</p>
+          </div>
+          <button
+            onClick={() => setReportModalOpen(false)}
+            className="text-slate-400 hover:text-white text-2xl font-semibold leading-none p-1 rounded-lg hover:bg-slate-800 transition-colors"
+          >
+            &times;
+          </button>
+        </div>
+
+        {/* Modal Body */}
+        <div className="p-6 overflow-y-auto space-y-6">
+          
+          {/* Quadro Sintético de Estatísticas Art. 23 */}
+          <div>
+            <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider mb-3 flex items-center gap-2">
+              <span>📈</span> Quadro Estatístico Apurado
+            </h3>
+            
+            {isFetchingReportPreview ? (
+              <div className="p-8 text-center bg-slate-50 rounded-xl border border-slate-200 text-slate-500 animate-pulse">
+                Calculando estatísticas e sintetizando dados da amostra...
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-teal-50 border border-teal-200 rounded-xl p-3 text-center">
+                  <div className="text-xs text-teal-700 font-semibold uppercase">Amostras Válidas</div>
+                  <div className="text-2xl font-black text-teal-900 mt-1">{stats.quantidade_amostras}</div>
+                </div>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-center">
+                  <div className="text-xs text-slate-500 font-semibold uppercase">Média Aritmética</div>
+                  <div className="text-lg font-bold text-slate-800 mt-1">
+                    R$ {stats.media?.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+
+                <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-3 text-center ring-2 ring-emerald-500/20">
+                  <div className="text-xs text-emerald-700 font-semibold uppercase">Mediana (P50)</div>
+                  <div className="text-lg font-black text-emerald-900 mt-1">
+                    R$ {stats.mediana?.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-center">
+                  <div className="text-xs text-slate-500 font-semibold uppercase">P25 — P75</div>
+                  <div className="text-xs font-bold text-slate-700 mt-2">
+                    R$ {stats.percentil_25?.toLocaleString('pt-BR', { minimumFractionDigits: 0 })} — R$ {stats.percentil_75?.toLocaleString('pt-BR', { minimumFractionDigits: 0 })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Seleção de Métrica de Referência */}
+            <div className="mt-4 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <span className="text-xs font-bold text-slate-700 uppercase">Preço de Referência Escolhido:</span>
+              <div className="flex items-center gap-4 text-xs font-medium">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="metricaRef"
+                    value="mediana"
+                    checked={metricaRef === 'mediana'}
+                    onChange={() => setMetricaRef('mediana')}
+                    className="accent-teal-600 w-4 h-4"
+                  />
+                  <span>Mediana (Recomendada Art. 23)</span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="metricaRef"
+                    value="media"
+                    checked={metricaRef === 'media'}
+                    onChange={() => setMetricaRef('media')}
+                    className="accent-teal-600 w-4 h-4"
+                  />
+                  <span>Média Aritmética</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Seleção Dinâmica de Candidatos */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
+                <span>📋</span> Candidatos para a Amostragem ({selectedIds.length}/{candidates?.length || 0})
+              </h3>
+              <button
+                onClick={handleSelectAll}
+                className="text-xs font-semibold text-teal-700 hover:text-teal-900 transition-colors"
+              >
+                {selectedIds.length === candidates?.length ? 'Desmarcar Todos' : 'Marcar Todos'}
+              </button>
+            </div>
+
+            <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-slate-50/50">
+              {candidates && candidates.length > 0 ? (
+                candidates.map(cand => {
+                  const isChecked = selectedIds.includes(cand.id);
+                  const isApplicable = cand.user_flag === 'applicable';
+                  const isDiscard = cand.triagem_resultado === 'DISCARD';
+                  const simPct = Math.round((cand.semantic_similarity || 0.5) * 100);
+
+                  return (
+                    <label
+                      key={cand.id}
+                      className={`flex items-center justify-between p-3 hover:bg-slate-100/80 cursor-pointer transition-colors text-xs ${
+                        isChecked ? 'bg-teal-50/40' : 'opacity-75'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 pr-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => handleToggleCandidate(cand.id)}
+                          className="accent-teal-600 w-4 h-4 rounded shrink-0"
+                        />
+                        <div className="truncate">
+                          <div className="font-semibold text-slate-800 truncate">
+                            {cand.title || cand.numero_controle_pncp}
+                          </div>
+                          <div className="text-slate-500 text-[11px] truncate">
+                            {cand.orgao_nome} ({cand.uf}) • {cand.numero_controle_pncp}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                          simPct >= 80 ? 'bg-emerald-100 text-emerald-800' :
+                          simPct >= 50 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-700'
+                        }`}>
+                          {simPct}% SIM
+                        </span>
+
+                        <span className="font-bold text-slate-700">
+                          {cand.valor_estimado ? `R$ ${cand.valor_estimado.toLocaleString('pt-BR')}` : 'S/ Valor'}
+                        </span>
+                      </div>
+                    </label>
+                  );
+                })
+              ) : (
+                <div className="p-4 text-center text-slate-400">Nenhum candidato encontrado no workspace.</div>
+              )}
+            </div>
+          </div>
+
+          {/* Prévia da Síntese Executiva / Parecer */}
+          {reportPreviewData && (
+            <div className="space-y-3">
+              <div>
+                <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  📝 Síntese Executiva Gerada pelo Maestro LLM
+                </h4>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 leading-relaxed max-h-32 overflow-y-auto">
+                  {reportPreviewData.sintese_executiva}
+                </div>
+              </div>
+
+              <div>
+                <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                  ⚖️ Parecer Técnico Auditável (Art. 23)
+                </h4>
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 leading-relaxed max-h-32 overflow-y-auto">
+                  {reportPreviewData.parecer_tecnico_auditavel}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Observações Customizadas */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+              💬 Observações / Notas Adicionais do Usuário
+            </label>
+            <textarea
+              value={observacoes}
+              onChange={(e) => setObservacoes(e.target.value)}
+              placeholder="Adicione ressalvas, regras locais ou observações técnicas adicionais..."
+              className="w-full text-xs p-3 border border-slate-200 rounded-xl focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none resize-none h-20"
+            />
+          </div>
+        </div>
+
+        {/* Modal Footer / Download Actions */}
+        <div className="bg-slate-50 p-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <button
+            onClick={() => setReportModalOpen(false)}
+            className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 rounded-xl transition-colors"
+          >
+            Cancelar
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              disabled={isExporting || selectedIds.length === 0}
+              onClick={() => handleExport('json')}
+              className="px-3 py-2 text-xs font-bold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-100 disabled:opacity-50 transition-colors flex items-center gap-1.5"
+            >
+              <span>📘</span> JSON
+            </button>
+
+            <button
+              disabled={isExporting || selectedIds.length === 0}
+              onClick={() => handleExport('pdf')}
+              className="px-3 py-2 text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl hover:bg-red-100 disabled:opacity-50 transition-colors flex items-center gap-1.5"
+            >
+              <span>📕</span> PDF
+            </button>
+
+            <button
+              disabled={isExporting || selectedIds.length === 0}
+              onClick={() => handleExport('excel')}
+              className="px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl shadow-sm disabled:opacity-50 transition-colors flex items-center gap-2"
+            >
+              <span>📗</span> Baixar Excel (.xlsx 3 Abas)
+            </button>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  );
+}

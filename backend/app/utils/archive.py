@@ -70,3 +70,41 @@ def extrair_arquivos_recursivo(nome_arquivo: str, bytes_arquivo: bytes, depth: i
         })
 
     return arquivos_extraidos
+
+
+def descompactar_e_salvar_disco(caminho_arquivo: str) -> List[str]:
+    """
+    Recebe o caminho de um arquivo local. Se for um arquivo compactado (ZIP, 7Z, RAR),
+    descompacta todos os seus arquivos internos recursivamente, salva no mesmo diretório
+    e retorna a lista de caminhos dos arquivos descompactados suportados (.pdf, .txt, .md, .docx, .doc).
+    Se não for compactado, retorna o próprio caminho se for formato suportado.
+    """
+    ext = caminho_arquivo.split('.')[-1].lower()
+    if ext not in ('zip', '7z', 'rar'):
+        if ext in ('pdf', 'txt', 'md', 'docx', 'doc'):
+            return [caminho_arquivo]
+        return []
+
+    try:
+        with open(caminho_arquivo, "rb") as f:
+            content = f.read()
+
+        extracted = extrair_arquivos_recursivo(os.path.basename(caminho_arquivo), content)
+        out_dir = caminho_arquivo + "_unpacked"
+        os.makedirs(out_dir, exist_ok=True)
+
+        valid_paths = []
+        for item in extracted:
+            fn = item["nome_limpo"]
+            inner_ext = fn.split('.')[-1].lower()
+            if inner_ext in ('pdf', 'txt', 'md', 'docx', 'doc'):
+                dest_path = os.path.join(out_dir, fn)
+                with open(dest_path, "wb") as out_f:
+                    out_f.write(item["bytes"])
+                valid_paths.append(dest_path)
+
+        return valid_paths
+    except Exception as e:
+        print(f"Erro ao descompactar arquivo de disco {caminho_arquivo}: {e}")
+        return []
+

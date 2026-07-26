@@ -1,3 +1,5 @@
+import logging
+import json
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
@@ -5,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.services.workspace_service import WorkspaceService
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/workspace", tags=["Workspace"])
 
@@ -350,4 +354,89 @@ async def deep_analysis_sample(
         "analisados": len(resultados),
         "resultados": resultados
     }
+
+
+# Schemas para Relatório de Síntese Consolidado (Fase 3 - Art. 23)
+class ReportPreviewRequest(BaseModel):
+    candidate_ids: Optional[List[int]] = None
+    metrica_referencia: str = Field(default="mediana", description="mediana ou media")
+    observacoes_usuario: Optional[str] = None
+
+class ReportExportRequest(BaseModel):
+    candidate_ids: Optional[List[int]] = None
+    metrica_referencia: str = Field(default="mediana", description="mediana ou media")
+    observacoes_usuario: Optional[str] = None
+    format: str = Field(default="excel", description="excel, pdf, ou json")
+
+@router.post("/{workspace_id}/relatorio/preview", summary="Gerar prévia do Relatório Consolidado de Pesquisa de Mercado (Art. 23)")
+async def report_preview(
+    workspace_id: str,
+    req: ReportPreviewRequest,
+    db: Session = Depends(get_db)
+):
+    from app.services.report_service import ReportService
+    service = ReportService()
+    try:
+        data = await service.obter_dados_relatorio_consolidado(
+            db=db,
+            workspace_id=workspace_id,
+            candidate_ids=req.candidate_ids,
+            metrica_ref=req.metrica_referencia,
+            observacoes_usuario=req.observacoes_usuario
+        )
+        return data
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Erro ao gerar prévia do relatório: {e}")
+
+@router.post("/{workspace_id}/relatorio/export", summary="Exportar o Relatório Consolidado (Excel .xlsx 3 abas, PDF ou JSON)")
+async def report_export(
+    workspace_id: str,
+    req: ReportExportRequest,
+    db: Session = Depends(get_db)
+):
+    from app.services.report_service import ReportService
+    service = ReportService()
+    try:
+        data = await service.obter_dados_relatorio_consolidado(
+            db=db,
+            workspace_id=workspace_id,
+            candidate_ids=req.candidate_ids,
+            metrica_ref=req.metrica_referencia,
+            observacoes_usuario=req.observacoes_usuario
+        )
+        fmt = (req.format or "excel").lower()
+
+        if fmt == "excel":
+            excel_stream = service.gerar_planilha_excel(data)
+            filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.xlsx"
+            return Response(
+                content=excel_stream.getvalue(),
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+            )
+        elif fmt == "pdf":
+            pdf_stream = service.gerar_relatorio_pdf(data)
+            filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.pdf"
+            return Response(
+                content=pdf_stream.getvalue(),
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+            )
+        elif fmt == "json":
+            json_bytes = json.dumps(data, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+            filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.json"
+            return Response(
+                content=json_bytes,
+                media_type="application/json",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+            )
+        else:
+            raise HTTPException(status_code=400, detail=f"Formato de exportação '{req.format}' inválido. Use excel, pdf ou json.")
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.exception("Erro ao exportar relatorio:")
+        raise HTTPException(status_code=500, detail=f"Erro ao exportar relatório: {e}")
 

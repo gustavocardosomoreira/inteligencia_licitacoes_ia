@@ -32,6 +32,7 @@ def get_router_for_tier(tier: str = "any") -> RouterLLM:
     """
     Retorna uma instância de RouterLLM configurada com providers habilitados do tier solicitado ('maestro', 'worker', ou 'any').
     Se nenhum provider do tier específico estiver ativo, faz fallback para todos os ativos ('any').
+    Para o tier 'maestro', força o filtro/priorização de modelos da família Gemini Pro (ex: gemini-1.5-pro, gemini-2.0-pro-exp).
     """
     from app.db.session import SessionLocal
     from app.db.models import LLMProvider
@@ -48,6 +49,14 @@ def get_router_for_tier(tier: str = "any") -> RouterLLM:
         else:
             providers = query.order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
 
+        if tier == "maestro" and providers:
+            # Prioriza modelos da família Gemini Pro (ex: gemini-1.5-pro, gemini-2.0-pro-exp)
+            def maestro_sort_key(p):
+                m = (p.model or "").lower()
+                is_gemini_pro = "gemini" in m and "pro" in m
+                return (0 if is_gemini_pro else 1, p.priority, p.id)
+            providers.sort(key=maestro_sort_key)
+
         if providers:
             configs = [
                 {"model": p.model, "api_key": p.api_key or "", "api_base": p.api_base}
@@ -58,6 +67,13 @@ def get_router_for_tier(tier: str = "any") -> RouterLLM:
         logger.warning(f"Erro ao filtrar LLMProvider por tier '{tier}': {e}. Usando RouterLLM padrão.")
     finally:
         db.close()
+
+    if tier == "maestro":
+        default_configs = [
+            {"model": "gemini-1.5-pro", "api_key": os.getenv("GEMINI_API_KEY", "")},
+            {"model": "gemini-2.0-pro-exp", "api_key": os.getenv("GEMINI_API_KEY", "")}
+        ]
+        return RouterLLM(models_config=default_configs)
 
     return RouterLLM()
 
@@ -230,33 +246,57 @@ class MaestroAgentService:
         candidates = query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limit).all()
         resultados = []
 
-        for cand in candidates:
-            # Roteamento de Tool
-            if self.notebooklm_tool and not force_local:
-                logger.info(f"Roteando análise profunda do candidato {cand.id} para NotebookLM_DeepAnalysis_Tool")
-                res = await self.notebooklm_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, self)
-                if res.get("status") == "erro":
-                    logger.warning(f"NotebookLM falhou. Fazendo fallback para Local_DeepAnalysis_Tool para candidato {cand.id}")
-                    res = await self.local_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, self)
-            else:
-                logger.info(f"Roteando análise profunda do candidato {cand.id} para Local_DeepAnalysis_Tool")
+        if not candidates:
+            return []
+
+        # Roteamento de Tool: NotebookLM em lote (analyze_batch) vs Local Deep Analysis Tool
+        if self.notebooklm_tool and not force_local:
+            logger.info(f"Roteando lote de {len(candidates)} candidatos para NotebookLMDeepAnalysisTool.analyze_batch")
+            batch_output = await self.notebooklm_tool.analyze_batch(
+                db=db,
+                workspace_id=workspace_id,
+                candidates=candidates,
+                objeto_ref=objeto_ref,
+                criterios_dict=criterios_dict,
+                agent=self
+            )
+            for item in batch_output:
+                cand = item["candidate"]
+                res = item["result"]
+                if res.get("status") == "concluido":
+                    cand.analise_profunda_json = json.dumps(res.get("analise"), ensure_ascii=False)
+                    cand.analise_profunda_status = "analyzed"
+                    cand.analise_profunda_updated_at = datetime.utcnow()
+                    db.commit()
+
+                    resultados.append({
+                        "candidate_id": cand.id,
+                        "numero_controle_pncp": cand.numero_controle_pncp,
+                        "orgao_nome": cand.orgao_nome,
+                        "analise_profunda": res.get("analise")
+                    })
+                else:
+                    cand.analise_profunda_status = "failed"
+                    db.commit()
+        else:
+            logger.info(f"Roteando {len(candidates)} candidatos para LocalDeepAnalysisTool")
+            for cand in candidates:
                 res = await self.local_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, self)
+                if res.get("status") == "concluido":
+                    cand.analise_profunda_json = json.dumps(res.get("analise"), ensure_ascii=False)
+                    cand.analise_profunda_status = "analyzed"
+                    cand.analise_profunda_updated_at = datetime.utcnow()
+                    db.commit()
 
-            if res.get("status") == "concluido":
-                cand.analise_profunda_json = json.dumps(res.get("analise"), ensure_ascii=False)
-                cand.analise_profunda_status = "analyzed"
-                cand.analise_profunda_updated_at = datetime.utcnow()
-                db.commit()
-
-                resultados.append({
-                    "candidate_id": cand.id,
-                    "numero_controle_pncp": cand.numero_controle_pncp,
-                    "orgao_nome": cand.orgao_nome,
-                    "analise_profunda": res.get("analise")
-                })
-            else:
-                cand.analise_profunda_status = "failed"
-                db.commit()
+                    resultados.append({
+                        "candidate_id": cand.id,
+                        "numero_controle_pncp": cand.numero_controle_pncp,
+                        "orgao_nome": cand.orgao_nome,
+                        "analise_profunda": res.get("analise")
+                    })
+                else:
+                    cand.analise_profunda_status = "failed"
+                    db.commit()
 
         return resultados
 

@@ -143,10 +143,12 @@ class PNCPClient:
         codigo_municipio_ibge: Optional[str] = None,
         exigencia_conteudo_nacional: Optional[bool] = None,
         possui_emenda_parlamentar: Optional[bool] = None,
+        ordenacao: str = "relevancia",
     ) -> Dict[str, Any]:
         """
         1. search_licitacoes (Busca por Relevância/Scoring via Elasticsearch do /api/search/)
         Suporta sintaxe rica do Elasticsearch: aspas "" para termo exato, AND, OR, NOT.
+        Por padrão, ordena por 'relevancia' para valorizar pontuação de scoring do Elasticsearch.
         """
         if status not in PNCP_STATUS_VALUES:
             status = "todos"
@@ -156,7 +158,7 @@ class PNCPClient:
         params = {
             "q": query,
             "tipos_documento": "edital",
-            "ordenacao": "-data",
+            "ordenacao": ordenacao,
             "status": status,
             "pagina": max(pagina, 1),
             "tam_pagina": tam_pag_seguro,
@@ -343,6 +345,92 @@ class PNCPClient:
                 return resp.content
         except Exception as e:
             print(f"Erro ao baixar documento {id_documento} de {numero_controle_pncp}: {e}")
-            
+
         return None
+
+
+def analisar_posicao_match(item: Dict[str, Any], termo: str) -> str:
+    """
+    Categoriza em qual campo do item retornado pelo PNCP o termo foi encontrado.
+    Retorna:
+    - 'BOTH_TITLE_DESC': se o termo aparece no título e na descrição
+    - 'TITLE': se o termo aparece apenas no título
+    - 'DESCRIPTION': se o termo aparece apenas na descrição
+    - 'ANNEX_ONLY': se o termo NÃO aparece no título nem na descrição (match via arquivo anexo)
+    - 'NO_MATCH': se o item/termo for inválido ou vazio
+    """
+    if not item or not termo:
+        return "NO_MATCH"
+
+    termo_lower = termo.lower().strip()
+    if not termo_lower:
+        return "NO_MATCH"
+
+    title = str(item.get("title") or "").lower()
+    desc = str(item.get("description") or "").lower()
+
+    in_title = termo_lower in title
+    in_desc = termo_lower in desc
+
+    if in_title and in_desc:
+        return "BOTH_TITLE_DESC"
+    elif in_title:
+        return "TITLE"
+    elif in_desc:
+        return "DESCRIPTION"
+    else:
+        return "ANNEX_ONLY"
+
+
+def avaliar_relevancia_campos_resultado(items: List[Dict[str, Any]], termo: str) -> Dict[str, Any]:
+    """
+    Calcula estatísticas de peso de relevância dos campos para uma lista de resultados do PNCP.
+    """
+    total = len(items)
+    if total == 0:
+        return {
+            "total": 0,
+            "title_matches": 0,
+            "description_matches": 0,
+            "both_title_desc_matches": 0,
+            "annex_only_matches": 0,
+            "pct_title_or_desc": 0.0,
+            "pct_annex_only": 0.0,
+            "avg_rank_title_desc": 0.0,
+            "avg_rank_annex_only": 0.0,
+        }
+
+    counts = {
+        "BOTH_TITLE_DESC": 0,
+        "TITLE": 0,
+        "DESCRIPTION": 0,
+        "ANNEX_ONLY": 0,
+        "NO_MATCH": 0,
+    }
+
+    ranks_title_desc = []
+    ranks_annex = []
+
+    for idx, item in enumerate(items, start=1):
+        pos = analisar_posicao_match(item, termo)
+        counts[pos] += 1
+        if pos in ("BOTH_TITLE_DESC", "TITLE", "DESCRIPTION"):
+            ranks_title_desc.append(idx)
+        elif pos == "ANNEX_ONLY":
+            ranks_annex.append(idx)
+
+    title_desc_total = counts["BOTH_TITLE_DESC"] + counts["TITLE"] + counts["DESCRIPTION"]
+    annex_total = counts["ANNEX_ONLY"]
+
+    return {
+        "total": total,
+        "title_matches": counts["TITLE"],
+        "description_matches": counts["DESCRIPTION"],
+        "both_title_desc_matches": counts["BOTH_TITLE_DESC"],
+        "annex_only_matches": counts["ANNEX_ONLY"],
+        "pct_title_or_desc": round((title_desc_total / total) * 100, 2),
+        "pct_annex_only": round((annex_total / total) * 100, 2),
+        "avg_rank_title_desc": round(sum(ranks_title_desc) / len(ranks_title_desc), 2) if ranks_title_desc else 0.0,
+        "avg_rank_annex_only": round(sum(ranks_annex) / len(ranks_annex), 2) if ranks_annex else 0.0,
+    }
 

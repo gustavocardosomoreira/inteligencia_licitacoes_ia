@@ -6,7 +6,8 @@ import { AgentTaskInput } from '../components/AgentTaskInput';
 import { CandidateQueue } from '../components/CandidateQueue';
 import { PreviewPanel } from '../components/PreviewPanel';
 import { AnalysisProgressPanel } from '../components/AnalysisProgressPanel';
-import { ArrowLeft, RefreshCw, EyeOff, Eye, Sparkles } from 'lucide-react';
+import { ReportModal } from '../components/ReportModal';
+import { ArrowLeft, RefreshCw, EyeOff, Eye, Sparkles, FileText } from 'lucide-react';
 
 export function WorkspacePage() {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
@@ -14,6 +15,7 @@ export function WorkspacePage() {
   const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
   const silentReloadCandidates = useWorkspaceStore((state) => state.silentReloadCandidates);
   const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);
+  const setReportModalOpen = useWorkspaceStore((state) => state.setReportModalOpen);
 
   // Deep Analysis Store State & Actions
   const analysisStatus = useWorkspaceStore((state) => state.analysisStatus);
@@ -70,6 +72,15 @@ export function WorkspacePage() {
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
           <button
+            onClick={() => setReportModalOpen(true)}
+            className="codex-pill-btn"
+            style={{ padding: '3px 9px', fontSize: '11px', background: 'linear-gradient(135deg, #059669 0%, #047857 100%)', color: '#fff' }}
+            title="Abre o modal de Fechamento de Pesquisa de Mercado (Art. 23) e exportação em Excel (.xlsx), PDF e JSON"
+          >
+            <FileText size={12} /> Relatório de Fechamento
+          </button>
+
+          <button
             onClick={() => startDeepAnalysis(null)}
             disabled={analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
             className="codex-pill-btn"
@@ -122,6 +133,9 @@ export function WorkspacePage() {
 
       {/* Slide-over Preview Panel */}
       <PreviewPanel />
+
+      {/* Modal de Fechamento de Pesquisa de Mercado (Art. 23) */}
+      <ReportModal />
     </div>
   );
 }

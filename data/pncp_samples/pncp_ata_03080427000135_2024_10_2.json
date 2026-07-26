@@ -1,0 +1,60 @@
+{
+  "detalhe": {
+    "numeroAtaRegistroPreco": "90010",
+    "anoAta": 2024,
+    "dataAssinatura": "2025-03-10",
+    "dataVigenciaInicio": "2025-03-11",
+    "dataVigenciaFim": "2027-03-10",
+    "dataCancelamento": null,
+    "cancelado": false,
+    "dataPublicacaoPncp": "2025-03-11T11:45:53",
+    "dataInclusao": "2025-03-11T11:45:53",
+    "dataAtualizacao": "2026-07-26T02:40:46",
+    "dataAtualizacaoGlobal": "2026-07-26T02:40:46",
+    "sequencialAta": 2,
+    "numeroControlePNCP": "03080427000135-1-000010/2024-000002",
+    "orgaoEntidade": {
+      "cnpj": "03080427000135",
+      "razaoSocial": "AGENCIA ESTADUAL DE METROLOGIA - AEM/MS",
+      "esferaId": "E",
+      "poderId": "E"
+    },
+    "orgaoSubRogado": null,
+    "unidadeOrgao": {
+      "codigoUnidade": "926226",
+      "nomeUnidade": "AGÊNCIA ESTADUAL DE METROLOGIA - MS",
+      "municipioNome": "Campo Grande",
+      "codigoIbge": "5002704",
+      "ufSigla": "MS",
+      "ufNome": "Mato Grosso do Sul"
+    },
+    "unidadeSubRogada": null,
+    "modalidadeNome": "Pregão - Eletrônico",
+    "objetoCompra": "Aquisição de uniformes para os colaboradores da Agência Estadual de Metrologia de Mato Grosso do Sul – AEM/MS, conforme especificações e condições constantes neste Termo de Referência.",
+    "informacaoComplementarCompra": " Para as respostas de esclarecimentos e impugnações deste edital acesse o link: https://cnetmobile.estaleiro.serpro.gov.br/comprasnet-web/public/landing?destino=quadro-informativo&compra=92622605900102024",
+    "usuarioNome": "Contratos.gov.br",
+    "numeroControlePncpCompra": "03080427000135-1-000010/2024",
+    "possibilidadeAdesao": false
+  },
+  "itens": {
+    "error": "HTTP Error 404: Not Found"
+  },
+  "arquivos": [
+    {
+      "url": "https://pncp.gov.br/pncp-api/v1/orgaos/03080427000135/compras/2024/10/atas/2/arquivos/2",
+      "dataPublicacaoPncp": "2025-03-26T13:45:25",
+      "sequencialDocumento": 2,
+      "titulo": "Ata de registro de preÃ§o atualizada com as retificaÃ§Ãµes devidas nos itens.",
+      "tipoDocumentoId": 11,
+      "tipoDocumentoNome": "Ata de Registro de Preço"
+    },
+    {
+      "url": "https://pncp.gov.br/pncp-api/v1/orgaos/03080427000135/compras/2024/10/atas/2/arquivos/3",
+      "dataPublicacaoPncp": "2026-04-15T06:43:33",
+      "sequencialDocumento": 3,
+      "titulo": "Constitui objeto deste termo a prorrogação do prazo de vigência Ata de Registro de Preços n. 90010/2024, que tem como objeto a aquisição de materiais de consumo, conforme especificações e condições constantes no edital respectivo e seus anexos n° 900...",
+      "tipoDocumentoId": 11,
+      "tipoDocumentoNome": "Ata de Registro de Preço"
+    }
+  ]
+}
