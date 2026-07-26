@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.services.maestro_agent import MaestroAgentService
+from app.services.notebooklm_service import NotebookLMService
 from app.db.workspace_models import WorkspaceCandidate, Workspace
 
 logger = logging.getLogger(__name__)
@@ -70,9 +71,7 @@ async def _analysis_event_generator(
             checkpoint_queue.get_nowait()
         except asyncio.QueueEmpty:
             break
-
-    agent = MaestroAgentService()
-
+    agent = MaestroAgentService(notebooklm_service=NotebookLMService(db))
     try:
         ws = db.query(Workspace).filter_by(id=workspace_id).first()
         criterios_dict = json.loads(ws.criterios_json) if ws and isinstance(ws.criterios_json, str) else {}
@@ -182,9 +181,9 @@ async def _analysis_event_generator(
             }
             await asyncio.sleep(0)
 
-            # Análise real em thread separada para não bloquear o event loop
-            resultado = await asyncio.to_thread(
-                _analisar_candidato_individual, agent, db, workspace_id, cand, objeto_ref, criterios_dict
+            # Análise real roteando para a tool selecionada (NotebookLM ou Local)
+            resultado = await _analisar_candidato_individual(
+                agent, db, workspace_id, cand, objeto_ref, criterios_dict
             )
             analisados += 1
 
@@ -237,7 +236,7 @@ async def _analysis_event_generator(
         _cancel_flags.pop(workspace_id, None)
 
 
-def _analisar_candidato_individual(
+async def _analisar_candidato_individual(
     agent: MaestroAgentService,
     db: Session,
     workspace_id: str,
@@ -245,94 +244,32 @@ def _analisar_candidato_individual(
     objeto_ref: str,
     criterios_dict: dict
 ) -> dict:
-    """Wrapper síncrono para analisar um único candidato com a orquestração de subagentes."""
+    """Wrapper assíncrono para analisar um único candidato com a orquestração de subagentes / tools modulares."""
+    import json
     from datetime import datetime
-    from langchain_core.prompts import PromptTemplate
-    from langchain_core.output_parsers import PydanticOutputParser
-    from app.domain.models import ResultadoPesquisaMercado
-    from app.services.maestro_agent import _load_skill_prompt
-    from app.services.files import FiltragemArquivosService
-    from app.services.pdf_extraction import extrair_texto_pdf
 
     try:
-        ws = db.query(Workspace).filter_by(id=workspace_id).first()
-        maestro_prompt_base = (ws.maestro_instructions if ws else None) or _load_skill_prompt("pesquisa_mercado")
-        if not maestro_prompt_base:
-            maestro_prompt_base = "Você é o Orquestrador Maestro de Pesquisa de Mercado. Consolide os relatórios dos subagentes no formato ResultadoPesquisaMercado."
+        force_local = False
+        if agent.notebooklm_tool and not force_local:
+            logger.info(f"Roteando SSE do candidato {cand.id} para NotebookLM_DeepAnalysis_Tool")
+            res = await agent.notebooklm_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, agent)
+            if res.get("status") == "erro":
+                logger.warning(f"NotebookLM falhou. Fazendo fallback para Local_DeepAnalysis_Tool para candidato {cand.id}")
+                res = await agent.local_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, agent)
+        else:
+            logger.info(f"Roteando SSE do candidato {cand.id} para Local_DeepAnalysis_Tool")
+            res = await agent.local_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, agent)
 
-        parser = PydanticOutputParser(pydantic_object=ResultadoPesquisaMercado)
-        prompt_tmpl = PromptTemplate(
-            template=maestro_prompt_base + "\n\n"
-            "# CONTEXTO E DADOS\n"
-            "Objeto Referência: {objeto_referencia}\n"
-            "Órgão: {orgao_nome} ({uf})\n"
-            "Título: {candidato_titulo}\n"
-            "Valor PNCP: {candidato_valor}\n\n"
-            "# RELATÓRIOS DAS MICRO-SKILLS DOS SUBAGENTES WORKER\n"
-            "Escopo: {relatorio_escopo}\n"
-            "Preços: {relatorio_precos}\n"
-            "Especificações: {relatorio_specs}\n"
-            "Compatibilidade Avaliada: {relatorio_compatibilidade}\n\n"
-            "# FORMATO DE SAÍDA EXIGIDO (JSON)\n"
-            "{format_instructions}",
-            input_variables=["objeto_referencia", "orgao_nome", "uf", "candidato_titulo", "candidato_valor",
-                             "relatorio_escopo", "relatorio_precos", "relatorio_specs", "relatorio_compatibilidade"],
-            partial_variables={"format_instructions": parser.get_format_instructions()}
-        )
-        chain = prompt_tmpl | agent.llm | parser
-
-        detail = agent.get_candidate_detail_with_files(db, workspace_id, cand.id)
-        arquivos = detail.get("arquivos", [])
-
-        doc_objs = [
-            type("Doc", (), {"id": a.get("id") or a.get("id_documento") or 0,
-                             "nome_arquivo": a.get("titulo") or a.get("tipo_documento_nome") or ""})()\
-            for a in arquivos
-        ]
-        doc_objs_filtrados = FiltragemArquivosService.filtrar_arquivos_licitacao(modalidade_id=6, documentos=doc_objs)
-        ids_aprovados = {d.id for d in doc_objs_filtrados}
-
-        texto_acumulado = []
-        for arq in arquivos:
-            doc_id = arq.get("id") or arq.get("id_documento")
-            if doc_id and doc_id in ids_aprovados:
-                nome_raw = arq.get("titulo") or f"doc_{doc_id}.pdf"
-                fpath = agent.ingestion_service.download_e_armazenar_arquivo(
-                    numero_controle_pncp=cand.numero_controle_pncp,
-                    id_documento=doc_id,
-                    nome_arquivo=nome_raw,
-                    url_direta=arq.get("url")
-                )
-                if fpath:
-                    ext_res = extrair_texto_pdf(fpath, max_pages=30)
-                    if ext_res.get("texto"):
-                        texto_acumulado.append(f"--- DOCUMENTO: {nome_raw} ---\n{ext_res['texto'][:15000]}")
-
-        texto_final = "\n\n".join(texto_acumulado).strip() or "Nenhum texto pôde ser extraído dos anexos PDF."
-
-        # Pass 1: Executa subagentes Worker para extração especializada
-        crit_comp = criterios_dict.get("criterio_completo", "") if criterios_dict else ""
-        relatorios_worker = agent.executar_subagentes_worker(texto_final, objeto_ref, crit_comp)
-
-        # Pass 2: Maestro consolida resultados
-        analise = chain.invoke({
-            "objeto_referencia": objeto_ref,
-            "orgao_nome": cand.orgao_nome or "Desconhecido",
-            "uf": cand.uf or "BR",
-            "candidato_titulo": cand.title or cand.description or "",
-            "candidato_valor": f"{cand.valor_estimado:,.2f}" if cand.valor_estimado else "Não Informado",
-            "relatorio_escopo": relatorios_worker.get("escopo", "N/A"),
-            "relatorio_precos": relatorios_worker.get("precos", "N/A"),
-            "relatorio_specs": relatorios_worker.get("specs", "N/A"),
-            "relatorio_compatibilidade": relatorios_worker.get("compatibilidade", "N/A")
-        })
-
-        cand.analise_profunda_json = json.dumps(analise.model_dump(), ensure_ascii=False)
-        cand.analise_profunda_status = "analyzed"
-        cand.analise_profunda_updated_at = datetime.utcnow()
-        db.commit()
-
-        return {"status": "concluido", "analise": analise.model_dump()}
+        if res.get("status") == "concluido":
+            cand.analise_profunda_json = json.dumps(res.get("analise"), ensure_ascii=False)
+            cand.analise_profunda_status = "analyzed"
+            cand.analise_profunda_updated_at = datetime.utcnow()
+            db.commit()
+            return res
+        else:
+            cand.analise_profunda_status = "failed"
+            db.commit()
+            return res
 
     except Exception as e:
         logger.error(f"Erro ao analisar candidato {cand.id}: {e}")

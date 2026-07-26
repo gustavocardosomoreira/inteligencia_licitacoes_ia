@@ -155,8 +155,6 @@ class RouterLLM(BaseChatModel):
         super().__init__(**kwargs)
 
     def _create_log_entry(self, model_name: str, attempt: int) -> Optional[int]:
-        if not self.thread_id:
-            return None
         try:
             from app.db.session import SessionLocal
             from app.db.models import LLMCallLog
@@ -322,20 +320,21 @@ class RouterLLM(BaseChatModel):
         logger.info(f"RouterLLM prompt token estimation: {estimated_tokens} tokens")
         
         for idx, config in enumerate(active_configs):
-            model_name = config.get("model")
-            if not model_name:
+            provider_model = config.get("model")
+            if not provider_model:
                 continue
-                
-            if model_name.lower().startswith("grok/"):
-                model_name = "xai/" + model_name[5:]
 
-            log_id = self._create_log_entry(model_name, idx + 1)
+            litellm_model = provider_model
+            if litellm_model.lower().startswith("grok/"):
+                litellm_model = "xai/" + litellm_model[5:]
+
+            log_id = self._create_log_entry(provider_model, idx + 1)
 
             # 1. Circuit Breaker Check
-            cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(model_name)
+            cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(provider_model)
             if not cb_allowed:
                 logger.warning(
-                    f"Circuit Breaker [{model_name}] is OPEN. Cooldown: {cb_cooldown:.0f}s remaining. Skipping."
+                    f"Circuit Breaker [{provider_model}] is OPEN. Cooldown: {cb_cooldown:.0f}s remaining. Skipping."
                 )
                 self._update_log_entry(
                     log_id,
@@ -343,19 +342,19 @@ class RouterLLM(BaseChatModel):
                     error=f"Circuit Breaker OPEN | Cooldown: {cb_cooldown:.0f}s"
                 )
                 continue
-                
+
             # 2. Check input token limit
             input_limit = config.get("input_token_limit")
             if input_limit and estimated_tokens > input_limit:
-                logger.warning(f"Skipping model {model_name}: prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
+                logger.warning(f"Skipping model {provider_model}: prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
                 self._update_log_entry(log_id, status="skipped", error=f"Excede limite: {estimated_tokens} > {input_limit} tokens")
                 continue
-                
+
             # 3. Check rate limit before attempting the call
-            is_limited, rl_reason, rl_remaining = check_model_rate_limit(model_name)
+            is_limited, rl_reason, rl_remaining = check_model_rate_limit(provider_model)
             if is_limited:
                 logger.warning(
-                    f"Model {model_name} is rate-limited. Reason: {rl_reason}. "
+                    f"Model {provider_model} is rate-limited. Reason: {rl_reason}. "
                     f"Cooldown: {rl_remaining:.0f}s. Skipping."
                 )
                 self._update_log_entry(
@@ -372,47 +371,47 @@ class RouterLLM(BaseChatModel):
             model_params.pop("retries", None)
             max_retries = model_params.pop("max_retries", 3)
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
-            
+
             merged_params = {**model_params, **kwargs}
             timeout = merged_params.pop("timeout", 30)
-            
-            logger.info(f"Routing request to model {model_name} (Attempt {idx+1}/{len(active_configs)})")
+
+            logger.info(f"Routing request to model {provider_model} (Attempt {idx+1}/{len(active_configs)})")
             start_time = time.time()
-            
+
             # Intra-provider exponential backoff retry loop
             for retry in range(max_retries + 1):
                 try:
-                    if "ollama" in model_name.lower():
+                    if "ollama" in litellm_model.lower():
                         with OLLAMA_LOCK:
                             response = litellm.completion(
-                                model=model_name,
+                                model=litellm_model,
                                 messages=litellm_messages,
                                 timeout=timeout,
                                 **merged_params
                             )
                     else:
                         response = litellm.completion(
-                            model=model_name,
+                            model=litellm_model,
                             messages=litellm_messages,
                             timeout=timeout,
                             **merged_params
                         )
-                    
+
                     latency = time.time() - start_time
                     content = response.choices[0].message.content or ""
-                    model_used = response.get("model", model_name)
-                    
+                    model_used = response.get("model", provider_model)
+
                     usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
                     prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
                     completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
-                    
+
                     # Estimate cost using litellm
                     try:
                         estimated_cost = litellm.completion_cost(completion_response=response)
                     except Exception:
                         estimated_cost = None
 
-                    circuit_breaker.record_success(model_name)
+                    circuit_breaker.record_success(provider_model)
                     
                     self._update_log_entry(
                         log_id,
@@ -436,15 +435,15 @@ class RouterLLM(BaseChatModel):
                     if retry < max_retries:
                         delay = base_backoff * (2 ** retry) + random.uniform(0.0, 0.5)
                         logger.warning(
-                            f"Model {model_name} encountered transient error: {type(e).__name__} - {e}. "
+                            f"Model {provider_model} encountered transient error: {type(e).__name__} - {e}. "
                             f"Retrying in {delay:.2f}s (Retry {retry+1}/{max_retries})..."
                         )
                         time.sleep(delay)
                         continue
                     else:
                         latency = time.time() - start_time
-                        circuit_breaker.record_failure(model_name)
-                        logger.warning(f"Model {model_name} exhausted retries ({max_retries}). Error: {type(e).__name__} - {str(e)}")
+                        circuit_breaker.record_failure(provider_model)
+                        logger.warning(f"Model {provider_model} exhausted retries ({max_retries}). Error: {type(e).__name__} - {str(e)}")
                         self._update_log_entry(
                             log_id,
                             status="failed",
@@ -456,8 +455,8 @@ class RouterLLM(BaseChatModel):
 
                 except FALLBACK_EXCEPTIONS as e:
                     latency = time.time() - start_time
-                    circuit_breaker.record_failure(model_name)
-                    logger.warning(f"Model {model_name} failed with non-retryable error. Trying next. Error: {type(e).__name__} - {str(e)}")
+                    circuit_breaker.record_failure(provider_model)
+                    logger.warning(f"Model {provider_model} failed with non-retryable error. Trying next. Error: {type(e).__name__} - {str(e)}")
                     self._update_log_entry(
                         log_id,
                         status="failed",
@@ -508,20 +507,21 @@ class RouterLLM(BaseChatModel):
         logger.info(f"RouterLLM prompt token estimation (async): {estimated_tokens} tokens")
         
         for idx, config in enumerate(active_configs):
-            model_name = config.get("model")
-            if not model_name:
+            provider_model = config.get("model")
+            if not provider_model:
                 continue
-                
-            if model_name.lower().startswith("grok/"):
-                model_name = "xai/" + model_name[5:]
 
-            log_id = self._create_log_entry(model_name, idx + 1)
+            litellm_model = provider_model
+            if litellm_model.lower().startswith("grok/"):
+                litellm_model = "xai/" + litellm_model[5:]
+
+            log_id = self._create_log_entry(provider_model, idx + 1)
 
             # 1. Circuit Breaker Check
-            cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(model_name)
+            cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(provider_model)
             if not cb_allowed:
                 logger.warning(
-                    f"Async Circuit Breaker [{model_name}] is OPEN. Cooldown: {cb_cooldown:.0f}s remaining. Skipping."
+                    f"Async Circuit Breaker [{provider_model}] is OPEN. Cooldown: {cb_cooldown:.0f}s remaining. Skipping."
                 )
                 self._update_log_entry(
                     log_id,
@@ -529,19 +529,19 @@ class RouterLLM(BaseChatModel):
                     error=f"Circuit Breaker OPEN | Cooldown: {cb_cooldown:.0f}s"
                 )
                 continue
-                
+
             # 2. Check input token limit
             input_limit = config.get("input_token_limit")
             if input_limit and estimated_tokens > input_limit:
-                logger.warning(f"Skipping model {model_name} (async): prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
+                logger.warning(f"Skipping model {provider_model} (async): prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
                 self._update_log_entry(log_id, status="skipped", error=f"Excede limite: {estimated_tokens} > {input_limit} tokens")
                 continue
 
             # 3. Check rate limit before attempting the async call
-            is_limited, rl_reason, rl_remaining = check_model_rate_limit(model_name)
+            is_limited, rl_reason, rl_remaining = check_model_rate_limit(provider_model)
             if is_limited:
                 logger.warning(
-                    f"Async model {model_name} is rate-limited. Reason: {rl_reason}. "
+                    f"Async model {provider_model} is rate-limited. Reason: {rl_reason}. "
                     f"Cooldown: {rl_remaining:.0f}s. Skipping."
                 )
                 self._update_log_entry(
@@ -558,47 +558,46 @@ class RouterLLM(BaseChatModel):
             model_params.pop("retries", None)
             max_retries = model_params.pop("max_retries", 3)
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
-            
+
             merged_params = {**model_params, **kwargs}
             timeout = merged_params.pop("timeout", 30)
-            
-            logger.info(f"Routing async request to model {model_name} (Attempt {idx+1}/{len(active_configs)})")
+
+            logger.info(f"Routing async request to model {provider_model} (Attempt {idx+1}/{len(active_configs)})")
             start_time = time.time()
-            
+
             for retry in range(max_retries + 1):
                 try:
-                    if "ollama" in model_name.lower():
+                    if "ollama" in litellm_model.lower():
                         async with ASYNC_OLLAMA_LOCK:
                             response = await litellm.acompletion(
-                                model=model_name,
+                                model=litellm_model,
                                 messages=litellm_messages,
                                 timeout=timeout,
                                 **merged_params
                             )
                     else:
                         response = await litellm.acompletion(
-                            model=model_name,
+                            model=litellm_model,
                             messages=litellm_messages,
                             timeout=timeout,
                             **merged_params
                         )
 
-                    
                     latency = time.time() - start_time
                     content = response.choices[0].message.content or ""
-                    model_used = response.get("model", model_name)
-                    
+                    model_used = response.get("model", provider_model)
+
                     usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
                     prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
                     completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
-                    
+
                     try:
                         estimated_cost = litellm.completion_cost(completion_response=response)
                     except Exception:
                         estimated_cost = None
 
-                    circuit_breaker.record_success(model_name)
-                    
+                    circuit_breaker.record_success(provider_model)
+
                     self._update_log_entry(
                         log_id,
                         status="success",
@@ -607,7 +606,7 @@ class RouterLLM(BaseChatModel):
                         estimated_cost=estimated_cost,
                         latency=latency
                     )
-                    
+
                     ai_message = AIMessage(
                         content=content,
                         additional_kwargs={
@@ -616,20 +615,20 @@ class RouterLLM(BaseChatModel):
                         }
                     )
                     return ChatResult(generations=[ChatGeneration(message=ai_message)])
-                    
+
                 except RETRYABLE_EXCEPTIONS as e:
                     if retry < max_retries:
                         delay = base_backoff * (2 ** retry) + random.uniform(0.0, 0.5)
                         logger.warning(
-                            f"Async model {model_name} encountered transient error: {type(e).__name__} - {e}. "
+                            f"Async model {provider_model} encountered transient error: {type(e).__name__} - {e}. "
                             f"Retrying in {delay:.2f}s (Retry {retry+1}/{max_retries})..."
                         )
                         await asyncio.sleep(delay)
                         continue
                     else:
                         latency = time.time() - start_time
-                        circuit_breaker.record_failure(model_name)
-                        logger.warning(f"Async model {model_name} exhausted retries ({max_retries}). Error: {type(e).__name__} - {str(e)}")
+                        circuit_breaker.record_failure(provider_model)
+                        logger.warning(f"Async model {provider_model} exhausted retries ({max_retries}). Error: {type(e).__name__} - {str(e)}")
                         self._update_log_entry(
                             log_id,
                             status="failed",
@@ -641,8 +640,8 @@ class RouterLLM(BaseChatModel):
 
                 except FALLBACK_EXCEPTIONS as e:
                     latency = time.time() - start_time
-                    circuit_breaker.record_failure(model_name)
-                    logger.warning(f"Async model {model_name} failed with non-retryable error. Trying next. Error: {type(e).__name__} - {str(e)}")
+                    circuit_breaker.record_failure(provider_model)
+                    logger.warning(f"Async model {provider_model} failed with non-retryable error. Trying next. Error: {type(e).__name__} - {str(e)}")
                     self._update_log_entry(
                         log_id,
                         status="failed",

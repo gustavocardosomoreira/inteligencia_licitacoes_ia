@@ -240,7 +240,16 @@ def workspace_chat(
     from app.llm.router import RouterLLM
     from langchain_core.messages import HumanMessage
     
-    context_str = f"Workspace: {ws.descricao_necessidade}"
+    stats = service.get_workspace_stats(db, workspace_id)
+    stats_summary = {
+        "total_candidatos": stats.get("total_candidates", 0),
+        "total_avaliados": stats.get("total_avaliados", 0),
+        "total_pendentes": stats.get("total_pendentes", 0),
+        "total_matches": stats.get("total_matches", 0),
+        "contagem_triagem": stats.get("triagem_counts", {}),
+        "contagem_sinalizacoes_usuario": stats.get("user_flag_counts", {})
+    }
+    context_str = f"Workspace: {ws.descricao_necessidade}\nMétricas Globais do Workspace: {json.dumps(stats_summary, ensure_ascii=False)}"
     if req.candidate_id:
         detail = service.get_candidate_detail(db, workspace_id, req.candidate_id)
         if detail and detail.get("candidate"):
@@ -322,14 +331,15 @@ def deep_analysis_scan(
     return res
 
 @router.post("/{workspace_id}/deep_analysis/sample", summary="Executar Fase 2: Análise Profunda em lote/amostra dos PDFs")
-def deep_analysis_sample(
+async def deep_analysis_sample(
     workspace_id: str,
     req: DeepAnalysisSampleRequest,
     db: Session = Depends(get_db)
 ):
     from app.services.maestro_agent import MaestroAgentService
-    agent = MaestroAgentService()
-    resultados = agent.executar_analise_profunda_amostra(
+    from app.services.notebooklm_service import NotebookLMService
+    agent = MaestroAgentService(notebooklm_service=NotebookLMService(db))
+    resultados = await agent.executar_analise_profunda_amostra(
         db=db,
         workspace_id=workspace_id,
         limit=req.limit,

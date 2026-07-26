@@ -53,49 +53,48 @@ export default function App() {
     <div className="app-container">
 
       {/* Header */}
-      <header className="codex-header" style={{ height: '44px', minHeight: '44px', padding: '0 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)' }}>
-        <div className="codex-brand" style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }} onClick={() => setActiveTab('home')}>
-          <Sparkles size={18} color="var(--color-primary)" />
-          <span style={{ fontWeight: '700', fontSize: '15px' }}>LICITAÇÕES IA</span>
-          <span style={{ fontSize: '9px', padding: '1px 5px', backgroundColor: 'var(--color-primary)', color: '#fff', borderRadius: 'var(--radius-pill)', fontFamily: 'var(--font-mono)' }}>
-            v2
+      <header className="codex-header">
+        <div className="codex-brand" style={{ cursor: 'pointer' }} onClick={() => setActiveTab('home')}>
+          <Sparkles size={16} color="var(--color-primary)" />
+          <span style={{ fontWeight: '700', fontSize: '14px', fontFamily: 'var(--font-display)', letterSpacing: '-0.3px' }}>LICITAÇÕES IA</span>
+          <span style={{ fontSize: '9px', padding: '1px 5px', backgroundColor: 'var(--color-primary-subtle)', color: 'var(--color-primary)', border: '1px solid #bfdbfe', borderRadius: '4px', fontFamily: 'var(--font-mono)', fontWeight: '600' }}>
+            PNCP
           </span>
         </div>
 
         <LLMStatusBar />
 
-
-        <nav style={{ display: 'flex', gap: '8px' }}>
+        <nav style={{ display: 'flex', gap: '6px' }}>
           <button
             onClick={() => setActiveTab('home')}
             className={`codex-pill-btn ${activeTab === 'home' ? '' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '6px 14px', fontSize: '13px' }}
+            style={{ padding: '4px 10px', fontSize: '12px' }}
           >
-            <LayoutGrid size={14} /> Inicio
+            <LayoutGrid size={13} /> Inicio
           </button>
 
           {currentWorkspace && (
             <button
               onClick={() => setActiveTab('workspace')}
               className={`codex-pill-btn ${activeTab === 'workspace' ? '' : 'codex-pill-btn-secondary'}`}
-              style={{ padding: '6px 14px', fontSize: '13px' }}
+              style={{ padding: '4px 10px', fontSize: '12px' }}
             >
-              <FolderGit2 size={14} /> Workspace Ativo
+              <FolderGit2 size={13} /> Workspace Ativo
             </button>
           )}
 
           <button
             onClick={() => setActiveTab('config')}
             className={`codex-pill-btn ${activeTab === 'config' ? '' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '6px 14px', fontSize: '13px' }}
+            style={{ padding: '4px 10px', fontSize: '12px' }}
           >
-            <Settings size={14} /> Configurações
+            <Settings size={13} /> Configurações
           </button>
         </nav>
       </header>
 
       {/* Main View Container */}
-      <main style={{ flex: 1, backgroundColor: 'var(--color-surface-subtle)' }}>
+      <main style={{ flex: 1, height: 'calc(100vh - 40px)', overflow: 'hidden', backgroundColor: 'var(--color-surface-subtle)' }}>
         <ErrorBoundary key={activeTab}>
           {activeTab === 'home' && <HomePage />}
           {activeTab === 'workspace' && <WorkspacePage />}

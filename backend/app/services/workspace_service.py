@@ -266,11 +266,69 @@ class WorkspaceService:
 
 
     def get_workspace(self, db: Session, workspace_id: str) -> Optional[Workspace]:
-
         """
         Retrieves a workspace by ID.
         """
         return db.query(Workspace).filter_by(id=workspace_id).first()
+
+    def get_workspace_stats(self, db: Session, workspace_id: str) -> Dict[str, Any]:
+        """
+        Computes aggregate statistics and summary metrics for a workspace.
+        """
+        ws = self.get_workspace(db, workspace_id)
+        if not ws:
+            return {}
+
+        candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).all()
+        total_candidates = len(candidates)
+
+        triagem_counts = {"MATCH": 0, "COMPLETO": 0, "PARCIAL": 0, "DISCARD": 0, "PENDENTE": 0}
+        user_flag_counts = {"applicable": 0, "unapplicable": 0, "sem_flag": 0}
+        
+        valor_total_matches = 0.0
+        match_candidates_summary = []
+
+        for cand in candidates:
+            res = cand.triagem_resultado
+            if res in triagem_counts:
+                triagem_counts[res] += 1
+            else:
+                triagem_counts["PENDENTE"] += 1
+
+            flag = cand.user_flag
+            if flag in user_flag_counts:
+                user_flag_counts[flag] += 1
+            else:
+                user_flag_counts["sem_flag"] += 1
+
+            if res in ("MATCH", "COMPLETO", "PARCIAL"):
+                if cand.valor_estimado:
+                    valor_total_matches += cand.valor_estimado
+                match_candidates_summary.append({
+                    "id": cand.id,
+                    "numero_pncp": cand.numero_controle_pncp,
+                    "title": cand.title,
+                    "valor_estimado": cand.valor_estimado,
+                    "triagem_resultado": cand.triagem_resultado,
+                    "user_flag": cand.user_flag,
+                    "orgao_nome": cand.orgao_nome
+                })
+
+        total_matches = triagem_counts["MATCH"] + triagem_counts["COMPLETO"] + triagem_counts["PARCIAL"]
+        total_avaliados = total_candidates - triagem_counts["PENDENTE"]
+
+        return {
+            "workspace_id": workspace_id,
+            "total_candidates": total_candidates,
+            "total_avaliados": total_avaliados,
+            "total_pendentes": triagem_counts["PENDENTE"],
+            "total_matches": total_matches,
+            "triagem_counts": triagem_counts,
+            "user_flag_counts": user_flag_counts,
+            "valor_total_matches": valor_total_matches,
+            "match_candidates": match_candidates_summary
+        }
+
 
     def get_candidates(
         self,

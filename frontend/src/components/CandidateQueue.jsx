@@ -46,60 +46,60 @@ export function CandidateQueue() {
   const countApplicable = candidates.filter((c) => c.user_flag === 'applicable').length;
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden' }}>
       {/* Filter Tabs Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)', paddingBottom: '12px', marginBottom: '16px' }}>
-        <div style={{ display: 'flex', gap: '8px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)', paddingBottom: '6px', marginBottom: '6px', flexShrink: 0 }}>
+        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
           <button
             onClick={() => handleFilterChange('all')}
             className={`codex-pill-btn ${activeFilter === 'all' ? '' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '6px 14px', fontSize: '13px' }}
+            style={{ padding: '3px 8px', fontSize: '11px' }}
           >
-            <Layers size={14} /> Todos ({candidates.length})
+            <Layers size={12} /> Todos ({candidates.length})
           </button>
 
           <button
             onClick={() => handleFilterChange('match')}
             className={`codex-pill-btn ${activeFilter === 'match' ? '' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '6px 14px', fontSize: '13px' }}
+            style={{ padding: '3px 8px', fontSize: '11px' }}
           >
-            <CheckCircle2 size={14} color="#16a34a" /> MATCH ({countMatch})
+            <CheckCircle2 size={12} color="#16a34a" /> MATCH ({countMatch})
           </button>
 
           <button
             onClick={() => handleFilterChange('parcial')}
             className={`codex-pill-btn ${activeFilter === 'parcial' ? '' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '6px 14px', fontSize: '13px' }}
+            style={{ padding: '3px 8px', fontSize: '11px' }}
           >
-            <AlertTriangle size={14} color="#d97706" /> PARCIAL ({countParcial})
+            <AlertTriangle size={12} color="#d97706" /> PARCIAL ({countParcial})
           </button>
 
           <button
             onClick={() => handleFilterChange('applicable')}
             className={`codex-pill-btn ${activeFilter === 'applicable' ? '' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '6px 14px', fontSize: '13px' }}
+            style={{ padding: '3px 8px', fontSize: '11px' }}
           >
-            <ThumbsUp size={14} /> Selecionados ({countApplicable})
+            <ThumbsUp size={12} /> Relevantes ({countApplicable})
           </button>
         </div>
 
-        <span style={{ fontSize: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)' }}>
-          Ordenado por Blended Rank (ES + Similaridade Semântica + Aprendizado Ativo)
+        <span style={{ fontSize: '10px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)' }}>
+          Ranking Combinado (ES + Semântica + Aprendizado)
         </span>
       </div>
 
-      {/* Candidate List Container */}
+      {/* Candidate List Scrollable Container */}
       <div
         ref={listContainerRef}
         onScroll={handleScroll}
-        style={{ flex: 1, overflowY: 'auto', paddingRight: '4px' }}
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: '2px' }}
       >
         {isLoadingCandidates ? (
-          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            Carregando fila de candidatos...
+          <div style={{ padding: '30px', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: '12px' }}>
+            Carregando lista de editais PNCP...
           </div>
         ) : filteredCandidates.length === 0 ? (
-          <div style={{ padding: '60px', textAlign: 'center', color: 'var(--color-text-muted)', border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-card)' }}>
+          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)', border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-card)', fontSize: '12px' }}>
             Nenhum edital encontrado neste filtro.
           </div>
         ) : (

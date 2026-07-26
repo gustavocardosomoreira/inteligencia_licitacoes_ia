@@ -11,6 +11,8 @@ from app.services.files import FiltragemArquivosService, TECHNICAL_IDS
 from app.services.pdf_extraction import extrair_texto_pdf
 from app.services.ingestion import IngestionService
 from app.llm.router import RouterLLM
+from app.services.notebooklm_service import NotebookLMService
+from app.services.deep_analysis_tools import LocalDeepAnalysisTool, NotebookLMDeepAnalysisTool
 
 logger = logging.getLogger(__name__)
 
@@ -65,11 +67,15 @@ class MaestroAgentService:
         self,
         llm: Optional[RouterLLM] = None,
         worker_llm: Optional[RouterLLM] = None,
-        ingestion_service: Optional[IngestionService] = None
+        ingestion_service: Optional[IngestionService] = None,
+        notebooklm_service: Optional[NotebookLMService] = None
     ):
         self.llm = llm or get_router_for_tier("maestro")
         self.worker_llm = worker_llm or get_router_for_tier("worker")
         self.ingestion_service = ingestion_service or IngestionService()
+        self.notebooklm_service = notebooklm_service
+        self.local_tool = LocalDeepAnalysisTool()
+        self.notebooklm_tool = NotebookLMDeepAnalysisTool(self.notebooklm_service) if self.notebooklm_service else None
 
     def executar_varredura_rapida(self, db: Session, workspace_id: str) -> Dict[str, Any]:
         """
@@ -195,53 +201,23 @@ class MaestroAgentService:
 
         return relatorios
 
-    def executar_analise_profunda_amostra(
+    async def executar_analise_profunda_amostra(
         self,
         db: Session,
         workspace_id: str,
         limit: int = 10,
-        apenas_potencial: Optional[str] = "ALTO"
+        apenas_potencial: Optional[str] = "ALTO",
+        force_local: bool = False
     ) -> List[Dict[str, Any]]:
         """
         Fase 2: Análise Profunda Seletiva com Orquestração de Subagentes.
         """
-        from langchain_core.prompts import PromptTemplate
-        from langchain_core.output_parsers import PydanticOutputParser
-
         ws = db.query(Workspace).filter_by(id=workspace_id).first()
         if not ws:
             return []
 
         criterios_dict = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json or {}
         objeto_ref = criterios_dict.get("objeto", ws.descricao_necessidade)
-        crit_comp = criterios_dict.get("criterio_completo", "")
-        crit_parc = criterios_dict.get("criterio_parcial", "")
-
-        # Usa as instruções dinâmicas/evoluídas do Maestro no workspace se existirem, senão a skill padrão
-        maestro_prompt_base = ws.maestro_instructions or _load_skill_prompt("pesquisa_mercado")
-        if not maestro_prompt_base:
-            maestro_prompt_base = "Você é o Orquestrador Maestro de Pesquisa de Mercado. Consolide os relatórios dos subagentes no formato ResultadoPesquisaMercado."
-
-        parser = PydanticOutputParser(pydantic_object=ResultadoPesquisaMercado)
-        prompt_tmpl = PromptTemplate(
-            template=maestro_prompt_base + "\n\n"
-            "# CONTEXTO E DADOS\n"
-            "Objeto Referência: {objeto_referencia}\n"
-            "Órgão: {orgao_nome} ({uf})\n"
-            "Título: {candidato_titulo}\n"
-            "Valor PNCP: {candidato_valor}\n\n"
-            "# RELATÓRIOS DAS MICRO-SKILLS DOS SUBAGENTES WORKER\n"
-            "Escopo: {relatorio_escopo}\n"
-            "Preços: {relatorio_precos}\n"
-            "Especificações: {relatorio_specs}\n"
-            "Compatibilidade Avaliada: {relatorio_compatibilidade}\n\n"
-            "# FORMATO DE SAÍDA EXIGIDO (JSON)\n"
-            "{format_instructions}",
-            input_variables=["objeto_referencia", "orgao_nome", "uf", "candidato_titulo", "candidato_valor",
-                             "relatorio_escopo", "relatorio_precos", "relatorio_specs", "relatorio_compatibilidade"],
-            partial_variables={"format_instructions": parser.get_format_instructions()}
-        )
-        chain = prompt_tmpl | self.llm | parser
 
         query = db.query(WorkspaceCandidate).filter(
             WorkspaceCandidate.workspace_id == workspace_id,
@@ -255,52 +231,19 @@ class MaestroAgentService:
         resultados = []
 
         for cand in candidates:
-            detail = self.get_candidate_detail_with_files(db, workspace_id, cand.id)
-            arquivos = detail.get("arquivos", [])
-            
-            doc_objs = [
-                type("Doc", (), {"id": a.get("id") or a.get("id_documento") or 0, "nome_arquivo": a.get("titulo") or a.get("tipo_documento_nome") or ""})()
-                for a in arquivos
-            ]
-            doc_objs_filtrados = FiltragemArquivosService.filtrar_arquivos_licitacao(modalidade_id=6, documentos=doc_objs)
-            ids_aprovados = {d.id for d in doc_objs_filtrados}
+            # Roteamento de Tool
+            if self.notebooklm_tool and not force_local:
+                logger.info(f"Roteando análise profunda do candidato {cand.id} para NotebookLM_DeepAnalysis_Tool")
+                res = await self.notebooklm_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, self)
+                if res.get("status") == "erro":
+                    logger.warning(f"NotebookLM falhou. Fazendo fallback para Local_DeepAnalysis_Tool para candidato {cand.id}")
+                    res = await self.local_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, self)
+            else:
+                logger.info(f"Roteando análise profunda do candidato {cand.id} para Local_DeepAnalysis_Tool")
+                res = await self.local_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, self)
 
-            texto_acumulado = []
-            for arq in arquivos:
-                doc_id = arq.get("id") or arq.get("id_documento")
-                if doc_id and doc_id in ids_aprovados:
-                    nome_raw = arq.get("titulo") or f"doc_{doc_id}.pdf"
-                    fpath = self.ingestion_service.download_e_armazenar_arquivo(
-                        numero_controle_pncp=cand.numero_controle_pncp,
-                        id_documento=doc_id,
-                        nome_arquivo=nome_raw,
-                        url_direta=arq.get("url")
-                    )
-                    if fpath:
-                        ext_res = extrair_texto_pdf(fpath, max_pages=30)
-                        if ext_res.get("texto"):
-                            texto_acumulado.append(f"--- DOCUMENTO: {nome_raw} ---\n{ext_res['texto'][:15000]}")
-
-            texto_final = "\n\n".join(texto_acumulado).strip() or "Nenhum texto pôde ser extraído dos anexos PDF."
-
-            # Pass 1: Executa subagentes Worker para extração especializada
-            relatorios_worker = self.executar_subagentes_worker(texto_final, objeto_ref, crit_comp)
-
-            # Pass 2: Maestro consolida resultados
-            try:
-                analise_pydantic: ResultadoPesquisaMercado = chain.invoke({
-                    "objeto_referencia": objeto_ref,
-                    "orgao_nome": cand.orgao_nome or "Desconhecido",
-                    "uf": cand.uf or "BR",
-                    "candidato_titulo": cand.title or cand.description or "",
-                    "candidato_valor": f"{cand.valor_estimado:,.2f}" if cand.valor_estimado else "Não Informado",
-                    "relatorio_escopo": relatorios_worker.get("escopo", "N/A"),
-                    "relatorio_precos": relatorios_worker.get("precos", "N/A"),
-                    "relatorio_specs": relatorios_worker.get("specs", "N/A"),
-                    "relatorio_compatibilidade": relatorios_worker.get("compatibilidade", "N/A")
-                })
-
-                cand.analise_profunda_json = json.dumps(analise_pydantic.model_dump(), ensure_ascii=False)
+            if res.get("status") == "concluido":
+                cand.analise_profunda_json = json.dumps(res.get("analise"), ensure_ascii=False)
                 cand.analise_profunda_status = "analyzed"
                 cand.analise_profunda_updated_at = datetime.utcnow()
                 db.commit()
@@ -309,10 +252,9 @@ class MaestroAgentService:
                     "candidate_id": cand.id,
                     "numero_controle_pncp": cand.numero_controle_pncp,
                     "orgao_nome": cand.orgao_nome,
-                    "analise_profunda": analise_pydantic.model_dump()
+                    "analise_profunda": res.get("analise")
                 })
-            except Exception as e:
-                logger.error(f"Erro na análise profunda do candidato {cand.id}: {e}")
+            else:
                 cand.analise_profunda_status = "failed"
                 db.commit()
 

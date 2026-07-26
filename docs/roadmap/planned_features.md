@@ -58,15 +58,21 @@
   
   Frontend Feature
   [ ] So far the way I can change the order on routerLLM is clicking buttons up and down, thats bad, I want it to be drag-and-dropable.
+  [ ] Convert the app to the CLEAN design https://github.com/bergside/awesome-design-skills (install the skill, then convert), it should look cleaner, closer to https://pncp.gov.br/app/editais?q=&status=recebendo_proposta&pagina=1.
+  [ ] The interface currently wastes vertical space, I want to better implement it
   
+  Backend Feature
+  [ ] O agente ORCHESTRATOR DEVERIA USAR uM MODELO FORTE DO GOOGLE.
   Frontend bugs
   [x] Atualmente, o resultado de filtros tipo match/partial/discarded when updates the classification resets the viewport back to top, it should preserve the position of the viewport.
-  [ ] BUG, quando clico em configuracoes a tela fica branca vazia.
-  [ ] O agente ORCHESTRATOR DEVERIA USAR uM MODELO FORTE DO GOOGLE.
+  [x] BUG, quando clico em configuracoes a tela fica branca vazia.
+  [x] Os contadores de tokens consumidos, custo estimado, última latencia, e status de recuperação não estão atualizando conforme as chamadas. Fiz um teste chamando o provedor #1 e não mudou
+  [x] O status de provedores está começando no numero 2, deveria comecar no 1.
+  [ ] QUando pergunto para o agente quantas contratacoes deram match, ele responde 10, mas na verdade sao 29. Isso no workspace mais recente "Aquisição de materiais de consumo e itens diversos necessários para o funcionamento e atendimento do CAIMO." que foi feita pre filtragem em varias runs, fechando e abrindo o arquivo tbm, nao tudo de uma vez.
   Backend bugs
   [ ] OS prompts usados pelo classificador estão faltando os exemplos que eu criei, encontrado em data/knowledgebase/manual_classificacao_objetos.md.
   Bug
-  [ ] 
+   
   
   
 

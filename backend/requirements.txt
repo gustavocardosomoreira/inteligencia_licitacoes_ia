@@ -21,3 +21,4 @@ pytesseract
 pdf2image
 antigravity-sdk
 sse-starlette
+notebooklm-py[browser]

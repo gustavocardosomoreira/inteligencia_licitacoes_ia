@@ -39,3 +39,44 @@ def test_toggle_llm_provider_endpoint():
 
     # Revert back
     client.patch(f"/api/config/llm/{provider_id}/toggle", json={"enabled": initial_enabled})
+
+
+def test_llm_call_without_thread_id_updates_telemetry_and_status(monkeypatch):
+    from unittest.mock import MagicMock, patch
+    from app.llm.router import RouterLLM
+
+    db = SessionLocal()
+    provider = db.query(LLMProvider).filter(LLMProvider.enabled == True).order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).first()
+    model_name = provider.model
+    db.close()
+
+    mock_response = MagicMock()
+    mock_response.choices = [MagicMock()]
+    mock_response.choices[0].message.content = "Test response telemetry"
+    mock_response.get.side_effect = lambda key, default=None: {
+        "model": model_name,
+        "usage": {"prompt_tokens": 50, "completion_tokens": 20}
+    }.get(key, default)
+
+    router = RouterLLM()
+
+    with patch("litellm.completion", return_value=mock_response), \
+         patch("litellm.completion_cost", return_value=0.00125):
+        res = router.invoke("Test prompt")
+        assert res.content == "Test response telemetry"
+
+    # Verify status endpoint reflects updated tokens, cost and last_call
+    status_res = client.get("/api/llm/status")
+    assert status_res.status_code == 200
+    providers_status = status_res.json()["providers"]
+    target_p = next((p for p in providers_status if p["model"] == model_name), None)
+
+    assert target_p is not None
+    assert target_p["usage"]["today"]["prompt_tokens"] >= 50
+    assert target_p["usage"]["today"]["completion_tokens"] >= 20
+    assert target_p["usage"]["today"]["total_tokens"] >= 70
+    assert target_p["usage"]["today"]["estimated_cost"] > 0
+    assert target_p["last_call"] is not None
+    assert target_p["last_call"]["status"] == "success"
+    assert target_p["last_call"]["latency"] is not None
+

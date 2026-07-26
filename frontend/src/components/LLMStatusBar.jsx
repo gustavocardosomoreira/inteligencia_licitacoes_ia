@@ -122,7 +122,7 @@ export function LLMStatusBar() {
                 display: 'inline-block'
               }}
             />
-            <span style={{ fontWeight: '600' }}>#{p.priority + 1}</span>
+            <span style={{ fontWeight: '600' }}>#{p.priority ?? (topProviders.indexOf(p) + 1)}</span>
             <span>{formatModelName(p.model)}</span>
             <Power
               size={11}

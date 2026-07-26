@@ -36,7 +36,9 @@ O objetivo do software é automatizar o processo de **Pesquisa de Mercado** (Art
 
 ## 📚 Documentação Adicional
 
-Dentro da pasta `/docs` encontram-se os artefatos técnicos de planejamento e design:
-* `implementation_plan.md`: Reflete a arquitetura e progresso da migração do n8n para Python/React.
-* `plano_router_hitl.md`: Decisões de design e arquitetura do roteador e do workflow HITL.
-* `task.md`: O checklist com o progresso de tarefas concluídas do projeto.
+O sistema de documentação foi estruturado para suportar o crescimento do projeto. Veja o diretório `docs/`:
+
+* `docs/architecture/architectural_intelligence_ideas.md`: Dossiê técnico e ideias para o futuro (Deep Document Understanding, FAISS, HelBERT).
+* `docs/roadmap/planned_features.md`: Lista de funcionalidades planejadas e backlog.
+* `docs/historical/`: Projetos e planos antigos já implementados (como `plano_router_hitl.md`).
+* `docs/guides/INSTALL.md`: Guia de instalação e dependências.

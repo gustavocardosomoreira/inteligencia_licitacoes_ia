@@ -17,6 +17,9 @@ This project implements two key capabilities:
 | M2 | LLM Router Integration | Add LiteLLM, implement fallback routing, create `test_router.py` | M1 | COMPLETED |
 | M3 | HITL Workflow | Implement LangGraph HITL workflow with checkpoints, create `test_hitl_workflow.py` | M2 | COMPLETED |
 | M4 | Integration & Hardening | Verify all tests pass, run Phase 2 adversarial coverage hardening (Tier 5) | M3 | COMPLETED |
+| M5 | GRAF Refactoring | Refactor .md skills to enforce JSON schemas (Grounded Generation) and build Auditor logic | M4 | PLANNED |
+| M6 | Map-Reduce HITL | Refactor hitl.py for document-level Map-Reduce isolation and synchronous chunked HITL interruptions | M5 | PLANNED |
+| M7 | Criteria Generation | AI auto-drafts initial evaluation criteria before Map-Reduce begins | M6 | PLANNED |
 
 ## Interface Contracts
 ### 1. LLM Router Configuration & API

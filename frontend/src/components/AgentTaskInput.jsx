@@ -42,33 +42,41 @@ export function AgentTaskInput() {
   };
 
   return (
-    <div className="codex-card" style={{ marginBottom: '16px', backgroundColor: 'var(--color-surface-subtle)' }}>
+    <div className="codex-card" style={{ marginBottom: '6px', padding: '6px 10px', backgroundColor: 'var(--color-surface)' }}>
       <form onSubmit={handleRunTask} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-        <Bot size={20} color="var(--color-primary)" />
+        <Bot size={16} color="var(--color-primary)" style={{ flexShrink: 0 }} />
         <input
           type="text"
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
           placeholder="Peça uma tarefa ao Agente (ex: 'Analise os 10 primeiros editais e liste exigências de ISO')..."
-          style={{ flex: 1, padding: '8px 12px', fontSize: '13px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-pill)', fontFamily: 'var(--font-sans)' }}
+          style={{
+            flex: 1,
+            padding: '4px 10px',
+            fontSize: '12px',
+            border: '1px solid var(--color-border)',
+            borderRadius: 'var(--radius-sm)',
+            fontFamily: 'var(--font-sans)',
+            backgroundColor: 'var(--color-surface-subtle)'
+          }}
         />
         <button
           type="submit"
           disabled={isRunning || !instruction.trim()}
           className="codex-pill-btn"
-          style={{ padding: '6px 16px', fontSize: '12px' }}
+          style={{ padding: '3px 10px', fontSize: '11px', flexShrink: 0 }}
         >
-          {isRunning ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />} Executar
+          {isRunning ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />} Executar
         </button>
       </form>
 
       {logs.length > 0 && (
-        <div style={{ marginTop: '12px', padding: '10px', backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', fontSize: '12px' }}>
-          <div style={{ fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)', fontFamily: 'var(--font-mono)' }}>
+        <div style={{ marginTop: '6px', padding: '6px 8px', backgroundColor: 'var(--color-surface-subtle)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', fontSize: '11px' }}>
+          <div style={{ fontWeight: '600', marginBottom: '2px', color: 'var(--color-text-secondary)', fontFamily: 'var(--font-mono)' }}>
             Passos do Agente:
           </div>
           {logs.map((log, idx) => (
-            <div key={idx} style={{ color: log.step === 'error' ? 'var(--color-danger)' : 'var(--color-text)', marginBottom: '2px' }}>
+            <div key={idx} style={{ color: log.step === 'error' ? 'var(--color-danger)' : 'var(--color-text)' }}>
               • {log.message}
             </div>
           ))}
@@ -76,9 +84,9 @@ export function AgentTaskInput() {
       )}
 
       {agentResult && (
-        <div style={{ marginTop: '12px', padding: '12px', backgroundColor: 'var(--color-surface)', borderLeft: '3px solid var(--color-success)', borderRadius: 'var(--radius-sm)', fontSize: '13px', lineHeight: '1.5' }}>
+        <div style={{ marginTop: '6px', padding: '8px', backgroundColor: 'var(--color-surface-subtle)', borderLeft: '3px solid var(--color-success)', borderRadius: 'var(--radius-sm)', fontSize: '12px', lineHeight: '1.4' }}>
           <strong>Resposta do Agente:</strong>
-          <div style={{ marginTop: '6px', whiteSpace: 'pre-wrap' }}>{agentResult}</div>
+          <div style={{ marginTop: '4px', whiteSpace: 'pre-wrap' }}>{agentResult}</div>
         </div>
       )}
     </div>

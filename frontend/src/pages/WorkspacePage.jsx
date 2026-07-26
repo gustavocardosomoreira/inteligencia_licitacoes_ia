@@ -49,50 +49,50 @@ export function WorkspacePage() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 48px)', padding: '12px 20px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '6px 12px 8px 12px', boxSizing: 'border-box' }}>
       {/* Top Streamlined Bar */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', paddingBottom: '8px', borderBottom: '1px solid var(--color-border)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-          <button onClick={() => setActiveTab('home')} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
-            <ArrowLeft size={13} /> Voltar
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '34px', minHeight: '34px', marginBottom: '6px', paddingBottom: '4px', borderBottom: '1px solid var(--color-border)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+          <button onClick={() => setActiveTab('home')} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '3px 8px', fontSize: '11px' }}>
+            <ArrowLeft size={12} /> Voltar
           </button>
 
           <div style={{ minWidth: 0 }}>
-            <h2 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <h2 style={{ fontSize: '13px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {currentWorkspace.descricao_necessidade}
             </h2>
           </div>
 
-          <span style={{ fontSize: '11px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
-            [{currentWorkspace.total_candidates} editais]
+          <span className="codex-badge codex-badge-neutral" style={{ flexShrink: 0 }}>
+            {currentWorkspace.total_candidates} editais
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
           <button
             onClick={() => startDeepAnalysis(null)}
             disabled={analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
             className="codex-pill-btn"
-            style={{ padding: '4px 12px', fontSize: '12px', backgroundColor: 'var(--color-primary)', color: '#fff' }}
+            style={{ padding: '3px 9px', fontSize: '11px' }}
             title="Inicia varredura rápida e análise profunda dos PDFs das contratações aprovadas"
           >
-            <Sparkles size={13} /> 🔬 Análise Profunda (Lote)
+            <Sparkles size={12} /> Análise Profunda (Lote)
           </button>
 
           <button
             onClick={() => setIsPanelsCollapsed(!isPanelsCollapsed)}
             className="codex-pill-btn codex-pill-btn-secondary"
-            style={{ padding: '4px 10px', fontSize: '12px' }}
+            style={{ padding: '3px 8px', fontSize: '11px' }}
           >
-            {isPanelsCollapsed ? <Eye size={13} /> : <EyeOff size={13} />} {isPanelsCollapsed ? 'Exibir Filtros' : 'Esconder Filtros'}
+            {isPanelsCollapsed ? <Eye size={12} /> : <EyeOff size={12} />} {isPanelsCollapsed ? 'Filtros' : 'Ocultar Filtros'}
           </button>
 
           <button
             onClick={() => loadWorkspace(currentWorkspace.id)}
             className="codex-pill-btn codex-pill-btn-secondary"
-            style={{ padding: '4px 10px', fontSize: '12px' }}
+            style={{ padding: '3px 8px', fontSize: '11px' }}
           >
-            <RefreshCw size={13} /> Atualizar Fila
+            <RefreshCw size={12} /> Atualizar Fila
           </button>
         </div>
       </div>
@@ -108,12 +108,12 @@ export function WorkspacePage() {
       />
 
       {/* Main Content Layout (Criteria Sidebar + Workspace Queue) */}
-      <div style={{ display: 'flex', gap: '16px', flex: 1, minHeight: 0 }}>
+      <div style={{ display: 'flex', gap: '10px', flex: 1, minHeight: 0, overflow: 'hidden' }}>
         {/* Left: Criteria Panel (Collapsible) */}
         {!isPanelsCollapsed && <CriteriaPanel />}
 
         {/* Right: Agent Task Input + Batch Controls + Queue */}
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
           <AgentTaskInput />
           <BatchControls />
           <CandidateQueue />

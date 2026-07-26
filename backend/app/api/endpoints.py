@@ -29,6 +29,31 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["Licitacoes"])
 
+@router.get("/notebooklm/status", summary="Verifica o status da integração com NotebookLM")
+async def check_notebooklm_status(db: Session = Depends(get_db)):
+    """Verifica se o NotebookLM está conectado e os tokens são válidos."""
+    from app.services.notebooklm_service import NotebookLMService
+    import os
+    try:
+        service = NotebookLMService(db)
+        # Em vez de chamar get_client() que abre Playwright interativo no backend se falhar,
+        # fazemos uma verificação seca baseada na existência do token.
+        from notebooklm.paths import get_storage_path
+        storage_path = get_storage_path("default")
+        if not os.path.exists(storage_path):
+            return {"status": "unauthenticated", "message": "Nenhum storage de sessão encontrado. Requer login."}
+            
+        # Se existe, tenta usar
+        client = await service.get_client()
+        if client.is_connected:
+            return {"status": "ready", "message": "NotebookLM está autenticado e pronto."}
+        else:
+            return {"status": "error", "message": "Cliente instanciado mas não conectado."}
+    except Exception as e:
+        logger.error(f"Erro ao verificar NotebookLM: {e}")
+        return {"status": "error", "message": f"Erro de autenticação ou configuração: {str(e)}"}
+
+
 class RequisicaoPesquisa(BaseModel):
     descricao_necessidade: str
     data_inicial: str

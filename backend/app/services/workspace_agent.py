@@ -1,3 +1,4 @@
+import os
 import json
 import logging
 from typing import List, Dict, Any, Optional, Generator
@@ -10,16 +11,30 @@ from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 
 logger = logging.getLogger(__name__)
 
+def _load_skill_prompt(skill_name: str) -> str:
+    """Carrega o conteúdo Markdown de uma skill localizada em backend/app/skills/."""
+    skills_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "skills")
+    file_path = os.path.join(skills_dir, f"{skill_name}.md")
+    if os.path.exists(file_path):
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception as e:
+            logger.warning(f"Erro ao ler skill '{skill_name}': {e}")
+    return ""
+
 AGENT_SYSTEM_PROMPT = """Você é um Agente de Inteligência de Licitações operando sobre um Workspace de Levantamento de Mercado de Contratações Públicas (PNCP).
 
 Suas capacidades:
-1. 'evaluate_batch(limit)': Executa a triagem em bloco via SLM nos candidatos da fila.
-2. 'get_candidates(tier, flag, limit)': Consulta a fila de candidatos do workspace.
-3. 'get_candidate_detail(candidate_id)': Obtém metadados detalhados (itens, valores) de um candidato.
-4. 'flag_candidate(candidate_id, flag)': Sinaliza um candidato como 'applicable' (gostei/relevante) ou 'unapplicable' (descarte).
-5. 'chat_docs(candidate_id, question)': Analisa metadados/itens de um edital específico e responde a dúvidas pontuais (ex: exigência de ISO, prazos, etc).
+1. Analisar as métricas globais e o status do workspace (total de editais, total de matches, descartes, pendentes, valores).
+2. 'evaluate_batch(limit)': Executa a triagem em bloco via SLM nos candidatos da fila.
+3. 'get_candidates(tier, flag, limit)': Consulta a fila de candidatos do workspace.
+4. 'get_candidate_detail(candidate_id)': Obtém metadados detalhados (itens, valores) de um candidato.
+5. 'flag_candidate(candidate_id, flag)': Sinaliza um candidato como 'applicable' (gostei/relevante) ou 'unapplicable' (descarte).
+6. 'chat_docs(candidate_id, question)': Analisa metadados/itens de um edital específico e responde a dúvidas pontuais (ex: exigência de ISO, prazos, etc).
 
 Regras de comportamento:
+- Para perguntas quantitativas sobre o workspace (ex: 'quantas contratações deram match', 'quantos editais foram avaliados', 'quantos descartados'), consulte sempre a seção 'Métricas Globais do Workspace' fornecida no contexto e responda com os números exatos consolidados.
 - Quando o usuário pedir uma ação em lote (ex: 'analise os 10 primeiros editais'), você deve consultar os candidatos, verificar se precisam de triagem, obter detalhes se necessário e responder com precisão.
 - Seja sempre objetivo, profissional e formate a resposta final em Markdown limpo e estruturado.
 """
@@ -45,7 +60,8 @@ class WorkspaceAgent:
             yield {"step": "error", "message": "Workspace não encontrado"}
             return
 
-        candidates = self.workspace_service.get_candidates(db, workspace_id, limit=20)
+        stats = self.workspace_service.get_workspace_stats(db, workspace_id)
+        candidates = self.workspace_service.get_candidates(db, workspace_id, limit=50)
         
         # Prepare context for the agent
         candidates_summary = [
@@ -58,10 +74,20 @@ class WorkspaceAgent:
                 "triagem_resultado": c.triagem_resultado,
                 "user_flag": c.user_flag
             }
-            for c in candidates[:10]
+            for c in candidates
         ]
 
-        yield {"step": "thinking", "message": "Analisando contexto dos candidatos no workspace..."}
+        stats_summary = {
+            "total_candidatos": stats.get("total_candidates", 0),
+            "total_avaliados": stats.get("total_avaliados", 0),
+            "total_pendentes": stats.get("total_pendentes", 0),
+            "total_matches": stats.get("total_matches", 0),
+            "contagem_triagem": stats.get("triagem_counts", {}),
+            "contagem_sinalizacoes_usuario": stats.get("user_flag_counts", {}),
+            "valor_total_estimado_matches": stats.get("valor_total_matches", 0.0)
+        }
+
+        yield {"step": "thinking", "message": "Analisando contexto e métricas globais do workspace..."}
 
         user_prompt = f"""
 Instrução do Usuário: {instruction}
@@ -69,14 +95,20 @@ Instrução do Usuário: {instruction}
 Contexto do Workspace:
 - ID: {ws.id}
 - Necessidade: {ws.descricao_necessidade}
-- Primeiros 10 Candidatos na Fila:
+
+Métricas Globais do Workspace (USE ESTES NÚMEROS CONSOLIDADOS PARA PERGUNTAS QUANTITATIVAS):
+{json.dumps(stats_summary, ensure_ascii=False, indent=2)}
+
+Fila de Candidatos do Workspace ({len(candidates_summary)} exibidos de {stats.get("total_candidates", 0)}):
 {json.dumps(candidates_summary, ensure_ascii=False, indent=2)}
 
 Por favor, execute a tarefa e forneça a resposta estruturada em Markdown.
 """
 
+        system_prompt = _load_skill_prompt("workspace_agent") or AGENT_SYSTEM_PROMPT
+
         messages = [
-            SystemMessage(content=AGENT_SYSTEM_PROMPT),
+            SystemMessage(content=system_prompt),
             HumanMessage(content=user_prompt)
         ]
 
