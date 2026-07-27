@@ -189,14 +189,23 @@ export function AgentChatWindow() {
   };
 
 
+  const getStatusColor = () => {
+    switch (analysisStatus) {
+      case 'checkpoint': return '#eab308';
+      case 'concluido': return '#22c55e';
+      case 'erro': return '#ef4444';
+      default: return 'var(--color-primary)';
+    }
+  };
+
   return (
     <div
       className="codex-card"
       style={{
         display: 'flex',
         flexDirection: 'column',
-        height: '240px',
-        maxHeight: '300px',
+        height: '280px',
+        maxHeight: '340px',
         marginBottom: '8px',
         backgroundColor: 'var(--color-surface)',
         border: '1px solid var(--color-border)',
@@ -205,15 +214,28 @@ export function AgentChatWindow() {
       }}
     >
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 12px', borderBottom: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface-subtle)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderBottom: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface-subtle)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Bot size={16} color="var(--color-primary)" />
-          <span style={{ fontWeight: '700', fontSize: '12px', fontFamily: 'var(--font-display)', color: 'var(--color-text)' }}>
-            Chat do Agente Maestro
+          <span style={{ fontWeight: '700', fontSize: '13px', fontFamily: 'var(--font-display)', color: 'var(--color-text)' }}>
+            Agente Maestro
           </span>
-          {analysisStatus === 'analisando' && (
-            <span style={{ fontSize: '10px', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <Loader2 size={10} className="animate-spin" /> Processando...
+          {analysisProgress?.total > 0 && (
+            <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', fontWeight: '600', color: 'var(--color-text-secondary)', backgroundColor: 'rgba(255, 255, 255, 0.08)', padding: '1px 6px', borderRadius: '4px' }}>
+              [{analysisProgress.atual || 0}/{analysisProgress.total}]
+            </span>
+          )}
+          {analysisStatus && analysisStatus !== 'idle' && (
+            <span style={{ fontSize: '10px', color: getStatusColor(), display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '600' }}>
+              {analysisStatus === 'analisando' || analysisStatus === 'iniciando' ? (
+                <><Loader2 size={10} className="animate-spin" /> Processando...</>
+              ) : analysisStatus === 'checkpoint' ? (
+                <><Sparkles size={10} color="#eab308" /> Checkpoint</>
+              ) : analysisStatus === 'concluido' ? (
+                <><CheckCircle2 size={10} color="#22c55e" /> Concluído</>
+              ) : (
+                <><AlertCircle size={10} color="#ef4444" /> Erro</>
+              )}
             </span>
           )}
         </div>
@@ -221,12 +243,27 @@ export function AgentChatWindow() {
           <button
             onClick={cancelDeepAnalysis}
             className="codex-pill-btn codex-pill-btn-secondary"
-            style={{ padding: '2px 6px', fontSize: '10px', color: '#ef4444', borderColor: '#ef4444' }}
+            style={{ padding: '2px 8px', fontSize: '10px', color: '#ef4444', borderColor: '#ef4444' }}
           >
             Interromper
           </button>
         )}
       </div>
+
+      {/* Integrated Progress Bar */}
+      {analysisProgress?.total > 0 && (
+        <div style={{ width: '100%', height: '4px', backgroundColor: 'rgba(255, 255, 255, 0.08)', overflow: 'hidden' }}>
+          <div
+            style={{
+              height: '100%',
+              width: `${Math.min(100, ((analysisProgress.atual || 0) / analysisProgress.total) * 100)}%`,
+              backgroundColor: getStatusColor(),
+              transition: 'width 0.4s ease'
+            }}
+          />
+        </div>
+      )}
+
 
       {/* Messages Feed */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>

@@ -5,9 +5,10 @@ import { BatchControls } from '../components/BatchControls';
 import { AgentChatWindow } from '../components/AgentChatWindow';
 import { CandidateQueue } from '../components/CandidateQueue';
 import { PreviewPanel } from '../components/PreviewPanel';
-import { AnalysisProgressPanel } from '../components/AnalysisProgressPanel';
 import { ReportModal } from '../components/ReportModal';
 import { ArrowLeft, RefreshCw, EyeOff, Eye, Sparkles, FileText } from 'lucide-react';
+
+
 
 
 export function WorkspacePage() {
@@ -109,18 +110,9 @@ export function WorkspacePage() {
         </div>
       </div>
 
-      {/* Floating Analysis Progress & HITL Checkpoint Panel */}
-      <AnalysisProgressPanel
-        status={analysisStatus}
-        progresso={analysisProgress}
-        mensagemStatus={analysisMessage}
-        checkpointData={checkpointData}
-        onResponderCheckpoint={respondCheckpoint}
-        onCancelar={cancelDeepAnalysis}
-      />
-
       {/* Main Content Layout (Criteria Sidebar + Workspace Queue) */}
       <div style={{ display: 'flex', gap: '10px', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+
         {/* Left: Criteria Panel (Collapsible) */}
         {!isPanelsCollapsed && <CriteriaPanel />}
 
