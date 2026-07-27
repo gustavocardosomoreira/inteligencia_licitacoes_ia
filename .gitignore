@@ -36,3 +36,5 @@ frontend/.env
 
 backend/storage/
 scratch/
+migration_export/
+

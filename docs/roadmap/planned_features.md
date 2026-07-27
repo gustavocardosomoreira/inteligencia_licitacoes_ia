@@ -79,8 +79,11 @@
 ---
 
 ### 💬 IA Chat Agent & Interatividade UI (Bugs & UX)
+- [ ] **BUG: Maestro informa "nenhum edital compatível" quando a etapa de pré-filtragem não foi executada**:
+  - Investigar e corrigir falha na busca/fallback do Maestro quando a pré-filtragem preliminar de metadados não foi acionada previamente no workspace.
 - [ ] **BUG: A Licenciamento de software antivírus corporativo sempre continua aparecendo**:
   - Investigar e corrigir a persistência ou resurgimento indesejado do workspace/contratação "Licenciamento de software antivírus corporativo" na listagem principal.
+
 - [ ] **Adoção de Biblioteca Open-Source de Chat UI (`assistant-ui` / Vercel AI SDK UI)**:
 
   - Submeter a interface do Chat a uma biblioteca React open-source dedicada (ex: `assistant-ui` ou `ai-elements`), evitando refazer a roda.
