@@ -18,7 +18,10 @@
 ---
 
 ### 🤖 Arquitetura de Agentes & Análise Profunda
-- [x] **Orquestrador Antigravity SDK + Subagentes**: (RouterLLM Tier System, Flash workers, Skill System)
+- [x] **Orquestrador Maestro & Subagentes (RouterLLM Tier System com Gemini Pro + Flash Workers + Micro-Skills)**
+- [ ] **Migração do Orquestrador Maestro para o SDK Nativo `google-antigravity`**:
+  - Refatorar a classe `MaestroAgentService` (`backend/app/services/maestro_agent.py`) para instanciar o orquestrador via `from google.antigravity import Agent, LocalAgentConfig, CapabilitiesConfig`.
+  - Conectar os eventos de raciocínio/pensamentos do SDK (`response.thoughts` e `response.tool_calls`) diretamente ao gerador SSE de `analysis_stream.py`.
 - [x] **Análise Profunda dos Arquivos da Contratação**:
   - [x] Pipeline de Extração de Texto.
   - [x] Análise em 2 Fases (Varredura SLM rápida + Análise Profunda HITL).
@@ -34,6 +37,7 @@
   - [x] Descompactação automática e recursiva de pacotes (.zip, .7z, .rar) para extração de todos os documentos internos antes do envio ao NotebookLM / RAG Local.
   - [x] O agente ORCHESTRATOR/Maestro DEVE utilizar um modelo forte do Google (Gemini Pro).
   - [ ] Inserir os exemplos do `manual_classificacao_objetos.md` nos prompts do classificador / app.
+
 - [x] **Orçamentação e Fechamento (Fase 3 — Relatório de Síntese Consolidado)**:
   - [x] `gerar_relatorio` — Micro-skill para síntese consolidada.
   - [x] Endpoint de geração do relatório consolidado (Excel `.xlsx` 3 abas, PDF e JSON) de Pesquisa de Mercado (Art. 23).
