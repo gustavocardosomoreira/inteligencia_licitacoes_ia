@@ -49,12 +49,11 @@
 ---
 
 ### 🎨 Frontend & UI/UX Improvements
-- [ ] **Reformulação do Layout de Espaço Vertical (Maestro Agent vs Fila de Contratações)**:
-  - **Ideia 1 (Overlay Sidebar)**: Chat do Maestro em gaveta lateral retrátil (slide-over / overlay) sobrepondo-se à lista para interações ativas e recolhendo-se quando ocioso.
-  - **Ideia 2 (Abas de Modo)**: Alternância por abas superiores (`[ 🤖 Modo Agente ]` vs `[ 📋 Fila de Contratações ]`), dando 100% de altura de tela a cada fluxo.
-  - **Ideia 3 (Divisor Redimensionável - Resizable Split Pane)**: Layout dividindo Chat e Contratações com arrasto (splitter no estilo VS Code), permitindo que o usuário ajuste ou maximize qualquer um dos lados instantaneamente.
-  - **Ideia 4 (Widget Flutuante / Palette & Modal de Checkpoint)**: Chat encolhido em um pill/bar de comando no rodapé (estilo Raycast/Cursor `Cmd+K`). Ao surgir um Checkpoint ou raciocínio relevante, abre-se um modal central de vidro (glassmorphism) sobre a tela.
-  - **Ideia 5 (Layout Colunar Lado a Lado - Dual Column Master-Detail)**: Divisão de tela em 2 colunas de altura total (Coluna Esquerda 40%: Chat & Raciocínio | Coluna Direita 60%: Fila de Contratações & Tabela de Especificações), eliminando completamente o empilhamento vertical.
+- [ ] **Reformulação do Layout de Espaço Vertical (Maestro Agent vs Fila de Contratações)** (Doc: [ui_layout_redesign_spec.md](file:///home/gustavo/Documentos/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/ui_layout_redesign_spec.md)):
+  - **⭐ Ideia 4 (PRINCIPAL SELECIONADA - Modo Pesquisa de Preços)**: Widget Flutuante / Command Bar no rodapé (Raycast `Cmd+K`) + Modal Glassmorphic de Checkpoint sobrepondo a tela apenas durante decisões ativas, deixando 100% da altura para a Fila de Contratações.
+  - **🛡️ Ideia 1 (OPÇÃO ALTERNATIVA PRESERVADA)**: Chat do Maestro em gaveta lateral retrátil (slide-over / overlay) sobrepondo-se à lista para interações ativas e recolhendo-se quando ocioso.
+  - *Outras alternativas exploradas*: Ideia 2 (Abas de Modo), Ideia 3 (Divisor Redimensionável), Ideia 5 (Layout Colunar Lado a Lado).
+
 - [ ] **Filtro em Tempo Real (Live Filter)**: Adicionar busca/filtro de texto dinâmico na listagem de contratações (filtro instantâneo conforme digitação no dashboard).
 - [ ] **Design Responsivo (Mobile & Desktop)**: Otimizar o layout da aplicação para renderização responsiva adaptada para telas de celulares, tablets e PCs.
 - [ ] **Tabela de Objetos / Especificações em Card Dropdown (Extraída via IA)**: Extrair a tabela de objetos/itens e suas especificações detalhadas utilizando IA (pipeline SLM/LLM) e exibi-la como um card expansível (dropdown/accordion) acoplado à contratação (na fase de pré-filtragem ou análise profunda).
