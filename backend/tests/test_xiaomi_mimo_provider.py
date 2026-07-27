@@ -4,15 +4,28 @@ from app.llm.router import RouterLLM
 from app.db.models import LLMProvider
 
 def test_xiaomi_mimo_provider_priority():
-    """Verifica se o Xiaomi MiMo é carregado na lista de provedores ativos."""
-    router = RouterLLM()
-    active_configs = router._get_active_configs()
+    """Verifica se o Xiaomi MiMo é carregado na lista de provedores ativos quando configurado."""
+    mock_provider = MagicMock()
+    mock_provider.model = "xiaomi_mimo/mimo-v2.5"
+    mock_provider.api_key = "sk-test-mimo-key"
+    mock_provider.api_base = None
 
-    assert len(active_configs) > 0
-    mimo_configs = [c for c in active_configs if "xiaomi_mimo" in c["model"].lower() or "mimo" in c["model"].lower()]
-    assert len(mimo_configs) > 0
-    primary_config = mimo_configs[0]
-    assert primary_config["model"] == "xiaomi_mimo/mimo-v2.5"
+    with patch("app.db.session.SessionLocal") as mock_session_cls:
+        mock_db = MagicMock()
+        mock_session_cls.return_value = mock_db
+        mock_db.query.return_value.filter.return_value.order_by.return_value.all.return_value = [mock_provider]
+
+        router = RouterLLM(models_config=[{"model": "xiaomi_mimo/mimo-v2.5"}])
+        active_configs = router._get_active_configs()
+
+        assert len(active_configs) > 0
+        mimo_configs = [c for c in active_configs if "xiaomi_mimo" in c["model"].lower() or "mimo" in c["model"].lower()]
+        assert len(mimo_configs) > 0
+        primary_config = mimo_configs[0]
+        assert primary_config["model"] == "xiaomi_mimo/mimo-v2.5"
+
+
+
 
 def test_xiaomi_mimo_routing_execution():
     """Testa se a invocação via RouterLLM direciona corretamente para a litellm com xiaomi_mimo."""
