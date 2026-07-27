@@ -73,7 +73,10 @@
 ---
 
 ### 💬 IA Chat Agent & Interatividade UI (Bugs & UX)
+- [ ] **BUG: A Licenciamento de software antivírus corporativo sempre continua aparecendo**:
+  - Investigar e corrigir a persistência ou resurgimento indesejado do workspace/contratação "Licenciamento de software antivírus corporativo" na listagem principal.
 - [ ] **Adoção de Biblioteca Open-Source de Chat UI (`assistant-ui` / Vercel AI SDK UI)**:
+
   - Submeter a interface do Chat a uma biblioteca React open-source dedicada (ex: `assistant-ui` ou `ai-elements`), evitando refazer a roda.
   - Oferece nativamente: container de mensagens com scroll automático sem overflow, suporte a Markdown e tabelas, componente de raciocínio colapsável (`<Reasoning />` / `Thinking` accordion), renderização de tool calls (generative UI) e histórico de conversa.
 - [ ] **Overflow de Texto e Scroll**: Corrigir estouro de texto na janela do chat do agente.
