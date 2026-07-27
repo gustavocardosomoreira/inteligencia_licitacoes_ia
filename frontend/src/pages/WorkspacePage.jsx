@@ -2,12 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CriteriaPanel } from '../components/CriteriaPanel';
 import { BatchControls } from '../components/BatchControls';
-import { AgentTaskInput } from '../components/AgentTaskInput';
+import { AgentChatWindow } from '../components/AgentChatWindow';
 import { CandidateQueue } from '../components/CandidateQueue';
 import { PreviewPanel } from '../components/PreviewPanel';
 import { AnalysisProgressPanel } from '../components/AnalysisProgressPanel';
 import { ReportModal } from '../components/ReportModal';
 import { ArrowLeft, RefreshCw, EyeOff, Eye, Sparkles, FileText } from 'lucide-react';
+
 
 export function WorkspacePage() {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
@@ -123,12 +124,13 @@ export function WorkspacePage() {
         {/* Left: Criteria Panel (Collapsible) */}
         {!isPanelsCollapsed && <CriteriaPanel />}
 
-        {/* Right: Agent Task Input + Batch Controls + Queue */}
+        {/* Right: Agent Chat Window + Batch Controls + Queue */}
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
-          <AgentTaskInput />
+          <AgentChatWindow />
           <BatchControls />
           <CandidateQueue />
         </div>
+
       </div>
 
       {/* Slide-over Preview Panel */}

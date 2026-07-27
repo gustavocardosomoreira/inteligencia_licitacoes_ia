@@ -29,7 +29,12 @@ def mock_agent():
     
     agent.executar_subagentes_worker = MagicMock(return_value={"escopo": "ok", "precos": "ok", "specs": "ok", "compatibilidade": "MATCH COMPLETO"})
     
+    mock_local = MagicMock()
+    mock_local.analyze = AsyncMock(return_value={"status": "concluido", "analise": {"escopo_contratado": "Fallback Local OK"}})
+    agent.local_tool = mock_local
+
     return agent
+
 
 @pytest.fixture
 def mock_candidate():
@@ -60,7 +65,14 @@ async def test_notebooklm_tool_success(mock_db_session, mock_agent, mock_candida
     
     tool = NotebookLMDeepAnalysisTool(mock_nblm_service)
     
-    with patch("app.services.deep_analysis_tools.FiltragemArquivosService.filtrar_arquivos_licitacao", return_value=[]):
+    mock_agent.get_candidate_detail_with_files = MagicMock(return_value={"arquivos": [{"id": 1, "titulo": "Edital.pdf"}]})
+    mock_doc = MagicMock()
+    mock_doc.id = 1
+    mock_agent.ingestion_service.download_e_armazenar_arquivo = MagicMock(return_value="/tmp/file.pdf")
+
+    
+    with patch("app.services.deep_analysis_tools.FiltragemArquivosService.filtrar_arquivos_licitacao", return_value=[mock_doc]), \
+         patch("app.utils.archive.descompactar_e_salvar_disco", return_value=["/tmp/file.pdf"]):
         res = await tool.analyze(
             db=mock_db_session,
             workspace_id="ws_1",
@@ -76,6 +88,7 @@ async def test_notebooklm_tool_success(mock_db_session, mock_agent, mock_candida
         
         mock_nblm_service.get_or_create_workspace_notebook.assert_awaited_once()
         mock_nblm_service.query_candidate.assert_awaited_once()
+
 
 @pytest.mark.anyio
 async def test_notebooklm_tool_fallback_on_no_sources(mock_db_session, mock_agent, mock_candidate):
@@ -96,8 +109,8 @@ async def test_notebooklm_tool_fallback_on_no_sources(mock_db_session, mock_agen
             agent=mock_agent
         )
         
-        assert res["status"] == "erro"
-        assert "Nenhuma fonte" in res["erro"]
+        assert res["status"] == "concluido"
+        assert res["analise"]["escopo_contratado"] == "Fallback Local OK"
         # Verifica se query_candidate NAO foi chamado
         mock_nblm_service.query_candidate.assert_not_called()
 
@@ -122,5 +135,6 @@ async def test_notebooklm_tool_invalid_json_fallback(mock_db_session, mock_agent
             agent=mock_agent
         )
         
-        assert res["status"] == "erro"
-        assert "Falha no parse" in res["erro"]
+        assert res["status"] == "concluido"
+        assert res["analise"]["escopo_contratado"] == "Fallback Local OK"
+

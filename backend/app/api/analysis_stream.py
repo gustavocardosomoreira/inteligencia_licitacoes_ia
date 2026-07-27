@@ -9,6 +9,7 @@ Fluxo:
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from typing import AsyncGenerator, Optional, List
 
 from fastapi import APIRouter, Depends
@@ -101,28 +102,34 @@ async def _analysis_event_generator(
                 })
             }
 
-            # --- CHECKPOINT 1 ---
-            yield {
-                "event": "checkpoint",
-                "data": json.dumps({
-                    "checkpoint_id": "cp1",
-                    "mensagem": (
-                        f"Varredura concluída: {resumo.get('ALTO', 0)} contratações com documentação rica. "
-                        "Deseja prosseguir com a análise profunda dos mais ricos? "
-                        "(Expandir = começa pelos ALTO; Redirecionar = especifique filtros; Parar = encerrar)"
-                    ),
-                    "opcoes": ["expandir", "redirecionar", "parar"]
-                })
-            }
+            # --- CHECKPOINT 1 CONDICIONAL (Art. 23 Quorum Check) ---
+            # Se já temos 3+ candidatos com potencial ALTO (MATCH 100%), aprova automaticamente sem bloquear o usuário
+            auto_aprovar = resumo.get('ALTO', 0) >= 3
+            if auto_aprovar:
+                logger.info("Quórum de 3+ contratações MATCH 100% alcançado. Auto-aprovando prosseguimento sem bloqueio HITL.")
+                decisao_payload = {"acao": "expandir", "apenas_potencial": "ALTO", "limite": 10}
+            else:
+                yield {
+                    "event": "checkpoint",
+                    "data": json.dumps({
+                        "checkpoint_id": "cp1",
+                        "mensagem": (
+                            f"Varredura concluída: {resumo.get('ALTO', 0)} contratações com documentação rica (MATCH 100%). "
+                            "Há itens parciais para completar a pesquisa de mercado (Art. 23). Como prefere prosseguir?"
+                        ),
+                        "opcoes": ["expandir", "apenas_100", "redirecionar", "parar"]
+                    })
+                }
 
-            # Aguarda a resposta do usuário (até 10 minutos)
-            try:
-                decisao_payload = await asyncio.wait_for(checkpoint_queue.get(), timeout=600)
-            except asyncio.TimeoutError:
-                yield {"event": "erro", "data": json.dumps({"mensagem": "Timeout aguardando resposta do checkpoint."})}
-                return
+                # Aguarda a resposta do usuário (até 10 minutos)
+                try:
+                    decisao_payload = await asyncio.wait_for(checkpoint_queue.get(), timeout=600)
+                except asyncio.TimeoutError:
+                    yield {"event": "erro", "data": json.dumps({"mensagem": "Timeout aguardando resposta do checkpoint."})}
+                    return
 
             acao = decisao_payload.get("acao", "expandir")
+
             filtro_uf = decisao_payload.get("filtro_uf")
             apenas_potencial = decisao_payload.get("apenas_potencial", "ALTO")
             limite = decisao_payload.get("limite", 10)
@@ -159,11 +166,21 @@ async def _analysis_event_generator(
         else:
             query = query.filter(WorkspaceCandidate.analise_profunda_status.in_(["scanned", "pending", None]))
             if apenas_potencial:
-                query = query.filter(WorkspaceCandidate.potencial_aprofundamento == apenas_potencial)
-            if filtro_uf:
-                query = query.filter(WorkspaceCandidate.uf == filtro_uf.upper())
+                filtered_query = query.filter(WorkspaceCandidate.potencial_aprofundamento == apenas_potencial)
+                if filtro_uf:
+                    filtered_query = filtered_query.filter(WorkspaceCandidate.uf == filtro_uf.upper())
+                candidates = filtered_query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limite).all()
+                if not candidates:
+                    logger.info(f"Filtro '{apenas_potencial}' retornou 0 candidatos. Fazendo fallback para candidatos disponíveis.")
+                    fallback_query = query
+                    if filtro_uf:
+                        fallback_query = fallback_query.filter(WorkspaceCandidate.uf == filtro_uf.upper())
+                    candidates = fallback_query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limite).all()
+            else:
+                if filtro_uf:
+                    query = query.filter(WorkspaceCandidate.uf == filtro_uf.upper())
+                candidates = query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limite).all()
 
-        candidates = query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limite).all()
         total_fase2 = len(candidates)
         analisados = 0
 

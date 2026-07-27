@@ -95,9 +95,20 @@ A interface de usuário permanece 100% inalterada independentemente de o motor r
 
 ---
 
-## 5. Orçamentação e Fechamento
 
-Ao final das interações via painel HITL:
-1. O usuário visualiza o rol de candidatos analisados (abrangendo desde matches de 100% até matches menores, como 50%, caso ele precise abrir mão da exigência máxima para formar quórum ou aceitar especificações análogas).
-2. Tendo as contratações (PNCP ou Atas RP) consolidadas via interface do Dashboard, o valor base de orçamentação é processado.
-3. Isso encerra o fluxo de "Pesquisa de Preços", consolidando o relatório de pesquisa com embasamento técnico auditável e citações literais aos documentos hospedados no banco / NotebookLM.
+---
+
+## 6. Soluções Implementadas & Arquitetura Atualizada (Julho 2026)
+
+- **Correção do Bug "0 contratações analisadas" (RESOLVIDO)**:
+  - **Causa Raiz Corrigida**: A filtragem estrita por potencial (`potencial_aprofundamento == "ALTO"`) retornava 0 candidatos quando os itens possuíam classificação preliminar `"MÉDIO"` ou não tinham metadados pré-classificados.
+  - **Mecanismo de Fallback**: Implementado fallback automático em `MaestroAgentService.executar_analise_profunda_amostra` e `analysis_stream.py`. Se o filtro estrito não encontrar candidatos `ALTO`, o sistema expande automaticamente a busca para todos os candidatos aptos do workspace.
+- **Auto-aprovação Condicional do Quórum (Art. 23)**:
+  - O gerador SSE verifica a quantidade de candidatos com `MATCH 100%`. Se houver 3 ou mais contratações de alto match, o sistema aprova automaticamente o prosseguimento da análise profunda sem bloquear o usuário no Checkpoint 1.
+  - O Checkpoint HITL (2 a 3 botões simples + 1 campo livre de instrução) é ativado apenas se houver dúvidas em itens parciais (<80%) ou escassez de dados.
+- **Chat Agêntico Unificado (`AgentChatWindow.jsx`)**:
+  - Toda a interação com o Agente Maestro foi centralizada no componente `AgentChatWindow.jsx`, com histórico mantido na sessão, formatação Markdown, accordion retrátil `<Reasoning>` para passos internos da IA (recolhido por padrão) e cartões de decisão HITL inline.
+- **Tabela Visual de Itens e Especificações (`DeepAnalysisView.jsx`)**:
+  - Exibição de tabela de itens extraídos (descrição, quantidade, unidade, valor unitário e total), além de citações de evidências em PDF com navegação por página.
+
+

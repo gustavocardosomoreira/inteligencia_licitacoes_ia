@@ -220,7 +220,7 @@ export function ConfigPage() {
   const getStatusObj = (id) => statusData.find((s) => s.id === id);
 
   return (
-    <div style={{ padding: '32px 40px', maxWidth: '1150px', margin: '0 auto' }}>
+    <div style={{ padding: '32px 40px', maxWidth: '1150px', margin: '0 auto', height: '100%', overflowY: 'auto', boxSizing: 'border-box' }}>
       {/* Page Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
         <div>

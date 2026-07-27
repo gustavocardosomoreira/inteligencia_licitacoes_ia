@@ -225,7 +225,11 @@ class NotebookLMDeepAnalysisTool(BaseDeepAnalysisTool):
                         cand_sources = cand_source_ids_map.get(cand.id, [])
                         selected_sources = cand_sources if cand_sources else chunk_sources
 
+                        if not selected_sources:
+                            raise ValueError("Nenhuma fonte PDF disponível no NotebookLM para este candidato.")
+
                         query = (
+
                             f"{prompt_nblm}\n\n"
                             f"Candidato: {cand.title or cand.description or ''} (PNCP: {cand.numero_controle_pncp})\n"
                             f"Órgão: {cand.orgao_nome or 'Desconhecido'}\n"

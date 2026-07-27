@@ -8,6 +8,8 @@ from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.models import ResultadoPesquisaMercado, ValorExtraido
 from app.services.pdf_extraction import extrair_texto_pdf
 from app.services.maestro_agent import MaestroAgentService
+from app.services.deep_analysis_tools import LocalDeepAnalysisTool
+
 
 @pytest.fixture
 def db_session():
@@ -83,6 +85,7 @@ def test_maestro_varredura_rapida(db_session: Session):
 @patch("app.services.maestro_agent.extrair_texto_pdf")
 @patch("app.services.maestro_agent.IngestionService")
 def test_maestro_analise_profunda_amostra(mock_ingestion_cls, mock_extrair_pdf, db_session: Session):
+    import asyncio
     mock_ingestion = MagicMock()
     mock_ingestion.download_e_armazenar_arquivo.return_value = "/tmp/mock_doc.pdf"
     mock_ingestion_cls.return_value = mock_ingestion
@@ -140,13 +143,15 @@ def test_maestro_analise_profunda_amostra(mock_ingestion_cls, mock_extrair_pdf, 
 
     agent = MaestroAgentService(llm=mock_llm, ingestion_service=mock_ingestion)
 
-    with patch("langchain_core.runnables.RunnableSequence.invoke", return_value=mock_resultado_pydantic):
-        resultados = agent.executar_analise_profunda_amostra(
+    with patch("langchain_core.runnables.RunnableSequence.ainvoke", return_value=mock_resultado_pydantic), \
+         patch("langchain_core.runnables.RunnableSequence.invoke", return_value=mock_resultado_pydantic):
+        resultados = asyncio.run(agent.executar_analise_profunda_amostra(
             db=db_session,
             workspace_id=ws.id,
             limit=1,
             apenas_potencial="ALTO"
-        )
+        ))
+
 
     assert len(resultados) == 1
     assert resultados[0]["analise_profunda"]["compatibilidade_referencia"] == "ALTA"
@@ -155,3 +160,72 @@ def test_maestro_analise_profunda_amostra(mock_ingestion_cls, mock_extrair_pdf, 
     db_session.refresh(cand)
     assert cand.analise_profunda_status == "analyzed"
     assert cand.analise_profunda_json is not None
+
+
+@patch("app.services.maestro_agent.extrair_texto_pdf")
+@patch("app.services.maestro_agent.IngestionService")
+def test_maestro_analise_profunda_fallback_quando_potencial_vazio(mock_ingestion_cls, mock_extrair_pdf, db_session: Session):
+    """Garante que se não houver candidatos com potencial ALTO, o fallback analisa candidatos MÉDIO/outros em vez de retornar 0."""
+    import asyncio
+    mock_ingestion = MagicMock()
+    mock_ingestion.download_e_armazenar_arquivo.return_value = "/tmp/mock_doc.pdf"
+    mock_ingestion_cls.return_value = mock_ingestion
+
+    mock_extrair_pdf.return_value = {
+        "texto": "Documento da licitação com especificações técnicas e preços.",
+        "paginas_processadas": 1,
+        "ocr_aplicado": False,
+        "metodo": "pdfplumber"
+    }
+
+    mock_llm = MagicMock()
+
+    ws = Workspace(
+        descricao_necessidade="Fornecimento de veículos",
+        criterios_json=json.dumps({"objeto": "Fornecimento de veículos"}),
+        status="ready"
+    )
+    db_session.add(ws)
+    db_session.commit()
+
+    # Candidato sem classificação prévia de potencial ("MÉDIO" ou None)
+    cand = WorkspaceCandidate(
+        workspace_id=ws.id,
+        numero_controle_pncp="99999-1-000001/2025",
+        title="Edital de Veículos",
+        triagem_resultado="MATCH",
+        potencial_aprofundamento="MÉDIO",
+        analise_profunda_status="scanned",
+        arquivos_json=json.dumps([
+            {"id": 2, "titulo": "Edital.pdf", "tipo_documento_id": 2, "url": "http://example.com/edital.pdf"}
+        ])
+    )
+    db_session.add(cand)
+    db_session.commit()
+
+    mock_resultado_pydantic = ResultadoPesquisaMercado(
+        escopo_contratado="Fornecimento de veículos.",
+        especificacoes_tecnicas=["Entrega em 30 dias"],
+        valores_encontrados=True,
+        valores_em_anexo_externo=False,
+        itens_precificados=[],
+        valor_global_estimado=80000.0,
+        regime_execucao="Direto",
+        vigencia_meses=12,
+        compatibilidade_referencia="MÉDIA"
+    )
+    mock_analise_ret = {"status": "concluido", "analise": mock_resultado_pydantic.model_dump()}
+
+    agent = MaestroAgentService(llm=mock_llm, ingestion_service=mock_ingestion)
+
+    with patch.object(LocalDeepAnalysisTool, "analyze", return_value=mock_analise_ret):
+        resultados = asyncio.run(agent.executar_analise_profunda_amostra(
+            db=db_session,
+            workspace_id=ws.id,
+            limit=10,
+            apenas_potencial="ALTO"
+        ))
+
+
+    assert len(resultados) == 1
+    assert resultados[0]["candidate_id"] == cand.id

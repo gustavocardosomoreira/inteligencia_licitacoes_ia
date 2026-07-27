@@ -7,6 +7,7 @@ export function CandidateQueue() {
   const candidates = useWorkspaceStore((state) => state.candidates);
   const isLoadingCandidates = useWorkspaceStore((state) => state.isLoadingCandidates);
   const [activeFilter, setActiveFilter] = useState('all');
+  const [textSearch, setTextSearch] = useState('');
 
   const listContainerRef = useRef(null);
   const savedScrollTopRef = useRef(0);
@@ -31,10 +32,23 @@ export function CandidateQueue() {
 
   const filteredCandidates = candidates.filter((c) => {
     const tier = c.triagem_resultado || c.slm_tier;
-    if (activeFilter === 'match') return tier === 'MATCH' || tier === 'COMPLETO';
-    if (activeFilter === 'parcial') return tier === 'PARCIAL';
-    if (activeFilter === 'applicable') return c.user_flag === 'applicable';
-    if (activeFilter === 'unapplicable') return c.user_flag === 'unapplicable';
+    if (activeFilter === 'match' && tier !== 'MATCH' && tier !== 'COMPLETO') return false;
+    if (activeFilter === 'parcial' && tier !== 'PARCIAL') return false;
+    if (activeFilter === 'applicable' && c.user_flag !== 'applicable') return false;
+    if (activeFilter === 'unapplicable' && c.user_flag !== 'unapplicable') return false;
+
+    if (textSearch.trim()) {
+      const q = textSearch.toLowerCase();
+      const matchTitle = (c.title || '').toLowerCase().includes(q);
+      const matchDesc = (c.description || '').toLowerCase().includes(q);
+      const matchOrgao = (c.orgao_nome || '').toLowerCase().includes(q);
+      const matchPncp = (c.numero_controle_pncp || '').toLowerCase().includes(q);
+      const matchUf = (c.uf || '').toLowerCase().includes(q);
+
+      if (!matchTitle && !matchDesc && !matchOrgao && !matchPncp && !matchUf) {
+        return false;
+      }
+    }
     return true;
   });
 
@@ -47,9 +61,9 @@ export function CandidateQueue() {
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden' }}>
-      {/* Filter Tabs Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)', paddingBottom: '6px', marginBottom: '6px', flexShrink: 0 }}>
-        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+      {/* Filter Tabs & Live Search Header */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)', paddingBottom: '6px', marginBottom: '6px', flexShrink: 0, flexWrap: 'wrap', gap: '6px' }}>
+        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
           <button
             onClick={() => handleFilterChange('all')}
             className={`codex-pill-btn ${activeFilter === 'all' ? '' : 'codex-pill-btn-secondary'}`}
@@ -83,10 +97,34 @@ export function CandidateQueue() {
           </button>
         </div>
 
-        <span style={{ fontSize: '10px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)' }}>
-          Ranking Combinado (ES + Semântica + Aprendizado)
-        </span>
+        {/* Live Search Input */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+          <input
+            type="text"
+            placeholder="🔍 Filtrar editais..."
+            value={textSearch}
+            onChange={(e) => setTextSearch(e.target.value)}
+            style={{
+              padding: '3px 8px',
+              fontSize: '11px',
+              border: '1px solid var(--color-border)',
+              borderRadius: 'var(--radius-sm)',
+              width: '160px',
+              backgroundColor: 'var(--color-surface)'
+            }}
+          />
+          {textSearch && (
+            <button
+              onClick={() => setTextSearch('')}
+              className="codex-pill-btn codex-pill-btn-secondary"
+              style={{ padding: '2px 6px', fontSize: '10px' }}
+            >
+              ✕
+            </button>
+          )}
+        </div>
       </div>
+
 
       {/* Candidate List Scrollable Container */}
       <div

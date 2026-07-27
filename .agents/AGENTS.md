@@ -15,3 +15,15 @@ This workstation has both local and global Python environments. To execute Pytho
 ## Subagent & Teamwork Orchestration Rules
 * **Use Subagent Teams for Complex Tasks**: When executing complex feature implementations, conducting deep architectural/technical discussions, or when the user requests a comprehensively complete analysis, proactively invoke specialized subagents (`invoke_subagent`) to parallelize tasks, conduct thorough research, and execute isolated verification.
 
+## Agent skills
+
+### Issue & Feature Tracker
+
+Features, tasks, and bug backlogs live in `docs/roadmap/planned_features.md`. See `docs/agents/domain.md`.
+
+### Domain & Architecture Docs
+
+Single-context layout with technical architecture docs in `docs/architecture/`, knowledge base in `data/knowledge_base/`, and feature roadmaps in `docs/roadmap/`. See `docs/agents/domain.md`.
+
+
+

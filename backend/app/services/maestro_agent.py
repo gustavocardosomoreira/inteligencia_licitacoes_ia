@@ -1,9 +1,10 @@
 import os
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
+
 
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.models import ResultadoPesquisaMercado
@@ -241,13 +242,19 @@ class MaestroAgentService:
             WorkspaceCandidate.analise_profunda_status.in_(["scanned", "pending", None])
         )
         if apenas_potencial:
-            query = query.filter(WorkspaceCandidate.potencial_aprofundamento == apenas_potencial)
+            candidates = query.filter(WorkspaceCandidate.potencial_aprofundamento == apenas_potencial).order_by(WorkspaceCandidate.blended_rank.asc()).limit(limit).all()
+            if not candidates:
+                logger.info(f"Nenhum candidato com potencial '{apenas_potencial}' encontrado. Aplicando fallback para todos os potenciais.")
+                candidates = query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limit).all()
+        else:
+            candidates = query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limit).all()
 
-        candidates = query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limit).all()
         resultados = []
 
         if not candidates:
+            logger.warning(f"Nenhum candidato apto encontrado no workspace {workspace_id} para análise profunda.")
             return []
+
 
         # Roteamento de Tool: NotebookLM em lote (analyze_batch) vs Local Deep Analysis Tool
         if self.notebooklm_tool and not force_local:
@@ -266,7 +273,7 @@ class MaestroAgentService:
                 if res.get("status") == "concluido":
                     cand.analise_profunda_json = json.dumps(res.get("analise"), ensure_ascii=False)
                     cand.analise_profunda_status = "analyzed"
-                    cand.analise_profunda_updated_at = datetime.utcnow()
+                    cand.analise_profunda_updated_at = datetime.now(timezone.utc)
                     db.commit()
 
                     resultados.append({
@@ -285,8 +292,9 @@ class MaestroAgentService:
                 if res.get("status") == "concluido":
                     cand.analise_profunda_json = json.dumps(res.get("analise"), ensure_ascii=False)
                     cand.analise_profunda_status = "analyzed"
-                    cand.analise_profunda_updated_at = datetime.utcnow()
+                    cand.analise_profunda_updated_at = datetime.now(timezone.utc)
                     db.commit()
+
 
                     resultados.append({
                         "candidate_id": cand.id,

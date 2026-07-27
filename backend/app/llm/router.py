@@ -133,6 +133,8 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
 class RouterLLM(BaseChatModel):
     models_config: List[Dict[str, Any]] = Field(default_factory=list)
     thread_id: Optional[str] = Field(default=None)
+    forced_model: Optional[str] = Field(default=None)
+    no_fallback: bool = Field(default=False)
 
     def __init__(self, **kwargs: Any):
         # Allow both router_models and models_config
@@ -266,11 +268,25 @@ class RouterLLM(BaseChatModel):
                         }
                         cfg = {k: v for k, v in cfg.items() if v is not None and v != ""}
                         active_configs.append(cfg)
+
+                    if self.forced_model:
+                        filtered = [c for c in active_configs if self.forced_model.lower() in c.get("model", "").lower() or c.get("model", "").lower() in self.forced_model.lower()]
+                        if filtered:
+                            return filtered
+                        return [{"model": self.forced_model}]
+
                     return active_configs
             finally:
                 db.close()
         except Exception as e:
             logger.error(f"Error loading LLM providers from database: {e}")
+
+        if self.forced_model:
+            filtered = [c for c in self.models_config if self.forced_model.lower() in c.get("model", "").lower() or c.get("model", "").lower() in self.forced_model.lower()]
+            if filtered:
+                return filtered
+            return [{"model": self.forced_model}]
+
         return self.models_config
 
     def _estimate_tokens(self, messages: List[BaseMessage]) -> int:
@@ -319,156 +335,169 @@ class RouterLLM(BaseChatModel):
         estimated_tokens = self._estimate_tokens(messages)
         logger.info(f"RouterLLM prompt token estimation: {estimated_tokens} tokens")
         
-        for idx, config in enumerate(active_configs):
-            provider_model = config.get("model")
-            if not provider_model:
-                continue
+        while True:
+            for idx, config in enumerate(active_configs):
+                provider_model = config.get("model")
+                if not provider_model:
+                    continue
 
-            litellm_model = provider_model
-            if litellm_model.lower().startswith("grok/"):
-                litellm_model = "xai/" + litellm_model[5:]
+                litellm_model = provider_model
+                if litellm_model.lower().startswith("grok/"):
+                    litellm_model = "xai/" + litellm_model[5:]
 
-            log_id = self._create_log_entry(provider_model, idx + 1)
+                log_id = self._create_log_entry(provider_model, idx + 1)
 
-            # 1. Circuit Breaker Check
-            cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(provider_model)
-            if not cb_allowed:
-                logger.warning(
-                    f"Circuit Breaker [{provider_model}] is OPEN. Cooldown: {cb_cooldown:.0f}s remaining. Skipping."
-                )
-                self._update_log_entry(
-                    log_id,
-                    status="skipped_circuit_breaker",
-                    error=f"Circuit Breaker OPEN | Cooldown: {cb_cooldown:.0f}s"
-                )
-                continue
+                # 1. Circuit Breaker Check
+                cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(provider_model)
+                if not cb_allowed:
+                    if self.no_fallback or self.forced_model:
+                        wait_sec = max(cb_cooldown or 5.0, 5.0)
+                        print(f"⏳ [Rate Limit Backoff] Modelo '{provider_model}' em Circuit Breaker OPEN ({cb_cooldown:.0f}s cooldown). Aguardando {wait_sec:.0f}s...", flush=True)
+                        time.sleep(wait_sec)
+                        circuit_breaker.record_success(provider_model)
+                    else:
+                        logger.warning(
+                            f"Circuit Breaker [{provider_model}] is OPEN. Cooldown: {cb_cooldown:.0f}s remaining. Skipping."
+                        )
+                        self._update_log_entry(
+                            log_id,
+                            status="skipped_circuit_breaker",
+                            error=f"Circuit Breaker OPEN | Cooldown: {cb_cooldown:.0f}s"
+                        )
+                        continue
 
-            # 2. Check input token limit
-            input_limit = config.get("input_token_limit")
-            if input_limit and estimated_tokens > input_limit:
-                logger.warning(f"Skipping model {provider_model}: prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
-                self._update_log_entry(log_id, status="skipped", error=f"Excede limite: {estimated_tokens} > {input_limit} tokens")
-                continue
+                # 2. Check input token limit
+                input_limit = config.get("input_token_limit")
+                if input_limit and estimated_tokens > input_limit:
+                    if not (self.no_fallback or self.forced_model):
+                        logger.warning(f"Skipping model {provider_model}: prompt tokens {estimated_tokens} exceeds input token limit {input_limit}")
+                        self._update_log_entry(log_id, status="skipped", error=f"Excede limite: {estimated_tokens} > {input_limit} tokens")
+                        continue
 
-            # 3. Check rate limit before attempting the call
-            is_limited, rl_reason, rl_remaining = check_model_rate_limit(provider_model)
-            if is_limited:
-                logger.warning(
-                    f"Model {provider_model} is rate-limited. Reason: {rl_reason}. "
-                    f"Cooldown: {rl_remaining:.0f}s. Skipping."
-                )
-                self._update_log_entry(
-                    log_id,
-                    status="skipped_rate_limit",
-                    error=f"{rl_reason} | Cooldown: {rl_remaining:.0f}s"
-                )
-                continue
+                # 3. Check rate limit before attempting the call
+                is_limited, rl_reason, rl_remaining = check_model_rate_limit(provider_model)
+                if is_limited:
+                    wait_sec = max(rl_remaining or 5.0, 5.0)
+                    print(f"⏳ [Rate Limit Backoff] Modelo '{provider_model}' em Rate Limit ({rl_reason}). Cooldown: {wait_sec:.0f}s. Aguardando {wait_sec:.0f}s antes da tentativa...", flush=True)
+                    time.sleep(wait_sec)
+                    is_limited, rl_reason, rl_remaining = check_model_rate_limit(provider_model)
+                    if is_limited and not (self.no_fallback or self.forced_model):
+                        self._update_log_entry(
+                            log_id,
+                            status="skipped_rate_limit",
+                            error=f"{rl_reason} | Cooldown: {rl_remaining:.0f}s"
+                        )
+                        continue
 
-            model_params = config.copy()
-            model_params.pop("model", None)
-            model_params.pop("input_token_limit", None)
-            model_params.pop("output_token_limit", None)
-            model_params.pop("retries", None)
-            max_retries = model_params.pop("max_retries", 3)
-            base_backoff = model_params.pop("base_backoff_seconds", 1.0)
+                model_params = config.copy()
+                model_params.pop("model", None)
+                model_params.pop("input_token_limit", None)
+                model_params.pop("output_token_limit", None)
+                model_params.pop("retries", None)
+                max_retries = 1000 if (self.no_fallback or self.forced_model) else model_params.pop("max_retries", 3)
+                base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
-            merged_params = {**model_params, **kwargs}
-            timeout = merged_params.pop("timeout", 30)
+                merged_params = {**model_params, **kwargs}
+                timeout = merged_params.pop("timeout", 30)
 
-            logger.info(f"Routing request to model {provider_model} (Attempt {idx+1}/{len(active_configs)})")
-            start_time = time.time()
+                logger.info(f"Routing request to model {provider_model} (Attempt {idx+1}/{len(active_configs)})")
+                start_time = time.time()
 
-            # Intra-provider exponential backoff retry loop
-            for retry in range(max_retries + 1):
-                try:
-                    if "ollama" in litellm_model.lower():
-                        with OLLAMA_LOCK:
+                # Intra-provider exponential backoff retry loop
+                for retry in range(max_retries + 1):
+                    try:
+                        if "ollama" in litellm_model.lower():
+                            with OLLAMA_LOCK:
+                                response = litellm.completion(
+                                    model=litellm_model,
+                                    messages=litellm_messages,
+                                    timeout=timeout,
+                                    **merged_params
+                                )
+                        else:
                             response = litellm.completion(
                                 model=litellm_model,
                                 messages=litellm_messages,
                                 timeout=timeout,
                                 **merged_params
                             )
-                    else:
-                        response = litellm.completion(
-                            model=litellm_model,
-                            messages=litellm_messages,
-                            timeout=timeout,
-                            **merged_params
-                        )
 
-                    latency = time.time() - start_time
-                    content = response.choices[0].message.content or ""
-                    model_used = response.get("model", provider_model)
-
-                    usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
-                    prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
-                    completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
-
-                    # Estimate cost using litellm
-                    try:
-                        estimated_cost = litellm.completion_cost(completion_response=response)
-                    except Exception:
-                        estimated_cost = None
-
-                    circuit_breaker.record_success(provider_model)
-                    
-                    self._update_log_entry(
-                        log_id,
-                        status="success",
-                        prompt_tokens=prompt_tokens,
-                        completion_tokens=completion_tokens,
-                        estimated_cost=estimated_cost,
-                        latency=latency
-                    )
-                    
-                    ai_message = AIMessage(
-                        content=content,
-                        additional_kwargs={
-                            "model_used": model_used,
-                            "response_metadata": dict(response)
-                        }
-                    )
-                    return ChatResult(generations=[ChatGeneration(message=ai_message)])
-                    
-                except RETRYABLE_EXCEPTIONS as e:
-                    if retry < max_retries:
-                        delay = base_backoff * (2 ** retry) + random.uniform(0.0, 0.5)
-                        logger.warning(
-                            f"Model {provider_model} encountered transient error: {type(e).__name__} - {e}. "
-                            f"Retrying in {delay:.2f}s (Retry {retry+1}/{max_retries})..."
-                        )
-                        time.sleep(delay)
-                        continue
-                    else:
                         latency = time.time() - start_time
-                        circuit_breaker.record_failure(provider_model)
-                        logger.warning(f"Model {provider_model} exhausted retries ({max_retries}). Error: {type(e).__name__} - {str(e)}")
+                        content = response.choices[0].message.content or ""
+                        model_used = response.get("model", provider_model)
+
+                        usage = response.get("usage", {}) if hasattr(response, "get") else getattr(response, "usage", None)
+                        prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else getattr(usage, "prompt_tokens", None)
+                        completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else getattr(usage, "completion_tokens", None)
+
+                        try:
+                            estimated_cost = litellm.completion_cost(completion_response=response)
+                        except Exception:
+                            estimated_cost = None
+
+                        circuit_breaker.record_success(provider_model)
+                        
                         self._update_log_entry(
                             log_id,
-                            status="failed",
-                            error=f"{type(e).__name__}: {str(e)}",
+                            status="success",
+                            prompt_tokens=prompt_tokens,
+                            completion_tokens=completion_tokens,
+                            estimated_cost=estimated_cost,
                             latency=latency
                         )
-                        last_exception = e
-                        break
+                        
+                        ai_message = AIMessage(
+                            content=content,
+                            additional_kwargs={
+                                "model_used": model_used,
+                                "response_metadata": dict(response)
+                            }
+                        )
+                        return ChatResult(generations=[ChatGeneration(message=ai_message)])
+                        
+                    except RETRYABLE_EXCEPTIONS as e:
+                        delay = min(base_backoff * (2 ** min(retry, 6)) + random.uniform(0.0, 0.5), 60.0)
+                        print(f"⏳ [Rate Limit Backoff] Modelo '{provider_model}' com erro temporário ({type(e).__name__}). Tentando novamente em {delay:.1f}s (Tentativa {retry+1})...", flush=True)
+                        time.sleep(delay)
+                        continue
+                    except FALLBACK_EXCEPTIONS as e:
+                        if self.no_fallback or self.forced_model:
+                            delay = 10.0
+                            print(f"⏳ [Model Lock Retry] Modelo '{provider_model}' falhou com {type(e).__name__}: {e}. Retentando em {delay:.1f}s...", flush=True)
+                            time.sleep(delay)
+                            continue
+                        else:
+                            last_exception = e
+                            circuit_breaker.record_failure(provider_model)
+                            self._update_log_entry(
+                                log_id,
+                                status="failed",
+                                error=f"{type(e).__name__}: {str(e)}"
+                            )
+                            break
+                    except Exception as e:
+                        if self.no_fallback or self.forced_model:
+                            delay = 10.0
+                            print(f"⏳ [Model Lock Retry] Exceção genérica no modelo '{provider_model}': {e}. Retentando em {delay:.1f}s...", flush=True)
+                            time.sleep(delay)
+                            continue
+                        else:
+                            last_exception = e
+                            circuit_breaker.record_failure(provider_model)
+                            self._update_log_entry(
+                                log_id,
+                                status="failed",
+                                error=f"{type(e).__name__}: {str(e)}"
+                            )
+                            break
 
-                except FALLBACK_EXCEPTIONS as e:
-                    latency = time.time() - start_time
-                    circuit_breaker.record_failure(provider_model)
-                    logger.warning(f"Model {provider_model} failed with non-retryable error. Trying next. Error: {type(e).__name__} - {str(e)}")
-                    self._update_log_entry(
-                        log_id,
-                        status="failed",
-                        error=f"{type(e).__name__}: {str(e)}",
-                        latency=latency
-                    )
-                    last_exception = e
-                    break
-                
-        if last_exception:
+            if not (self.no_fallback or self.forced_model):
+                break
+
+        if last_exception and not (self.no_fallback or self.forced_model):
             raise last_exception
-        raise RuntimeError("All models failed and no exception was caught or all were skipped.")
+        if not (self.no_fallback or self.forced_model):
+            raise RuntimeError("All models failed and no exception was caught or all were skipped.")
 
 
     async def _agenerate(

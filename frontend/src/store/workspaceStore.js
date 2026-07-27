@@ -30,6 +30,7 @@ export const useWorkspaceStore = create((set, get) => ({
   reportPreviewData: null,
 
   setReportModalOpen: (open) => set({ isReportModalOpen: open }),
+  setActiveTab: (tab) => set({ activeTab: tab }),
 
   fetchWorkspacesHistory: async () => {
     try {
