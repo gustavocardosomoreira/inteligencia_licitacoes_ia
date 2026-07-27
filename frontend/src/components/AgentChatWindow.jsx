@@ -103,6 +103,16 @@ export function AgentChatWindow() {
     };
 
     setMessages(prev => [...prev, newMsg]);
+
+    // If currently at a checkpoint, typing into the text bar answers the checkpoint!
+    if (analysisStatus === 'checkpoint') {
+      respondCheckpoint({
+        acao: 'expandir',
+        mensagem_livre: userText
+      });
+      return;
+    }
+
     setIsExecutingTask(true);
     setReasoningSteps([]);
 
@@ -156,15 +166,28 @@ export function AgentChatWindow() {
     }
   };
 
-  const handleHitlAction = (decisao, apenasPotencial = null) => {
+  const handleHitlAction = (decisao, apenasPotencial = null, customText = null) => {
+    const textLabel = customText || (decisao === 'expandir' && !apenasPotencial ? 'Aceitar Parciais (50%+)' : 'Manter Apenas MATCH 100%');
+    
+    setMessages(prev => [
+      ...prev,
+      {
+        id: `user-hitl-${Date.now()}`,
+        role: 'user',
+        content: `[ Decisão HITL ]: ${textLabel}`,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      }
+    ]);
+
     respondCheckpoint({
       acao: decisao,
       apenas_potencial: apenasPotencial,
-      mensagem_livre: customHitlText.trim() || null
+      mensagem_livre: customText ? customText.trim() : (customHitlText.trim() || null)
     });
     setCustomHitlText('');
     setShowRedirectForm(false);
   };
+
 
   return (
     <div

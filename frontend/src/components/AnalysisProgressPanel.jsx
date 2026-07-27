@@ -99,66 +99,7 @@ export function AnalysisProgressPanel({
           />
         </div>
       )}
-
-      {/* Checkpoint HITL Panel */}
-      {status === 'checkpoint' && (
-        <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid rgba(255, 255, 255, 0.1)' }}>
-          <p style={{ fontSize: '13px', fontWeight: '500', color: 'var(--color-text)', marginBottom: '12px' }}>
-            💬 <strong>Maestro:</strong> {checkpointData?.mensagem || 'Aguardando sua confirmação para prosseguir.'}
-          </p>
-
-          {!showRedirectInput ? (
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-              <button
-                onClick={() => onResponderCheckpoint({ acao: 'expandir' })}
-                className="codex-pill-btn"
-                style={{ padding: '6px 16px', fontSize: '12px', backgroundColor: '#22c55e', color: '#fff' }}
-              >
-                <Play size={13} /> ✅ Continuar / Expandir
-              </button>
-
-              <button
-                onClick={() => setShowRedirectInput(true)}
-                className="codex-pill-btn codex-pill-btn-secondary"
-                style={{ padding: '6px 16px', fontSize: '12px' }}
-              >
-                <Filter size={13} /> 🔀 Redirecionar Foco
-              </button>
-
-              <button
-                onClick={() => onResponderCheckpoint({ acao: 'parar' })}
-                className="codex-pill-btn codex-pill-btn-secondary"
-                style={{ padding: '6px 16px', fontSize: '12px', color: '#ef4444' }}
-              >
-                <XOctagon size={13} /> ⏹️ Parar Aqui
-              </button>
-            </div>
-          ) : (
-            <form onSubmit={handleRedirectSubmit} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <input
-                type="text"
-                className="codex-input"
-                placeholder="Ex: Priorizar contratações com TR completo ou de SP..."
-                value={customText}
-                onChange={(e) => setCustomText(e.target.value)}
-                style={{ flex: 1, fontSize: '12px' }}
-                autoFocus
-              />
-              <button type="submit" className="codex-pill-btn" style={{ padding: '6px 14px', fontSize: '12px' }}>
-                <CornerDownRight size={13} /> Enviar
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowRedirectInput(false)}
-                className="codex-pill-btn codex-pill-btn-secondary"
-                style={{ padding: '6px 10px', fontSize: '12px' }}
-              >
-                Cancelar
-              </button>
-            </form>
-          )}
-        </div>
-      )}
     </div>
   );
 }
+
