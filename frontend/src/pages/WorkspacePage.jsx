@@ -28,7 +28,8 @@ export function WorkspacePage() {
   const respondCheckpoint = useWorkspaceStore((state) => state.respondCheckpoint);
   const cancelDeepAnalysis = useWorkspaceStore((state) => state.cancelDeepAnalysis);
 
-  const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(false);
+  const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(true);
+  const [layoutMode, setLayoutMode] = useState('idea4');
 
   // Silent 10s auto-sync for background metadata & estimated values updates
   useEffect(() => {
@@ -73,29 +74,65 @@ export function WorkspacePage() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-          <button
-            onClick={() => setReportModalOpen(true)}
-            className="codex-pill-btn"
-            style={{ padding: '3px 9px', fontSize: '11px', background: 'linear-gradient(135deg, #059669 0%, #047857 100%)', color: '#fff' }}
-            title="Abre o modal de Fechamento de Pesquisa de Mercado (Art. 23) e exportação em Excel (.xlsx), PDF e JSON"
-          >
-            <FileText size={12} /> Relatório de Fechamento
-          </button>
+          {/* Visual Layout Selector */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '2px', backgroundColor: 'rgba(255, 255, 255, 0.05)', padding: '2px 4px', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
+            <span style={{ fontSize: '10px', fontWeight: '600', color: 'var(--color-text-muted)', paddingRight: '2px' }}>Layout:</span>
+            <button
+              onClick={() => setLayoutMode('idea4')}
+              className={`codex-pill-btn ${layoutMode === 'idea4' ? '' : 'codex-pill-btn-secondary'}`}
+              style={{
+                padding: '2px 7px',
+                fontSize: '10px',
+                borderRadius: '4px',
+                backgroundColor: layoutMode === 'idea4' ? 'var(--color-primary)' : 'transparent',
+                color: layoutMode === 'idea4' ? '#ffffff' : 'var(--color-text-muted)',
+                border: layoutMode === 'idea4' ? '1px solid var(--color-primary)' : '1px solid transparent'
+              }}
+              title="Ideia 4: Integrated AI Agent Floating Command Bar"
+            >
+              Floating Bar
+            </button>
+            <button
+              onClick={() => setLayoutMode('idea1')}
+              className={`codex-pill-btn ${layoutMode === 'idea1' ? '' : 'codex-pill-btn-secondary'}`}
+              style={{
+                padding: '2px 7px',
+                fontSize: '10px',
+                borderRadius: '4px',
+                backgroundColor: layoutMode === 'idea1' ? 'var(--color-primary)' : 'transparent',
+                color: layoutMode === 'idea1' ? '#ffffff' : 'var(--color-text-muted)',
+                border: layoutMode === 'idea1' ? '1px solid var(--color-primary)' : '1px solid transparent'
+              }}
+              title="Ideia 1: Slide-over Overlay Drawer Chat"
+            >
+              Overlay Drawer
+            </button>
+          </div>
 
           <button
             onClick={() => startDeepAnalysis(null)}
             disabled={analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
             className="codex-pill-btn"
-            style={{ padding: '3px 9px', fontSize: '11px' }}
-            title="Inicia varredura rápida e análise profunda dos PDFs das contratações aprovadas"
+            style={{ padding: '3px 10px', fontSize: '11px', backgroundColor: 'var(--color-primary)', color: '#ffffff', border: 'none' }}
+            title="🔬 Executar Análise Profunda em lote nos editais da fila"
           >
-            <Sparkles size={12} /> Análise Profunda (Lote)
+            <Sparkles size={12} /> 🔬 Análise Profunda
+          </button>
+
+          <button
+            onClick={() => setReportModalOpen(true)}
+            className="codex-pill-btn"
+            style={{ padding: '3px 10px', fontSize: '11px', backgroundColor: '#059669', color: '#ffffff', border: 'none' }}
+            title="📊 Gerar Relatório Consolidado de Pesquisa de Mercado (Art. 23) em Excel, PDF e JSON para todo o workspace"
+          >
+            <FileText size={12} /> 📊 Relatório Art. 23
           </button>
 
           <button
             onClick={() => setIsPanelsCollapsed(!isPanelsCollapsed)}
             className="codex-pill-btn codex-pill-btn-secondary"
             style={{ padding: '3px 8px', fontSize: '11px' }}
+            title="Alternar exibição do painel lateral de critérios e filtros de busca"
           >
             {isPanelsCollapsed ? <Eye size={12} /> : <EyeOff size={12} />} {isPanelsCollapsed ? 'Filtros' : 'Ocultar Filtros'}
           </button>
@@ -104,8 +141,9 @@ export function WorkspacePage() {
             onClick={() => loadWorkspace(currentWorkspace.id)}
             className="codex-pill-btn codex-pill-btn-secondary"
             style={{ padding: '3px 8px', fontSize: '11px' }}
+            title="Recarregar fila de candidatos do workspace"
           >
-            <RefreshCw size={12} /> Atualizar Fila
+            <RefreshCw size={12} /> Atualizar
           </button>
         </div>
       </div>
@@ -116,14 +154,16 @@ export function WorkspacePage() {
         {/* Left: Criteria Panel (Collapsible) */}
         {!isPanelsCollapsed && <CriteriaPanel />}
 
-        {/* Right: Agent Chat Window + Batch Controls + Queue */}
+        {/* Right: Batch Controls + Candidate Queue (Full vertical space) */}
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
-          <AgentChatWindow />
           <BatchControls />
           <CandidateQueue />
         </div>
 
       </div>
+
+      {/* Floating or Overlay Drawer Agent Chat Window */}
+      <AgentChatWindow displayMode={layoutMode === 'idea4' ? 'floating' : 'drawer'} />
 
       {/* Slide-over Preview Panel */}
       <PreviewPanel />

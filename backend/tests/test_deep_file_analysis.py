@@ -2,7 +2,7 @@ import json
 import pytest
 from unittest.mock import MagicMock, patch
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import sessionmaker, Session
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.models import ResultadoPesquisaMercado, ValorExtraido

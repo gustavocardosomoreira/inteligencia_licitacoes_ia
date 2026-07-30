@@ -1,0 +1,47 @@
+# Manifest de Skills de Inteligência de Licitações IA
+version: "1.0"
+skills:
+  - name: analisar_tr_orgao
+    file: analisar_tr_orgao.md
+    description: Processa o Termo de Referência (TR) base do usuário e extrai o criterios_dict inicial.
+    tier: orchestrator
+
+  - name: analisar_escopo
+    file: analisar_escopo.md
+    description: Extrai perímetro contratual, inclusões implícitas, exclusões e localidade de execução.
+    tier: worker
+
+  - name: extrair_precos
+    file: extrair_precos.md
+    description: Extrai valores unitários, globais, periodicidades e quantitativos sem inferência.
+    tier: worker
+
+  - name: comparar_specs
+    file: comparar_specs.md
+    description: Identifica direcionadores de custo (SLAs, certificações ISO, garantias) e compara com o critério.
+    tier: worker
+
+  - name: avaliar_compatibilidade
+    file: avaliar_compatibilidade.md
+    description: Consolida escopo, preços e specs para classificar grau de aceitação (ALTA, MÉDIA, BAIXA).
+    tier: worker
+
+  - name: pesquisa_mercado
+    file: pesquisa_mercado.md
+    description: Orquestrador da análise profunda de contratação para Pesquisa de Mercado (Art. 23).
+    tier: orchestrator
+
+  - name: gerar_relatorio
+    file: gerar_relatorio.md
+    description: Compila parecer técnico auditável, síntese executiva e alertas conforme Art. 23 Lei 14.133.
+    tier: orchestrator
+
+  - name: notebooklm_analyst
+    file: notebooklm_analyst.md
+    description: Prompt de análise profunda em lote para processamento via Google NotebookLM.
+    tier: worker
+
+  - name: workspace_agent
+    file: workspace_agent.md
+    description: Skill de interação natural e Q&A sobre métricas e candidatos do workspace.
+    tier: orchestrator

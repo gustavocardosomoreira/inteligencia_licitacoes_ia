@@ -21,6 +21,7 @@ class Workspace(Base):
     llm_batch_size = Column(Integer, default=10)         # Quantidade de candidatos por prompt LLM em lote
     maestro_instructions = Column(Text, nullable=True)   # Prompt / instruções evoluídas do Maestro para o workspace
     maestro_instructions_updated_at = Column(DateTime, nullable=True) # Timestamp da última evolução do prompt do Maestro
+    sdk_conversation_id = Column(String, nullable=True)  # SDK Antigravity Conversation ID para rastreamento de sessão do Maestro
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

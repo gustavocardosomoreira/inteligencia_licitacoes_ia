@@ -51,16 +51,9 @@ async def _analysis_event_generator(
     candidate_ids: Optional[List[int]] = None,
 ) -> AsyncGenerator[dict, None]:
     """
-    Generator async que produz eventos SSE durante a análise profunda.
-
-    Eventos emitidos:
-      - iniciando       : antes da Fase 1
-      - varredura       : resultado da Fase 1 (panorama de potenciais)
-      - checkpoint      : aguarda decisão do usuário
-      - analisando      : antes de cada PDF
-      - candidato       : resultado de um candidato analisado
-      - concluido       : análise finalizada
-      - erro            : exceção não recuperável
+    Generator async que adapta eventos de domínio do MaestroAgentService para mensagens SSE.
+    Mapeia eventos de raciocínio (thoughts -> raciocinio) e acionamento de ferramentas (tool_call)
+    para o formato EventSourceResponse.
     """
     cancel_event = _get_or_create_cancel(workspace_id)
     cancel_event.clear()
@@ -72,227 +65,40 @@ async def _analysis_event_generator(
             checkpoint_queue.get_nowait()
         except asyncio.QueueEmpty:
             break
+
     agent = MaestroAgentService(notebooklm_service=NotebookLMService(db))
     try:
-        ws = db.query(Workspace).filter_by(id=workspace_id).first()
-        criterios_dict = json.loads(ws.criterios_json) if ws and isinstance(ws.criterios_json, str) else {}
-        objeto_ref = criterios_dict.get("objeto", ws.descricao_necessidade if ws else "")
+        async for event in agent.run_analysis(
+            db=db,
+            workspace_id=workspace_id,
+            candidate_ids=candidate_ids,
+            checkpoint_queue=checkpoint_queue,
+            cancel_event=cancel_event,
+        ):
+            event_type = event.get("type", "message")
+            payload = event.get("payload", {})
 
-        # Se for análise individual (candidate_ids fornecido), pula a Varredura (Fase 1) e Checkpoint 1
-        if not candidate_ids:
-            # --- Fase 1: Varredura Rápida ---
-            yield {"event": "iniciando", "data": json.dumps({"mensagem": "Iniciando Varredura Rápida de documentos..."})}
-            await asyncio.sleep(0)
-
-            scan_result = await asyncio.to_thread(agent.executar_varredura_rapida, db, workspace_id)
-            resumo = scan_result.get("resumo_potenciais", {})
-            total = scan_result.get("total_avaliados", 0)
-
-            yield {
-                "event": "varredura",
-                "data": json.dumps({
-                    "total_avaliados": total,
-                    "resumo_potenciais": resumo,
-                    "mensagem": (
-                        f"Dos {total} aprovados: "
-                        f"{resumo.get('ALTO', 0)} com documentação rica (ALTO), "
-                        f"{resumo.get('MÉDIO', 0)} com documentação média (MÉDIO), "
-                        f"{resumo.get('BAIXO', 0)} com documentação fraca (BAIXO)."
-                    )
-                })
-            }
-
-            # --- CHECKPOINT 1 CONDICIONAL (Art. 23 Quorum Check) ---
-            # Se já temos 3+ candidatos com potencial ALTO (MATCH 100%), aprova automaticamente sem bloquear o usuário
-            auto_aprovar = resumo.get('ALTO', 0) >= 3
-            if auto_aprovar:
-                logger.info("Quórum de 3+ contratações MATCH 100% alcançado. Auto-aprovando prosseguimento sem bloqueio HITL.")
-                decisao_payload = {"acao": "expandir", "apenas_potencial": "ALTO", "limite": 10}
-            else:
-                yield {
-                    "event": "checkpoint",
-                    "data": json.dumps({
-                        "checkpoint_id": "cp1",
-                        "mensagem": (
-                            f"Varredura concluída: {resumo.get('ALTO', 0)} contratações com documentação rica (MATCH 100%). "
-                            "Há itens parciais para completar a pesquisa de mercado (Art. 23). Como prefere prosseguir?"
-                        ),
-                        "opcoes": ["expandir", "apenas_100", "redirecionar", "parar"]
-                    })
-                }
-
-                # Aguarda a resposta do usuário (até 10 minutos)
-                try:
-                    decisao_payload = await asyncio.wait_for(checkpoint_queue.get(), timeout=600)
-                except asyncio.TimeoutError:
-                    yield {"event": "erro", "data": json.dumps({"mensagem": "Timeout aguardando resposta do checkpoint."})}
-                    return
-
-            acao = decisao_payload.get("acao", "expandir")
-
-            filtro_uf = decisao_payload.get("filtro_uf")
-            apenas_potencial = decisao_payload.get("apenas_potencial", "ALTO")
-            limite = decisao_payload.get("limite", 10)
-            mensagem_livre = decisao_payload.get("mensagem_livre")
-
-            # Se o usuário enviou instruções personalizadas, salva no workspace
-            if mensagem_livre and ws:
-                from datetime import datetime
-                ws.maestro_instructions = (
-                    (ws.maestro_instructions or "") +
-                    f"\n\n[Instrução do Usuário - {datetime.utcnow().strftime('%Y-%m-%d %H:%M')}]: {mensagem_livre}"
-                ).strip()
-                ws.maestro_instructions_updated_at = datetime.utcnow()
-                db.commit()
-
-            if acao == "parar" or cancel_event.is_set():
-                yield {"event": "concluido", "data": json.dumps({"mensagem": "Análise encerrada pelo usuário após varredura.", "analisados": 0})}
-                return
-        else:
-            yield {"event": "iniciando", "data": json.dumps({"mensagem": f"Iniciando Análise Profunda Direta para {len(candidate_ids)} candidato(s)..."})}
-            await asyncio.sleep(0)
-            apenas_potencial = None
-            filtro_uf = None
-            limite = len(candidate_ids)
-
-        # --- Fase 2: Análise Profunda Iterativa ---
-        query = db.query(WorkspaceCandidate).filter(
-            WorkspaceCandidate.workspace_id == workspace_id,
-            WorkspaceCandidate.triagem_resultado.in_(["MATCH", "COMPLETO", "PARCIAL"])
-        )
-
-        if candidate_ids:
-            query = query.filter(WorkspaceCandidate.id.in_(candidate_ids))
-        else:
-            query = query.filter(WorkspaceCandidate.analise_profunda_status.in_(["scanned", "pending", None]))
-            if apenas_potencial:
-                filtered_query = query.filter(WorkspaceCandidate.potencial_aprofundamento == apenas_potencial)
-                if filtro_uf:
-                    filtered_query = filtered_query.filter(WorkspaceCandidate.uf == filtro_uf.upper())
-                candidates = filtered_query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limite).all()
-                if not candidates:
-                    logger.info(f"Filtro '{apenas_potencial}' retornou 0 candidatos. Fazendo fallback para candidatos disponíveis.")
-                    fallback_query = query
-                    if filtro_uf:
-                        fallback_query = fallback_query.filter(WorkspaceCandidate.uf == filtro_uf.upper())
-                    candidates = fallback_query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limite).all()
-            else:
-                if filtro_uf:
-                    query = query.filter(WorkspaceCandidate.uf == filtro_uf.upper())
-                candidates = query.order_by(WorkspaceCandidate.blended_rank.asc()).limit(limite).all()
-
-        total_fase2 = len(candidates)
-        analisados = 0
-
-        for idx, cand in enumerate(candidates):
-            if cancel_event.is_set():
-                break
+            # Normalização e roteamento dos eventos SSE raciocinio e tool_call
+            if event_type in ("thoughts", "raciocinio"):
+                event_type = "raciocinio"
+                if isinstance(payload, str):
+                    payload = {"thoughts": payload}
+            elif event_type == "tool_call":
+                if isinstance(payload, dict):
+                    payload = {
+                        "tool_name": payload.get("tool_name", payload.get("name", "unknown_tool")),
+                        "arguments": payload.get("arguments", payload.get("args", {}))
+                    }
 
             yield {
-                "event": "analisando",
-                "data": json.dumps({
-                    "candidato_id": cand.id,
-                    "orgao_nome": cand.orgao_nome,
-                    "progresso": {"atual": idx + 1, "total": total_fase2}
-                })
+                "event": event_type,
+                "data": json.dumps(payload, ensure_ascii=False)
             }
             await asyncio.sleep(0)
-
-            # Análise real roteando para a tool selecionada (NotebookLM ou Local)
-            resultado = await _analisar_candidato_individual(
-                agent, db, workspace_id, cand, objeto_ref, criterios_dict
-            )
-            analisados += 1
-
-            yield {
-                "event": "candidato",
-                "data": json.dumps({
-                    "candidato_id": cand.id,
-                    "orgao_nome": cand.orgao_nome,
-                    "uf": cand.uf,
-                    "status": resultado.get("status", "concluido"),
-                    "analise": resultado.get("analise"),
-                    "erro": resultado.get("erro"),
-                    "progresso": {"atual": analisados, "total": total_fase2}
-                })
-            }
-
-            # Checkpoint intermediário a cada 10 analisados
-            if analisados > 0 and analisados % 10 == 0 and analisados < total_fase2:
-                yield {
-                    "event": "checkpoint",
-                    "data": json.dumps({
-                        "checkpoint_id": f"cp_{analisados}",
-                        "mensagem": (
-                            f"{analisados}/{total_fase2} analisados. "
-                            "Deseja continuar, redirecionar ou encerrar?"
-                        ),
-                        "opcoes": ["expandir", "redirecionar", "parar"]
-                    })
-                }
-                try:
-                    decisao_int = await asyncio.wait_for(checkpoint_queue.get(), timeout=600)
-                    if decisao_int.get("acao") == "parar":
-                        break
-                except asyncio.TimeoutError:
-                    break
-
-        yield {
-            "event": "concluido",
-            "data": json.dumps({
-                "mensagem": f"Análise profunda concluída: {analisados} contratações analisadas.",
-                "analisados": analisados
-            })
-        }
-
-    except Exception as e:
-        logger.exception(f"Erro no generator SSE para workspace {workspace_id}: {e}")
-        yield {"event": "erro", "data": json.dumps({"mensagem": str(e)})}
     finally:
         _checkpoint_queues.pop(workspace_id, None)
         _cancel_flags.pop(workspace_id, None)
 
-
-async def _analisar_candidato_individual(
-    agent: MaestroAgentService,
-    db: Session,
-    workspace_id: str,
-    cand: WorkspaceCandidate,
-    objeto_ref: str,
-    criterios_dict: dict
-) -> dict:
-    """Wrapper assíncrono para analisar um único candidato com a orquestração de subagentes / tools modulares."""
-    import json
-    from datetime import datetime
-
-    try:
-        force_local = False
-        if agent.notebooklm_tool and not force_local:
-            logger.info(f"Roteando SSE do candidato {cand.id} para NotebookLM_DeepAnalysis_Tool")
-            res = await agent.notebooklm_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, agent)
-            if res.get("status") == "erro":
-                logger.warning(f"NotebookLM falhou. Fazendo fallback para Local_DeepAnalysis_Tool para candidato {cand.id}")
-                res = await agent.local_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, agent)
-        else:
-            logger.info(f"Roteando SSE do candidato {cand.id} para Local_DeepAnalysis_Tool")
-            res = await agent.local_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, agent)
-
-        if res.get("status") == "concluido":
-            cand.analise_profunda_json = json.dumps(res.get("analise"), ensure_ascii=False)
-            cand.analise_profunda_status = "analyzed"
-            cand.analise_profunda_updated_at = datetime.utcnow()
-            db.commit()
-            return res
-        else:
-            cand.analise_profunda_status = "failed"
-            db.commit()
-            return res
-
-    except Exception as e:
-        logger.error(f"Erro ao analisar candidato {cand.id}: {e}")
-        cand.analise_profunda_status = "failed"
-        db.commit()
-        return {"status": "erro", "erro": str(e)}
 
 
 # ─────────────────────────────────────────────

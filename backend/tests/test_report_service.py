@@ -1,20 +1,37 @@
 import pytest
 import io
 import json
+from unittest.mock import patch, AsyncMock
 from openpyxl import load_workbook
 from fastapi.testclient import TestClient
 
-from app.db.session import SessionLocal, engine
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.services.report_service import calcular_estatisticas_art23, ReportService
 from main import app
+from app.db.session import get_db
+
+test_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+
+def override_get_db():
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 @pytest.fixture(autouse=True)
 def setup_db():
-    Base.metadata.create_all(bind=engine)
+    app.dependency_overrides[get_db] = override_get_db
+    Base.metadata.create_all(bind=test_engine)
     yield
-    # Cleanup unnecessary tables if needed
+    Base.metadata.drop_all(bind=test_engine)
+    app.dependency_overrides.pop(get_db, None)
 
 def test_statistical_calculations_accuracy():
     # Test values: [100.0, 200.0, 300.0, 400.0, 500.0]
@@ -143,9 +160,15 @@ def test_pdf_generation():
     pdf_content = pdf_bytes.getvalue()
     assert pdf_content.startswith(b"%PDF")
 
-def test_report_endpoints():
+@patch("app.services.report_service.ReportService.gerar_sintese_maestro", new_callable=AsyncMock)
+def test_report_endpoints(mock_sintese_fn):
+    mock_sintese_fn.return_value = {
+        "sintese_executiva": "Síntese de teste mock",
+        "parecer_tecnico_auditavel": "Parecer de teste mock",
+        "boas_praticas_alertas": ["Alerta mock"]
+    }
     client = TestClient(app)
-    db = SessionLocal()
+    db = TestingSessionLocal()
     try:
         # Create dummy workspace & candidates
         ws = Workspace(

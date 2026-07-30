@@ -72,10 +72,9 @@ export function ReportModal() {
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col border border-slate-100 overflow-hidden text-slate-800">
         
         {/* Modal Header */}
-        <div className="bg-slate-900 text-white p-6 flex justify-between items-center shrink-0">
+        <div className="bg-slate-900 text-white p-6 flex justify-between items-center shrink-0" style={{ fontFamily: "'Raleway', sans-serif" }}>
           <div>
             <div className="flex items-center space-x-2">
-              <span className="text-2xl">📊</span>
               <h2 className="text-xl font-bold tracking-tight">Relatório de Fechamento & Pesquisa de Mercado</h2>
             </div>
             <p className="text-slate-400 text-xs mt-1">Consolidação Estatística (Art. 23 da Lei 14.133/2021) e Parecer Auditável</p>
@@ -89,12 +88,12 @@ export function ReportModal() {
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 overflow-y-auto space-y-6">
+        <div className="p-6 overflow-y-auto space-y-6" style={{ fontFamily: "'Raleway', sans-serif" }}>
           
           {/* Quadro Sintético de Estatísticas Art. 23 */}
           <div>
             <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider mb-3 flex items-center gap-2">
-              <span>📈</span> Quadro Estatístico Apurado
+              Quadro Estatístico Apurado
             </h3>
             
             {isFetchingReportPreview ? (

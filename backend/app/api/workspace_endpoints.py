@@ -1,6 +1,7 @@
 import logging
 import json
 from typing import List, Dict, Any, Optional
+from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -38,6 +39,20 @@ class EvaluateBatchRequest(BaseModel):
 class FlagCandidateRequest(BaseModel):
     candidate_id: int
     user_flag: Optional[str] = Field(default=None, description="applicable, unapplicable, or null")
+
+class WorkspaceChatSchema(BaseModel):
+    id: Optional[int] = None
+    candidate_id: Optional[int] = None
+    role: str
+    content: str
+    created_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+class SaveWorkspaceChatRequest(BaseModel):
+    sdk_conversation_id: Optional[str] = None
+    messages: List[WorkspaceChatSchema] = Field(default_factory=list)
 
 # Dependency
 def get_workspace_service(db: Session = Depends(get_db)) -> WorkspaceService:
@@ -267,6 +282,46 @@ def workspace_chat(
     res = llm.invoke([HumanMessage(content=prompt)])
 
     return {"response": res.content}
+
+@router.get("/{workspace_id}/chat", summary="Obter histórico de mensagens e sdk_conversation_id do chat do workspace")
+def get_workspace_chat(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    
+    chats = service.get_workspace_chat_history(db, workspace_id)
+    return {
+        "sdk_conversation_id": ws.sdk_conversation_id,
+        "messages": chats
+    }
+
+@router.put("/{workspace_id}/chat", summary="Salvar ou substituir o histórico de mensagens e atualizar sdk_conversation_id")
+def save_workspace_chat(
+    workspace_id: str,
+    req: SaveWorkspaceChatRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+
+    saved_chats = service.save_workspace_chat_history(
+        db=db,
+        workspace_id=workspace_id,
+        messages=req.messages,
+        sdk_conversation_id=req.sdk_conversation_id
+    )
+
+    return {
+        "sdk_conversation_id": ws.sdk_conversation_id,
+        "messages": saved_chats
+    }
+
 
 @router.get("/{workspace_id}/candidate/{candidate_id}", summary="Obter detalhes de metadados e arquivos de um candidato")
 def get_candidate_detail(

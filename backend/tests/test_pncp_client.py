@@ -126,6 +126,26 @@ def test_list_licitacao_arquivos_success(pncp_client):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# list_licitacao_itens
+# ──────────────────────────────────────────────────────────────────────────────
+
+def test_list_licitacao_itens_success(pncp_client):
+    """Garante que list_licitacao_itens aciona /api/pncp/v1/.../itens e retorna os itens estruturados."""
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = [
+        {"numeroItem": 1, "descricao": "Balão Látex", "quantidade": 100, "valorUnitarioEstimado": 5.0, "valorTotal": 500.0}
+    ]
+
+    with patch.object(pncp_client, '_request_with_retry', return_value=mock_response) as mock_req:
+        res = pncp_client.list_licitacao_itens("13096029000160-1-000026/2026")
+        assert len(res) == 1
+        assert res[0]["descricao"] == "Balão Látex"
+        called_url = mock_req.call_args[0][2]
+        assert "13096029000160/compras/2026/26/itens" in called_url
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # baixar_arquivo
 # ──────────────────────────────────────────────────────────────────────────────
 

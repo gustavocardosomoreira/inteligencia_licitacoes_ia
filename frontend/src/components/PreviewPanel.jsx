@@ -48,23 +48,37 @@ export function PreviewPanel() {
           <>
             {/* Title & Control Number */}
             <div style={{ marginBottom: '16px' }}>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-muted)' }}>
-                {candidate.numero_controle_pncp}
-              </span>
-              <h2 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)', marginTop: '4px', marginBottom: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-muted)' }}>
+                  {candidate.numero_controle_pncp}
+                </span>
+
+                {candidate.numero_controle_pncp && (
+                  <a
+                    href={`https://pncp.gov.br/app/editais/${candidate.numero_controle_pncp}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="codex-pill-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 10px', fontSize: '11px', backgroundColor: '#0056b3', color: '#ffffff', textDecoration: 'none', fontFamily: "'Raleway', sans-serif", fontWeight: '700' }}
+                  >
+                    <ExternalLink size={12} /> Ver Edital no PNCP
+                  </a>
+                )}
+              </div>
+              <h2 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)', marginTop: '4px', marginBottom: '8px', fontFamily: "'Raleway', sans-serif" }}>
                 {candidate.title || 'Sem título'}
               </h2>
-              <p style={{ fontSize: '13px', color: 'var(--color-text-secondary)', lineHeight: '1.4' }}>
+              <p style={{ fontSize: '14px', color: 'var(--color-text-secondary)', lineHeight: '1.5', fontFamily: "'Raleway', sans-serif" }}>
                 {candidate.description || 'Sem descrição cadastrada'}
               </p>
             </div>
 
             {/* General Info Card */}
             <div className="codex-card" style={{ marginBottom: '16px', backgroundColor: 'var(--color-surface-subtle)' }}>
-              <h4 style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', fontFamily: 'var(--font-mono)', color: 'var(--color-text-muted)', marginBottom: '8px' }}>
+              <h4 style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', fontFamily: "'Raleway', sans-serif", color: 'var(--color-text-muted)', marginBottom: '8px' }}>
                 Informações da Compra
               </h4>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '13px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '13px', fontFamily: "'Raleway', sans-serif" }}>
                 <div><strong>Órgão:</strong> {candidate.orgao_nome}</div>
                 <div><strong>UF:</strong> {candidate.uf}</div>
                 <div><strong>Valor Estimado:</strong> {formatCurrency(candidate.valor_estimado)}</div>
@@ -75,10 +89,10 @@ export function PreviewPanel() {
             {/* Triagem IA Analysis */}
             {(candidate.triagem_resultado || candidate.slm_tier) && (
               <div className="codex-card" style={{ marginBottom: '16px' }}>
-                <h4 style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', fontFamily: 'var(--font-mono)', color: 'var(--color-text-muted)', marginBottom: '8px' }}>
+                <h4 style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', fontFamily: "'Raleway', sans-serif", color: 'var(--color-text-muted)', marginBottom: '8px' }}>
                   Resultado da Triagem IA
                 </h4>
-                <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+                <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)', fontFamily: "'Raleway', sans-serif" }}>
                   <strong>Classificação:</strong> {candidate.triagem_resultado || candidate.slm_tier}
                   <p style={{ marginTop: '4px' }}>{candidate.triagem_justificativa || candidate.slm_reasoning}</p>
                 </div>
@@ -88,8 +102,8 @@ export function PreviewPanel() {
             {/* Items Table */}
             {metadata && metadata.itens && metadata.itens.length > 0 && (
               <div style={{ marginBottom: '16px' }}>
-                <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '8px' }}>
-                  📦 Itens do Edital ({metadata.itens.length})
+                <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '8px', fontFamily: "'Raleway', sans-serif" }}>
+                  Itens da Contratação ({metadata.itens.length})
                 </h4>
                 <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', overflow: 'hidden', fontSize: '12px' }}>
                   {metadata.itens.slice(0, 10).map((item, idx) => (

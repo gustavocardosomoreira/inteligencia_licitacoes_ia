@@ -37,6 +37,7 @@ class ContratacaoPNCP(BaseModel):
     data_encerramento_proposta: Optional[str] = None
     existe_resultado: Optional[bool] = False
     resultados: Optional[List[dict]] = None
+    itens: Optional[List[dict]] = None
 
 class ResultadoTriagem(BaseModel):
     triagem_justificativa: str = Field(..., alias="analysis", description="Explicação da análise em 1 parágrafo curto.")

@@ -288,6 +288,44 @@ class PNCPClient:
 
         return None
 
+    def list_licitacao_itens(self, numero_controle_pncp: str, pagina: int = 1, tamanho_pagina: int = 50) -> List[Dict[str, Any]]:
+        """
+        Busca a lista estruturada de itens de uma licitação no PNCP.
+        GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens
+        Fallback: GET /api/consulta/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens
+        """
+        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        if not (cnpj and ano and sequencial):
+            return []
+
+        # Tentativa 1: API /api/pncp/v1
+        url_v1 = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
+        try:
+            resp = self._request_with_retry(self.pncp_session, "GET", url_v1, params={"pagina": pagina, "tamanhoPagina": tamanho_pagina})
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, list):
+                    return data
+                elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
+                    return data["data"]
+        except Exception as e:
+            print(f"Aviso ao consultar itens via /pncp/v1 para {numero_controle_pncp}: {e}")
+
+        # Tentativa 2: API /api/consulta/v1
+        url_consulta = f"{CONSULTA_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
+        try:
+            resp = self._request_with_retry(self.pncp_session, "GET", url_consulta, params={"pagina": pagina})
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, list):
+                    return data
+                elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
+                    return data["data"]
+        except Exception as e:
+            print(f"Erro ao consultar itens via /consulta/v1 para {numero_controle_pncp}: {e}")
+
+        return []
+
     def list_licitacao_resultados(self, numero_controle_pncp: str, numero_item: int) -> List[Dict[str, Any]]:
         """
         Listagem dos resultados (fornecedor vencedor, valor homologado, etc.) para um item específico de uma licitação.

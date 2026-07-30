@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { PNCPQueueEngine } from '../services/pncpQueueEngine';
 
 const API_BASE = 'http://localhost:8000/api';
 
@@ -23,6 +24,27 @@ export const useWorkspaceStore = create((set, get) => ({
   analysisMessage: '',
   checkpointData: null,
   activeEventSource: null,
+
+  // PNCP Queue Engine Rate Limiter (1s top 3, 4s remaining, instant click)
+  pncpQueueEngine: new PNCPQueueEngine(async (candidateId) => {
+    const ws = get().currentWorkspace;
+    if (!ws || !candidateId) return;
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}/detail`);
+      if (res.ok) {
+        const detailData = await res.json();
+        if (detailData && detailData.candidate) {
+          set(state => ({
+            candidates: state.candidates.map(c => 
+              c.id === candidateId ? { ...c, metadata_json: detailData.candidate.metadata_json } : c
+            )
+          }));
+        }
+      }
+    } catch (e) {
+      console.error(`Erro ao buscar detalhes para candidato ${candidateId}:`, e);
+    }
+  }),
 
   // Relatório Consolidado (Fase 3 - Art. 23)
   isReportModalOpen: false,
@@ -147,7 +169,12 @@ export const useWorkspaceStore = create((set, get) => ({
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}/candidates?limit=200`);
       if (res.ok) {
         const data = await res.json();
-        set({ candidates: data });
+        set(state => ({
+          candidates: data,
+          currentWorkspace: state.currentWorkspace
+            ? { ...state.currentWorkspace, total_candidates: data.length }
+            : null
+        }));
       }
     } catch (err) {
       console.error("Error silently reloading candidates:", err);
@@ -166,7 +193,21 @@ export const useWorkspaceStore = create((set, get) => ({
       const res = await fetch(url);
       if (res.ok) {
         const data = await res.json();
-        set({ candidates: data, isLoadingCandidates: false });
+        set(state => ({
+          candidates: data,
+          isLoadingCandidates: false,
+          currentWorkspace: (!triagemResultado && !userFlag && state.currentWorkspace)
+            ? { ...state.currentWorkspace, total_candidates: data.length }
+            : state.currentWorkspace
+        }));
+
+        // Enfileira pré-busca inteligente: 1s para os 3 primeiros, 4s para os demais
+        if (Array.isArray(data) && data.length > 0) {
+          const unCachedIds = data.filter(c => !c.metadata_json).map(c => c.id);
+          if (unCachedIds.length > 0) {
+            get().pncpQueueEngine.enqueueCandidates(unCachedIds);
+          }
+        }
 
         // Lazy Auto-Triagem Trigger: respeita as configurações de Prompt Lote LLM se ativadas
         const ws = get().currentWorkspace;
@@ -299,6 +340,9 @@ export const useWorkspaceStore = create((set, get) => ({
   openCandidateDetail: async (candidateId) => {
     const ws = get().currentWorkspace;
     if (!ws) return;
+
+    // Trigger instant on-demand fetch (bypasses rate limiter queue timer)
+    get().pncpQueueEngine.fetchOnDemand(candidateId);
 
     set({ isFetchingDetail: true, isPreviewOpen: true });
     try {

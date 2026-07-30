@@ -1,62 +1,58 @@
-# Project: Inteligência de Licitações IA - Router & HITL
+# Project: Inteligência de Licitações IA — Arquitetura Agêntica Híbrida & Roteamento (Art. 23)
 
-## Architecture
-This project implements two key capabilities:
-1. **LLM Router (LiteLLM)**: An abstraction layer that uses LiteLLM to handle request routing, provider prioritization, and automatic failover/fallback.
-   - The router prioritizes free cloud providers (e.g. Google AI Studio, OpenRouter) and automatically falls back to secondary/paid providers (e.g., local Ollama, OpenAI) if the primary provider fails, times out, or triggers a rate limit.
-   - It integrates into the existing codebase through an updated `obter_llm()` or a new wrapper that behaves as a LangChain-compatible model.
-2. **Human-in-the-Loop (HITL) Workflow (LangGraph)**: A LangGraph state machine that manages the search and triage pipeline.
-   - The graph will include distinct states for: search input, criteria generation, PNCP search & triage, and final results.
-   - Checkpoints/interruption points will pause execution after criteria generation and after contract/results triage, waiting for asynchronous human validation (approval or editing).
-   - Once input is injected programmatically, execution resumes from the checkpoint.
+## Visão Geral & Arquitetura Macro
+O **Inteligência de Licitações IA** é uma plataforma híbrida projetada para automatizar, acelerar e estruturar o processo de **Pesquisa de Mercado (Art. 23 da Lei 14.133/2021)** e **Benchmarking de Estudos Técnicos Preliminares (ETP)** a partir do Portal Nacional de Contratações Públicas (PNCP) e Atas de Registro de Preços.
 
-## Milestones
-| # | Name | Scope | Dependencies | Status |
+### 1. Harness Agêntico Native (`google-antigravity` SDK) & Roteamento (`RouterLLM`)
+- **SDK Native `google.antigravity`**: O backend (`MaestroAgentService`) utiliza o SDK nativo como *harness agêntico* de alto nível para gerenciar o raciocínio (`thoughts`), acionamento de ferramentas (`tool_calls`), compactação de contexto automática (`compaction_threshold` de 50.000 tokens) e identificadores de sessão (`sdk_conversation_id`).
+- **LLM Router (`RouterLLM`)**: Todas as chamadas reais aos modelos passam pelo `RouterLLM`, preservando o sistema de tiers (`maestro` para Gemini Pro e `worker` para Gemini Flash), circuit breaker, limitação de taxa, backoff exponencial e telemetria auditável (`LLMCallLog`).
+
+### 2. Interface Híbrida Agêntica (`assistant-ui` & Redesign Ideia 4)
+- **Engine `@assistant-ui/react` (Modo Completo)**: O frontend utiliza a biblioteca `@assistant-ui/react` em Modo Completo (`<Thread>`, `<Composer>`, `<AssistantRuntimeProvider>`) estilizada com CSS customizado (Glassmorphism), oferecendo scroll automático sem overflow, suporte a tabelas Markdown e passos de raciocínio colapsáveis (`<Reasoning>`).
+- **Redesign de Espaço Vertical (Ideia 4)**:
+  - *Fila de Contratações em Altura Total (100vh)*: Visualização sem contenções de scroll.
+  - *Barra de Comando Flutuante (`Floating Command Bar`)*: Pílula central no rodapé (estilo Raycast / Cursor `Cmd+K`) para entrada contínua de comandos ao Agente Maestro.
+  - *Modal Glassmorphic de Checkpoint*: Modal central com efeito de vidro fosco (`backdrop-filter: blur(12px)`) ativado para decisões HITL.
+  - *Seletor de Layout*: Opção para alternar para a Ideia 1 (Gaveta Lateral / Slide-over Overlay Drawer).
+
+### 3. Persistência de Conversa & Estado do Workspace
+- **Thread Completa Persistida**: O histórico de conversas é mantido de forma persistente cross-session. Ao carregar um workspace, a thread de mensagens é hidratada do backend.
+- **Modelo de Dados**: O modelo `Workspace` armazena o `sdk_conversation_id` para retomar sessões do SDK. As mensagens são sincronizadas na tabela `workspace_chats` através dos endpoints REST `GET/PUT /api/workspaces/{workspace_id}/chat`.
+
+### 4. Regras de Domínio, Quórum Art. 23 e HITL Agêntico
+- **Pré-filtragem SLM**: Apenas reordena e ranqueia a lista de resultados por relevância (MATCH/PARTIAL/DISCARD).
+- **Análise Profunda & Auto-Aprovação**: O agente analisa candidatos sequencialmente. Candidatos com pontuação de similaridade $\ge 0.8$ (80%, incluindo pontuação 1.0 "MATCH 100%") são **auto-aprovados silenciosamente** para compor o quórum de 3 preços do Art. 23. A tabela de especificações extraída é gravada diretamente no card e exibida no accordion.
+- **HITL Agêntico Autônomo**: Quando o Maestro encontra similaridade parcial ($0.50 \le \text{score} < 0.80$) ou quando a lista de candidatos se esgota sem atingir o quórum de 3 preços, ele invoca a ferramenta `solicitar_decisao_usuario(motivo, opcoes)`, pausando a execução e gerando botões de decisão contextuais no modal/chat inline.
+- **Client Tool Calls (Unidirecionais / Fire-and-Forget)**: Ações emitidas pela IA para interagir com a tela (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) são enviadas via SSE e executadas pelo cliente sem bloquear o raciocínio do agente.
+- **Análise Sob Demanda**: Botão individual em cada card de candidato (`🔬 Análise`) permitindo forçar a análise profunda isolada daquela contratação.
+
+### 5. Engine Primária de Documentos (NotebookLM) & Fallback Local
+- **Google NotebookLM (`NotebookLMDeepAnalysisTool`)**: Engine primária para leitura e extração de editais massivos em PDF/ZIP/7z. A UI exibe o status de execução da ferramenta enquanto a chamada RPC em lote é executada no Google.
+- **Fallback Local (`LocalDeepAnalysisTool`)**: Acionado automaticamente se a API do NotebookLM falhar ou expirar. Utiliza extração PyPDF e subagentes locais Gemini Flash (workers) para manter 100% de disponibilidade.
+
+---
+
+## Marcos de Desenvolvimento (Milestones)
+
+| # | Nome | Escopo | Dependências | Status |
 |---|---|---|---|---|
-| M1 | E2E Test Suite | Create test infrastructure and design E2E tests (Tier 1-4) in `tests/` | None | COMPLETED |
-| M2 | LLM Router Integration | Add LiteLLM, implement fallback routing, create `test_router.py` | M1 | COMPLETED |
-| M3 | HITL Workflow | Implement LangGraph HITL workflow with checkpoints, create `test_hitl_workflow.py` | M2 | COMPLETED |
-| M4 | Integration & Hardening | Verify all tests pass, run Phase 2 adversarial coverage hardening (Tier 5) | M3 | COMPLETED |
-| M5 | GRAF Refactoring | Refactor .md skills to enforce JSON schemas (Grounded Generation) and build Auditor logic | M4 | PLANNED |
-| M6 | Map-Reduce HITL | Refactor hitl.py for document-level Map-Reduce isolation and synchronous chunked HITL interruptions | M5 | PLANNED |
-| M7 | Criteria Generation | AI auto-drafts initial evaluation criteria before Map-Reduce begins | M6 | PLANNED |
+| M1 | Suíte de Testes E2E | Infraestrutura de testes e suíte E2E em `backend/tests/` | Nenhum | CONCLUÍDO |
+| M2 | Roteador LLM | `RouterLLM` via LiteLLM, fallback resilience e provedores em `backend/app/llm/router.py` | M1 | CONCLUÍDO |
+| M3 | Workflow HITL Base | Grafo de estados e checkpoints SQLite em `backend/app/workflows/hitl.py` | M2 | CONCLUÍDO |
+| M4 | Stream SSE & Varredura | Streaming de análise em tempo real e fallback de "0 contratações" em `analysis_stream.py` | M3 | CONCLUÍDO |
+| M5 | Agente Maestro SDK (`google.antigravity`) | Refatoração para SDK nativo `google.antigravity` com `thoughts`, `tool_calls` e `compaction_threshold` | M4 | EM ANDAMENTO |
+| M6 | UI Agêntica `@assistant-ui/react` | Integração em Modo Completo, Ideia 4 Layout (Floating Bar + Modal Glassmorphic) e persistência `workspace_chats` | M5 | EM ANDAMENTO |
+| M7 | Relatório Síntese Art. 23 | Micro-skill de orçamentação, cálculo estatístico (média/mediana/P25/P75) e exportação Excel/PDF | M6 | CONCLUÍDO |
 
-## Interface Contracts
-### 1. LLM Router Configuration & API
-- **Configuration (.env)**:
-  - `LLM_ROUTER_MODELS`: JSON or list defining models, providers, and priority. E.g. `[{"model": "gemini/gemini-1.5-flash", "api_key": "..."}, {"model": "ollama/llama3", "api_base": "http://localhost:11434"}]`.
-  - Fallback sequence is implicitly determined by the configuration order.
-- **Factory Interface (`backend/app/llm/router.py`)**:
-  - `class RouterLLM(BaseChatModel)`: A custom wrapper or LiteLLM-based class implementing langchain's `BaseChatModel`.
-  - Methods: `_generate()`, `_llm_type`.
-  - Should capture `APIError`, `Timeout`, `RateLimitError` and try subsequent models in the list.
+---
 
-### 2. HITL Workflow State & Interface (`backend/app/workflows/hitl.py`)
-- **State Schema**:
-  ```python
-  class WorkflowState(TypedDict):
-      descricao_necessidade: str
-      data_inicial: str
-      modo: str
-      criterios: Dict[str, Any]
-      candidatos: List[Dict[str, Any]]
-      resultados_triados: List[Dict[str, Any]]
-      criterios_aprovados: bool
-      resultados_aprovados: bool
-      feedback_usuario: str
-  ```
-- **Graph Nodes**:
-  - `node_gerar_criterios`: calls LLM/TriageService to generate search criteria. Pause immediately after this.
-  - `node_buscar_e_triar`: searches PNCP and triages candidates using criteria. Pause immediately after this.
-  - `node_finalizar`: filters and prepares final results.
-- **State Checkpoints & Interruption**:
-  - Uses `MemorySaver` as the checkpoint saver.
-  - Uses `interrupt_after` or compilation `interrupt_before`/`interrupt_after` on the verification/approval steps.
+## Layout de Código e Módulos Principais
 
-## Code Layout
-- `backend/requirements.txt`: Updates for `litellm` and `langgraph`.
-- `backend/app/core/config.py`: Add configurations for routing, fallback model list.
-- `backend/app/llm/router.py`: LLM Router implementation wrapping LiteLLM.
-- `backend/app/workflows/hitl.py`: LangGraph HITL state machine workflow.
-- `backend/tests/test_router.py`: Integration tests for routing and fallback logic (forces first provider to fail).
-- `backend/tests/test_hitl_workflow.py`: Integration tests verifying the pauses, state injection, and resumption.
+- `backend/app/services/maestro_agent.py`: Serviço do Agente Maestro utilizando o SDK nativo `google.antigravity` e `RouterLLM`.
+- `backend/app/api/analysis_stream.py`: Gerador SSE de streaming em tempo real, repassando eventos de `thoughts`, `tool_calls` e `checkpoint`.
+- `backend/app/services/deep_analysis_tools.py`: Implementação da `NotebookLMDeepAnalysisTool` e fallback `LocalDeepAnalysisTool`.
+- `backend/app/llm/router.py`: Roteador LiteLLM com tiers `maestro` (Pro) e `worker` (Flash), circuit breaker e telemetria.
+- `backend/app/api/workspace_endpoints.py`: Endpoints REST para gerenciamento de workspaces, upload de TR e persistência da thread de chat (`GET/PUT /api/workspaces/{id}/chat`).
+- `frontend/src/components/AgentChatWindow.jsx`: Janela de chat agêntica unificada utilizando `@assistant-ui/react`.
+- `frontend/src/components/CandidateQueue.jsx`: Fila de contratações em 100vh com live filter, accordion de tabela de itens e suporte a layout Ideia 4 / Ideia 1.
+- `frontend/src/store/workspaceStore.js`: Gerenciador de estado do React acoplado ao EventSource SSE e persistência local/remota.

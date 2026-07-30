@@ -167,3 +167,99 @@ def test_download_candidate_files_zip_endpoint(client, mock_ingestion):
         dl_res = client.get(f"/api/workspace/{ws_id}/candidate/{cand_id}/download-files")
         assert dl_res.status_code == 200
         assert dl_res.headers["content-type"] == "application/zip"
+
+
+def test_get_and_put_workspace_chat_endpoints(client):
+    # 1. Create workspace
+    payload = {
+        "descricao_necessidade": "Água mineral",
+        "criterios": {"objeto": "água mineral"},
+        "max_pncp_results": 10
+    }
+    create_res = client.post("/api/workspace", json=payload)
+    assert create_res.status_code == 200
+    ws_id = create_res.json()["id"]
+
+    # 2. GET empty chat
+    get_res = client.get(f"/api/workspace/{ws_id}/chat")
+    assert get_res.status_code == 200
+    chat_data = get_res.json()
+    assert chat_data["sdk_conversation_id"] is None
+    assert chat_data["messages"] == []
+
+    # 3. PUT save chat history and sdk_conversation_id
+    put_payload = {
+        "sdk_conversation_id": "conv-test-uuid-123",
+        "messages": [
+            {"role": "user", "content": "Olá, qual a necessidade?"},
+            {"role": "assistant", "content": "A necessidade é Água mineral."}
+        ]
+    }
+    put_res = client.put(f"/api/workspace/{ws_id}/chat", json=put_payload)
+    assert put_res.status_code == 200
+    put_data = put_res.json()
+    assert put_data["sdk_conversation_id"] == "conv-test-uuid-123"
+    assert len(put_data["messages"]) == 2
+
+    # 4. GET saved chat history
+    get_res2 = client.get(f"/api/workspace/{ws_id}/chat")
+    assert get_res2.status_code == 200
+    chat_data2 = get_res2.json()
+    assert chat_data2["sdk_conversation_id"] == "conv-test-uuid-123"
+    assert len(chat_data2["messages"]) == 2
+    assert chat_data2["messages"][0]["role"] == "user"
+    assert chat_data2["messages"][0]["content"] == "Olá, qual a necessidade?"
+    assert chat_data2["messages"][1]["role"] == "assistant"
+
+    # 5. PUT replace chat history
+    put_payload_replace = {
+        "sdk_conversation_id": "conv-test-uuid-456",
+        "messages": [
+            {"role": "user", "content": "Mensagem nova única"}
+        ]
+    }
+    put_res2 = client.put(f"/api/workspace/{ws_id}/chat", json=put_payload_replace)
+    assert put_res2.status_code == 200
+    
+    get_res3 = client.get(f"/api/workspace/{ws_id}/chat")
+    assert get_res3.status_code == 200
+    chat_data3 = get_res3.json()
+    assert chat_data3["sdk_conversation_id"] == "conv-test-uuid-456"
+    assert len(chat_data3["messages"]) == 1
+    assert chat_data3["messages"][0]["content"] == "Mensagem nova única"
+
+
+def test_workspace_chat_not_found(client):
+    fake_id = "non-existent-ws-id"
+    get_res = client.get(f"/api/workspace/{fake_id}/chat")
+    assert get_res.status_code == 404
+
+    put_res = client.put(f"/api/workspace/{fake_id}/chat", json={"messages": []})
+    assert put_res.status_code == 404
+
+
+def test_post_workspace_chat_metadata_query(client):
+    # 1. Create workspace
+    create_res = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10
+    })
+    assert create_res.status_code == 200
+    ws_id = create_res.json()["id"]
+
+    # 2. Mock RouterLLM to return stats-aware answer
+    with patch("app.llm.router.RouterLLM.invoke") as mock_invoke:
+        mock_response = MagicMock()
+        mock_response.content = "Foram encontrados 1 candidatos no workspace 'Aquisição de Camisetas'."
+        mock_invoke.return_value = mock_response
+
+        chat_res = client.post(f"/api/workspace/{ws_id}/chat", json={
+            "message": "Quantos editais você achou?"
+        })
+        assert chat_res.status_code == 200
+        data = chat_res.json()
+        assert "response" in data
+        assert "candidatos" in data["response"]
+
+

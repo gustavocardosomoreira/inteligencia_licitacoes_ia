@@ -122,6 +122,13 @@ export function DeepAnalysisView({ analiseData, isExpanded, onToggleExpand, onOp
 
       {isExpanded && (
         <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--color-border)' }}>
+          {/* Justificativa de Compatibilidade */}
+          {justificativa_compatibilidade && (
+            <p style={{ marginBottom: '8px', color: 'var(--color-text-secondary)', lineHeight: '1.4' }}>
+              <strong>Justificativa de Compatibilidade:</strong> {justificativa_compatibilidade}
+            </p>
+          )}
+
           {/* Escopo */}
           {escopo_resumido && (
             <p style={{ marginBottom: '8px', color: 'var(--color-text-secondary)', lineHeight: '1.4' }}>

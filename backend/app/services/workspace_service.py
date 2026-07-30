@@ -15,6 +15,7 @@ from app.services.embedding_service import (
     cosine_similarity,
     compute_blended_score
 )
+from app.domain.ranking import CandidateRankingEngine, RankingCandidateInput
 
 logger = logging.getLogger(__name__)
 
@@ -425,44 +426,37 @@ class WorkspaceService:
 
     def rerank_workspace(self, db: Session, workspace_id: str) -> List[WorkspaceCandidate]:
         """
-        Recalculates blended_rank for all candidates in the workspace based on:
-        1. Original ES rank
-        2. Description semantic similarity
-        3. User flag boosts (and active learning distance to applicable items)
+        Recalculates blended_rank for all candidates in the workspace by extracting
+        WorkspaceCandidate ORM entity data, delegating re-ranking to CandidateRankingEngine,
+        and batch updating blended_rank in SQLite.
         """
         candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).all()
         if not candidates:
             return []
 
-        total_candidates = len(candidates)
-
-        # Collect embeddings of candidates flagged as "applicable"
-        applicable_vecs = [
-            json.loads(c.embedding_json)
-            for c in candidates
-            if c.user_flag == "applicable" and c.embedding_json
-        ]
-
-        for cand in candidates:
-            cand_vec = json.loads(cand.embedding_json) if cand.embedding_json else None
-            
-            # Active learning boost: max similarity to any candidate the user liked
-            active_learning_boost = 0.0
-            if applicable_vecs and cand_vec and cand.user_flag != "applicable":
-                max_sim_to_liked = max(cosine_similarity(cand_vec, app_vec) for app_vec in applicable_vecs)
-                active_learning_boost = max_sim_to_liked * 0.30  # Up to +0.30 boost
-
-            base_score = compute_blended_score(
+        ranking_inputs = [
+            RankingCandidateInput(
+                id=cand.id,
                 es_rank=cand.es_rank or 999,
-                total_count=max(total_candidates, 1),
+                embedding=json.loads(cand.embedding_json) if cand.embedding_json else None,
                 semantic_similarity=cand.semantic_similarity,
                 user_flag=cand.user_flag,
-                triagem_resultado=cand.triagem_resultado
+                triagem_resultado=cand.triagem_resultado,
+                blended_rank=cand.blended_rank,
+                raw_candidate=cand
             )
+            for cand in candidates
+        ]
 
-            
-            final_score = base_score + active_learning_boost
-            cand.blended_rank = 1000.0 - final_score * 100.0 + ((cand.es_rank or 999) * 0.1)
+        engine = CandidateRankingEngine()
+        engine.rank(ranking_inputs, total_candidates=len(candidates))
+
+        for item in ranking_inputs:
+            cand = item.raw_candidate
+            if cand:
+                cand.blended_rank = item.blended_rank
+                if item.semantic_similarity is not None:
+                    cand.semantic_similarity = item.semantic_similarity
 
         db.commit()
         return db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).order_by(WorkspaceCandidate.blended_rank.asc()).all()
@@ -772,3 +766,52 @@ class WorkspaceService:
 
         db.commit()
         return evaluated_candidates
+
+    def get_workspace_chat_history(self, db: Session, workspace_id: str) -> List[WorkspaceChat]:
+        """
+        Retrieves workspace chat messages ordered chronologically.
+        """
+        return db.query(WorkspaceChat).filter_by(workspace_id=workspace_id).order_by(WorkspaceChat.id.asc()).all()
+
+    def save_workspace_chat_history(
+        self,
+        db: Session,
+        workspace_id: str,
+        messages: List[Any],
+        sdk_conversation_id: Optional[str] = None
+    ) -> Optional[List[WorkspaceChat]]:
+        """
+        Replaces workspace chat message history and updates sdk_conversation_id.
+        """
+        ws = self.get_workspace(db, workspace_id)
+        if not ws:
+            return None
+
+        if sdk_conversation_id is not None:
+            ws.sdk_conversation_id = sdk_conversation_id
+
+        # Replace existing messages
+        db.query(WorkspaceChat).filter_by(workspace_id=workspace_id).delete()
+
+        new_chats = []
+        for msg in messages:
+            role = getattr(msg, "role", None) if hasattr(msg, "role") else (msg.get("role") if isinstance(msg, dict) else None)
+            content = getattr(msg, "content", None) if hasattr(msg, "content") else (msg.get("content") if isinstance(msg, dict) else None)
+            candidate_id = getattr(msg, "candidate_id", None) if hasattr(msg, "candidate_id") else (msg.get("candidate_id") if isinstance(msg, dict) else None)
+
+            chat_item = WorkspaceChat(
+                workspace_id=workspace_id,
+                candidate_id=candidate_id,
+                role=role,
+                content=content
+            )
+            db.add(chat_item)
+            new_chats.append(chat_item)
+
+        db.commit()
+        for chat_item in new_chats:
+            db.refresh(chat_item)
+
+        db.refresh(ws)
+        return new_chats
+

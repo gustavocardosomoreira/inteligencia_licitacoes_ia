@@ -321,7 +321,7 @@ def obter_status_llm(db: Session = Depends(get_db)):
         if last_log:
             last_call_data = {
                 "status": last_log.status,
-                "latency": round(last_log.latency, 2) if last_log.latency else None,
+                "latency": round(last_log.latency, 2) if last_log.latency is not None else None,
                 "timestamp": last_log.timestamp.isoformat() if last_log.timestamp else None,
                 "error": last_log.error
             }

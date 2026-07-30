@@ -6,24 +6,31 @@ This directory documents the core architectural pillars, agent skill specificati
 
 ```mermaid
 flowchart TD
-    A["User Search Query / TR Input"] --> B["Quad-Query Expansion Engine"]
+    A["User Search Query / TR Input"] --> B["Quad-Query Expansion Engine (3 Queries)"]
     B --> C["PNCP API & Atas RP Integration"]
     C --> D["Candidate Pool Ingestion"]
     
-    subgraph PreTriage ["Phase 1: Pre-Triage"]
-        D --> E{"HelBERT Engine (Threshold 0.10 - 0.35)"}
-        E -->|Discard| F["Filtered Out"]
-        E -->|Candidate Match| G["Batch SLM Pre-Triage (Gemini Flash)"]
+    subgraph PreTriage ["Phase 1: SLM Pre-Filtering (Ranking)"]
+        D --> E{"Metadados / Regex Filtering"}
+        E -->|Candidate Match| G["Batch SLM Pre-Filtering (Gemini Flash)<br/>Reorders list: MATCH / PARTIAL / DISCARD"]
     end
 
-    subgraph DeepAnalysis ["Phase 2: Deep Analysis (Agentic)"]
+    subgraph DeepAnalysis ["Phase 2: Agentic Deep Analysis (google-antigravity SDK)"]
         G --> H["Document Extraction (.pdf, .zip, .7z)"]
-        H --> I["Agent Orchestrator & Subagents"]
-        I --> J["NotebookLM / Custom RAG Engine"]
+        H --> I["Orchestrator Maestro (sdk_conversation_id)"]
+        I -->|Primary Analyst| J["Google NotebookLM Tool"]
+        I -->|Fallback Engine| K["LocalDeepAnalysisTool (PyPDF + Flash Workers)"]
     end
 
-    subgraph Output ["Phase 3: Consolidated Synthesis"]
-        J --> K["Market Research Report (Excel Art. 23 / PDF / JSON)"]
+    subgraph Evaluation ["Phase 3: Quorum Evaluation & HITL"]
+        J --> L{"Similarity Score Evaluation"}
+        K --> L
+        L -->|Score >= 0.80| M["Auto-Approved Silently<br/>Saved to Candidate Card Accordion"]
+        L -->|Score < 0.80 or Quorum < 3| N["HITL Checkpoint Tool<br/>(solicitar_decisao_usuario)"]
+    end
+
+    subgraph Output ["Phase 4: Synthesis Report (Art. 23)"]
+        M --> O["Market Research Report (Excel 3 Abas / PDF / JSON)"]
     end
 ```
 
@@ -32,21 +39,11 @@ flowchart TD
 ## Directory Navigation
 
 ### 1. Core Architectural Philosophies (`docs/architecture/philosophies/`)
-The 3 structural pillars governing system design:
-- [Philosophy 1: Custom Vector RAG](file:///home/gustavo/Documentos/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/philosophies/philosophy_1_custom_vector_rag.md) — Custom in-memory vector indexing over third-party vector databases.
-- [Philosophy 2: Agentic Map-Reduce](file:///home/gustavo/Documentos/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/philosophies/philosophy_2_agentic_map_reduce.md) — Partitioning document analysis across subagent workers with orchestrator synthesis.
-- [Philosophy 3: NotebookLM Integration](file:///home/gustavo/Documentos/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/philosophies/philosophy_3_notebooklm.md) — Hybrid routing between local workers and NotebookLM file API.
+- [Philosophy 1: Custom Vector RAG](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/philosophies/philosophy_1_custom_vector_rag.md) — Local PyPDF extraction and worker agents fallback.
+- [Philosophy 2: Agentic Map-Reduce](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/philosophies/philosophy_2_agentic_map_reduce.md) — Chunked Map-Reduce query strategy for streaming SSE.
+- [Philosophy 3: NotebookLM Integration](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/philosophies/philosophy_3_notebooklm.md) — Primary deep analysis tool using Google NotebookLM RPC API.
 
-### 2. Agent Micro-Skills (`docs/architecture/agent_skills/`)
-Prompts and specifications for agent tools:
-- [analisar_tr_orgao](file:///home/gustavo/Documentos/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/agent_skills/analisar_tr_orgao.md) — Agent skill prompt for extracting object definitions, quantities, and criteria from the user's Termo de Referência (TR).
-
-### 3. Historical Investigations & Benchmarks (`docs/architecture/historical/` & `docs/benchmarks/`)
-Past research notes and active benchmark suites:
-- **Active Benchmarks**:
-  - [Pre-Triage Batching Benchmark](file:///home/gustavo/Documentos/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/benchmarks/pre_triage_batching.md)
-  - [helBERT vs. Ground Truth Benchmark](file:///home/gustavo/Documentos/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/benchmarks/helbert_vs_ground_truth.md)
-- **Historical Research**:
-  - [benchmark_filtragem_semantica.md](file:///home/gustavo/Documentos/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/benchmark_filtragem_semantica.md)
-  - [pncp_search_behavior.md](file:///home/gustavo/Documentos/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/pncp_search_behavior.md)
-  - [analise_profunda_feature_v1.md](file:///home/gustavo/Documentos/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/analise_profunda_feature_v1.md)
+### 2. Frontend & UI Redesign Specifications
+- [assistant_ui_architecture.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/assistant_ui_architecture.md) — Integration architecture of `@assistant-ui/react` Full Mode, unified Maestro agent, and session persistence (`workspace_chats`).
+- [ui_layout_redesign_spec.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/ui_layout_redesign_spec.md) — UI Specification for **Ideia 4** (Floating Command Bar + Modal Glassmorphic Checkpoint) and preserved Ideia 1 (Drawer).
+- [hybrid_agent_ui_spec.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/hybrid_agent_ui_spec.md) — Master SPEC for the Hybrid Agentic Application (auto-approval $\ge 80\%$, Fire-and-forget client tool calls, candidate card spec tables).

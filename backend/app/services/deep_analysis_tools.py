@@ -22,18 +22,51 @@ logger = logging.getLogger(__name__)
 class BaseDeepAnalysisTool(abc.ABC):
     """Base class for deep analysis tools (Modular Architecture)."""
     @abc.abstractmethod
-    async def analyze(self, db: Session, workspace_id: str, cand: WorkspaceCandidate, objeto_ref: str, criterios_dict: dict, agent: 'MaestroAgentService') -> Dict[str, Any]:
+    async def analyze(
+        self,
+        db: Session,
+        workspace_id: str,
+        cand: WorkspaceCandidate,
+        objeto_ref: str,
+        criterios_dict: dict
+    ) -> Dict[str, Any]:
         pass
 
 class LocalDeepAnalysisTool(BaseDeepAnalysisTool):
     """Fallback tool using local PyPDF extraction and multiple LangChain worker skills."""
-    async def analyze(self, db: Session, workspace_id: str, cand: WorkspaceCandidate, objeto_ref: str, criterios_dict: dict, agent: 'MaestroAgentService') -> Dict[str, Any]:
+    def __init__(
+        self,
+        llm: Optional[Any] = None,
+        ingestion_service: Optional[Any] = None,
+        worker_executor: Optional[Any] = None
+    ):
+        self.llm = llm
+        self.ingestion_service = ingestion_service
+        self.worker_executor = worker_executor
+
+    async def analyze(
+        self,
+        db: Session,
+        workspace_id: str,
+        cand: WorkspaceCandidate,
+        objeto_ref: str,
+        criterios_dict: dict,
+        **kwargs
+    ) -> Dict[str, Any]:
         try:
-            from app.services.maestro_agent import _load_skill_prompt
+            import os
+            from app.services.maestro_agent import _load_skill_prompt, get_router_for_tier
+            from app.services.workspace_service import WorkspaceService
+            from app.services.ingestion import IngestionService
+
             ws = db.query(Workspace).filter_by(id=workspace_id).first()
             maestro_prompt_base = (ws.maestro_instructions if ws else None) or _load_skill_prompt("pesquisa_mercado")
             if not maestro_prompt_base:
                 maestro_prompt_base = "Você é o Orquestrador Maestro de Pesquisa de Mercado. Consolide os relatórios dos subagentes no formato ResultadoPesquisaMercado."
+
+            llm_router = self.llm or getattr(kwargs.get("agent"), "llm", None) or get_router_for_tier("maestro")
+            ing_service = self.ingestion_service or getattr(kwargs.get("agent"), "ingestion_service", None) or IngestionService()
+
 
             parser = PydanticOutputParser(pydantic_object=ResultadoPesquisaMercado)
             prompt_tmpl = PromptTemplate(
@@ -54,9 +87,10 @@ class LocalDeepAnalysisTool(BaseDeepAnalysisTool):
                                  "relatorio_escopo", "relatorio_precos", "relatorio_specs", "relatorio_compatibilidade"],
                 partial_variables={"format_instructions": parser.get_format_instructions()}
             )
-            chain = prompt_tmpl | agent.llm | parser
+            chain = prompt_tmpl | llm_router | parser
 
-            detail = agent.get_candidate_detail_with_files(db, workspace_id, cand.id)
+            ws_svc = WorkspaceService(ingestion_service=ing_service)
+            detail = ws_svc.get_candidate_detail(db, workspace_id, cand.id) or {}
             arquivos = detail.get("arquivos", [])
 
             doc_objs = [
@@ -68,14 +102,12 @@ class LocalDeepAnalysisTool(BaseDeepAnalysisTool):
             ids_aprovados = {d.id for d in doc_objs_filtrados}
 
             texto_acumulado = []
-            import asyncio
             for arq in arquivos:
                 doc_id = arq.get("id") or arq.get("id_documento")
                 if doc_id and doc_id in ids_aprovados:
                     nome_raw = arq.get("titulo") or f"doc_{doc_id}.pdf"
-                    # Pode envolver IO bloqueante, ideal seria to_thread se ingestion_service não for async
                     fpath = await asyncio.to_thread(
-                        agent.ingestion_service.download_e_armazenar_arquivo,
+                        ing_service.download_e_armazenar_arquivo,
                         cand.numero_controle_pncp,
                         doc_id,
                         nome_raw,
@@ -92,9 +124,16 @@ class LocalDeepAnalysisTool(BaseDeepAnalysisTool):
             texto_final = "\n\n".join(texto_acumulado).strip() or "Nenhum texto pôde ser extraído dos anexos PDF."
 
             crit_comp = criterios_dict.get("criterio_completo", "") if criterios_dict else ""
-            relatorios_worker = await asyncio.to_thread(
-                agent.executar_subagentes_worker, texto_final, objeto_ref, crit_comp
-            )
+            if self.worker_executor:
+                relatorios_worker = await asyncio.to_thread(
+                    self.worker_executor, texto_final, objeto_ref, crit_comp
+                )
+            else:
+                from app.services.maestro_agent import MaestroAgentService
+                temp_agent = kwargs.get("agent") or MaestroAgentService()
+                relatorios_worker = await asyncio.to_thread(
+                    temp_agent.executar_subagentes_worker, texto_final, objeto_ref, crit_comp
+                )
 
             analise = await chain.ainvoke({
                 "objeto_referencia": objeto_ref,
@@ -116,8 +155,15 @@ class LocalDeepAnalysisTool(BaseDeepAnalysisTool):
 
 class NotebookLMDeepAnalysisTool(BaseDeepAnalysisTool):
     """Default tool leveraging Google NotebookLM zero-token RAG."""
-    def __init__(self, nblm_service: NotebookLMService):
+    def __init__(
+        self,
+        nblm_service: NotebookLMService,
+        ingestion_service: Optional[Any] = None,
+        local_tool: Optional[LocalDeepAnalysisTool] = None
+    ):
         self.nblm_service = nblm_service
+        self.ingestion_service = ingestion_service
+        self.local_tool = local_tool or LocalDeepAnalysisTool(ingestion_service=ingestion_service)
 
     async def analyze_batch(
         self,
@@ -126,9 +172,9 @@ class NotebookLMDeepAnalysisTool(BaseDeepAnalysisTool):
         candidates: List[WorkspaceCandidate],
         objeto_ref: str,
         criterios_dict: dict,
-        agent: 'MaestroAgentService',
         chunk_size: int = 4,
-        max_retries: int = 3
+        max_retries: int = 3,
+        **kwargs
     ) -> List[Dict[str, Any]]:
         """
         Executa a análise profunda de uma lista de candidatos em modo lote (chunked map-reduce),
@@ -137,8 +183,9 @@ class NotebookLMDeepAnalysisTool(BaseDeepAnalysisTool):
         Retorna uma lista de dicionários no formato:
         [{"candidate": cand, "result": {"status": "concluido", "analise": dict} | {"status": "erro", ...}}, ...]
         """
-        import asyncio
         from app.services.maestro_agent import _load_skill_prompt
+        from app.services.workspace_service import WorkspaceService
+        from app.services.ingestion import IngestionService
 
         if not candidates:
             return []
@@ -147,13 +194,22 @@ class NotebookLMDeepAnalysisTool(BaseDeepAnalysisTool):
         workspace_title = ws.nome if ws and ws.nome else f"Workspace {workspace_id}"
 
         notebook_id = await self.nblm_service.get_or_create_workspace_notebook(workspace_id, workspace_title)
+        agent_arg = kwargs.get("agent")
+        ing_service = (agent_arg.ingestion_service if agent_arg and hasattr(agent_arg, "ingestion_service") else None) or self.ingestion_service or IngestionService()
+        ws_svc = WorkspaceService(ingestion_service=ing_service)
+
 
         # 1. Download de todos os arquivos do lote e mapeamento candidato -> arquivos locais
         cand_files_map: Dict[int, List[str]] = {}
         all_local_paths: List[str] = []
 
+        agent_arg = kwargs.get("agent")
+
         for cand in candidates:
-            detail = agent.get_candidate_detail_with_files(db, workspace_id, cand.id)
+            if agent_arg and hasattr(agent_arg, "get_candidate_detail_with_files"):
+                detail = agent_arg.get_candidate_detail_with_files(db, workspace_id, cand.id)
+            else:
+                detail = ws_svc.get_candidate_detail(db, workspace_id, cand.id) or {}
             arquivos = detail.get("arquivos", [])
 
             doc_objs = [
@@ -170,7 +226,7 @@ class NotebookLMDeepAnalysisTool(BaseDeepAnalysisTool):
                 if doc_id and doc_id in ids_aprovados:
                     nome_raw = arq.get("titulo") or f"doc_{doc_id}.pdf"
                     fpath = await asyncio.to_thread(
-                        agent.ingestion_service.download_e_armazenar_arquivo,
+                        ing_service.download_e_armazenar_arquivo,
                         cand.numero_controle_pncp,
                         doc_id,
                         nome_raw,
@@ -229,7 +285,6 @@ class NotebookLMDeepAnalysisTool(BaseDeepAnalysisTool):
                             raise ValueError("Nenhuma fonte PDF disponível no NotebookLM para este candidato.")
 
                         query = (
-
                             f"{prompt_nblm}\n\n"
                             f"Candidato: {cand.title or cand.description or ''} (PNCP: {cand.numero_controle_pncp})\n"
                             f"Órgão: {cand.orgao_nome or 'Desconhecido'}\n"
@@ -276,9 +331,10 @@ class NotebookLMDeepAnalysisTool(BaseDeepAnalysisTool):
                     })
             else:
                 # Fallback granular: executa LocalDeepAnalysisTool APENAS para os candidatos do chunk falho
+                target_local_tool = (agent_arg.local_tool if agent_arg and hasattr(agent_arg, "local_tool") else None) or self.local_tool
                 for cand in chunk:
                     logger.info(f"Executando LocalDeepAnalysisTool fallback para candidato {cand.id} no chunk {chunk_idx + 1}")
-                    fallback_res = await agent.local_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, agent)
+                    fallback_res = await target_local_tool.analyze(db, workspace_id, cand, objeto_ref, criterios_dict, agent=agent_arg)
                     batch_results.append({
                         "candidate": cand,
                         "result": fallback_res
@@ -286,9 +342,18 @@ class NotebookLMDeepAnalysisTool(BaseDeepAnalysisTool):
 
         return batch_results
 
-    async def analyze(self, db: Session, workspace_id: str, cand: WorkspaceCandidate, objeto_ref: str, criterios_dict: dict, agent: 'MaestroAgentService') -> Dict[str, Any]:
-        results = await self.analyze_batch(db, workspace_id, [cand], objeto_ref, criterios_dict, agent)
+    async def analyze(
+        self,
+        db: Session,
+        workspace_id: str,
+        cand: WorkspaceCandidate,
+        objeto_ref: str,
+        criterios_dict: dict,
+        **kwargs
+    ) -> Dict[str, Any]:
+        results = await self.analyze_batch(db, workspace_id, [cand], objeto_ref, criterios_dict, **kwargs)
         if results:
             return results[0]["result"]
         return {"status": "erro", "erro": "Nenhum resultado gerado pelo NotebookLM."}
+
 

@@ -1,51 +1,46 @@
-# Domain Docs
+# Domain & Architecture Rules for Agents
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase.
+This document defines the ubiquitous domain language, architectural decisions (ADRs), and rules that agents working on **Inteligência de Licitações IA** must strictly follow.
 
-## Before exploring, read these
+---
 
-- **`CONTEXT.md`** at the repo root, or
-- **`CONTEXT-MAP.md`** at the repo root if it exists — it points at one `CONTEXT.md` per context. Read each one relevant to the topic.
-- **`docs/adr/`** — read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
+## 📖 Glossário de Domínio (Ubiquitous Language)
 
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
+### 1. Pesquisa de Mercado (Art. 23 da Lei 14.133/2021)
+- **Pesquisa de Mercado**: Processo legalmente normatizado para estipular o valor estimado de uma contratação pública. Exige um rol de amostras de preços de contratações similares.
+- **Quórum Legal**: Mínimo recomendado de **3 amostras de preços válidas** para compor a estatística do relatório (média, mediana, P25, P75).
+- **Termo de Referência (TR) / Objeto**: O documento de especificação da necessidade pública inserido pelo usuário.
 
-## File structure
+### 2. Candidatos e Classificação de Similaridade
+- **Pré-filtragem (SLM)**: Fase preliminar de triagem de metadados via SLM (Gemini Flash). **Não aprova nem descarta**, apenas reordena a lista por relevância (`MATCH`, `PARTIAL`, `DISCARD`).
+- **Score de Similaridade (Análise Profunda)**: Pontuação de 0.0 a 1.0 calculada na análise profunda dos editais/documentos:
+  - **MATCH 100% (score = 1.0)**: Especificação idêntica em objeto e escopo.
+  - **Alta Similaridade ($\ge 80\%$)**: Especificação altamente compatível, tratada com a mesma equivalência do MATCH 100%.
+  - **Match Parcial / Análogo ($50\% \le \text{score} < 80\%$)**: Objeto análogo que pode ser aceito pelo usuário via HITL para fechar quórum.
+  - **Incompatível / Discard ($< 50\%$)**: Objeto com divergências graves de escopo.
 
-Single-context repo (most repos):
+### 3. Mecanismos Agênticos e Interface
+- **Harness Agêntico (`google.antigravity` SDK)**: O orquestrador nativo que gerencia o loop de raciocínio (`thoughts`), acionamento de ferramentas (`tool_calls`), compactação de contexto (50k tokens) e ID de sessão (`sdk_conversation_id`).
+- **RouterLLM**: Camada de infraestrutura que executa chamadas reais aos modelos, dividida em tiers:
+  - `maestro`: Modelo Pro (Gemini Pro) para planejamento e orquestração.
+  - `worker`: Modelo Flash (Gemini Flash) para tarefas paralelas e micro-skills.
+- **Auto-aprovação Silenciosa**: Candidatos com $\text{score} \ge 0.8$ são incluídos automaticamente na amostragem **sem incomodar o usuário no HITL**. A tabela de especificações é salva no card.
+- **HITL Agêntico (`solicitar_decisao_usuario`)**: Ferramenta chamada autonomamente pelo Agente Maestro para pausar o fluxo e solicitar direcionamento do usuário quando há dúvidas em itens parciais ($<80\%$) ou quando a amostragem não atinge 3 preços.
+- **Client Tool Calls**: Chamadas a ferramentas cliente (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) emitidas pelo agente via SSE em formato **Fire-and-Forget** (unidirecionais, sem travar o raciocínio da IA).
+- **NotebookLM Integration**: Engine primária para análise profunda de PDFs massivos em lote (`NotebookLMDeepAnalysisTool`). Se falhar, é feito fallback gracioso automático para `LocalDeepAnalysisTool` (PyPDF + workers locais Flash).
+- **CandidateRankingEngine**: Módulo puro de domínio em `backend/app/domain/ranking.py` encarregado da ordenação por Aprendizado Ativo (boost +0.30) e similaridade de cosseno. Oculta o modelo de embedding por meio da costura `EmbeddingProvider`, garantindo compatibilidade futura direta com o modelo jurídico em português `helBERTA`.
 
-```
-/
-├── CONTEXT.md
-├── docs/adr/
-│   ├── 0001-event-sourced-orders.md
-│   └── 0002-postgres-for-write-model.md
-└── src/
-```
+---
 
-Multi-context repo (presence of `CONTEXT-MAP.md` at the root):
+## 🛡️ Regras Fundamentais do Agente (Rules of Engagement)
 
-```
-/
-├── CONTEXT-MAP.md
-├── docs/adr/                          ← system-wide decisions
-└── src/
-    ├── ordering/
-    │   ├── CONTEXT.md
-    │   └── docs/adr/                  ← context-specific decisions
-    └── billing/
-        ├── CONTEXT.md
-        └── docs/adr/
-```
-
-## Use the glossary's vocabulary
-
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `CONTEXT.md`. Don't drift to synonyms the glossary explicitly avoids.
-
-If the concept you need isn't in the glossary yet, that's a signal — either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
-
-## Flag ADR conflicts
-
-If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
-
-> _Contradicts ADR-0007 (event-sourced orders) — but worth reopening because…_
+1. **Sempre Usar o Python da Virtualenv Local**:
+   `backend\venv\Scripts\python.exe -m <package_name> <args>`
+2. **Preservar a Conservação Incremental de Dados**:
+   Nenhum candidato analisado deve ser descartado ou apagado do banco SQLite ao alterar ou relaxar os critérios.
+3. **Persistência de Conversa**:
+   O histórico da thread de chat deve ser persistido cross-session (`workspace_chats` + `sdk_conversation_id` no `Workspace`).
+4. **Sem Snippet Tunnel Vision**:
+   Sempre inspecione o arquivo completo ou a definição original antes de realizar alterações ou refatorações.
+5. **Verificação com Testes**:
+   Após alterar código do backend ou frontend, sempre execute a suíte de testes correspondente.

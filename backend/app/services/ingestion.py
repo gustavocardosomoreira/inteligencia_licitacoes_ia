@@ -60,6 +60,7 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
         description=description,
         data_encerramento_proposta=data_encerramento,
         existe_resultado=existe_resultado,
+        itens=item.get("itens"),
     )
 
 
@@ -238,6 +239,15 @@ class IngestionService:
         dados_novos = self.pncp_client.buscar_metadados_contratacao(numero_controle_pncp)
         if not dados_novos:
             return None
+
+        # Enriquece com a lista de itens da API do PNCP se ausente
+        if isinstance(dados_novos, dict) and "itens" not in dados_novos:
+            try:
+                itens_list = self.pncp_client.list_licitacao_itens(numero_controle_pncp)
+                if itens_list:
+                    dados_novos["itens"] = itens_list
+            except Exception as e_itens:
+                print(f"Aviso ao buscar itens para {numero_controle_pncp}: {e_itens}")
 
         # 3. Atualiza SQLite
         if not cache_entry:

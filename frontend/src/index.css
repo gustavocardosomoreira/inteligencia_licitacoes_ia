@@ -1,11 +1,13 @@
-@import url('https://fonts.googleapis.com/css2?family=Inconsolata:wght@400;500;600&family=Poppins:wght@500;600;700&family=Roboto:wght@300;400;500;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Raleway:wght@300;400;500;600;700&family=Inconsolata:wght@400;500;600&family=Roboto:wght@300;400;500;700&display=swap');
 
 :root {
-  /* CLEAN Design System & PNCP Tokens */
-  --color-primary: #2563eb;
-  --color-primary-hover: #1d4ed8;
-  --color-primary-subtle: #eff6ff;
-  --color-secondary: #8b5cf6;
+  /* Official PNCP Visual System & Government Tokens */
+  --font-sans: 'Raleway', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Raleway', sans-serif;
+  --color-primary: #003366;
+  --color-primary-hover: #002244;
+  --color-primary-subtle: #f0f4f8;
+  --color-secondary: #0284c7;
   
   --color-surface: #ffffff;
   --color-surface-subtle: #f8fafc;
@@ -16,17 +18,17 @@
   --color-text-muted: #64748b;
   --color-text-inverse: #ffffff;
 
-  --color-border: #e2e8f0;
-  --color-border-hover: #cbd5e1;
-  --color-border-dark: #0f172a;
+  --color-border: #cbd5e1;
+  --color-border-hover: #94a3b8;
+  --color-border-dark: #003366;
   
-  --color-success: #16a34a;
-  --color-success-bg: #f0fdf4;
-  --color-success-border: #bbf7d0;
+  --color-success: #059669;
+  --color-success-bg: #ecfdf5;
+  --color-success-border: #a7f3d0;
   
   --color-warning: #d97706;
   --color-warning-bg: #fffbeb;
-  --color-warning-border: #fef08a;
+  --color-warning-border: #fde68a;
 
   --color-danger: #dc2626;
   --color-danger-bg: #fef2f2;
@@ -36,8 +38,8 @@
   --color-info-bg: #f0f9ff;
   --color-info-border: #bae6fd;
 
-  --font-display: 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-sans: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Raleway', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-sans: 'Raleway', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'Inconsolata', monospace;
 
   --radius-pill: 9999px;
@@ -49,6 +51,12 @@
   --space-3: 12px;
   --space-4: 16px;
   --space-6: 24px;
+
+  /* PNCP Glassmorphism & Elevation Tokens */
+  --glass-bg: rgba(0, 51, 102, 0.92);
+  --glass-border: rgba(255, 255, 255, 0.15);
+  --glass-blur: blur(12px);
+  --glass-shadow: 0 8px 32px 0 rgba(0, 51, 102, 0.25);
 }
 
 * {
@@ -205,25 +213,26 @@ body {
 .pncp-row {
   display: flex;
   flex-direction: column;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
+  background: #ffffff;
+  border: none;
   border-radius: var(--radius-card);
-  padding: 8px 12px;
-  margin-bottom: 6px;
-  transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+  padding: 16px;
+  margin-bottom: 12px;
+  transition: all 0.2s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 
 .pncp-row:hover {
-  background-color: #fafafa;
-  border-color: var(--color-primary);
-  box-shadow: 0 2px 4px 0 rgba(37, 99, 235, 0.06);
+  background-color: #ffffff;
+  box-shadow: 0 4px 20px rgba(0, 51, 102, 0.08);
+  transform: translateY(-2px);
 }
 
 .pncp-row-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
 }
 
 .pncp-row-body {
@@ -233,14 +242,11 @@ body {
 
 .pncp-row-title {
   font-family: var(--font-display);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--color-text);
-  line-height: 1.25;
-  margin-bottom: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.4;
+  margin-bottom: 4px;
 }
 
 .pncp-row-description {
@@ -256,6 +262,7 @@ body {
 .pncp-meta-grid {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 12px;
   font-size: 11px;
@@ -292,5 +299,185 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
+}
+
+/* ==========================================
+   Glassmorphism & Floating Layout System
+   ========================================== */
+
+.glass-card {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--radius-card);
+  padding: 14px 18px;
+  color: var(--color-text-inverse);
+  box-shadow: var(--glass-shadow);
+  transition: all 0.2s ease;
+}
+
+.glass-modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(15, 23, 42, 0.65);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.glass-modal {
+  position: relative;
+  background: rgba(15, 23, 42, 0.9);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 12px;
+  max-width: 600px;
+  width: 100%;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+  color: var(--color-text-inverse);
+  overflow: hidden;
+  z-index: 51;
+}
+
+.floating-command-bar {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 23, 42, 0.85);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.3), 0 8px 10px -6px rgba(0, 0, 0, 0.3);
+  color: var(--color-text-inverse);
+}
+
+.overlay-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 420px;
+  max-width: 90vw;
+  background: rgba(15, 23, 42, 0.95);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  z-index: 50;
+  box-shadow: -10px 0 25px -5px rgba(0, 0, 0, 0.3);
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  color: var(--color-text-inverse);
+}
+
+.highlight-card-ring {
+  box-shadow: 0 0 0 2px #34d399, 0 0 16px rgba(52, 211, 153, 0.25);
+  background-color: rgba(16, 185, 129, 0.10) !important;
+  border-color: #34d399 !important;
+}
+
+.chat-markdown-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-x: auto;
+  display: block;
+}
+
+.chat-markdown-table th,
+.chat-markdown-table td {
+  border: 1px solid var(--color-border);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.chat-markdown-table th {
+  background-color: rgba(255, 255, 255, 0.08);
+  font-weight: 600;
+  color: inherit;
+}
+
+.chat-markdown-table tr:nth-child(even) td {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.chat-markdown-table tr:hover td {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+/* ==========================================
+   Maestro Pill & Chat Transition
+   ========================================== */
+
+.maestro-cute-pill {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  color: var(--color-text-inverse);
+  padding: 12px 24px;
+  border-radius: var(--radius-pill);
+  box-shadow: var(--glass-shadow);
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 100;
+  transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+  animation: pulse-subtle 2s infinite;
+}
+
+.maestro-cute-pill:hover {
+  transform: translateY(-2px) scale(1.02);
+  box-shadow: 0 12px 40px 0 rgba(0, 51, 102, 0.35);
+  animation: none;
+}
+
+@keyframes pulse-subtle {
+  0% { box-shadow: 0 0 0 0 rgba(0, 51, 102, 0.4); }
+  70% { box-shadow: 0 0 0 10px rgba(0, 51, 102, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(0, 51, 102, 0); }
+}
+
+.maestro-chat-transition {
+  animation: pill-to-chat 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  transform-origin: bottom right;
+}
+
+@keyframes pill-to-chat {
+  0% {
+    opacity: 0;
+    transform: scale(0.9) translateY(20px);
+    border-radius: var(--radius-pill);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    border-radius: 12px; /* Or match overlay-drawer radius */
+  }
 }
 
