@@ -36,7 +36,13 @@ export const useWorkspaceStore = create((set, get) => ({
         if (detailData && detailData.candidate) {
           set(state => ({
             candidates: state.candidates.map(c => 
-              c.id === candidateId ? { ...c, metadata_json: detailData.candidate.metadata_json } : c
+              c.id === candidateId ? {
+                ...c,
+                metadata_json: detailData.candidate.metadata_json || detailData.metadata,
+                valor_estimado: detailData.candidate.valor_estimado ?? c.valor_estimado,
+                valor_homologado: detailData.candidate.valor_homologado ?? c.valor_homologado,
+                sigiloso: detailData.candidate.sigiloso ?? c.sigiloso
+              } : c
             )
           }));
         }

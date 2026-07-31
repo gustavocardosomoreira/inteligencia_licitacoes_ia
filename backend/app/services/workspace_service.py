@@ -109,6 +109,8 @@ class WorkspaceService:
                 "title": f"Ata {ata.numero_ata or ''}",
                 "description": ata.objeto,
                 "valor_estimado": ata.valor_estimado,
+                "valor_homologado": ata.valor_homologado,
+                "sigiloso": False,
                 "orgao_nome": ata.orgao_nome,
                 "uf": ata.uf,
                 "data_publicacao": ata.data_publicacao_pncp if hasattr(ata, 'data_publicacao_pncp') else None,
@@ -124,6 +126,8 @@ class WorkspaceService:
                 "title": ed.title,
                 "description": ed.description,
                 "valor_estimado": ed.valorTotalEstimado,
+                "valor_homologado": ed.valorTotalHomologado,
+                "sigiloso": getattr(ed, "sigiloso", False),
                 "orgao_nome": ed.orgao_nome,
                 "uf": ed.uf,
                 "data_publicacao": ed.data_publicacao_pncp,
@@ -182,6 +186,8 @@ class WorkspaceService:
                 title=cand_dict["title"],
                 description=cand_dict["description"],
                 valor_estimado=cand_dict["valor_estimado"],
+                valor_homologado=cand_dict.get("valor_homologado"),
+                sigiloso=cand_dict.get("sigiloso", False),
                 orgao_nome=cand_dict["orgao_nome"],
                 uf=cand_dict["uf"],
                 data_publicacao=cand_dict["data_publicacao"],
@@ -442,12 +448,19 @@ class WorkspaceService:
                     cand.metadata_json = json.dumps(meta_obj.model_dump(), ensure_ascii=False)
                     cand.metadata_fetched_at = datetime.utcnow()
                     
-                    # Update valor_estimado if missing on candidate
+                    # Update valor_estimado, valor_homologado and sigiloso if missing on candidate
                     val = meta_obj.valorTotalEstimado
+                    val_hom = getattr(meta_obj, "valorTotalHomologado", None)
+                    is_sig = getattr(meta_obj, "sigiloso", False)
+
                     if not val and meta_obj.itens:
                         val = sum((it.valorUnitarioEstimado or 0.0) * (it.quantidade or 1.0) for it in meta_obj.itens if it.valorUnitarioEstimado)
                     if val and (cand.valor_estimado is None or cand.valor_estimado == 0.0):
                         cand.valor_estimado = val
+                    if val_hom is not None and cand.valor_homologado is None:
+                        cand.valor_homologado = val_hom
+                    if is_sig and not cand.sigiloso:
+                        cand.sigiloso = True
             except Exception as e:
                 logger.error(f"Error fetching metadata for {cand.numero_controle_pncp}: {e}")
 
@@ -474,6 +487,8 @@ class WorkspaceService:
                 "title": cand.title,
                 "description": cand.description,
                 "valor_estimado": cand.valor_estimado,
+                "valor_homologado": cand.valor_homologado,
+                "sigiloso": cand.sigiloso,
                 "orgao_nome": cand.orgao_nome,
                 "uf": cand.uf,
                 "data_publicacao": cand.data_publicacao,

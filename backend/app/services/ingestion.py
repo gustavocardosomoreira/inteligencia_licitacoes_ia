@@ -44,6 +44,7 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
         or item.get("data_fim_propostas")
     )
     existe_resultado = bool(item.get("existeResultado") or item.get("existe_resultado"))
+    sigiloso = bool(item.get("sigiloso") or item.get("orcamentoSigiloso") or item.get("sigilo"))
 
     return ContratacaoPNCP(
         numero_controle_pncp=item.get("numero_controle_pncp") or item.get("numeroControlePNCP") or "",
@@ -60,6 +61,7 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
         description=description,
         data_encerramento_proposta=data_encerramento,
         existe_resultado=existe_resultado,
+        sigiloso=sigiloso,
         itens=item.get("itens"),
     )
 

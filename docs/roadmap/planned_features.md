@@ -47,6 +47,9 @@
   - Conectar a thread principal de chat do Maestro (`AgentChatWindow.jsx`) diretamente à API/MCP do NotebookLM para Q&A e análise profunda de anexos PDF.
 - [x] **30/07 - Estabilização de Viewport e Hidratação In-Place de Cards**:
   - Atualizações de informações nos cards (metadados, valores e análise profunda) preenchem os dados estritamente *in-place*, desativando animações FLIP em re-renders de estado e travando a posição do scroll da viewport.  
+- [x] **30/07 - Três Estados de Valor Estimado & Exibição de Valor Homologado**:
+  - `Valor Estimado`: Padronizado nos 3 estados válidos (`Valor capturado`, `Sigiloso`, ou `Não capturado`).
+  - `Valor Homologado`: Adicionado campo dedicado exibindo o valor capturado (ou `R$ 0,00` quando ainda não homologado) ou `Não capturado`.  
 - [ ] **FEATURE - Exibição de Valores Brutos + Badges de Outliers no Relatório Art. 23**:
   - Exibir todos os preços brutos obtidos no PNCP no relatório de pesquisa de preços e destacar inconsistências estatísticas (outliers via $1.5 \times \text{IQR}$) com badges de alerta para decisão do usuário.
 - [ ] **Busca Instantânea em Todos os Metadados (Alternável)**:

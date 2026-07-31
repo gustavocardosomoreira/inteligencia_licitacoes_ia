@@ -17,8 +17,28 @@ export function PreviewPanel() {
   const arquivos = selectedCandidateDetail?.arquivos || [];
   const isDownloadingZip = candidate ? downloadingCandidateZipIds.includes(candidate.id) : false;
 
+  const formatValorEstimado = (val, isSigiloso) => {
+    if (isSigiloso || val === -1) {
+      return <span style={{ color: '#d97706', fontWeight: '700' }}>Sigiloso</span>;
+    }
+    if (val === null || val === undefined || val === 0) {
+      return <span style={{ color: '#64748b', fontStyle: 'italic' }}>Não capturado</span>;
+    }
+    return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
+  };
+
+  const formatValorHomologado = (val) => {
+    if (val === null || val === undefined) {
+      return <span style={{ color: '#64748b', fontStyle: 'italic' }}>Não capturado</span>;
+    }
+    if (val === 0 || val === 0.0) {
+      return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(0);
+    }
+    return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
+  };
+
   const formatCurrency = (val) => {
-    if (val === null || val === undefined) return 'Não informado';
+    if (val === null || val === undefined) return 'Não capturado';
     return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
   };
 
@@ -110,7 +130,8 @@ export function PreviewPanel() {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '13px', fontFamily: "'Raleway', sans-serif" }}>
                 <div><strong>Órgão:</strong> {candidate.orgao_nome}</div>
                 <div><strong>UF:</strong> {candidate.uf}</div>
-                <div><strong>Valor Estimado:</strong> {formatCurrency(candidate.valor_estimado)}</div>
+                <div><strong>Valor Estimado:</strong> {formatValorEstimado(candidate.valor_estimado, candidate.sigiloso)}</div>
+                <div><strong>Valor Homologado:</strong> {formatValorHomologado(candidate.valor_homologado)}</div>
                 <div><strong>Data:</strong> {candidate.data_publicacao}</div>
               </div>
             </div>

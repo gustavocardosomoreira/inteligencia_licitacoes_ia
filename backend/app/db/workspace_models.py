@@ -37,6 +37,8 @@ class WorkspaceCandidate(Base):
     title = Column(String, nullable=True)
     description = Column(Text, nullable=True)
     valor_estimado = Column(Float, nullable=True)
+    valor_homologado = Column(Float, nullable=True)
+    sigiloso = Column(Boolean, default=False, nullable=True)
     orgao_nome = Column(String, nullable=True)
     uf = Column(String, nullable=True)
     data_publicacao = Column(String, nullable=True)

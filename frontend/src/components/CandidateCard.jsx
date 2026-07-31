@@ -24,8 +24,28 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const isBeingEvaluated = useWorkspaceStore((state) => (state.evaluatingCandidateIds || []).includes(candidate.id));
 
+  const formatValorEstimado = (val, isSigiloso) => {
+    if (isSigiloso || val === -1) {
+      return <span style={{ color: '#d97706', fontWeight: '700' }}>Sigiloso</span>;
+    }
+    if (val === null || val === undefined || val === 0) {
+      return <span style={{ color: '#64748b', fontStyle: 'italic' }}>Não capturado</span>;
+    }
+    return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
+  };
+
+  const formatValorHomologado = (val) => {
+    if (val === null || val === undefined) {
+      return <span style={{ color: '#64748b', fontStyle: 'italic' }}>Não capturado</span>;
+    }
+    if (val === 0 || val === 0.0) {
+      return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(0);
+    }
+    return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
+  };
+
   const formatCurrency = (val) => {
-    if (val === null || val === undefined) return 'Não informado';
+    if (val === null || val === undefined) return 'Não capturado';
     return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
   };
 
@@ -118,10 +138,11 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
             </a>
           </div>
 
-          {/* Line 2 (L2): Id contratação PNCP + Valor Estimado */}
+          {/* Line 2 (L2): Id contratação PNCP + Valor Estimado + Valor Homologado */}
           <div style={{ marginBottom: '4px', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
             <span><strong style={{ fontWeight: '700' }}>Id contratação PNCP:</strong> {pncpId}</span>
-            <span><strong style={{ fontWeight: '700' }}>Valor Estimado:</strong> {formatCurrency(candidate.valor_estimado)}</span>
+            <span><strong style={{ fontWeight: '700' }}>Valor Estimado:</strong> {formatValorEstimado(candidate.valor_estimado, candidate.sigiloso)}</span>
+            <span><strong style={{ fontWeight: '700' }}>Valor Homologado:</strong> {formatValorHomologado(candidate.valor_homologado)}</span>
           </div>
 
           {/* Line 3 (L3): Modalidade da Contratação + Última Atualização */}

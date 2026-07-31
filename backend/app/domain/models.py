@@ -36,6 +36,7 @@ class ContratacaoPNCP(BaseModel):
     description: Optional[str] = None
     data_encerramento_proposta: Optional[str] = None
     existe_resultado: Optional[bool] = False
+    sigiloso: Optional[bool] = False
     resultados: Optional[List[dict]] = None
     itens: Optional[List[dict]] = None
 

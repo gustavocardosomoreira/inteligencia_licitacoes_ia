@@ -122,6 +122,8 @@ class PNCPProcurementRepository:
                     municipio=pncp_cand.municipio,
                     uf=pncp_cand.uf,
                     valor_estimado=pncp_cand.valor_estimado,
+                    valor_homologado=getattr(pncp_cand, 'valor_homologado', None),
+                    sigiloso=getattr(pncp_cand, 'sigiloso', False),
                     data_publicacao=pncp_cand.data_publicacao,
                     modalidade_nome=pncp_cand.modalidade_nome,
                     es_rank=seq_rank,
