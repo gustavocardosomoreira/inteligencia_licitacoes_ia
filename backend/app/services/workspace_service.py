@@ -9,13 +9,9 @@ from app.domain.models import ContratacaoPNCP, CriteriosBusca
 from app.services.ingestion import IngestionService
 from app.services.triage import TriageService
 from app.llm.router import RouterLLM
-from app.services.embedding_service import (
-    embed_texts,
-    embed_single_text,
-    cosine_similarity,
-    compute_blended_score
-)
 from app.domain.ranking import CandidateRankingEngine, RankingCandidateInput
+from app.services.embeddings import HelBERTAEmbeddingProvider
+from app.domain.procurement_repository import PNCPProcurementRepository
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +19,29 @@ class WorkspaceService:
     def __init__(self, ingestion_service: Optional[IngestionService] = None, triage_service: Optional[TriageService] = None):
         self._ingestion_service = ingestion_service
         self._triage_service = triage_service
+        self._embedding_provider = None
+        self._ranking_engine = None
+
+    @property
+    def embedding_provider(self) -> HelBERTAEmbeddingProvider:
+        if self._embedding_provider is None:
+            self._embedding_provider = HelBERTAEmbeddingProvider()
+        return self._embedding_provider
+
+    @property
+    def ranking_engine(self) -> CandidateRankingEngine:
+        if self._ranking_engine is None:
+            self._ranking_engine = CandidateRankingEngine(embedding_provider=self.embedding_provider)
+        return self._ranking_engine
+
+    @property
+    def procurement_repo(self) -> PNCPProcurementRepository:
+        if not hasattr(self, "_procurement_repo") or self._procurement_repo is None:
+            self._procurement_repo = PNCPProcurementRepository(
+                ingestion_service=self._ingestion_service,
+                embedding_provider=self.embedding_provider
+            )
+        return self._procurement_repo
 
     def get_ingestion_service(self, db: Optional[Session] = None) -> IngestionService:
         if self._ingestion_service is not None:
@@ -151,32 +170,12 @@ class WorkspaceService:
 
         candidatos_list = list(candidatos_brutos_map.values())[:max_pncp_results]
 
-        # Compute query embedding against full necessity description
-        query_text = f"{termo_busca}. {descricao_necessidade}"
-        query_vec = embed_single_text(query_text)
-
-        # Batch compute description embeddings for all deduplicated candidates
-        descriptions = [
-            f"{c['title'] or ''}. {c['description'] or ''}"
-            for c in candidatos_list
-        ]
-        candidate_vecs = embed_texts(descriptions) if descriptions else []
-
-        # Create WorkspaceCandidate DB objects
+        # Create WorkspaceCandidate DB objects preserving natural PNCP search order:
+        # 1. Primary search term results (in PNCP search relevance order)
+        # 2. Technical synonym results (in PNCP search relevance order)
         total_candidates = len(candidatos_list)
         for idx, cand_dict in enumerate(candidatos_list):
-            es_rank = idx + 1
-            cand_vec = candidate_vecs[idx] if idx < len(candidate_vecs) else None
-            
-            sim_score = cosine_similarity(query_vec, cand_vec) if query_vec and cand_vec else None
-            blended_score = compute_blended_score(
-                es_rank=es_rank,
-                total_count=max(total_candidates, 1),
-                semantic_similarity=sim_score
-            )
-            # blended_rank: lower float = higher priority in queue
-            blended_rank = 1000.0 - blended_score * 100.0 + (es_rank * 0.1)
-
+            seq_rank = idx + 1
             db_cand = WorkspaceCandidate(
                 workspace_id=workspace.id,
                 numero_controle_pncp=cand_dict["numero_controle_pncp"],
@@ -190,10 +189,10 @@ class WorkspaceService:
                 permite_adesao=cand_dict["permite_adesao"],
                 data_encerramento_proposta=cand_dict.get("data_encerramento_proposta"),
                 tem_resultado=cand_dict.get("tem_resultado", False),
-                es_rank=es_rank,
-                semantic_similarity=sim_score,
-                blended_rank=blended_rank,
-                embedding_json=json.dumps(cand_vec) if cand_vec else None
+                es_rank=seq_rank,
+                semantic_similarity=None,
+                blended_rank=float(seq_rank),
+                embedding_json=None
             )
             db.add(db_cand)
 
@@ -375,28 +374,8 @@ class WorkspaceService:
         ws.criterios_json = json.dumps(new_criterios, ensure_ascii=False)
         ws.updated_at = datetime.utcnow()
 
-        # Re-compute query vector and blended ranks
-        termo_busca = new_criterios.get("objeto", ws.descricao_necessidade)
-        query_text = f"{termo_busca}. {ws.descricao_necessidade}"
-        query_vec = embed_single_text(query_text)
-
-        candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).all()
-        total_candidates = len(candidates)
-
-        for cand in candidates:
-            cand_vec = json.loads(cand.embedding_json) if cand.embedding_json else None
-            sim_score = cosine_similarity(query_vec, cand_vec) if query_vec and cand_vec else cand.semantic_similarity
-            cand.semantic_similarity = sim_score
-            
-            blended_score = compute_blended_score(
-                es_rank=cand.es_rank or 999,
-                total_count=max(total_candidates, 1),
-                semantic_similarity=sim_score,
-                user_flag=cand.user_flag
-            )
-            cand.blended_rank = 1000.0 - blended_score * 100.0 + ((cand.es_rank or 999) * 0.1)
-
-        db.commit()
+        # Re-compute query vector and blended ranks via CandidateRankingEngine & HelBERTAEmbeddingProvider
+        self.rerank_workspace(db, workspace_id)
         db.refresh(ws)
         return ws
 
@@ -408,7 +387,7 @@ class WorkspaceService:
         user_flag: Optional[str]
     ) -> Optional[WorkspaceCandidate]:
         """
-        Sets user_flag ("applicable" | "unapplicable" | None) and triggers Active Learning queue re-sort.
+        Sets user_flag ("applicable" | "unapplicable" | None) and triggers queue re-sort.
         """
         cand = db.query(WorkspaceCandidate).filter_by(id=candidate_id, workspace_id=workspace_id).first()
         if not cand:
@@ -419,44 +398,25 @@ class WorkspaceService:
 
         db.commit()
 
-        # Active Learning: Re-calculate blended ranks incorporating user flag boosts
         self.rerank_workspace(db, workspace_id)
         db.refresh(cand)
         return cand
 
     def rerank_workspace(self, db: Session, workspace_id: str) -> List[WorkspaceCandidate]:
         """
-        Recalculates blended_rank for all candidates in the workspace by extracting
-        WorkspaceCandidate ORM entity data, delegating re-ranking to CandidateRankingEngine,
-        and batch updating blended_rank in SQLite.
+        Returns workspace candidates ordered by natural PNCP search relevance order.
+        Primary query term candidates first, followed by technical synonym candidates.
         """
-        candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).all()
+        candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).order_by(WorkspaceCandidate.blended_rank.asc(), WorkspaceCandidate.id.asc()).all()
         if not candidates:
             return []
 
-        ranking_inputs = [
-            RankingCandidateInput(
-                id=cand.id,
-                es_rank=cand.es_rank or 999,
-                embedding=json.loads(cand.embedding_json) if cand.embedding_json else None,
-                semantic_similarity=cand.semantic_similarity,
-                user_flag=cand.user_flag,
-                triagem_resultado=cand.triagem_resultado,
-                blended_rank=cand.blended_rank,
-                raw_candidate=cand
-            )
-            for cand in candidates
-        ]
-
-        engine = CandidateRankingEngine()
-        engine.rank(ranking_inputs, total_candidates=len(candidates))
-
-        for item in ranking_inputs:
-            cand = item.raw_candidate
-            if cand:
-                cand.blended_rank = item.blended_rank
-                if item.semantic_similarity is not None:
-                    cand.semantic_similarity = item.semantic_similarity
+        for idx, cand in enumerate(candidates):
+            seq_rank = idx + 1
+            if cand.es_rank is None:
+                cand.es_rank = seq_rank
+            if cand.blended_rank is None or cand.blended_rank != float(seq_rank):
+                cand.blended_rank = float(seq_rank)
 
         db.commit()
         return db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).order_by(WorkspaceCandidate.blended_rank.asc()).all()

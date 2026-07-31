@@ -19,19 +19,40 @@
   - Mapeamento e consumo das rotas oficiais `/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens` e `/consulta/v1`.
 - [x] **30/07 - Unificação Visual do Sistema de Design PNCP no App Integrado**:
   - Aplicação global da fonte `'Raleway'`, padronização de rótulos em negrito, cards em fundo slate neutro (`#f8fafc`), remoção de emoticons/emojis e alinhamento em todos os painéis (`PreviewPanel`, `ReportModal`, `WorkspacePage`, `CriteriaPanel`, `AgentChatWindow`, `BatchControls`).
+- [ ] **30/07 Sincronize the whole UI of all pages of the APP to the same design style as the main tab.**
+- [ ] **30/07 Context to the AI Orchestrator**
+  - The agent has the following global metrics, and no tools/skils!!!! This feature is a long-horizon planning feature to discuss the tools/skills/mcp the agent will have access to.
+    total_candidatos: int
+    total_avaliados: int
+    total_pendentes: int
+    total_matches: int
+    contagem_triagem: int
+    contagem_sinalizacoes_usuario: int
+    From these, we will only keep total_candidatos. I want you to read what is currently available in the database and the PNCP API and help me design/choose tools/skills
+- [ ] **30/07 Enable editing chat history**
+  - Enable editing any previous message in chat history
 ---
 
 ## 🐛 Bugs Ativos & Ajustes Imediatos em Andamento (Sprint Atual)
-- [x] **30/07 - Array de Itens Único por Contratação (`candidate.metadata_json`)**:
-  - Garantir que cada candidate card processe e exiba rigorosamente seu próprio `item_list` único da API do PNCP extraído do seu `metadata_json`, eliminando fallbacks genéricos duplicados entre cards.
-- [ ] **BUG - Estilo Visual Contínuo da Folha 2 Expandida (Sheet 2)**:
-  - Refinar o CSS/transição da Folha 2 (Sheet 2) para que, ao expandir, permaneça visualmente grudada e contínua à Folha 1 (Sheet 1) sem parecer um elemento "separado" ou desconectado.
-- [x] **30/07 - Fila Híbrida de Pré-busca de Itens do PNCP (`PNCPQueueEngine`)**:
+- [x] **30/07 - Thread Única do Maestro por Workspace (`sdk_conversation_id`)**:
+  - Preservação e hidratação da memória da conversa (`sdk_conversation_id`) vinculada ao workspace no backend SQLite e `MaestroRuntimeAdapter.js`, permitindo que o Maestro mantenha contexto entre múltiplos editas e sessões.
+- [x] **30/07 - Consolidação do Cabeçalho em Linha Única (`CandidateQueue.jsx`, `BatchControls.jsx`)**:
+  - Removida a barra de 'Triagem Lote' redundante de `BatchControls.jsx`. Consolidados em **1 única linha de cabeçalho**: contador de resultados `Todos (200)` à esquerda, botão `Baixar Anexos ZIP` e campo de `Busca Instantânea` alinhados à direita. Removidos os seletores legados de triagem por lote.
+- [x] **30/07 - Remoção Total de Reordenação/Pré-filtro & Preservação da Ordem de Relevância PNCP**:
+  - Reordenação (pré-filtragem) totalmente removida do codebase. As contratações são mantidas estritamente na ordem de busca por relevância do PNCP, com resultados do termo principal (`objeto`) posicionados em primeiro lugar, seguidos pelos resultados dos sinônimos técnicos em sua ordem de busca, com deduplicação ativa por número de controle PNCP.  
+- [ ] **30/07 - Fila Híbrida de Pré-busca de Itens e Metadados do PNCP (`PNCPQueueEngine`)**:
   - Pré-busca em background: 1 candidato a cada 1s para as 3 primeiras contratações do workspace, desacelerando para 1 a cada 4s para os demais, com busca instantânea on-demand sob clique do usuário.
-- [ ] **FEATURE - Thread Única do Maestro por Workspace (`sdk_conversation_id`)**:
-  - Manter a memória da conversa (`sdk_conversation_id`) vinculada ao workspace inteiro, permitindo que o Maestro preserve o contexto da conversa entre múltiplos editas.
+- [ ] **Integração do Chat Maestro ao NotebookLM via MCP/API Direct**:
+  - Conectar a thread principal de chat do Maestro (`AgentChatWindow.jsx`) diretamente à API/MCP do NotebookLM para Q&A e análise profunda de anexos PDF.
 - [ ] **FEATURE - Exibição de Valores Brutos + Badges de Outliers no Relatório Art. 23**:
   - Exibir todos os preços brutos obtidos no PNCP no relatório de pesquisa de preços e destacar inconsistências estatísticas (outliers via $1.5 \times \text{IQR}$) com badges de alerta para decisão do usuário.
+- [ ] **Busca Instantânea em Todos os Metadados (Alternável)**:
+  - Permitir alternar a busca instantânea para pesquisar em todos os campos de metadados dos editas.
+- [ ] **30/07 Bug: PNCP link not working **:
+	- This is because a contract with 	Id contratação PNCP: 91553966000101-1-000052/2026 is being written as "https://pncp.gov.br/app/editais/91553966000101-1-000052/2026" when it should be written as "https://pncp.gov.br/app/editais/91553966000101/2026/52"
+- [ ] 30/07 Reasoning content is not showing as specced in this document
+- [ ] 30/07 Enable streaming for all LLM interactions
+- [ ] Make the chat window alway come to bottom
 
 ---
 
@@ -53,12 +74,24 @@
   - Dossiê empírico com 3 cards de alto nível, chips proativos de 1-clique e geração de minuta de ETP (.docx / PDF).
 - [ ] **Modo Memória (Domain Clustering no NotebookLM Pro)**:
   - Alternador de escopo de busca para até 200 fontes por caderno no acervo temático.
-- [ ] **Seleção Multi-modal de Workspaces & Lixeira Retentiva (30 Dias)**:
+  - [ ] **Seleção Multi-modal de Workspaces & Lixeira Retentiva (30 Dias)**:
   - Expurgo retentivo de 30 dias para workspaces excluídos.
+- [ ] **Nome do Agente Maestro**
+  - Encontrar um nome mais legal para o agente que ajuda o usuário
+  - Pensar em umas formas de interação proativa, tipo umas dicas (notifications), tipo o antigo Clippy do Word 97.
 
 ---
 
+### Data collection
+- [ ] Implement a debug mode, callable via run_local.py
+- [ ] In debug mode, log PNCP API requests with time of request, and fails, as to be able to perform a profiling of rates.
+
 ## 📜 Funcionalidades Antigas / Históricas (Oldly Implemented)
+
+- [x] **30/07 - Array de Itens Único por Contratação (`candidate.metadata_json`)**:
+  - Garantir que cada candidate card processe e exiba rigorosamente seu próprio `item_list` único da API do PNCP extraído do seu `metadata_json`, eliminando fallbacks genéricos duplicados entre cards.
+- [x] **30/07 - Arquitetura de Card Único & Expansão via Clique no Card (`CandidateCard.jsx`)**:
+  - Unificação da estrutura do card em contêiner único (`single-card-container`), remoção completa do elemento de barra de puxador (`handlebar`), e expansão simultânea do texto do objeto e da tabela de itens ao clicar em qualquer lugar do card.
 
 ### 🛡️ Roteamento & Infraestrutura LLM
 - [x] **Old - Roteador Híbrido de LLMs (LLM Router)**:
@@ -69,10 +102,13 @@
   - Painel de reordenação dinâmica de prioridade de provedores LLM no frontend.
 - [x] **Old - Suíte de Testes E2E (Tier 1 a Tier 4)**:
   - Infraestrutura de testes unitários e de integração em [backend/tests/](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/backend/tests/).
+- [ ] Migrate from using RouterLLM to LiteLLM Gateway or LiteLLM Proxy
 
 ### 📊 Ingestão PNCP, SLM & Relatório Art. 23
 - [x] **Old - Disparo Simultâneo de 3 Queries Distintas**:
   - Derivação automática de termos correlatos para ampliação da amostragem PNCP e Atas RP em [workspace_service.py](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/backend/app/services/workspace_service.py).
+- [x] **30/07 - Simplificação da Barra de Triagem (`BatchControls.jsx`)**:
+  - Removidos os botões legados `Lote LLM: OFF`, `Auto: OFF`, `Triar 20`, `Triar 50` e `Auto-100`, mantendo a barra de ferramentas limpa com o botão primário `Baixar Anexos ZIP`.
 - [x] **Old - Pré-filtragem Preliminar via SLM**:
   - Classificação inicial de metadados por modelos leves (Gemini Flash) para ranqueamento (MATCH / PARTIAL / DISCARD).
 - [x] **Old - Emissão do Relatório Consolidado de Pesquisa de Mercado (Art. 23)**:

@@ -210,7 +210,7 @@ def flag_candidate(
         raise HTTPException(status_code=404, detail="Candidato não encontrado")
     return cand
 
-@router.post("/{workspace_id}/rerank", summary="Re-ordenar fila por Aprendizado Ativo")
+@router.post("/{workspace_id}/rerank", summary="Obter candidatos na ordem natural de busca PNCP")
 def rerank_workspace(
     workspace_id: str,
     db: Session = Depends(get_db),

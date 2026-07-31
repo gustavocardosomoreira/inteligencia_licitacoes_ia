@@ -113,6 +113,7 @@ function emitClientToolCall(toolName, args, workspaceId) {
 export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const [messages, setMessages] = useState([WELCOME_MESSAGE]);
   const [thoughts, setThoughts] = useState([]);
+  const [sdkConversationId, setSdkConversationId] = useState(null);
   const [isRunning, setIsRunning] = useState(false);
   const eventSourceRef = useRef(null);
 
@@ -151,14 +152,15 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            messages: formattedMessages
+            messages: formattedMessages,
+            sdk_conversation_id: sdkConversationId
           })
         });
       } catch (err) {
         console.warn('Aviso ao salvar histórico de chat:', err);
       }
     },
-    [workspaceId, apiBase]
+    [workspaceId, apiBase, sdkConversationId]
   );
 
   /**
@@ -177,6 +179,9 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       })
       .then((data) => {
         if (!isMounted) return;
+        if (data.sdk_conversation_id) {
+          setSdkConversationId(data.sdk_conversation_id);
+        }
         if (data.messages && Array.isArray(data.messages) && data.messages.length > 0) {
           const hydrated = data.messages.map((item, idx) => {
             const isUser = item.role === 'user';
@@ -558,11 +563,13 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     runtime,
     messages,
     thoughts,
+    sdkConversationId,
     isRunning,
     convertMessage,
     onNewMessage,
     connectStream,
-    stopStream
+    stopStream,
+    saveChatHistory
   };
 }
 

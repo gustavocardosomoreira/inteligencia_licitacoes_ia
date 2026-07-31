@@ -23,7 +23,36 @@ export function PreviewPanel() {
   };
 
   return (
-    <div style={{ position: 'fixed', top: 0, right: 0, width: '500px', height: '100vh', backgroundColor: 'var(--color-surface)', borderLeft: '1px solid var(--color-border)', boxShadow: '-4px 0 20px rgba(0,0,0,0.08)', zIndex: 1000, display: 'flex', flexDirection: 'column' }}>
+    <>
+      {/* Backdrop overlay (clicking outside closes the drawer) */}
+      <div
+        onClick={closeCandidateDetail}
+        data-testid="preview-backdrop"
+        style={{
+          position: 'fixed',
+          inset: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.35)',
+          backdropFilter: 'blur(2px)',
+          zIndex: 999
+        }}
+      />
+
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: 'fixed',
+          top: 0,
+          right: 0,
+          width: '500px',
+          height: '100vh',
+          backgroundColor: 'var(--color-surface)',
+          borderLeft: '1px solid var(--color-border)',
+          boxShadow: '-6px 0 24px rgba(0,0,0,0.12)',
+          zIndex: 1000,
+          display: 'flex',
+          flexDirection: 'column'
+        }}
+      >
       {/* Header */}
       <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--color-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <h3 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -86,18 +115,7 @@ export function PreviewPanel() {
               </div>
             </div>
 
-            {/* Triagem IA Analysis */}
-            {(candidate.triagem_resultado || candidate.slm_tier) && (
-              <div className="codex-card" style={{ marginBottom: '16px' }}>
-                <h4 style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', fontFamily: "'Raleway', sans-serif", color: 'var(--color-text-muted)', marginBottom: '8px' }}>
-                  Resultado da Triagem IA
-                </h4>
-                <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)', fontFamily: "'Raleway', sans-serif" }}>
-                  <strong>Classificação:</strong> {candidate.triagem_resultado || candidate.slm_tier}
-                  <p style={{ marginTop: '4px' }}>{candidate.triagem_justificativa || candidate.slm_reasoning}</p>
-                </div>
-              </div>
-            )}
+
 
             {/* Items Table */}
             {metadata && metadata.itens && metadata.itens.length > 0 && (
@@ -162,5 +180,6 @@ export function PreviewPanel() {
         )}
       </div>
     </div>
+  </>
   );
 }

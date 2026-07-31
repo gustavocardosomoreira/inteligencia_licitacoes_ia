@@ -208,11 +208,10 @@ export function ReportModal() {
                       </div>
 
                       <div className="flex items-center gap-3 shrink-0">
-                        <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
-                          simPct >= 80 ? 'bg-emerald-100 text-emerald-800' :
-                          simPct >= 50 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-700'
+                        <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
+                          isApplicable || simPct >= 80 ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
                         }`}>
-                          {simPct}% SIM
+                          {isApplicable || simPct >= 80 ? '100% Compatível' : 'Amostra Art. 23'}
                         </span>
 
                         <span className="font-bold text-slate-700">

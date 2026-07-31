@@ -20,11 +20,11 @@ vi.mock('../store/workspaceStore', () => ({
   }
 }));
 
-describe('CandidateCard Component (Unique Item List per Candidate TDD)', () => {
+describe('CandidateCard Component (Whole-Card Click Expansion TDD)', () => {
   const dummyCandidateA = {
     id: 101,
     title: 'Edital nº 15/2026',
-    description: 'AQUISIÇÃO DE CAMISETAS DE ALGODÃO',
+    description: 'AQUISIÇÃO DE CAMISETAS DE ALGODÃO BRANCA TAMANHO M PARA OS SERVIDORES DO MUNICIPIO DE CRISTINAPOLIS EM SERGIPE',
     orgao_nome: 'MUNICIPIO DE CRISTINAPOLIS',
     municipio: 'Cristinápolis',
     uf: 'SE',
@@ -68,34 +68,42 @@ describe('CandidateCard Component (Unique Item List per Candidate TDD)', () => {
     metadata_json: null // Missing metadata
   };
 
-  it('should render Candidate A unique items when expanded', () => {
+  it('should NOT render any handlebar (-) element', () => {
     render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
-    const toggle = screen.getByTestId('toggle-raw-items');
-    fireEvent.click(toggle);
-
-    expect(screen.getByText(/Camiseta Algodão Branca M/i)).toBeDefined();
-    expect(screen.queryByText(/Notebook High-End/i)).toBeNull();
+    expect(screen.queryByTestId('folder-handle-bar')).toBeNull();
   });
 
-  it('should render Candidate B unique items when expanded', () => {
+  it('should expand BOTH description and items section when clicking anywhere on the card', () => {
+    const { container } = render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
+    
+    // Before click: items table not visible
+    expect(screen.queryByText(/Camiseta Algodão Branca M/i)).toBeNull();
+
+    // Click anywhere on the card container
+    const cardContainer = screen.getByTestId('single-card-container');
+    fireEvent.click(cardContainer);
+
+    // After click: items table is visible inside the card
+    expect(screen.getByText(/Camiseta Algodão Branca M/i)).toBeDefined();
+    const itemsSection = container.querySelector('[data-testid="items-section"]');
+    expect(itemsSection).not.toBeNull();
+  });
+
+  it('should render Candidate B unique items when card is clicked', () => {
     render(<CandidateCard candidate={dummyCandidateB} isHighlighted={false} variant="B" />);
-    const toggle = screen.getByTestId('toggle-raw-items');
-    fireEvent.click(toggle);
+    const cardContainer = screen.getByTestId('single-card-container');
+    fireEvent.click(cardContainer);
 
     expect(screen.getByText(/Notebook High-End 16GB RAM/i)).toBeDefined();
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
   });
 
-  it('should NOT repeat Candidate A or prototype mock items for Candidate C with null metadata', () => {
+  it('should NOT repeat Candidate A items for Candidate C with null metadata when clicked', () => {
     render(<CandidateCard candidate={dummyCandidateC} isHighlighted={false} variant="B" />);
-    const toggle = screen.getByTestId('toggle-raw-items');
-    fireEvent.click(toggle);
+    const cardContainer = screen.getByTestId('single-card-container');
+    fireEvent.click(cardContainer);
 
-    // Must NOT contain Candidate A's item or old mock items
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
-    expect(screen.queryByText(/BALÃO LÁTEX N7/i)).toBeNull();
-
-    // Should indicate empty/loading state for Candidate C
     expect(screen.getByText(/Nenhum item cadastrado ou em processo de carregamento/i)).toBeDefined();
   });
 });

@@ -79,29 +79,10 @@ class CandidateRankingEngine:
         user_flag: Optional[str] = None,
         triagem_resultado: Optional[str] = None
     ) -> float:
+        """Returns normalized score based strictly on natural PNCP search position."""
         safe_total = max(total_count, 1)
         safe_es_rank = max(es_rank, 1)
-        base_es_score = 1.0 - ((safe_es_rank - 1) / safe_total)
-
-        semantic_modifier = 0.0
-        if semantic_similarity is not None:
-            semantic_modifier = (semantic_similarity - 0.5) * 0.4
-
-        flag_modifier = 0.0
-        if user_flag == "applicable":
-            flag_modifier = 0.50
-        elif user_flag == "unapplicable":
-            flag_modifier = -0.50
-
-        tier_modifier = 0.0
-        if triagem_resultado in ("MATCH", "COMPLETO"):
-            tier_modifier = 0.50
-        elif triagem_resultado == "PARCIAL":
-            tier_modifier = 0.20
-        elif triagem_resultado == "DISCARD":
-            tier_modifier = -1.0
-
-        return base_es_score + semantic_modifier + flag_modifier + tier_modifier
+        return 1.0 - ((safe_es_rank - 1) / safe_total)
 
     def rank(
         self,
@@ -111,51 +92,17 @@ class CandidateRankingEngine:
         total_candidates: Optional[int] = None
     ) -> List[RankingCandidateInput]:
         """
-        Pure re-ranking method.
-        Updates semantic_similarity and blended_rank for each candidate and returns
-        the list ordered by blended_rank ASC (lower float = higher priority).
+        Preserves natural PNCP search relevance order without re-ranking.
+        Candidates from the primary query term appear first in PNCP relevance order,
+        followed by technical synonym candidates in search relevance order,
+        with deduplication preserving the first occurrence.
         """
         if not candidates:
             return []
 
-        total_count = total_candidates if total_candidates is not None else len(candidates)
+        for idx, cand in enumerate(candidates):
+            seq_rank = idx + 1
+            cand.es_rank = cand.es_rank if cand.es_rank is not None else seq_rank
+            cand.blended_rank = float(seq_rank)
 
-        query_vec: Optional[List[float]] = None
-        if query_text and self.embedding_provider:
-            query_vec = self.embedding_provider.embed_single_text(query_text)
-
-        for cand in candidates:
-            if cand.embedding is None and cand.text and self.embedding_provider:
-                cand.embedding = self.embedding_provider.embed_single_text(cand.text)
-
-            if query_vec and cand.embedding:
-                cand.semantic_similarity = self._cosine_similarity(query_vec, cand.embedding)
-
-        # Active Learning: Collect embeddings of candidates flagged as "applicable"
-        applicable_vecs = [
-            c.embedding
-            for c in candidates
-            if c.user_flag == "applicable" and c.embedding is not None
-        ]
-
-        for cand in candidates:
-            safe_es_rank = cand.es_rank if cand.es_rank is not None else 999
-            active_learning_boost = 0.0
-
-            if applicable_vecs and cand.embedding and cand.user_flag != "applicable":
-                max_sim_to_liked = max(self._cosine_similarity(cand.embedding, app_vec) for app_vec in applicable_vecs)
-                active_learning_boost = max_sim_to_liked * 0.30
-
-            base_score = self.compute_blended_score(
-                es_rank=safe_es_rank,
-                total_count=total_count,
-                semantic_similarity=cand.semantic_similarity,
-                user_flag=cand.user_flag,
-                triagem_resultado=cand.triagem_resultado
-            )
-
-            final_score = base_score + active_learning_boost
-            cand.blended_rank = 1000.0 - final_score * 100.0 + (safe_es_rank * 0.1)
-
-        candidates.sort(key=lambda c: c.blended_rank if c.blended_rank is not None else 999999.0)
         return candidates

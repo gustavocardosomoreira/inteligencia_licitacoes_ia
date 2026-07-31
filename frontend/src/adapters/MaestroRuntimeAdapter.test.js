@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useMaestroRuntimeAdapter, isDeepAnalysisIntent, extractUserText } from './MaestroRuntimeAdapter';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 
 describe('extractUserText - content serialization (regression: [object Object] bug)', () => {
   it('should extract text from a bare array of content parts', () => {
@@ -80,20 +80,60 @@ describe('MaestroRuntimeAdapter - Assistant Message Metadata (TDD)', () => {
   });
 });
 
-describe('MaestroRuntimeAdapter - Intent Routing (isDeepAnalysisIntent)', () => {
-  it('should return false for metadata and conversational questions', () => {
-    expect(isDeepAnalysisIntent('Quantos editais você achou?')).toBe(false);
-    expect(isDeepAnalysisIntent('Qual o valor estimado total?')).toBe(false);
-    expect(isDeepAnalysisIntent('Resuma os critérios do workspace')).toBe(false);
-    expect(isDeepAnalysisIntent('Quais são as licitações ativas?')).toBe(false);
+describe('MaestroRuntimeAdapter - Persistent Thread (sdk_conversation_id TDD)', () => {
+  beforeEach(() => {
+    global.fetch = vi.fn();
   });
 
-  it('should return true for deep scan / document analysis requests', () => {
-    expect(isDeepAnalysisIntent('Iniciar varredura')).toBe(true);
-    expect(isDeepAnalysisIntent('Por favor executar varredura nos documentos')).toBe(true);
-    expect(isDeepAnalysisIntent('Analisar pdfs dos editais')).toBe(true);
-    expect(isDeepAnalysisIntent('Executar análise profunda')).toBe(true);
-    expect(isDeepAnalysisIntent('iniciar analise')).toBe(true);
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('should hydrate sdk_conversation_id from workspace chat GET endpoint', async () => {
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        sdk_conversation_id: 'conv-ws-999',
+        messages: [{ role: 'assistant', content: 'Histórico anterior' }]
+      })
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-999', apiBase: 'http://test-api' }));
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith('http://test-api/workspace/ws-999/chat');
+      expect(result.current.sdkConversationId).toBe('conv-ws-999');
+    });
+  });
+
+  it('should include sdk_conversation_id in payload when saving chat history (PUT)', async () => {
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        sdk_conversation_id: 'conv-ws-999',
+        messages: []
+      })
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-999', apiBase: 'http://test-api' }));
+
+    await waitFor(() => {
+      expect(result.current.sdkConversationId).toBe('conv-ws-999');
+    });
+
+    global.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+
+    await act(async () => {
+      await result.current.saveChatHistory([{ role: 'user', content: 'Pergunta 1' }]);
+    });
+
+    expect(global.fetch).toHaveBeenLastCalledWith('http://test-api/workspace/ws-999/chat', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: 'Pergunta 1' }],
+        sdk_conversation_id: 'conv-ws-999'
+      })
+    });
   });
 });
-

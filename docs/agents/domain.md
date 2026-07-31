@@ -11,8 +11,8 @@ This document defines the ubiquitous domain language, architectural decisions (A
 - **Quórum Legal**: Mínimo recomendado de **3 amostras de preços válidas** para compor a estatística do relatório (média, mediana, P25, P75).
 - **Termo de Referência (TR) / Objeto**: O documento de especificação da necessidade pública inserido pelo usuário.
 
-### 2. Candidatos e Classificação de Similaridade
-- **Pré-filtragem (SLM)**: Fase preliminar de triagem de metadados via SLM (Gemini Flash). **Não aprova nem descarta**, apenas reordena a lista por relevância (`MATCH`, `PARTIAL`, `DISCARD`).
+### 2. Candidatos e Ordem de Busca PNCP
+- **Ordem Natural de Relevância PNCP**: Os candidatos mantêm estritamente a ordem de busca por relevância retornada pelo PNCP (sem reordenação/pre-filtragem). Resultados do termo primário (`objeto`) aparecem primeiro, seguidos pelos resultados dos sinônimos técnicos, mantendo a deduplicação ativa (`numero_controle_pncp`).
 - **Score de Similaridade (Análise Profunda)**: Pontuação de 0.0 a 1.0 calculada na análise profunda dos editais/documentos:
   - **MATCH 100% (score = 1.0)**: Especificação idêntica em objeto e escopo.
   - **Alta Similaridade ($\ge 80\%$)**: Especificação altamente compatível, tratada com a mesma equivalência do MATCH 100%.
@@ -28,7 +28,7 @@ This document defines the ubiquitous domain language, architectural decisions (A
 - **HITL Agêntico (`solicitar_decisao_usuario`)**: Ferramenta chamada autonomamente pelo Agente Maestro para pausar o fluxo e solicitar direcionamento do usuário quando há dúvidas em itens parciais ($<80\%$) ou quando a amostragem não atinge 3 preços.
 - **Client Tool Calls**: Chamadas a ferramentas cliente (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) emitidas pelo agente via SSE em formato **Fire-and-Forget** (unidirecionais, sem travar o raciocínio da IA).
 - **NotebookLM Integration**: Engine primária para análise profunda de PDFs massivos em lote (`NotebookLMDeepAnalysisTool`). Se falhar, é feito fallback gracioso automático para `LocalDeepAnalysisTool` (PyPDF + workers locais Flash).
-- **CandidateRankingEngine**: Módulo puro de domínio em `backend/app/domain/ranking.py` encarregado da ordenação por Aprendizado Ativo (boost +0.30) e similaridade de cosseno. Oculta o modelo de embedding por meio da costura `EmbeddingProvider`, garantindo compatibilidade futura direta com o modelo jurídico em português `helBERTA`.
+- **CandidateRankingEngine**: Módulo puro de domínio em `backend/app/domain/ranking.py` encarregado de preservar a ordem natural de relevância do PNCP (termo principal primeiro, seguido dos sinônimos técnicos com deduplicação).
 
 ---
 

@@ -2,11 +2,13 @@ import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CandidateCard } from './CandidateCard';
 import { PrototypeSwitcher } from './PrototypeSwitcher';
-import { Layers, CheckCircle2, AlertTriangle, ThumbsUp } from 'lucide-react';
+import { Layers, CheckCircle2, AlertTriangle, ThumbsUp, Archive, Loader2 } from 'lucide-react';
 
 export function CandidateQueue() {
   const candidates = useWorkspaceStore((state) => state.candidates);
   const isLoadingCandidates = useWorkspaceStore((state) => state.isLoadingCandidates);
+  const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
+  const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
   const [activeFilter, setActiveFilter] = useState('all');
   const [textSearch, setTextSearch] = useState('');
   const [highlightedCandidateId, setHighlightedCandidateId] = useState(null);
@@ -28,11 +30,65 @@ export function CandidateQueue() {
     savedScrollTopRef.current = e.currentTarget.scrollTop;
   };
 
-  useLayoutEffect(() => {
-    if (listContainerRef.current) {
-      listContainerRef.current.scrollTop = savedScrollTopRef.current;
+  const filteredCandidates = candidates.filter((c) => {
+    const tier = c.triagem_resultado || c.slm_tier;
+    if (activeFilter === 'match' && tier !== 'MATCH' && tier !== 'COMPLETO') return false;
+    if (activeFilter === 'parcial' && tier !== 'PARCIAL') return false;
+    if (activeFilter === 'applicable' && c.user_flag !== 'applicable') return false;
+    if (activeFilter === 'unapplicable' && c.user_flag !== 'unapplicable') return false;
+
+    if (textSearch.trim()) {
+      const q = textSearch.trim().toLowerCase();
+      const matchTitle = (c.title || c.objeto || '').toLowerCase().includes(q);
+      const matchDesc = (c.description || c.descricao || c.resumo || '').toLowerCase().includes(q);
+      const matchOrgao = (c.orgao_nome || c.orgao || c.nome_orgao || '').toLowerCase().includes(q);
+      const matchPncp = String(c.numero_controle_pncp || c.pncp_id || c.numero_controle || c.id || '').toLowerCase().includes(q);
+      const matchUf = (c.uf || c.uf_sigla || c.estado || '').toLowerCase().includes(q);
+
+      if (!matchTitle && !matchDesc && !matchOrgao && !matchPncp && !matchUf) {
+        return false;
+      }
     }
-  }, [candidates]);
+    return true;
+  });
+
+  const cardPositionsRef = useRef(new Map());
+
+  useLayoutEffect(() => {
+    if (!listContainerRef.current) return;
+    
+    // Restore scroll position
+    listContainerRef.current.scrollTop = savedScrollTopRef.current;
+
+    // FLIP Animation (First, Last, Invert, Play) for smooth card sliding upon relative reranking
+    const container = listContainerRef.current;
+    const cardElements = container.querySelectorAll('[data-candidate-id]');
+    const newPositions = new Map();
+
+    cardElements.forEach((el) => {
+      const id = el.getAttribute('data-candidate-id');
+      const rect = el.getBoundingClientRect();
+      newPositions.set(id, rect.top);
+
+      const prevTop = cardPositionsRef.current.get(id);
+      if (prevTop !== undefined && Math.abs(prevTop - rect.top) > 1) {
+        const deltaY = prevTop - rect.top;
+        // Invert: position element back at its previous visual location instantly
+        el.style.transform = `translateY(${deltaY}px)`;
+        el.style.transition = 'none';
+
+        // Play: animate smoothly to new location
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            el.style.transform = '';
+            el.style.transition = 'transform 0.45s cubic-bezier(0.2, 0, 0, 1)';
+          });
+        });
+      }
+    });
+
+    cardPositionsRef.current = newPositions;
+  }, [filteredCandidates]);
 
   // Decoupled DOM Event Listeners for Maestro agent interactions
   useEffect(() => {
@@ -87,27 +143,7 @@ export function CandidateQueue() {
     };
   }, []);
 
-  const filteredCandidates = candidates.filter((c) => {
-    const tier = c.triagem_resultado || c.slm_tier;
-    if (activeFilter === 'match' && tier !== 'MATCH' && tier !== 'COMPLETO') return false;
-    if (activeFilter === 'parcial' && tier !== 'PARCIAL') return false;
-    if (activeFilter === 'applicable' && c.user_flag !== 'applicable') return false;
-    if (activeFilter === 'unapplicable' && c.user_flag !== 'unapplicable') return false;
 
-    if (textSearch.trim()) {
-      const q = textSearch.trim().toLowerCase();
-      const matchTitle = (c.title || c.objeto || '').toLowerCase().includes(q);
-      const matchDesc = (c.description || c.descricao || c.resumo || '').toLowerCase().includes(q);
-      const matchOrgao = (c.orgao_nome || c.orgao || c.nome_orgao || '').toLowerCase().includes(q);
-      const matchPncp = String(c.numero_controle_pncp || c.pncp_id || c.numero_controle || c.id || '').toLowerCase().includes(q);
-      const matchUf = (c.uf || c.uf_sigla || c.estado || '').toLowerCase().includes(q);
-
-      if (!matchTitle && !matchDesc && !matchOrgao && !matchPncp && !matchUf) {
-        return false;
-      }
-    }
-    return true;
-  });
 
   const countMatch = candidates.filter((c) => {
     const tier = c.triagem_resultado || c.slm_tier;
@@ -123,44 +159,48 @@ export function CandidateQueue() {
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', maxHeight: '100%', minHeight: 0, overflow: 'hidden' }}>
-      {/* Filter Tabs & Live Search Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)', paddingBottom: '6px', marginBottom: '6px', flexShrink: 0, flexWrap: 'wrap', gap: '6px' }}>
-        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
+      {/* Single Header Bar: Todos Results Counter + Baixar Anexos ZIP + Live Search */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)', paddingBottom: '6px', marginBottom: '6px', flexShrink: 0, flexWrap: 'wrap', gap: '8px' }}>
+        {/* Left: Todos (N) Results Counter Badge */}
+        <span
+          style={{
+            padding: '3px 10px',
+            fontSize: '11px',
+            fontWeight: '700',
+            fontFamily: "'Raleway', sans-serif",
+            backgroundColor: '#f1f5f9',
+            color: '#003366',
+            borderRadius: '4px',
+            border: '1px solid #cbd5e1',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px'
+          }}
+          title="Total de contratações PNCP encontradas"
+        >
+          <Layers size={12} /> Todos ({candidates.length})
+        </span>
+
+        {/* Right: Baixar Anexos ZIP + Live Search Input */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <button
-            onClick={() => handleFilterChange('all')}
-            className={`codex-pill-btn ${activeFilter === 'all' ? '' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '3px 8px', fontSize: '11px' }}
+            onClick={downloadAllFilesZip}
+            disabled={isDownloadingZip}
+            className="codex-pill-btn codex-pill-btn-secondary"
+            style={{ padding: '3px 10px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px', fontFamily: "'Raleway', sans-serif", fontWeight: '700' }}
+            title="Baixar e compactar em formato ZIP todos os anexos e editais"
           >
-            <Layers size={12} /> Todos ({candidates.length})
+            {isDownloadingZip ? (
+              <>
+                <Loader2 size={11} className="animate-spin" /> Baixando...
+              </>
+            ) : (
+              <>
+                <Archive size={11} /> Baixar Anexos ZIP
+              </>
+            )}
           </button>
 
-          <button
-            onClick={() => handleFilterChange('match')}
-            className={`codex-pill-btn ${activeFilter === 'match' ? '' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '3px 8px', fontSize: '11px' }}
-          >
-            <CheckCircle2 size={12} color="#16a34a" /> MATCH ({countMatch})
-          </button>
-
-          <button
-            onClick={() => handleFilterChange('parcial')}
-            className={`codex-pill-btn ${activeFilter === 'parcial' ? '' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '3px 8px', fontSize: '11px' }}
-          >
-            <AlertTriangle size={12} color="#d97706" /> PARCIAL ({countParcial})
-          </button>
-
-          <button
-            onClick={() => handleFilterChange('applicable')}
-            className={`codex-pill-btn ${activeFilter === 'applicable' ? '' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '3px 8px', fontSize: '11px' }}
-          >
-            <ThumbsUp size={12} /> Relevantes ({countApplicable})
-          </button>
-        </div>
-
-        {/* Live Search Input */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
           <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
             <input
               type="text"
@@ -170,6 +210,7 @@ export function CandidateQueue() {
               style={{
                 padding: '3px 22px 3px 8px',
                 fontSize: '11px',
+                fontFamily: "'Raleway', sans-serif",
                 border: '1px solid var(--color-border)',
                 borderRadius: 'var(--radius-sm)',
                 width: '210px',
@@ -215,12 +256,20 @@ export function CandidateQueue() {
           </div>
         ) : (
           filteredCandidates.map((candidate) => (
-            <CandidateCard
+            <div
               key={candidate.id}
-              candidate={candidate}
-              isHighlighted={String(candidate.id) === String(highlightedCandidateId)}
-              variant="B"
-            />
+              data-candidate-id={candidate.id}
+              style={{
+                transition: 'transform 0.45s cubic-bezier(0.2, 0, 0, 1), opacity 0.35s ease',
+                willChange: 'transform'
+              }}
+            >
+              <CandidateCard
+                candidate={candidate}
+                isHighlighted={String(candidate.id) === String(highlightedCandidateId)}
+                variant="B"
+              />
+            </div>
           ))
         )}
       </div>

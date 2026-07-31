@@ -20,7 +20,7 @@ O **Inteligência de Licitações IA** é uma plataforma híbrida projetada para
 - **Modelo de Dados**: O modelo `Workspace` armazena o `sdk_conversation_id` para retomar sessões do SDK. As mensagens são sincronizadas na tabela `workspace_chats` através dos endpoints REST `GET/PUT /api/workspaces/{workspace_id}/chat`.
 
 ### 4. Regras de Domínio, Quórum Art. 23 e HITL Agêntico
-- **Pré-filtragem SLM**: Apenas reordena e ranqueia a lista de resultados por relevância (MATCH/PARTIAL/DISCARD).
+- **Preservação de Ordem de Relevância PNCP**: Reordenação e pré-filtragem completamente removidas. A lista de contratações preserva estritamente a ordem de busca por relevância do PNCP (resultados do termo principal primeiro, seguidos dos sinônimos técnicos, com deduplicação por número de controle).
 - **Análise Profunda & Auto-Aprovação**: O agente analisa candidatos sequencialmente. Candidatos com pontuação de similaridade $\ge 0.8$ (80%, incluindo pontuação 1.0 "MATCH 100%") são **auto-aprovados silenciosamente** para compor o quórum de 3 preços do Art. 23. A tabela de especificações extraída é gravada diretamente no card e exibida no accordion.
 - **HITL Agêntico Autônomo**: Quando o Maestro encontra similaridade parcial ($0.50 \le \text{score} < 0.80$) ou quando a lista de candidatos se esgota sem atingir o quórum de 3 preços, ele invoca a ferramenta `solicitar_decisao_usuario(motivo, opcoes)`, pausando a execução e gerando botões de decisão contextuais no modal/chat inline.
 - **Client Tool Calls (Unidirecionais / Fire-and-Forget)**: Ações emitidas pela IA para interagir com a tela (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) são enviadas via SSE e executadas pelo cliente sem bloquear o raciocínio do agente.
