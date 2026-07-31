@@ -201,6 +201,9 @@ export const useWorkspaceStore = create((set, get) => ({
             : state.currentWorkspace
         }));
 
+        // Reset queue engine on new load to clear stale candidate IDs from previous views
+        get().pncpQueueEngine.reset();
+
         // Enfileira pré-busca inteligente: 1s para os 3 primeiros, 4s para os demais
         if (Array.isArray(data) && data.length > 0) {
           const unCachedIds = data.filter(c => !c.metadata_json).map(c => c.id);

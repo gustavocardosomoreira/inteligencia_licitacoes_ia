@@ -41,8 +41,8 @@
   - Reordenação (pré-filtragem) totalmente removida do codebase. As contratações são mantidas estritamente na ordem de busca por relevância do PNCP, com resultados do termo principal (`objeto`) posicionados em primeiro lugar, seguidos pelos resultados dos sinônimos técnicos em sua ordem de busca, com deduplicação ativa por número de controle PNCP.  
 - [x] **30/07 - Sincronização Global da Interface com Design System & TypeUI (`typeui-fundamentals`)**:
   - Sincronização completa de todas as páginas da aplicação (`HomePage`, `WorkspacePage`, `ConfigPage`, `LLMStatusBar`, modais e cards) para o sistema de design unificado. Padronizadas a tipografia (`Raleway` para títulos, `Inconsolata` para metadados/rótulos, `Raleway` para corpo), tokens de cores PNCP, hierarquia de cards `.codex-card` e botões `.codex-pill-btn`.  
-- [ ] **30/07 - Fila Híbrida de Pré-busca de Itens e Metadados do PNCP (`PNCPQueueEngine`)**:
-  - Pré-busca em background: 1 candidato a cada 1s para as 3 primeiras contratações do workspace, desacelerando para 1 a cada 4s para os demais, com busca instantânea on-demand sob clique do usuário.
+- [x] **30/07 - Fila Híbrida de Pré-busca de Itens e Metadados do PNCP (`PNCPQueueEngine`)**:
+  - Pré-busca em background: 1 candidato a cada 1s para as 3 primeiras contratações do workspace, desacelerando para 1 a cada 4s para os demais, com busca instantânea on-demand sob clique do usuário.  
 - [ ] **Integração do Chat Maestro ao NotebookLM via MCP/API Direct**:
   - Conectar a thread principal de chat do Maestro (`AgentChatWindow.jsx`) diretamente à API/MCP do NotebookLM para Q&A e análise profunda de anexos PDF.
 - [ ] **FEATURE - Exibição de Valores Brutos + Badges de Outliers no Relatório Art. 23**:
