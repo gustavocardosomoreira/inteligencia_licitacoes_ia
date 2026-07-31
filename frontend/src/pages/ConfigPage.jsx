@@ -220,33 +220,34 @@ export function ConfigPage() {
   const getStatusObj = (id) => statusData.find((s) => s.id === id);
 
   return (
-    <div style={{ padding: '32px 40px', maxWidth: '1150px', margin: '0 auto', height: '100%', overflowY: 'auto', boxSizing: 'border-box' }}>
+    <div style={{ padding: '24px 32px', maxWidth: '1150px', margin: '0 auto', height: '100%', overflowY: 'auto', boxSizing: 'border-box' }}>
       {/* Page Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
         <div>
-          <h1 style={{ fontSize: '24px', fontWeight: '700', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Cpu size={24} color="var(--color-primary)" /> Router LLM — Resiliência & Telemetria
+          <h1 style={{ fontSize: '22px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '10px', letterSpacing: '-0.3px' }}>
+            <Cpu size={22} color="var(--color-primary)" /> Router LLM — Resiliência & Telemetria
           </h1>
-          <p style={{ fontSize: '14px', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
+          <p style={{ fontSize: '13px', color: 'var(--color-text-secondary)', marginTop: '4px', fontFamily: 'var(--font-sans)' }}>
             Monitoramento em tempo real de Circuit Breaker, Exponential Backoff, Contador de Tokens e Estimador de Custo.
           </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           {/* Period Selector */}
-          <div style={{ display: 'flex', backgroundColor: 'var(--color-surface)', borderRadius: 'var(--radius-pill)', border: '1px solid var(--color-border)', padding: '2px' }}>
+          <div style={{ display: 'flex', backgroundColor: 'var(--color-surface)', borderRadius: 'var(--radius-card)', border: '1px solid var(--color-border)', padding: '2px' }}>
             {['today', 'week', 'month'].map((p) => (
               <button
                 key={p}
                 onClick={() => setPeriod(p)}
                 style={{
                   padding: '4px 12px',
-                  borderRadius: 'var(--radius-pill)',
-                  fontSize: '12px',
-                  fontWeight: '600',
+                  borderRadius: 'var(--radius-sm)',
+                  fontSize: '11px',
+                  fontWeight: '700',
+                  fontFamily: 'var(--font-sans)',
                   border: 'none',
                   backgroundColor: period === p ? 'var(--color-primary)' : 'transparent',
-                  color: period === p ? '#fff' : 'var(--color-text-muted)',
+                  color: period === p ? '#ffffff' : 'var(--color-text-muted)',
                   cursor: 'pointer',
                   transition: 'all 0.15s ease'
                 }}
@@ -256,22 +257,22 @@ export function ConfigPage() {
             ))}
           </div>
 
-          <button onClick={handleOpenNew} className="codex-pill-btn" style={{ padding: '8px 16px', fontSize: '13px' }}>
-            <Plus size={16} /> Adicionar Provedor
+          <button onClick={handleOpenNew} className="codex-pill-btn" style={{ padding: '6px 14px', fontSize: '12px', fontWeight: '700', fontFamily: 'var(--font-sans)' }}>
+            <Plus size={14} /> Adicionar Provedor
           </button>
         </div>
       </div>
 
       {error && (
-        <div style={{ padding: '12px 16px', backgroundColor: '#fef2f2', border: '1px solid #fca5a5', borderRadius: 'var(--radius-md)', color: '#991b1b', marginBottom: '20px', fontSize: '14px' }}>
+        <div style={{ padding: '12px 16px', backgroundColor: 'var(--color-danger-bg)', border: '1px solid var(--color-danger-border)', borderRadius: 'var(--radius-card)', color: 'var(--color-danger)', marginBottom: '20px', fontSize: '13px', fontFamily: 'var(--font-sans)' }}>
           <ShieldAlert size={16} style={{ display: 'inline', marginRight: '8px' }} /> {error}
         </div>
       )}
 
       {/* Form Modal / Panel */}
       {showForm && (
-        <div className="codex-card" style={{ marginBottom: '28px', padding: '24px', borderLeft: '4px solid var(--color-primary)' }}>
-          <h3 style={{ fontSize: '16px', fontWeight: '600', marginBottom: '16px', color: 'var(--color-text)' }}>
+        <div className="codex-card" style={{ marginBottom: '28px', padding: '20px', borderLeft: '4px solid var(--color-primary)', backgroundColor: 'var(--color-surface)' }}>
+          <h3 style={{ fontSize: '15px', fontWeight: '700', fontFamily: 'var(--font-display)', marginBottom: '16px', color: 'var(--color-primary)' }}>
             {editingId ? 'Editar Provedor LLM' : 'Novo Provedor LLM'}
           </h3>
 

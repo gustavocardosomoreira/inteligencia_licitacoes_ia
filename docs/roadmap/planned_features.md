@@ -19,7 +19,6 @@
   - Mapeamento e consumo das rotas oficiais `/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens` e `/consulta/v1`.
 - [x] **30/07 - Unificação Visual do Sistema de Design PNCP no App Integrado**:
   - Aplicação global da fonte `'Raleway'`, padronização de rótulos em negrito, cards em fundo slate neutro (`#f8fafc`), remoção de emoticons/emojis e alinhamento em todos os painéis (`PreviewPanel`, `ReportModal`, `WorkspacePage`, `CriteriaPanel`, `AgentChatWindow`, `BatchControls`).
-- [ ] **30/07 Sincronize the whole UI of all pages of the APP to the same design style as the main tab.**
 - [ ] **30/07 Context to the AI Orchestrator**
   - The agent has the following global metrics, and no tools/skils!!!! This feature is a long-horizon planning feature to discuss the tools/skills/mcp the agent will have access to.
     total_candidatos: int
@@ -40,6 +39,8 @@
   - Removida a barra de 'Triagem Lote' redundante de `BatchControls.jsx`. Consolidados em **1 única linha de cabeçalho**: contador de resultados `Todos (200)` à esquerda, botão `Baixar Anexos ZIP` e campo de `Busca Instantânea` alinhados à direita. Removidos os seletores legados de triagem por lote.
 - [x] **30/07 - Remoção Total de Reordenação/Pré-filtro & Preservação da Ordem de Relevância PNCP**:
   - Reordenação (pré-filtragem) totalmente removida do codebase. As contratações são mantidas estritamente na ordem de busca por relevância do PNCP, com resultados do termo principal (`objeto`) posicionados em primeiro lugar, seguidos pelos resultados dos sinônimos técnicos em sua ordem de busca, com deduplicação ativa por número de controle PNCP.  
+- [x] **30/07 - Sincronização Global da Interface com Design System & TypeUI (`typeui-fundamentals`)**:
+  - Sincronização completa de todas as páginas da aplicação (`HomePage`, `WorkspacePage`, `ConfigPage`, `LLMStatusBar`, modais e cards) para o sistema de design unificado. Padronizadas a tipografia (`Raleway` para títulos, `Inconsolata` para metadados/rótulos, `Raleway` para corpo), tokens de cores PNCP, hierarquia de cards `.codex-card` e botões `.codex-pill-btn`.  
 - [ ] **30/07 - Fila Híbrida de Pré-busca de Itens e Metadados do PNCP (`PNCPQueueEngine`)**:
   - Pré-busca em background: 1 candidato a cada 1s para as 3 primeiras contratações do workspace, desacelerando para 1 a cada 4s para os demais, com busca instantânea on-demand sob clique do usuário.
 - [ ] **Integração do Chat Maestro ao NotebookLM via MCP/API Direct**:
