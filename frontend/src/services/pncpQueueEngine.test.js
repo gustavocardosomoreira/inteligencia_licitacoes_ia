@@ -11,7 +11,7 @@ describe('PNCPQueueEngine (Hybrid Pre-fetcher & Throttler TDD)', () => {
     vi.restoreAllMocks();
   });
 
-  it('should process first 3 candidates with 1s interval, then subsequent with 4s interval', async () => {
+  it('should process top 3 candidates with 1s interval, then subsequent with 4s interval', async () => {
     const fetchFn = vi.fn().mockResolvedValue({ status: 'ok' });
     const engine = new PNCPQueueEngine(fetchFn);
 
@@ -22,26 +22,26 @@ describe('PNCPQueueEngine (Hybrid Pre-fetcher & Throttler TDD)', () => {
     expect(fetchFn).toHaveBeenLastCalledWith(101);
 
     // Fast-forward 1s -> 2nd candidate
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(fetchFn).toHaveBeenLastCalledWith(102);
 
     // Fast-forward 1s -> 3rd candidate (last of top 3)
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(fetchFn).toHaveBeenCalledTimes(3);
     expect(fetchFn).toHaveBeenLastCalledWith(103);
 
     // Fast-forward 1s -> 4th candidate should NOT be called yet (needs 4s throttle!)
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(fetchFn).toHaveBeenCalledTimes(3);
 
     // Fast-forward remaining 3s (total 4s) -> 4th candidate called!
-    vi.advanceTimersByTime(3000);
+    await vi.advanceTimersByTimeAsync(3000);
     expect(fetchFn).toHaveBeenCalledTimes(4);
     expect(fetchFn).toHaveBeenLastCalledWith(104);
 
     // Fast-forward 4s -> 5th candidate called!
-    vi.advanceTimersByTime(4000);
+    await vi.advanceTimersByTimeAsync(4000);
     expect(fetchFn).toHaveBeenCalledTimes(5);
     expect(fetchFn).toHaveBeenLastCalledWith(105);
   });

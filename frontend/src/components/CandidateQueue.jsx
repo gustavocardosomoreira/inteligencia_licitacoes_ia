@@ -53,14 +53,23 @@ export function CandidateQueue() {
   });
 
   const cardPositionsRef = useRef(new Map());
+  const prevCandidateIdsRef = useRef('');
 
   useLayoutEffect(() => {
     if (!listContainerRef.current) return;
     
-    // Restore scroll position
+    // Always strictly lock & restore viewport scroll position during candidate data hydration
     listContainerRef.current.scrollTop = savedScrollTopRef.current;
 
-    // FLIP Animation (First, Last, Invert, Play) for smooth card sliding upon relative reranking
+    // Check if the candidate array sequence actually changed (e.g. filter/reorder vs background in-place data population)
+    const currentIdsStr = filteredCandidates.map((c) => c.id).join(',');
+    const isSameOrder = prevCandidateIdsRef.current === currentIdsStr;
+    prevCandidateIdsRef.current = currentIdsStr;
+
+    // If the sequence of candidate IDs is identical (in-place data population), skip FLIP animation to prevent layout jumps
+    if (isSameOrder) return;
+
+    // FLIP Animation (First, Last, Invert, Play) only for true candidate sequence changes
     const container = listContainerRef.current;
     const cardElements = container.querySelectorAll('[data-candidate-id]');
     const newPositions = new Map();

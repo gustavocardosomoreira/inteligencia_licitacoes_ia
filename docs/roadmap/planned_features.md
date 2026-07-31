@@ -43,8 +43,10 @@
   - Sincronização completa de todas as páginas da aplicação (`HomePage`, `WorkspacePage`, `ConfigPage`, `LLMStatusBar`, modais e cards) para o sistema de design unificado. Padronizadas a tipografia (`Raleway` para títulos, `Inconsolata` para metadados/rótulos, `Raleway` para corpo), tokens de cores PNCP, hierarquia de cards `.codex-card` e botões `.codex-pill-btn`.  
 - [x] **30/07 - Fila Híbrida de Pré-busca de Itens e Metadados do PNCP (`PNCPQueueEngine`)**:
   - Pré-busca em background: 1 candidato a cada 1s para as 3 primeiras contratações do workspace, desacelerando para 1 a cada 4s para os demais, com busca instantânea on-demand sob clique do usuário.  
-- [ ] **Integração do Chat Maestro ao NotebookLM via MCP/API Direct**:
+- [x] **Integração do Chat Maestro ao NotebookLM via MCP/API Direct**:
   - Conectar a thread principal de chat do Maestro (`AgentChatWindow.jsx`) diretamente à API/MCP do NotebookLM para Q&A e análise profunda de anexos PDF.
+- [x] **30/07 - Estabilização de Viewport e Hidratação In-Place de Cards**:
+  - Atualizações de informações nos cards (metadados, valores e análise profunda) preenchem os dados estritamente *in-place*, desativando animações FLIP em re-renders de estado e travando a posição do scroll da viewport.  
 - [ ] **FEATURE - Exibição de Valores Brutos + Badges de Outliers no Relatório Art. 23**:
   - Exibir todos os preços brutos obtidos no PNCP no relatório de pesquisa de preços e destacar inconsistências estatísticas (outliers via $1.5 \times \text{IQR}$) com badges de alerta para decisão do usuário.
 - [ ] **Busca Instantânea em Todos os Metadados (Alternável)**:

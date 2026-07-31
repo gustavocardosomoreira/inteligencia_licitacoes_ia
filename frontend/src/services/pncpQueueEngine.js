@@ -44,7 +44,7 @@ export class PNCPQueueEngine {
     }
   }
 
-  _processNext() {
+  async _processNext() {
     if (this.queue.length === 0) {
       this.isProcessing = false;
       return;
@@ -55,12 +55,13 @@ export class PNCPQueueEngine {
     this.fetchedSet.add(nextId);
 
     try {
-      this.fetchFn(nextId);
+      await this.fetchFn(nextId);
     } catch (e) {
       console.error(`Erro ao pré-buscar candidato ${nextId}:`, e);
     }
 
     this.processedCount++;
+    // Polite PNCP rate limit timers: 1s (1000ms) for top 3 candidates, 4s (4000ms) for candidates 4+
     const delay = this.processedCount < 3 ? 1000 : 4000;
 
     this.timerId = setTimeout(() => {
