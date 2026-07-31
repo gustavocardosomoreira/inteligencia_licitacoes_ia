@@ -42,7 +42,7 @@
 - [x] **30/07 - Sincronização Global da Interface com Design System & TypeUI (`typeui-fundamentals`)**:
   - Sincronização completa de todas as páginas da aplicação (`HomePage`, `WorkspacePage`, `ConfigPage`, `LLMStatusBar`, modais e cards) para o sistema de design unificado. Padronizadas a tipografia (`Raleway` para títulos, `Inconsolata` para metadados/rótulos, `Raleway` para corpo), tokens de cores PNCP, hierarquia de cards `.codex-card` e botões `.codex-pill-btn`.  
 - [x] **30/07 - Fila Híbrida de Pré-busca de Itens e Metadados do PNCP (`PNCPQueueEngine`)**:
-  - Pré-busca em background: 1 candidato a cada 1s para as 3 primeiras contratações do workspace, desacelerando para 1 a cada 4s para os demais, com busca instantânea on-demand sob clique do usuário.  
+  - Arquitetura de 3 Camadas de Temporização (1s para Top 3, 4s para 4-15, e 7s para cauda longa até a última contratação), correção de rota endpoint FastAPI (`/candidate/{id}` eliminando sufixo `/detail` que gerava 404 Not Found), com auto-início consistente ao abrir/reabrir workspaces, otimização de requisições de fundo (`fetch_files=False`), limpeza e reset de fila ao sair do workspace, busca instantânea on-demand e retentativas com backoff exponencial (1s, 2s, 4s, 7s).  
 - [x] **Integração do Chat Maestro ao NotebookLM via MCP/API Direct**:
   - Conectar a thread principal de chat do Maestro (`AgentChatWindow.jsx`) diretamente à API/MCP do NotebookLM para Q&A e análise profunda de anexos PDF.
 - [x] **30/07 - Estabilização de Viewport e Hidratação In-Place de Cards**:

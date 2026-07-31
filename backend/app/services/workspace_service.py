@@ -431,7 +431,8 @@ class WorkspaceService:
         self,
         db: Session,
         workspace_id: str,
-        candidate_id: int
+        candidate_id: int,
+        fetch_files: bool = False
     ) -> Optional[Dict[str, Any]]:
         """
         Lazy fetches PNCP metadata and files for a candidate if not already cached.
@@ -465,8 +466,8 @@ class WorkspaceService:
                 logger.error(f"Error fetching metadata for {cand.numero_controle_pncp}: {e}")
 
 
-        # Fetch files if missing
-        if not cand.arquivos_json:
+        # Fetch files only if explicitly requested (e.g. opening file drawer)
+        if fetch_files and not cand.arquivos_json:
             try:
                 arquivos = self.get_ingestion_service(db).listar_arquivos(cand.numero_controle_pncp)
                 if arquivos:

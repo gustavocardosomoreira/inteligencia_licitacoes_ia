@@ -7,10 +7,12 @@
  * - On-Demand Click: Bypasses the timer, executing immediate fetch without delay.
  */
 export class PNCPQueueEngine {
-  constructor(fetchFn) {
+  constructor(fetchFn, maxRetries = 4) {
     this.fetchFn = fetchFn;
+    this.maxRetries = maxRetries;
     this.queue = [];
     this.fetchedSet = new Set();
+    this.retryMap = new Map();
     this.processedCount = 0;
     this.timerId = null;
     this.isProcessing = false;
@@ -35,34 +37,81 @@ export class PNCPQueueEngine {
 
     // Remove from queue if present
     this.queue = this.queue.filter((id) => id !== candidateId);
-    this.fetchedSet.add(candidateId);
 
     try {
-      await this.fetchFn(candidateId);
+      const res = await this.fetchFn(candidateId);
+      if (res !== false) {
+        this.fetchedSet.add(candidateId);
+        this.retryMap.delete(candidateId);
+      }
     } catch (e) {
-      console.error(`Erro ao buscar no-demand para candidato ${candidateId}:`, e);
+      console.error(`Erro ao buscar on-demand para candidato ${candidateId}:`, e);
     }
+  }
+
+  _getRetryDelay(attempts) {
+    if (attempts === 1) return 1000;
+    if (attempts === 2) return 2000;
+    if (attempts === 3) return 4000;
+    return 7000;
   }
 
   async _processNext() {
     if (this.queue.length === 0) {
       this.isProcessing = false;
+      if (typeof this.onQueueEmpty === 'function') {
+        try {
+          this.onQueueEmpty();
+        } catch (e) {
+          console.error("Erro no callback onQueueEmpty do PNCPQueueEngine:", e);
+        }
+      }
       return;
     }
 
     this.isProcessing = true;
     const nextId = this.queue.shift();
-    this.fetchedSet.add(nextId);
 
+    let success = false;
     try {
-      await this.fetchFn(nextId);
+      const res = await this.fetchFn(nextId);
+      success = res !== false;
     } catch (e) {
       console.error(`Erro ao pré-buscar candidato ${nextId}:`, e);
+      success = false;
     }
 
-    this.processedCount++;
-    // Polite PNCP rate limit timers: 1s (1000ms) for top 3 candidates, 4s (4000ms) for candidates 4+
-    const delay = this.processedCount < 3 ? 1000 : 4000;
+    let delay = 1000;
+    if (success) {
+      this.fetchedSet.add(nextId);
+      this.retryMap.delete(nextId);
+      this.processedCount++;
+
+      // 3-Tier PNCP Rate Limiting Architecture:
+      // - Tier 1 (processedCount < 3): 1s (1000ms) interval for top 3 candidates
+      // - Tier 2 (processedCount >= 3 && processedCount < 15): 4s (4000ms) interval for candidates 4 to 15
+      // - Tier 3 (processedCount >= 15): 7s (7000ms) interval for long-tail candidates until the very last entry in the workspace
+      if (this.processedCount >= 15) {
+        delay = 7000;
+      } else if (this.processedCount >= 3) {
+        delay = 4000;
+      }
+    } else {
+      const attempts = (this.retryMap.get(nextId) || 0) + 1;
+      this.retryMap.set(nextId, attempts);
+
+      if (attempts <= this.maxRetries) {
+        // Re-insert at front of queue so top-ranked candidates are retried immediately before proceeding
+        this.queue.unshift(nextId);
+        // Exponential backoff retry delay: 1s -> 2s -> 4s -> 7s
+        delay = this._getRetryDelay(attempts);
+      } else {
+        // Max retries exceeded: mark fetched to prevent infinite loops on broken IDs
+        this.fetchedSet.add(nextId);
+        this.processedCount++;
+        delay = this.processedCount >= 15 ? 7000 : (this.processedCount >= 3 ? 4000 : 1000);
+      }
+    }
 
     this.timerId = setTimeout(() => {
       this._processNext();
@@ -73,6 +122,7 @@ export class PNCPQueueEngine {
     if (this.timerId) clearTimeout(this.timerId);
     this.queue = [];
     this.fetchedSet.clear();
+    this.retryMap.clear();
     this.processedCount = 0;
     this.isProcessing = false;
   }

@@ -327,10 +327,11 @@ def save_workspace_chat(
 def get_candidate_detail(
     workspace_id: str,
     candidate_id: int,
+    fetch_files: bool = Query(default=False, description="Se true, inclui listagem de anexos"),
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
-    detail = service.get_candidate_detail(db, workspace_id, candidate_id)
+    detail = service.get_candidate_detail(db, workspace_id, candidate_id, fetch_files=fetch_files)
     if not detail:
         raise HTTPException(status_code=404, detail="Candidato ou metadados não encontrados")
     return detail

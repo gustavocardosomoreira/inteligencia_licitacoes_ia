@@ -25,32 +25,51 @@ export const useWorkspaceStore = create((set, get) => ({
   checkpointData: null,
   activeEventSource: null,
 
-  // PNCP Queue Engine Rate Limiter (1s top 3, 4s remaining, instant click)
-  pncpQueueEngine: new PNCPQueueEngine(async (candidateId) => {
-    const ws = get().currentWorkspace;
-    if (!ws || !candidateId) return;
-    try {
-      const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}/detail`);
-      if (res.ok) {
-        const detailData = await res.json();
-        if (detailData && detailData.candidate) {
-          set(state => ({
-            candidates: state.candidates.map(c => 
-              c.id === candidateId ? {
-                ...c,
-                metadata_json: detailData.candidate.metadata_json || detailData.metadata,
-                valor_estimado: detailData.candidate.valor_estimado ?? c.valor_estimado,
-                valor_homologado: detailData.candidate.valor_homologado ?? c.valor_homologado,
-                sigiloso: detailData.candidate.sigiloso ?? c.sigiloso
-              } : c
-            )
-          }));
+  // PNCP Queue Engine Rate Limiter (3 Tiers: 1s top 3, 4s items 4-15, 7s items 16+ until last entry)
+  pncpQueueEngine: (() => {
+    const engine = new PNCPQueueEngine(async (candidateId) => {
+      const ws = get().currentWorkspace;
+      if (!ws || !candidateId) return false;
+      try {
+        const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}`);
+        if (res.ok) {
+          const detailData = await res.json();
+          if (detailData && detailData.candidate) {
+            set(state => ({
+              candidates: state.candidates.map(c => 
+                c.id === candidateId ? {
+                  ...c,
+                  metadata_json: detailData.candidate.metadata_json || detailData.metadata,
+                  valor_estimado: detailData.candidate.valor_estimado ?? c.valor_estimado,
+                  valor_homologado: detailData.candidate.valor_homologado ?? c.valor_homologado,
+                  sigiloso: detailData.candidate.sigiloso ?? c.sigiloso
+                } : c
+              )
+            }));
+            return true;
+          }
         }
+        return false;
+      } catch (e) {
+        console.error(`Erro ao buscar detalhes para candidato ${candidateId}:`, e);
+        return false;
       }
-    } catch (e) {
-      console.error(`Erro ao buscar detalhes para candidato ${candidateId}:`, e);
-    }
-  }),
+    });
+
+    // Auto-continuation rule: When queue becomes empty, auto-scan candidates state for remaining unhydrated entries
+    engine.onQueueEmpty = () => {
+      const state = get();
+      if (!state.candidates || state.candidates.length === 0) return;
+      const unCachedIds = state.candidates
+        .filter(c => !c.metadata_json && !engine.fetchedSet.has(c.id))
+        .map(c => c.id);
+      if (unCachedIds.length > 0) {
+        engine.enqueueCandidates(unCachedIds);
+      }
+    };
+
+    return engine;
+  })(),
 
   // Relatório Consolidado (Fase 3 - Art. 23)
   isReportModalOpen: false,
@@ -58,7 +77,22 @@ export const useWorkspaceStore = create((set, get) => ({
   reportPreviewData: null,
 
   setReportModalOpen: (open) => set({ isReportModalOpen: open }),
-  setActiveTab: (tab) => set({ activeTab: tab }),
+  setActiveTab: (tab) => {
+    if (tab === 'home') {
+      get().pncpQueueEngine.reset();
+    }
+    set({ activeTab: tab });
+  },
+  closeWorkspace: () => {
+    get().pncpQueueEngine.reset();
+    set({
+      currentWorkspace: null,
+      candidates: [],
+      activeTab: 'home',
+      selectedCandidateDetail: null,
+      isPreviewOpen: false
+    });
+  },
 
   fetchWorkspacesHistory: async () => {
     try {
@@ -181,6 +215,13 @@ export const useWorkspaceStore = create((set, get) => ({
             ? { ...state.currentWorkspace, total_candidates: data.length }
             : null
         }));
+
+        if (Array.isArray(data) && data.length > 0) {
+          const unCachedIds = data.filter(c => !c.metadata_json || (c.valor_estimado === null && !c.sigiloso)).map(c => c.id);
+          if (unCachedIds.length > 0) {
+            get().pncpQueueEngine.enqueueCandidates(unCachedIds);
+          }
+        }
       }
     } catch (err) {
       console.error("Error silently reloading candidates:", err);
@@ -210,9 +251,9 @@ export const useWorkspaceStore = create((set, get) => ({
         // Reset queue engine on new load to clear stale candidate IDs from previous views
         get().pncpQueueEngine.reset();
 
-        // Enfileira pré-busca inteligente: 1s para os 3 primeiros, 4s para os demais
+        // Auto-start pre-fetch for any candidate missing metadata or estimated values
         if (Array.isArray(data) && data.length > 0) {
-          const unCachedIds = data.filter(c => !c.metadata_json).map(c => c.id);
+          const unCachedIds = data.filter(c => !c.metadata_json || (c.valor_estimado === null && !c.sigiloso)).map(c => c.id);
           if (unCachedIds.length > 0) {
             get().pncpQueueEngine.enqueueCandidates(unCachedIds);
           }
@@ -355,7 +396,7 @@ export const useWorkspaceStore = create((set, get) => ({
 
     set({ isFetchingDetail: true, isPreviewOpen: true });
     try {
-      const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}`);
+      const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}?fetch_files=true`);
       if (res.ok) {
         const detail = await res.json();
         set({ selectedCandidateDetail: detail, isFetchingDetail: false });
