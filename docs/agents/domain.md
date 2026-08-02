@@ -47,29 +47,54 @@ This document defines the ubiquitous domain language, architectural decisions (A
 
 ---
 
-## 🛠️ Regras de Consumo de Documentação (Skill Consumption Rules)
+## 📁 Estrutura de Documentação do Domínio (Domain Docs)
 
-Como as skills de engenharia devem consumir a documentação de domínio deste repositório ao explorar a base de código:
+Como as habilidades de engenharia (engineering skills) devem consumir a documentação de domínio deste repositório ao explorar a base de código.
 
-### Antes de explorar, leia:
-- **`CONTEXT.md`** na raiz do repositório (se criado futuramente).
-- **`docs/agents/domain.md`** (este documento) — leia as regras fundamentais e o glossário acima.
-- **`docs/adr/`** — leia as ADRs que tocam a área em que você vai trabalhar. Se as decisões não estiverem em arquivos separados, consulte as regras fundamentais documentadas neste repositório.
+### Antes de explorar, leia estes arquivos:
 
-Se algum desses arquivos não existir, **prossiga silenciosamente**. Não aponte a ausência deles nem sugira criá-los antecipadamente. A skill `/domain-modeling` os criará sob demanda.
+- **`CONTEXT.md`** na raiz do repositório, ou
+- **`CONTEXT-MAP.md`** na raiz do repositório se ele existir — ele aponta para um `CONTEXT.md` por contexto. Leia cada um relevante para o tópico.
+- **`docs/adr/`** — leia as ADRs que tocam a área em que você está prestes a trabalhar. Em repositórios de contexto múltiplo, verifique também `src/<context>/docs/adr/` para decisões escopadas por contexto.
 
-### Estrutura de arquivos (Single-context)
-Este repositório utiliza a estrutura de contexto único (single-context):
+Se algum desses arquivos não existir, **prossiga silenciosamente**. Não aponte a ausência deles nem sugira criá-los antecipadamente. A skill `/domain-modeling` (acessada via `/grill-with-docs` e `/improve-codebase-architecture`) os cria de forma preguiçosa (lazy) quando termos ou decisões são realmente resolvidos.
+
+### Estrutura de arquivos recomendada:
+
+Repositório de contexto único (a maioria dos repositórios):
+
 ```
 /
-├── docs/agents/domain.md              ← Regras e glossário
-├── docs/adr/                          ← Decisões de arquitetura (ADRs)
-└── backend/ / frontend/ / ...
+├── CONTEXT.md
+├── docs/adr/
+│   ├── 0001-event-sourced-orders.md
+│   └── 0002-postgres-for-write-model.md
+└── src/
 ```
 
-### Use o vocabulário do glossário
-Quando sua saída nomear um conceito de domínio (título de issue, proposta de refatoração, hipótese, nome de teste), use estritamente os termos definidos no **Glossário de Domínio** acima (ex: `Pesquisa de Mercado`, `Quórum Legal`, `RouterLLM`, etc.). Evite sinônimos não mapeados.
+Repositório de múltiplos contextos (presença de `CONTEXT-MAP.md` na raiz):
 
-### Apontar conflitos com ADRs
-Se sua proposta ou alteração contradisser alguma decisão de arquitetura documentada nas ADRs, aponte explicitamente em vez de sobrescrever silenciosamente:
-> _Contradiz a ADR-XXXX (descrição) — mas vale reabrir a discussão porque..._
+```
+/
+├── CONTEXT-MAP.md
+├── docs/adr/                          ← decisões de todo o sistema
+└── src/
+    ├── ordering/
+    │   ├── CONTEXT.md
+    │   └── docs/adr/                  ← decisões específicas do contexto
+    └── billing/
+        ├── CONTEXT.md
+        └── docs/adr/
+```
+
+### Use o vocabulário do glossário:
+
+Quando sua entrega nomear um conceito de domínio (no título de uma issue, em uma proposta de refatoração, em uma hipótese, no nome de um teste), use o termo conforme definido em `CONTEXT.md` (ou `docs/agents/domain.md` enquanto `CONTEXT.md` não existir). Não utilize sinônimos que o glossário explicitamente evita.
+
+Se o conceito que você precisa ainda não estiver no glossário, isso é um sinal — ou você está inventando uma linguagem que o projeto não usa (reconsidere) ou há uma lacuna real (anote para `/domain-modeling`).
+
+### Sinalize conflitos com ADRs:
+
+Se sua entrega contradizer uma ADR existente, exponha isso explicitamente em vez de sobrescrever silenciosamente:
+
+> _Contradiz ADR-0007 (pedidos com event sourcing) — mas vale a pena reabrir porque..._
