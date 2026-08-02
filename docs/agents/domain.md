@@ -44,3 +44,32 @@ This document defines the ubiquitous domain language, architectural decisions (A
    Sempre inspecione o arquivo completo ou a definição original antes de realizar alterações ou refatorações.
 5. **Verificação com Testes**:
    Após alterar código do backend ou frontend, sempre execute a suíte de testes correspondente.
+
+---
+
+## 🛠️ Regras de Consumo de Documentação (Skill Consumption Rules)
+
+Como as skills de engenharia devem consumir a documentação de domínio deste repositório ao explorar a base de código:
+
+### Antes de explorar, leia:
+- **`CONTEXT.md`** na raiz do repositório (se criado futuramente).
+- **`docs/agents/domain.md`** (este documento) — leia as regras fundamentais e o glossário acima.
+- **`docs/adr/`** — leia as ADRs que tocam a área em que você vai trabalhar. Se as decisões não estiverem em arquivos separados, consulte as regras fundamentais documentadas neste repositório.
+
+Se algum desses arquivos não existir, **prossiga silenciosamente**. Não aponte a ausência deles nem sugira criá-los antecipadamente. A skill `/domain-modeling` os criará sob demanda.
+
+### Estrutura de arquivos (Single-context)
+Este repositório utiliza a estrutura de contexto único (single-context):
+```
+/
+├── docs/agents/domain.md              ← Regras e glossário
+├── docs/adr/                          ← Decisões de arquitetura (ADRs)
+└── backend/ / frontend/ / ...
+```
+
+### Use o vocabulário do glossário
+Quando sua saída nomear um conceito de domínio (título de issue, proposta de refatoração, hipótese, nome de teste), use estritamente os termos definidos no **Glossário de Domínio** acima (ex: `Pesquisa de Mercado`, `Quórum Legal`, `RouterLLM`, etc.). Evite sinônimos não mapeados.
+
+### Apontar conflitos com ADRs
+Se sua proposta ou alteração contradisser alguma decisão de arquitetura documentada nas ADRs, aponte explicitamente em vez de sobrescrever silenciosamente:
+> _Contradiz a ADR-XXXX (descrição) — mas vale reabrir a discussão porque..._

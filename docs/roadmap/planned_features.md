@@ -1,10 +1,14 @@
 # planned_features.md
+[x] completely implemented
+[-] partially implemented
+[ ] not implemented
+[!] pending discussion before implementation
 
 ## 🚀 Planejamento de Funcionalidades Imediatas (MVP Pesquisa de Preços - Art. 23### 🤖 Arquitetura Agêntica & Backend (`google-antigravity` SDK)
 - [x] **29/07 - Arquitetura Agêntica SDK Nativo `google-antigravity` L2**:
   - Mapeamento e testes com `LocalOpenAIAgentConfig` para roteamento multi-provedor (LiteLLM/RouterLLM) preservando fluxo agêntico completo (pensamentos, ferramentas, subagentes e compactação de 50k tokens). (Doc: [sdk_integration.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/sdk_integration.md)).
 - [x] **29/07 - Consolidação e Manifest de Skills (`backend/app/skills/_registry.yaml`)**:
-  - Consolidação de todas as 9 micro-skills no diretório do backend com manifest estruturado `_registry.yaml`.
+  - Consolidação de todas as 9 micro-skills no diretório do backend com manifest estruturado `_registry.yaml`
 - [x] **30/07 - Especificação do System Prompt do Maestro (Via `/grill-me`)**:
   - Definição do protocolo de extração factual e compilação de auditoria, entrega de payloads via `salvar_analise_candidato`, regra de não-alucinação em preços e exclusão de itens incompletos do cálculo estatístico do Art. 23. (Doc: [maestro_agent_prompt_spec.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/maestro_agent_prompt_spec.md)).
 - [x] **30/07 - Botão Pill do Maestro (`💬 Maestro AI`) & Painel Lateral Oculto por Padrão**:
