@@ -27,21 +27,21 @@ Refactor the **Inteligência de Licitações IA** backend so that the agent is a
 - [PNCP Search is Rare](#) — `buscar_pncp` stays in the toolkit but is a break-glass tool. Candidates are already ingested from the user's query; the agent works with what's there unless results are completely inadequate.
 - [R1 — NotebookLM Structured Output](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/research/R1-notebooklm-structured-output-findings.md) — NotebookLM **cannot** produce strict structured output (no native JSON schema enforcement). Recommended: use Gemini 1.5 Flash/Pro via GenAI SDK (`response_schema` + Pydantic) for structured extraction. Reserve NotebookLM for qualitative Q&A and summaries.
 - [R2 — Intelligence Memory Solutions](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/research/R2-intelligence-memory-findings.md) — Hybrid Relational + Metadata-Filtered Vector (MVIS) is the recommended architecture. Three tiers: Core Memory (in-context system prompt), Relational Working Memory (SQL candidates + structured analysis), Experiential Memory (`maestro_instructions` evolution). Pure graph/Zep/Mem0 rejected as poor fit for tabular procurement data.
+- [D1 — Agent-Platform Contract Formalization](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D1-agent-platform-contract.md) — Formalized Python `typing.Protocol` (`AgentProtocol`) at `backend/app/domain/agent_contract.py`. Defined `AgentInputContext` (workspace context, history, user message, tools), `AgentEvent` with 7 `AgentEventType` enum values, and a minimal stream interface (`stream_run`).
 
 ## Frontier Tickets
 
 ### Unblocked (takeable now)
 
-- **[D1 — Agent-Platform Contract Formalization](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D1-agent-platform-contract.md)** `wayfinder:grilling`
+- **[D2 — Domain Tool Catalog Design](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D2-domain-tool-catalog.md)** `wayfinder:grilling`
+- **[D4 — Frontend SDK Event Adaptation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D4-frontend-sdk-events.md)** `wayfinder:grilling`
 - **[T1 — Document Existing Workflow](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T1-document-existing-workflow.md)** `wayfinder:task`
 
 ### Blocked
 
-- **[D2 — Domain Tool Catalog Design](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D2-domain-tool-catalog.md)** `wayfinder:grilling` — blocked by D1
 - **[D3 — Pesquisa de Preços System Prompt](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D3-pesquisa-precos-prompt.md)** `wayfinder:grilling` — blocked by D2
-- **[D4 — Frontend SDK Event Adaptation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D4-frontend-sdk-events.md)** `wayfinder:grilling` — blocked by D1
-- **[D5 — HITL Protocol in SDK Model](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D5-hitl-protocol-sdk.md)** `wayfinder:grilling` — blocked by D1, D2
-- **[T2 — Refactor MaestroAgentService](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T2-refactor-maestro.md)** `wayfinder:task` — blocked by D1, D2, D3, D5
+- **[D5 — HITL Protocol in SDK Model](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D5-hitl-protocol-sdk.md)** `wayfinder:grilling` — blocked by D2
+- **[T2 — Refactor MaestroAgentService](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T2-refactor-maestro.md)** `wayfinder:task` — blocked by D2, D3, D5
 - **[T3 — Frontend Implementation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T3-frontend-implementation.md)** `wayfinder:task` — blocked by D4, T2
 
 ## Not yet specified
