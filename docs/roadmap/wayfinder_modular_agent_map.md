@@ -32,12 +32,13 @@ Refactor the **Inteligência de Licitações IA** backend so that the agent is a
 - [D3 — Pesquisa de Preços System Prompt](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D3-pesquisa-precos-prompt.md) — **RESOLVED**. Crafted specific persona and step-by-step logic for Art. 23 compliance using the `google.antigravity` SDK meta-instruction pattern.
 - [D4 — Frontend SDK Event Adaptation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D4-frontend-sdk-events.md) — **RESOLVED**.
 - [D5 — HITL Protocol in SDK Model](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D5-hitl-protocol-sdk.md) — **RESOLVED**. Defined callback interfaces for human-in-the-loop intervention during tool execution (blocking vs. non-blocking).
+- [T1 — Document Existing Workflow](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T1-document-workflow.md) — **RESOLVED**. Mapping the hardcoded pipeline logic to serve as a baseline for the Maestro's autonomous loop.
 
 ## Frontier Tickets
 
 ### Unblocked (takeable now)
 
-- **[T1 — Document Existing Workflow](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T1-document-existing-workflow.md)** `wayfinder:task`
+
 
 ### Blocked
 
