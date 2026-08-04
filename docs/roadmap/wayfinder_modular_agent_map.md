@@ -30,13 +30,13 @@ Refactor the **Inteligência de Licitações IA** backend so that the agent is a
 - [D1 — Agent-Platform Contract Formalization](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D1-agent-platform-contract.md) — Formalized Python `typing.Protocol` (`AgentProtocol`) at `backend/app/domain/agent_contract.py`. Defined `AgentInputContext` (workspace context, history, user message, tools), `AgentEvent` with 7 `AgentEventType` enum values, and a minimal stream interface (`stream_run`).
 - [D2 — Domain Tool Catalog Design](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D2-domain-tool-catalog.md) — Defined Tool Factory `create_domain_tools(db, workspace_id)` and 10 domain tools (`extrair_especificacoes`, `comparar_itens`, `ler_documento`, `obter_detalhes_candidato`, `listar_candidatos`, `salvar_analise`, `solicitar_decisao_usuario`, UI helper tools, `gerar_relatorio_art23`, `buscar_pncp`). Handles ZIP archives and unzipped files via `arquivo: str | int = None`.
 - [D3 — Pesquisa de Preços System Prompt](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D3-pesquisa-precos-prompt.md) — **RESOLVED**. Crafted specific persona and step-by-step logic for Art. 23 compliance using the `google.antigravity` SDK meta-instruction pattern.
+- [D4 — Frontend SDK Event Adaptation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D4-frontend-sdk-events.md) — **RESOLVED**.
 - [D5 — HITL Protocol in SDK Model](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D5-hitl-protocol-sdk.md) — **RESOLVED**. Defined callback interfaces for human-in-the-loop intervention during tool execution (blocking vs. non-blocking).
 
 ## Frontier Tickets
 
 ### Unblocked (takeable now)
 
-- **[D4 — Frontend SDK Event Adaptation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D4-frontend-sdk-events.md)** `wayfinder:grilling`
 - **[T1 — Document Existing Workflow](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T1-document-existing-workflow.md)** `wayfinder:task`
 
 ### Blocked

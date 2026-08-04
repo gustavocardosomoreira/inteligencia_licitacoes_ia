@@ -1,15 +1,20 @@
 # D4 — Frontend SDK Event Adaptation
 
-`wayfinder:grilling` · Blocked by D1
+`wayfinder:grilling` · **CLOSED / RESOLVED**
 
 ## Question
 
 How does the `@assistant-ui/react` frontend adapt from consuming the current domain-specific SSE events (`varredura`, `checkpoint`, `candidato`, `analisando`, etc.) to consuming generic SDK events (`thought`, `tool_call`, `tool_result`, `message`, `artifact`)?
 
-Key sub-decisions:
-1. **Event mapping** — Which SDK events trigger which UI behaviors? (e.g., `tool_call` with name `destacar_candidato` → highlight card animation)
-2. **Reasoning display** — How are `thought` events rendered? Collapsible reasoning blocks in `@assistant-ui/react`?
-3. **Tool call display** — How are `tool_call` events rendered? Tool name + args shown inline? Progress indicators?
-4. **HITL rendering** — When the agent calls `solicitar_decisao_usuario`, how does the checkpoint modal/inline buttons appear?
-5. **Artifact rendering** — How are structured outputs (reports, tables, analysis cards) displayed?
-6. **Backward compatibility** — Does the frontend need to support both old and new event formats during migration, or is it a clean cut?
+## Resolution & Decisions Made
+
+The frontend will leverage the native capabilities of `@assistant-ui/react` to render the generic SDK stream, maintaining a strict separation of concerns between Agent logic and UI rendering:
+
+1. **Client-Side Tool Parsing (Side-Effects)**:
+   The backend will *not* emit legacy domain events (like `candidato_analisado`). Instead, the frontend will use `@assistant-ui/react` tool UI hooks to intercept `tool_call` and `tool_result` events (e.g., `salvar_analise_candidato`). The React components will extract the JSON arguments from these tools to update local UI state (like the ranked candidate table) in real-time.
+
+2. **Thought Rendering (Antigravity Style)**:
+   The agent's internal `thought` stream will be rendered as a non-verbose, collapsible "Thinking..." block in the chat (similar to Antigravity or DeepSeek R1). By default, it will just show progress indicators (`. / .. / ...`), but the user can expand the block to audit the agent's full Chain-of-Thought reasoning.
+
+3. **Inline HITL Rendering**:
+   When the `solicitar_decisao_usuario` tool call is received, it will render as an interactive inline card directly in the chat stream, rather than a blocking modal. This allows the user to scroll through the chat history or review candidate PDFs in the workspace before clicking an inline button to resume the agent.
