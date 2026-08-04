@@ -33,17 +33,17 @@ Refactor the **Inteligência de Licitações IA** backend so that the agent is a
 - [D4 — Frontend SDK Event Adaptation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D4-frontend-sdk-events.md) — **RESOLVED**.
 - [D5 — HITL Protocol in SDK Model](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/D5-hitl-protocol-sdk.md) — **RESOLVED**. Defined callback interfaces for human-in-the-loop intervention during tool execution (blocking vs. non-blocking).
 - [T1 — Document Existing Workflow](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T1-document-workflow.md) — **RESOLVED**. Mapping the hardcoded pipeline logic to serve as a baseline for the Maestro's autonomous loop.
+- [T2 — Refactor MaestroAgentService](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T2-refactor-maestro.md) — **RESOLVED**.
 
 ## Frontier Tickets
 
 ### Unblocked (takeable now)
 
-
+- **[T3 — Frontend Implementation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T3-frontend-implementation.md)** `wayfinder:task`
 
 ### Blocked
 
-- **[T2 — Refactor MaestroAgentService](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T2-refactor-maestro.md)** `wayfinder:task` — blocked by D2, D3, D5
-- **[T3 — Frontend Implementation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T3-frontend-implementation.md)** `wayfinder:task` — blocked by D4, T2
+- **[T3 — Frontend Implementation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T3-frontend-implementation.md)** `wayfinder:task` — blocked by D4
 
 ## Not yet specified
 

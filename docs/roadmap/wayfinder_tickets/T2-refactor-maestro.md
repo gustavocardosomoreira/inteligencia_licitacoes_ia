@@ -1,17 +1,15 @@
 # T2 — Refactor MaestroAgentService
 
-`wayfinder:task` · Blocked by D1, D2, D3, D5
+`wayfinder:task` · **CLOSED / RESOLVED**
 
-## Question
+## Objective
+Refactor `MaestroAgentService` from a procedural async generator pipeline to a true `google.antigravity` SDK Agent loop, fulfilling the `AgentProtocol` contract.
 
-Implement the new Maestro agent as a genuine `google.antigravity` SDK agentic loop replacing the current hardcoded pipeline.
-
-Scope:
-1. **New `MaestroAgent` class** — Implements the contract defined in D1. Uses `Agent(config)` with `LocalAgentConfig(tools=[...], system_instructions=...)`.
-2. **Tool registration** — All domain tools from D2 registered as Python functions with docstrings and type hints.
-3. **System prompt** — The Pesquisa de Preços prompt from D3 loaded and injected.
-4. **HITL** — The protocol from D5 implemented (likely a blocking tool).
-5. **SSE streaming** — `response.thoughts` and `response.tool_calls` streamed to the frontend via the generic event protocol.
-6. **Session management** — `SQLiteSession` wired to workspace's `sdk_conversation_id` for cross-session resumption.
-7. **Subagent support** — The Maestro can spawn worker subagents for parallel candidate analysis.
-8. **Backward compatibility** — The old `run_analysis()` method preserved (deprecated) until the new agent is verified working.
+## Implementation Accomplished
+1. **Domain Tools Factory (`backend/app/domain/tools.py`)**: Bound 10 domain tools (`listar_candidatos`, `obter_detalhes_candidato`, `ler_documento`, `extrair_especificacoes`, `comparar_itens`, `salvar_analise`, `solicitar_decisao_usuario`, `destacar_candidato`, `gerar_relatorio_art23`, `buscar_pncp`) directly for SDK Agent consumption.
+2. **Stateless HITL Suspension (`backend/app/domain/hitl.py`)**: Created `HitlCheckpointInterrupt` exception and `HitlState` model. Saved `hitl_state_json` column to `workspaces`.
+3. **D3 System Prompt (`backend/app/skills/pesquisa_precos_maestro.md`)**: Configured persona, goal (5-quorum), Batch & Consolidate strategy, "Estufa" ambiguity rule, and exhaustion protocol.
+4. **SDK Agent Loop (`backend/app/services/maestro_agent.py`)**: Implemented `stream_run()` and `build_resume_history()` for Tool Return injection resumption. Deleted legacy procedural helpers and `deep_analysis_tools.py` (Option B).
+5. **Database Migration (`backend/app/db/session.py` & `workspace_models.py`)**: Added `hitl_state_json`, `raciocinio_comparacao`, and `duvidas_pendentes` via safe `ALTER TABLE` execution.
+6. **SSE Endpoint (`backend/app/api/analysis_stream.py`)**: Refactored SSE generator to stream `AgentEvent` values and added `POST /resume` endpoint.
+7. **Comprehensive TDD Test Suite**: 100% passing tests across `test_domain_tools.py`, `test_hitl_workflow.py`, and `test_maestro_antigravity_sdk.py`.

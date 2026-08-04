@@ -65,6 +65,9 @@ def inicializar_banco():
             "ALTER TABLE workspace_candidates ADD COLUMN sigiloso BOOLEAN DEFAULT 0",
             "ALTER TABLE workspaces ADD COLUMN maestro_instructions TEXT",
             "ALTER TABLE workspaces ADD COLUMN maestro_instructions_updated_at DATETIME",
+            "ALTER TABLE workspaces ADD COLUMN hitl_state_json TEXT",
+            "ALTER TABLE workspace_candidates ADD COLUMN raciocinio_comparacao TEXT",
+            "ALTER TABLE workspace_candidates ADD COLUMN duvidas_pendentes TEXT",
             "ALTER TABLE llm_providers ADD COLUMN max_retries INTEGER DEFAULT 3",
 
             "ALTER TABLE llm_providers ADD COLUMN base_backoff_seconds FLOAT DEFAULT 1.0",

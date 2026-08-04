@@ -6,14 +6,13 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.domain.agent_contract import AgentInputContext, AgentEventType
+from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.services.maestro_agent import MaestroAgentService
-from app.services.deep_analysis_tools import NotebookLMDeepAnalysisTool, LocalDeepAnalysisTool
-from google.antigravity import Agent, LocalAgentConfig, CapabilitiesConfig
 
 
 @pytest.fixture
 def db_session():
-    """Cria um banco de dados SQLite em memória para os testes do SDK."""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
@@ -22,196 +21,107 @@ def db_session():
     session.close()
 
 
-def test_sdk_harness_initialization_with_compaction():
-    """
-    1. test_sdk_harness_initialization_with_compaction:
-    Verifica se MaestroAgentService().agent_harness é instanciado com
-    LocalAgentConfig(compaction_threshold=50000).
-    """
-    service = MaestroAgentService()
-    assert hasattr(service, "agent_harness")
-    assert isinstance(service.agent_harness, Agent)
-    assert service.agent_harness._config is not None
-    assert service.agent_harness._config.capabilities is not None
-    assert service.agent_harness._config.capabilities.compaction_threshold == 50000
-
-
-def test_sdk_conversation_id_persistence(db_session):
-    """
-    2. test_sdk_conversation_id_persistence:
-    Testa save_sdk_conversation_id e get_sdk_conversation_id criando um workspace
-    em banco SQLite em memória.
-    """
+def test_build_system_prompt(db_session):
     ws = Workspace(
-        descricao_necessidade="Teste Persistência SDK Conversation ID",
-        criterios_json='{"objeto": "aquisição de servidores"}'
+        id="ws-prompt-1",
+        descricao_necessidade="Estufas Agrícolas",
+        criterios_json='{"objeto": "estufa"}',
+        maestro_instructions="Instrução do usuário: ignorar marca X"
     )
     db_session.add(ws)
     db_session.commit()
 
+    context = AgentInputContext(
+        workspace_id=ws.id,
+        workspace_type="pesquisa_precos",
+        descricao_necessidade=ws.descricao_necessidade,
+        criterios={"objeto": "estufa"},
+        maestro_instructions=ws.maestro_instructions,
+        user_message="Iniciar pesquisa completa"
+    )
+
     service = MaestroAgentService()
+    prompt = service.build_system_prompt(context)
 
-    # Inicialmente deve ser None
-    conv_id_initial = service.get_sdk_conversation_id(db_session, ws.id)
-    assert conv_id_initial is None
-
-    # Salva novo conversation ID
-    target_conv_id = "conv-sdk-antigravity-777"
-    saved_id = service.save_sdk_conversation_id(db_session, ws.id, target_conv_id)
-    assert saved_id == target_conv_id
-
-    # Recupera e confirma persistência
-    retrieved_id = service.get_sdk_conversation_id(db_session, ws.id)
-    assert retrieved_id == target_conv_id
+    assert "Estufas Agrícolas" in prompt
+    assert "Instrução do usuário: ignorar marca X" in prompt
+    assert "Art. 23" in prompt or "Maestro" in prompt
 
 
 @pytest.mark.asyncio
-async def test_run_analysis_yields_thoughts_and_tool_calls(db_session):
-    """
-    3. test_run_analysis_yields_thoughts_and_tool_calls:
-    Verifica se o gerador run_analysis produz eventos 'raciocinio' e 'tool_call'.
-    """
+async def test_stream_run_catches_hitl_interrupt(db_session):
     ws = Workspace(
-        descricao_necessidade="Licitação para infraestrutura cloud",
-        criterios_json='{"objeto": "serviços cloud"}'
+        id="ws-hitl-stream",
+        descricao_necessidade="Licitação servidor",
+        criterios_json='{"objeto": "servidor"}'
     )
     db_session.add(ws)
     db_session.commit()
 
-    cand = WorkspaceCandidate(
+    context = AgentInputContext(
         workspace_id=ws.id,
-        numero_controle_pncp="12345678000100-1-000001/2026",
-        orgao_nome="Ministério da Tecnologia",
-        title="Contratação Cloud AWS",
-        triagem_resultado="MATCH",
-        blended_rank=1
+        workspace_type="pesquisa_precos",
+        descricao_necessidade=ws.descricao_necessidade,
+        criterios={"objeto": "servidor"},
+        maestro_instructions="",
+        user_message="Executar pesquisa"
     )
-    db_session.add(cand)
-    db_session.commit()
 
     service = MaestroAgentService()
 
-    # Moca a varredura rápida e a análise individual para evitar chamadas de rede/LLM
-    mock_scan_res = {
-        "workspace_id": ws.id,
-        "total_avaliados": 1,
-        "resumo_potenciais": {"ALTO": 1, "MÉDIO": 0, "BAIXO": 0},
-        "status": "checkpoint_varredura_completa"
-    }
+    # Moca a chamada do chat do SDK para disparar um HitlCheckpointInterrupt
+    async def mock_chat(*args, **kwargs):
+        raise HitlCheckpointInterrupt(
+            pergunta="Aprovar contratação parcial?",
+            opcoes=["sim", "não"],
+            checkpoint_id="cp_test_99",
+            conversation_history=[{"role": "user", "content": "Executar pesquisa"}],
+            pending_tool_call_id="call_tool_1"
+        )
+        yield  # make it an async generator
 
-    mock_analysis_res = {
-        "status": "concluido",
-        "analise": {"compatibilidade": "ALTA", "escopo": "Valido"}
-    }
+    service.agent_harness.chat = mock_chat
 
-    with patch.object(service, "executar_varredura_rapida", return_value=mock_scan_res), \
-         patch.object(service, "analisar_candidato_individual", new_callable=AsyncMock, return_value=mock_analysis_res):
+    events = []
+    async for event in service.stream_run(context, db=db_session):
+        events.append(event)
 
-        events = []
-        async for event in service.run_analysis(db_session, ws.id):
-            events.append(event)
+    assert len(events) == 1
+    assert events[0].event_type == AgentEventType.CHECKPOINT
+    assert events[0].payload["checkpoint_id"] == "cp_test_99"
 
-        # Verifica se eventos do tipo 'raciocinio' foram emitidos
-        raciocinio_events = [e for e in events if e.get("type") == "raciocinio"]
-        assert len(raciocinio_events) > 0
-        assert "thoughts" in raciocinio_events[0]["payload"]
-
-        # Verifica se eventos do tipo 'tool_call' foram emitidos
-        tool_call_events = [e for e in events if e.get("type") == "tool_call"]
-        assert len(tool_call_events) > 0
-        assert "tool_name" in tool_call_events[0]["payload"]
+    # Confirma que o estado foi persistido na tabela Workspaces
+    db_ws = db_session.query(Workspace).filter_by(id=ws.id).first()
+    assert db_ws.hitl_state_json is not None
+    restored_state = HitlState.model_validate_json(db_ws.hitl_state_json)
+    assert restored_state.pergunta == "Aprovar contratação parcial?"
 
 
-@pytest.mark.asyncio
-async def test_fallback_on_tool_failure(db_session):
-    """
-    4. test_fallback_on_tool_failure:
-    Testa a resiliência e fallback para LocalDeepAnalysisTool quando NotebookLMDeepAnalysisTool simula erro.
-    """
+def test_build_resume_history(db_session):
+    hitl_state = HitlState(
+        checkpoint_id="cp_test_99",
+        pergunta="Aprovar?",
+        opcoes=["sim", "não"],
+        conversation_history=[{"role": "user", "content": "Executar"}],
+        pending_tool_call_id="call_tool_1"
+    )
     ws = Workspace(
-        descricao_necessidade="Teste Fallback NotebookLM",
-        criterios_json='{"objeto": "equipamentos de rede"}'
+        id="ws-resume-1",
+        descricao_necessidade="Servidor",
+        criterios_json="{}",
+        hitl_state_json=hitl_state.model_dump_json()
     )
     db_session.add(ws)
     db_session.commit()
 
-    cand = WorkspaceCandidate(
-        workspace_id=ws.id,
-        numero_controle_pncp="12345678000100-1-000002/2026",
-        orgao_nome="Prefeitura de São Paulo",
-        title="Aquisição Switches",
-        triagem_resultado="MATCH"
-    )
-    db_session.add(cand)
-    db_session.commit()
-
     service = MaestroAgentService()
+    resumed_history = service.build_resume_history(db_session, ws.id, "sim")
 
-    # Moca NotebookLMDeepAnalysisTool simulando erro
-    mock_nblm_tool = AsyncMock(spec=NotebookLMDeepAnalysisTool)
-    mock_nblm_tool.analyze.return_value = {"status": "erro", "erro": "NotebookLM API temporariamente indisponível"}
+    assert len(resumed_history) == 2
+    assert resumed_history[1]["role"] == "tool"
+    assert resumed_history[1]["tool_call_id"] == "call_tool_1"
+    assert "sim" in resumed_history[1]["content"]
 
-    # Moca LocalDeepAnalysisTool retornando sucesso
-    mock_local_tool = AsyncMock(spec=LocalDeepAnalysisTool)
-    mock_local_tool.analyze.return_value = {
-        "status": "concluido",
-        "analise": {"compatibilidade": "MÉDIA", "resumo": "Análise realizada via LocalDeepAnalysisTool fallback"}
-    }
-
-    service.notebooklm_tool = mock_nblm_tool
-    service.local_tool = mock_local_tool
-
-    result = await service.analisar_candidato_individual(
-        db=db_session,
-        workspace_id=ws.id,
-        cand=cand,
-        objeto_ref="equipamentos de rede",
-        criterios_dict={"objeto": "equipamentos de rede"},
-        force_local=False
-    )
-
-    # Garante que o NotebookLMTool foi tentado primeiro
-    mock_nblm_tool.analyze.assert_called_once_with(
-        db_session, ws.id, cand, "equipamentos de rede", {"objeto": "equipamentos de rede"}
-    )
-
-    # Garante que o LocalDeepAnalysisTool foi chamado como fallback após a falha
-    mock_local_tool.analyze.assert_called_once_with(
-        db_session, ws.id, cand, "equipamentos de rede", {"objeto": "equipamentos de rede"}
-    )
-
-    # Verifica se o resultado final veio do fallback com status "concluido"
-    assert result.get("status") == "concluido"
-    assert result.get("analise", {}).get("resumo") == "Análise realizada via LocalDeepAnalysisTool fallback"
-    assert cand.analise_profunda_status == "analyzed"
-
-
-def test_client_tools_declaration_and_fire_and_forget():
-    """
-    5. test_client_tools_declaration_and_fire_and_forget:
-    Verifica se MaestroAgentService possui as ferramentas cliente (destacar_candidato,
-    filtrar_lista, rolar_para_card) declaradas e funcionando de forma unidirecional (Fire-and-Forget).
-    """
-    service = MaestroAgentService()
-
-    # Verifica se as 3 ferramentas cliente estão registradas em client_tools
-    tool_names = [t["name"] for t in service.client_tools]
-    assert "destacar_candidato" in tool_names
-    assert "filtrar_lista" in tool_names
-    assert "rolar_para_card" in tool_names
-
-    # Testa execução unidirecional de destacar_candidato
-    destacar_res = service.destacar_candidato(123)
-    assert destacar_res["tool_name"] == "destacar_candidato"
-    assert destacar_res["arguments"]["candidate_id"] == "123"
-
-    # Testa execução unidirecional de filtrar_lista
-    filtrar_res = service.filtrar_lista("servidores")
-    assert filtrar_res["tool_name"] == "filtrar_lista"
-    assert filtrar_res["arguments"]["termo"] == "servidores"
-
-    # Testa execução unidirecional de rolar_para_card
-    rolar_res = service.rolar_para_card(456)
-    assert rolar_res["tool_name"] == "rolar_para_card"
-    assert rolar_res["arguments"]["candidate_id"] == "456"
-
+    # Confirma que o hitl_state_json no banco foi limpo
+    db_ws = db_session.query(Workspace).filter_by(id=ws.id).first()
+    assert db_ws.hitl_state_json is None

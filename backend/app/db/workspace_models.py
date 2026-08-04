@@ -22,6 +22,7 @@ class Workspace(Base):
     maestro_instructions = Column(Text, nullable=True)   # Prompt / instruções evoluídas do Maestro para o workspace
     maestro_instructions_updated_at = Column(DateTime, nullable=True) # Timestamp da última evolução do prompt do Maestro
     sdk_conversation_id = Column(String, nullable=True)  # SDK Antigravity Conversation ID para rastreamento de sessão do Maestro
+    hitl_state_json = Column(Text, nullable=True)       # Serialized HitlState JSON for stateless suspension
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -69,6 +70,8 @@ class WorkspaceCandidate(Base):
     analise_profunda_json = Column(Text, nullable=True)     # Serialized ResultadoPesquisaMercado (Fase 2)
     analise_profunda_status = Column(String, nullable=True)   # "pending", "scanning", "analyzed"
     analise_profunda_updated_at = Column(DateTime, nullable=True) # Data/hora da última análise realizada
+    raciocinio_comparacao = Column(Text, nullable=True)     # Serialized Chain-of-Thought component comparison
+    duvidas_pendentes = Column(Text, nullable=True)         # Agent doubts/questions logged during extraction
 
     workspace = relationship("Workspace", back_populates="candidates")
 
