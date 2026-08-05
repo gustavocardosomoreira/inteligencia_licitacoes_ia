@@ -11,11 +11,10 @@ Use a single subagent only for small, stable scopes or initial MVPs.
 ## Agent Skills
 
 ### Issue Tracker
-Issues and PRDs live as GitHub issues (using the `gh` CLI). See [issue-tracker.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/agents/issue-tracker.md).
+Issues and PRDs live as Local Markdown files in `.scratch/`. See [issue-tracker.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/agents/issue-tracker.md).
 
 ### Triage Labels
 Standard 5-label triage vocabulary (needs-triage, ready-for-agent, etc.). See [triage-labels.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/agents/triage-labels.md).
 
 ### Domain Docs
 Single-context documentation layout rules for glossary and ADRs. See [domain.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/agents/domain.md).
-

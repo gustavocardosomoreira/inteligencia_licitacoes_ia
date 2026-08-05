@@ -44,7 +44,7 @@ Refactor the **Inteligência de Licitações IA** backend so that the agent is a
 
 ### Blocked
 
-- **[T3 — Frontend Implementation](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/roadmap/wayfinder_tickets/T3-frontend-implementation.md)** `wayfinder:task` — blocked by D4
+*None. All foundational tickets (D1–D5, T1–T3) are fully resolved.*
 
 ## Not yet specified
 

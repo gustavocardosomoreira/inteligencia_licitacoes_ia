@@ -45,6 +45,20 @@ describe('isDeepAnalysisIntent - prompt intent detection', () => {
   });
 });
 
+describe('MaestroRuntimeAdapter - Message Status Property (Regression TDD)', () => {
+  it('should ensure all messages have a valid status property with type', () => {
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-123' }));
+
+    const { messages } = result.current;
+    expect(messages.length).toBeGreaterThan(0);
+
+    for (const msg of messages) {
+      expect(msg.status).toBeDefined();
+      expect(msg.status).toHaveProperty('type');
+    }
+  });
+});
+
 describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => {
   beforeEach(() => {
     global.fetch = vi.fn();

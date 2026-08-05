@@ -1,10 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { useExternalStoreRuntime } from '@assistant-ui/react';
 
 const API_BASE = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
 
 const WELCOME_MESSAGE = {
   id: 'welcome',
   role: 'assistant',
+  status: { type: 'complete' },
   content: [
     {
       type: 'text',
@@ -101,7 +103,7 @@ function emitClientToolCall(toolName, args, workspaceId) {
 
 /**
  * Custom hook managing Maestro agent thread state & SSE stream connection.
- * Supports standard AgentEventType names (thought, tool_call, tool_result, checkpoint, message, artifact).
+ * Integrates directly with @assistant-ui/react via useExternalStoreRuntime.
  */
 export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const [messages, setMessages] = useState([WELCOME_MESSAGE]);
@@ -117,6 +119,13 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       eventSourceRef.current = null;
     }
     setIsRunning(false);
+
+    // Ensure running assistant messages are marked complete
+    setMessages((prev) =>
+      prev.map((msg) =>
+        msg.status?.type === 'in_progress' ? { ...msg, status: { type: 'complete' } } : msg
+      )
+    );
   }, []);
 
   useEffect(() => {
@@ -171,6 +180,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           const hydrated = data.messages.map((item, idx) => ({
             id: String(item.id || `msg-${idx}-${Date.now()}`),
             role: item.role,
+            status: { type: 'complete' },
             content: typeof item.content === 'string'
               ? [{ type: 'text', text: item.content }]
               : (Array.isArray(item.content) ? item.content : [{ type: 'text', text: String(item.content || '') }]),
@@ -198,10 +208,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     };
   }, [workspaceId, apiBase]);
 
-  /**
-   * Connect to the SSE stream of /api/workspace/${workspaceId}/deep_analysis/stream
-   * and process incoming events: thought, tool_call, tool_result, checkpoint, message, artifact, error.
-   */
   const connectStream = useCallback(
     (streamUrlOverride = null) => {
       if (!workspaceId) return;
@@ -218,6 +224,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         {
           id: assistantMsgId,
           role: 'assistant',
+          status: { type: 'in_progress' },
           content: [
             {
               type: 'text',
@@ -240,7 +247,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       let accumulatedText = 'Iniciando análise com o Agente Maestro...\n\n';
       let currentThoughts = [];
 
-      const updateAssistantMessage = (newText, newThoughts = currentThoughts) => {
+      const updateAssistantMessage = (newText, newThoughts = currentThoughts, isComplete = false) => {
         setMessages((prev) => {
           return prev.map((msg) => {
             if (msg.id !== assistantMsgId) return msg;
@@ -259,6 +266,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
             return {
               ...msg,
+              status: { type: isComplete ? 'complete' : 'in_progress' },
               content: parts,
               metadata: {
                 unstable_state: null,
@@ -273,7 +281,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         });
       };
 
-      // Event: thought / raciocinio
       const handleThought = (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -290,7 +297,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       es.addEventListener('thought', handleThought);
       es.addEventListener('raciocinio', handleThought);
 
-      // Event: tool_call
       es.addEventListener('tool_call', (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -306,7 +312,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       });
 
-      // Event: tool_result
       es.addEventListener('tool_result', (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -318,7 +323,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       });
 
-      // Event: checkpoint / solicitar_decisao_usuario
       const handleCheckpoint = (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -329,7 +333,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           }
 
           accumulatedText += `\n\n⏸️ **Checkpoint HITL Solicitado**\n${data.pergunta || data.mensagem || 'Aguardando orientação do usuário...'}`;
-          updateAssistantMessage(accumulatedText, currentThoughts);
+          updateAssistantMessage(accumulatedText, currentThoughts, true);
           setIsRunning(false);
         } catch (err) {
           console.error('Erro ao processar evento SSE checkpoint:', err);
@@ -337,7 +341,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       };
       es.addEventListener('checkpoint', handleCheckpoint);
 
-      // Event: message
       es.addEventListener('message', (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -349,7 +352,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       });
 
-      // Event: artifact
       es.addEventListener('artifact', (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -363,7 +365,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       });
 
-      // Legacy event adapters for backward compatibility
       es.addEventListener('candidato_analisado', (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -377,7 +378,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         try {
           const data = JSON.parse(event.data);
           accumulatedText += `\n\n✅ **Análise Concluída!**\n${data.mensagem || ''}`;
-          updateAssistantMessage(accumulatedText, currentThoughts);
+          updateAssistantMessage(accumulatedText, currentThoughts, true);
         } catch (err) {
           console.error('Erro ao processar evento SSE concluido:', err);
         } finally {
@@ -389,7 +390,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         try {
           const data = JSON.parse(event.data);
           accumulatedText += `\n\n❌ **Erro**: ${data.mensagem || data.erro || 'Falha na execução.'}`;
-          updateAssistantMessage(accumulatedText, currentThoughts);
+          updateAssistantMessage(accumulatedText, currentThoughts, true);
         } catch (err) {
           console.error('Erro ao processar evento SSE erro:', err);
         } finally {
@@ -405,9 +406,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     [workspaceId, apiBase, stopStream]
   );
 
-  /**
-   * Resumes the agent after a HITL checkpoint by calling POST /resume
-   */
   const resumeCheckpoint = useCallback(
     async (checkpointId, userChoice) => {
       if (!workspaceId) return;
@@ -429,7 +427,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           throw new Error(`Erro ao retomar agent: HTTP ${res.status}`);
         }
 
-        // Connect to the resumed SSE stream
         connectStream(`${apiBase}/workspace/${workspaceId}/deep_analysis/stream`);
       } catch (err) {
         console.error('Erro ao retomar checkpoint:', err);
@@ -447,6 +444,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       const userMsg = {
         id: `user-${Date.now()}`,
         role: 'user',
+        status: { type: 'complete' },
         content: [{ type: 'text', text }],
         metadata: { custom: {} }
       };
@@ -487,6 +485,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           const assistantMsg = {
             id: assistantMsgId,
             role: 'assistant',
+            status: { type: 'complete' },
             content: [{ type: 'text', text: responseText }],
             metadata: {
               unstable_state: null,
@@ -510,7 +509,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     [workspaceId, messages, apiBase, connectStream, saveChatHistory]
   );
 
+  const runtime = useExternalStoreRuntime({
+    messages,
+    isRunning,
+    onNew: onNewMessage
+  });
+
   return {
+    runtime,
     messages,
     thoughts,
     activeCheckpoint,
