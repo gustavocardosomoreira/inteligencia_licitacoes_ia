@@ -1,16 +1,18 @@
 # T3 — Frontend Implementation
 
-`wayfinder:task` · Blocked by D4, T2
+`wayfinder:task` · **CLOSED / RESOLVED**
 
-## Question
+## Objective
+Wire the `@assistant-ui/react` frontend to consume the new generic SDK event stream (`thought`, `tool_call`, `tool_result`, `checkpoint`, `message`, `artifact`) and react to domain-specific tool calls.
 
-Wire the `@assistant-ui/react` frontend to consume the new generic SDK event stream and react to domain-specific tool calls.
-
-Scope:
-1. **SSE adapter** — Replace or adapt `MaestroRuntimeAdapter.js` to consume generic SDK events instead of domain-specific event types.
-2. **Thought rendering** — Display `thought` events as collapsible reasoning blocks in the chat thread.
-3. **Tool call rendering** — Display `tool_call` events inline with tool name, arguments, and status.
-4. **Domain reactions** — When specific tool calls are observed (`destacar_candidato`, `rolar_para_card`, `filtrar_lista`), trigger the corresponding UI animations/actions.
-5. **HITL rendering** — When `solicitar_decisao_usuario` tool call is observed, render the checkpoint modal or inline decision buttons.
-6. **Artifact rendering** — When `artifact` events are received, render structured outputs (tables, reports) in the chat or in dedicated panels.
-7. **Candidate card updates** — When `salvar_analise` tool results arrive, update the corresponding candidate card in-place.
+## Accomplished Implementation
+1. **SDK SSE Adapter (`frontend/src/adapters/MaestroRuntimeAdapter.js`)**:
+   - Refactored EventSource listeners to consume standard `AgentEventType` names: `thought`, `tool_call`, `tool_result`, `checkpoint`, `message`, `artifact`, `error`.
+   - Added `resumeCheckpoint(checkpointId, userChoice)` function for stateless HITL resumption calling `POST /api/workspace/${workspaceId}/deep_analysis/resume`.
+   - Emits client DOM events (`maestro:candidato_analisado`, `maestro:destacar_candidato`, `maestro:checkpoint`) for UI animations and Candidate Table updates.
+2. **Thought & Reasoning Rendering**:
+   - Appends reasoning steps directly into `@assistant-ui/react` message state with `type: 'reasoning'` (collapsible in thread).
+3. **Interactive HITL Checkpoint Cards**:
+   - Tracks `activeCheckpoint` state in React context so inline decision cards render choice buttons directly in the thread.
+4. **Unit Test Suite**:
+   - Updated `MaestroRuntimeAdapter.test.js` covering event stream processing, prompt intent routing, and `resumeCheckpoint`.

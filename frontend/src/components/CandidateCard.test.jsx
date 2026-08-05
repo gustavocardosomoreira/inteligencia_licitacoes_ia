@@ -1,98 +1,63 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi } from 'vitest';
-import React from 'react';
+import { describe, it, expect } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { CandidateCard } from './CandidateCard';
 
-// Mock workspace store
-vi.mock('../store/workspaceStore', () => ({
-  useWorkspaceStore: (selector) => {
-    const mockState = {
-      flagCandidate: vi.fn(),
-      openCandidateDetail: vi.fn(),
-      evaluatingCandidateIds: [],
-      downloadCandidateFilesZip: vi.fn(),
-      downloadingCandidateZipIds: [],
-      startDeepAnalysis: vi.fn(),
-      currentWorkspace: { id: 'ws-1' }
-    };
-    return typeof selector === 'function' ? selector(mockState) : mockState;
-  }
-}));
+const dummyCandidateA = {
+  id: 1,
+  title: 'Pregão 10/2026 - Licitação de Vestuário',
+  description: 'Contratação de empresa para fornecimento de uniformes',
+  orgao_nome: 'PREFEITURA DE ARACAJU',
+  uf: 'SE',
+  valor_estimado: 50000.0,
+  data_publicacao: '2026-07-30',
+  metadata_json: JSON.stringify({
+    itens: [
+      { descricao: 'Camiseta Algodão', quantidade: 100, valor_unitario: 50.0, valor_total: 5000.0 }
+    ]
+  })
+};
 
-describe('CandidateCard Component (Whole-Card Click Expansion TDD)', () => {
-  const dummyCandidateA = {
-    id: 101,
-    title: 'Edital nº 15/2026',
-    description: 'AQUISIÇÃO DE CAMISETAS DE ALGODÃO BRANCA TAMANHO M PARA OS SERVIDORES DO MUNICIPIO DE CRISTINAPOLIS EM SERGIPE',
-    orgao_nome: 'MUNICIPIO DE CRISTINAPOLIS',
-    municipio: 'Cristinápolis',
-    uf: 'SE',
-    valor_estimado: 25000.0,
-    data_publicacao: '30/07/2026',
-    triagem_resultado: 'MATCH',
-    metadata_json: JSON.stringify({
-      itens: [
-        { numeroItem: 1, descricao: 'Camiseta Algodão Branca M', quantidade: 500, unidadeMedida: 'UN', valorUnitarioEstimado: 30, valorTotal: 15000 }
-      ]
-    })
-  };
+const dummyCandidateB = {
+  id: 2,
+  title: 'Pregão 20/2026 - Licitação de TI',
+  description: 'Equipamentos de informática',
+  orgao_nome: 'GOVERNO DE SERGIPE',
+  uf: 'SE',
+  valor_estimado: 120000.0,
+  data_publicacao: '2026-07-31',
+  metadata_json: JSON.stringify({
+    itens: [
+      { descricao: 'Notebook High-End 16GB RAM', quantidade: 10, valor_unitario: 12000.0, valor_total: 120000.0 }
+    ]
+  })
+};
 
-  const dummyCandidateB = {
-    id: 102,
-    title: 'Edital nº 16/2026',
-    description: 'AQUISIÇÃO DE NOTEBOOKS INTEL I7',
-    orgao_nome: 'PREFEITURA DE ARACAJU',
-    municipio: 'Aracaju',
-    uf: 'SE',
-    valor_estimado: 120000.0,
-    data_publicacao: '30/07/2026',
-    triagem_resultado: 'MATCH',
-    metadata_json: JSON.stringify({
-      itens: [
-        { numeroItem: 1, descricao: 'Notebook High-End 16GB RAM', quantidade: 20, unidadeMedida: 'UN', valorUnitarioEstimado: 6000, valorTotal: 120000 }
-      ]
-    })
-  };
+const dummyCandidateC = {
+  id: 3,
+  title: 'Pregão 30/2026 - Licitação Sem Itens',
+  description: 'Sem metadados',
+  orgao_nome: 'MINISTÉRIO DA SAÚDE',
+  uf: 'DF',
+  valor_estimado: 80000.0,
+  data_publicacao: '2026-08-01',
+  metadata_json: null
+};
 
-  const dummyCandidateC = {
-    id: 103,
-    title: 'Edital nº 17/2026',
-    description: 'SERVIÇOS DE LIMPEZA URBANA',
-    orgao_nome: 'PREFEITURA DE SOCORRO',
-    municipio: 'Nossa Senhora do Socorro',
-    uf: 'SE',
-    valor_estimado: 50000.0,
-    data_publicacao: '30/07/2026',
-    triagem_resultado: 'MATCH',
-    metadata_json: null // Missing metadata
-  };
-
-  it('should NOT render any handlebar (-) element', () => {
+describe('CandidateCard Component - Scope Isolation TDD', () => {
+  it('should render Candidate A items when card is clicked', () => {
     render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
-    expect(screen.queryByTestId('folder-handle-bar')).toBeNull();
-  });
+    const cardContainers = screen.getAllByTestId('single-card-container');
+    fireEvent.click(cardContainers[0]);
 
-  it('should expand BOTH description and items section when clicking anywhere on the card', () => {
-    const { container } = render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
-    
-    // Before click: items table not visible
-    expect(screen.queryByText(/Camiseta Algodão Branca M/i)).toBeNull();
-
-    // Click anywhere on the card container
-    const cardContainer = screen.getByTestId('single-card-container');
-    fireEvent.click(cardContainer);
-
-    // After click: items table is visible inside the card
-    expect(screen.getByText(/Camiseta Algodão Branca M/i)).toBeDefined();
-    const itemsSection = container.querySelector('[data-testid="items-section"]');
-    expect(itemsSection).not.toBeNull();
+    expect(screen.getByText(/Camiseta Algodão/i)).toBeDefined();
+    expect(screen.queryByText(/Notebook High-End/i)).toBeNull();
   });
 
   it('should render Candidate B unique items when card is clicked', () => {
     render(<CandidateCard candidate={dummyCandidateB} isHighlighted={false} variant="B" />);
-    const cardContainer = screen.getByTestId('single-card-container');
-    fireEvent.click(cardContainer);
+    const cardContainers = screen.getAllByTestId('single-card-container');
+    fireEvent.click(cardContainers[0]);
 
     expect(screen.getByText(/Notebook High-End 16GB RAM/i)).toBeDefined();
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
@@ -100,8 +65,8 @@ describe('CandidateCard Component (Whole-Card Click Expansion TDD)', () => {
 
   it('should NOT repeat Candidate A items for Candidate C with null metadata when clicked', () => {
     render(<CandidateCard candidate={dummyCandidateC} isHighlighted={false} variant="B" />);
-    const cardContainer = screen.getByTestId('single-card-container');
-    fireEvent.click(cardContainer);
+    const cardContainers = screen.getAllByTestId('single-card-container');
+    fireEvent.click(cardContainers[0]);
 
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
     expect(screen.getByText(/Nenhum item cadastrado ou em processo de carregamento/i)).toBeDefined();

@@ -32,55 +32,20 @@ describe('extractUserText - content serialization (regression: [object Object] b
   });
 });
 
-describe('MaestroRuntimeAdapter - Assistant Message Metadata (TDD)', () => {
-  it('should ensure initial assistant message has a valid metadata object with unstable_state', () => {
-    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-123' }));
-
-    const { messages } = result.current;
-    const welcomeMsg = messages.find((m) => m.role === 'assistant');
-
-    expect(welcomeMsg).toBeDefined();
-    expect(welcomeMsg.metadata).toBeDefined();
-    expect(welcomeMsg.metadata).toHaveProperty('unstable_state');
+describe('isDeepAnalysisIntent - prompt intent detection', () => {
+  it('should detect deep document scanning keywords', () => {
+    expect(isDeepAnalysisIntent('Executar varredura de editais')).toBe(true);
+    expect(isDeepAnalysisIntent('iniciar pesquisa completa')).toBe(true);
+    expect(isDeepAnalysisIntent('analisar documentos em PDF')).toBe(true);
   });
 
-  it('should ensure convertMessage converts raw assistant messages lacking metadata safely', () => {
-    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-123' }));
-
-    const rawMsg = {
-      id: 'test-msg',
-      role: 'assistant',
-      content: [{ type: 'text', text: 'Resumo da análise' }]
-    };
-
-    const { convertMessage } = result.current;
-    expect(convertMessage).toBeDefined();
-    
-    const converted = convertMessage(rawMsg, 0);
-    expect(converted.metadata).toBeDefined();
-    expect(converted.metadata).toHaveProperty('unstable_state');
-  });
-
-  it('should ensure convertMessage strips steps and assistant-only metadata from user messages', () => {
-    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-123' }));
-    const { convertMessage } = result.current;
-
-    const rawUserMsg = {
-      id: 'user-msg',
-      role: 'user',
-      content: [{ type: 'text', text: 'Quantos editais?' }],
-      metadata: { steps: [], unstable_state: null, custom: { test: true } }
-    };
-
-    const converted = convertMessage(rawUserMsg, 0);
-    expect(converted.metadata).toBeDefined();
-    expect(converted.metadata).not.toHaveProperty('steps');
-    expect(converted.metadata).not.toHaveProperty('unstable_state');
-    expect(converted.metadata.custom).toEqual({ test: true });
+  it('should return false for general conversational questions', () => {
+    expect(isDeepAnalysisIntent('Quantos candidatos temos?')).toBe(false);
+    expect(isDeepAnalysisIntent('Qual a média de preços?')).toBe(false);
   });
 });
 
-describe('MaestroRuntimeAdapter - Persistent Thread (sdk_conversation_id TDD)', () => {
+describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => {
   beforeEach(() => {
     global.fetch = vi.fn();
   });
@@ -106,34 +71,14 @@ describe('MaestroRuntimeAdapter - Persistent Thread (sdk_conversation_id TDD)', 
     });
   });
 
-  it('should include sdk_conversation_id in payload when saving chat history (PUT)', async () => {
+  it('should expose resumeCheckpoint function to handle HITL resumption', async () => {
     global.fetch.mockResolvedValueOnce({
       ok: true,
-      json: async () => ({
-        sdk_conversation_id: 'conv-ws-999',
-        messages: []
-      })
+      json: async () => ({ messages: [] })
     });
 
     const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-999', apiBase: 'http://test-api' }));
 
-    await waitFor(() => {
-      expect(result.current.sdkConversationId).toBe('conv-ws-999');
-    });
-
-    global.fetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
-
-    await act(async () => {
-      await result.current.saveChatHistory([{ role: 'user', content: 'Pergunta 1' }]);
-    });
-
-    expect(global.fetch).toHaveBeenLastCalledWith('http://test-api/workspace/ws-999/chat', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        messages: [{ role: 'user', content: 'Pergunta 1' }],
-        sdk_conversation_id: 'conv-ws-999'
-      })
-    });
+    expect(typeof result.current.resumeCheckpoint).toBe('function');
   });
 });

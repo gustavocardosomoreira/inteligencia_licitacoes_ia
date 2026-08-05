@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useExternalStoreRuntime } from '@assistant-ui/react';
 
 const API_BASE = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
 
@@ -28,7 +27,6 @@ export function extractUserText(userContent) {
   if (typeof userContent === 'string') return userContent.trim();
   if (!userContent) return '';
 
-  // Handle bare array of content parts: [{type: 'text', text: '...'}]
   if (Array.isArray(userContent)) {
     return userContent
       .filter((part) => part.type === 'text')
@@ -37,8 +35,7 @@ export function extractUserText(userContent) {
       .trim();
   }
 
-  // Handle wrapped object with .content array (AppendMessage format)
-  if (Array.isArray(userContent.content)) {
+  if (Array.isArray(userContent?.content)) {
     return userContent.content
       .filter((part) => part.type === 'text')
       .map((part) => part.text)
@@ -51,8 +48,7 @@ export function extractUserText(userContent) {
 }
 
 /**
- * Helper to determine if a message prompt requests deep document scanning (PDF/doc analysis)
- * vs a conversational metadata question (e.g., candidate counts, price stats, general questions).
+ * Helper to determine if a message prompt requests deep document scanning vs conversational Q&A.
  */
 export function isDeepAnalysisIntent(userText) {
   if (!userText || typeof userText !== 'string') return false;
@@ -73,7 +69,8 @@ export function isDeepAnalysisIntent(userText) {
     'iniciar varredura',
     'iniciar análise',
     'iniciar analise',
-    'scan'
+    'scan',
+    'pesquisa completa'
   ];
 
   return scanKeywords.some((keyword) => textLower.includes(keyword));
@@ -87,12 +84,12 @@ function emitClientToolCall(toolName, args, workspaceId) {
 
   const detail = { toolName, args, workspaceId, timestamp: Date.now() };
 
-  // Generic client tool call event
   window.dispatchEvent(new CustomEvent('maestro:client_tool_call', { detail }));
 
-  // Specific tool events (destacar_candidato, filtrar_lista, rolar_para_card)
   if (toolName === 'destacar_candidato') {
     window.dispatchEvent(new CustomEvent('maestro:destacar_candidato', { detail: args }));
+  } else if (toolName === 'salvar_analise') {
+    window.dispatchEvent(new CustomEvent('maestro:candidato_analisado', { detail: args }));
   } else if (toolName === 'filtrar_lista') {
     window.dispatchEvent(new CustomEvent('maestro:filtrar_lista', { detail: args }));
   } else if (toolName === 'rolar_para_card') {
@@ -104,22 +101,16 @@ function emitClientToolCall(toolName, args, workspaceId) {
 
 /**
  * Custom hook managing Maestro agent thread state & SSE stream connection.
- * Integrates directly with @assistant-ui/react via useExternalStoreRuntime.
- *
- * @param {Object} params
- * @param {string} params.workspaceId - ID of the active workspace
- * @param {string} [params.apiBase] - Base API URL override
+ * Supports standard AgentEventType names (thought, tool_call, tool_result, checkpoint, message, artifact).
  */
 export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const [messages, setMessages] = useState([WELCOME_MESSAGE]);
   const [thoughts, setThoughts] = useState([]);
+  const [activeCheckpoint, setActiveCheckpoint] = useState(null);
   const [sdkConversationId, setSdkConversationId] = useState(null);
   const [isRunning, setIsRunning] = useState(false);
   const eventSourceRef = useRef(null);
 
-  /**
-   * Stop active EventSource SSE stream safely.
-   */
   const stopStream = useCallback(() => {
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
@@ -128,16 +119,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     setIsRunning(false);
   }, []);
 
-  // Cleanup SSE connection on unmount or workspace change
   useEffect(() => {
     return () => {
       stopStream();
     };
   }, [workspaceId, stopStream]);
 
-  /**
-   * Save workspace chat thread state back via PUT /api/workspace/${workspaceId}/chat
-   */
   const saveChatHistory = useCallback(
     async (msgsToSave) => {
       if (!workspaceId || !msgsToSave || msgsToSave.length === 0) return;
@@ -163,14 +150,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     [workspaceId, apiBase, sdkConversationId]
   );
 
-  /**
-   * Hydrate chat history when active workspaceId changes
-   */
   useEffect(() => {
     if (!workspaceId) return;
 
     let isMounted = true;
     setThoughts([]);
+    setActiveCheckpoint(null);
 
     fetch(`${apiBase}/workspace/${workspaceId}/chat`)
       .then((res) => {
@@ -183,25 +168,22 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           setSdkConversationId(data.sdk_conversation_id);
         }
         if (data.messages && Array.isArray(data.messages) && data.messages.length > 0) {
-          const hydrated = data.messages.map((item, idx) => {
-            const isUser = item.role === 'user';
-            return {
-              id: String(item.id || `msg-${idx}-${Date.now()}`),
-              role: item.role,
-              content: typeof item.content === 'string'
-                ? [{ type: 'text', text: item.content }]
-                : (Array.isArray(item.content) ? item.content : [{ type: 'text', text: String(item.content || '') }]),
-              metadata: isUser
-                ? { custom: {} }
-                : {
-                    unstable_state: null,
-                    unstable_annotations: [],
-                    unstable_data: [],
-                    custom: {},
-                    steps: []
-                  }
-            };
-          });
+          const hydrated = data.messages.map((item, idx) => ({
+            id: String(item.id || `msg-${idx}-${Date.now()}`),
+            role: item.role,
+            content: typeof item.content === 'string'
+              ? [{ type: 'text', text: item.content }]
+              : (Array.isArray(item.content) ? item.content : [{ type: 'text', text: String(item.content || '') }]),
+            metadata: item.role === 'user'
+              ? { custom: {} }
+              : {
+                  unstable_state: null,
+                  unstable_annotations: [],
+                  unstable_data: [],
+                  custom: {},
+                  steps: []
+                }
+          }));
           setMessages(hydrated);
         } else {
           setMessages([WELCOME_MESSAGE]);
@@ -218,23 +200,19 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
   /**
    * Connect to the SSE stream of /api/workspace/${workspaceId}/deep_analysis/stream
-   * and process incoming events: raciocinio, tool_call, candidato_analisado, checkpoint, concluido, erro.
+   * and process incoming events: thought, tool_call, tool_result, checkpoint, message, artifact, error.
    */
   const connectStream = useCallback(
-    (candidateIds = null) => {
+    (streamUrlOverride = null) => {
       if (!workspaceId) return;
 
       stopStream();
       setIsRunning(true);
+      setActiveCheckpoint(null);
 
-      let streamUrl = `${apiBase}/workspace/${workspaceId}/deep_analysis/stream`;
-      if (candidateIds && candidateIds.length > 0) {
-        streamUrl += `?candidate_ids=${candidateIds.join(',')}`;
-      }
-
+      const streamUrl = streamUrlOverride || `${apiBase}/workspace/${workspaceId}/deep_analysis/stream`;
       const assistantMsgId = `assistant-${Date.now()}`;
 
-      // Initialize assistant message placeholder in state
       setMessages((prev) => [
         ...prev,
         {
@@ -262,10 +240,9 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       let accumulatedText = 'Iniciando análise com o Agente Maestro...\n\n';
       let currentThoughts = [];
 
-      // Helper to update assistant message content
       const updateAssistantMessage = (newText, newThoughts = currentThoughts) => {
         setMessages((prev) => {
-          const updated = prev.map((msg) => {
+          return prev.map((msg) => {
             if (msg.id !== assistantMsgId) return msg;
 
             const parts = [];
@@ -293,12 +270,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               }
             };
           });
-          return updated;
         });
       };
 
-      // Event: raciocinio
-      es.addEventListener('raciocinio', (event) => {
+      // Event: thought / raciocinio
+      const handleThought = (event) => {
         try {
           const data = JSON.parse(event.data);
           const thoughtStep = data.thoughts || data.raciocinio || data.message || (typeof data === 'string' ? data : JSON.stringify(data));
@@ -308,18 +284,19 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
           updateAssistantMessage(accumulatedText, currentThoughts);
         } catch (err) {
-          console.error('Erro ao processar evento SSE raciocinio:', err);
+          console.error('Erro ao processar evento SSE thought:', err);
         }
-      });
+      };
+      es.addEventListener('thought', handleThought);
+      es.addEventListener('raciocinio', handleThought);
 
-      // Event: tool_call (client tool calls)
+      // Event: tool_call
       es.addEventListener('tool_call', (event) => {
         try {
           const data = JSON.parse(event.data);
           const toolName = data.tool_name || data.name || data.tool;
           const args = data.arguments || data.args || {};
 
-          // Emit client tool call for UI interaction (destacar_candidato, filtrar_lista, rolar_para_card)
           emitClientToolCall(toolName, args, workspaceId);
 
           accumulatedText += `\n\n🛠️ **Ferramenta Executada**: \`${toolName}\`\n\`\`\`json\n${JSON.stringify(args, null, 2)}\n\`\`\`\n`;
@@ -329,51 +306,77 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       });
 
-      // Event: candidato_analisado
-      es.addEventListener('candidato_analisado', (event) => {
+      // Event: tool_result
+      es.addEventListener('tool_result', (event) => {
         try {
           const data = JSON.parse(event.data);
-          const candId = data.candidate_id || data.id || '';
-          const titulo = data.titulo || data.title || 'Edital/Candidato';
-          const statusStr = data.triagem_resultado || data.status || 'Analisado';
-
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('maestro:candidato_analisado', { detail: data }));
+          if (data.candidate_id) {
+            emitClientToolCall('salvar_analise', data, workspaceId);
           }
-
-          accumulatedText += `\n- 🔍 **Candidato #${candId}**: ${titulo} → \`${statusStr}\``;
-          updateAssistantMessage(accumulatedText, currentThoughts);
         } catch (err) {
-          console.error('Erro ao processar evento SSE candidato_analisado:', err);
+          console.error('Erro ao processar evento SSE tool_result:', err);
         }
       });
 
-      // Event: checkpoint
-      es.addEventListener('checkpoint', (event) => {
+      // Event: checkpoint / solicitar_decisao_usuario
+      const handleCheckpoint = (event) => {
         try {
           const data = JSON.parse(event.data);
+          setActiveCheckpoint(data);
+
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('maestro:checkpoint', { detail: data }));
           }
 
-          accumulatedText += `\n\n⏸️ **Checkpoint HITL Solicitado**\n${data.mensagem || 'Aguardando ação do usuário...'}`;
+          accumulatedText += `\n\n⏸️ **Checkpoint HITL Solicitado**\n${data.pergunta || data.mensagem || 'Aguardando orientação do usuário...'}`;
           updateAssistantMessage(accumulatedText, currentThoughts);
           setIsRunning(false);
         } catch (err) {
           console.error('Erro ao processar evento SSE checkpoint:', err);
         }
+      };
+      es.addEventListener('checkpoint', handleCheckpoint);
+
+      // Event: message
+      es.addEventListener('message', (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          const msgText = typeof data === 'string' ? data : (data.content || data.mensagem || JSON.stringify(data));
+          accumulatedText += `\n\n${msgText}`;
+          updateAssistantMessage(accumulatedText, currentThoughts);
+        } catch (err) {
+          console.error('Erro ao processar evento SSE message:', err);
+        }
       });
 
-      // Event: concluido
-      es.addEventListener('concluido', (event) => {
+      // Event: artifact
+      es.addEventListener('artifact', (event) => {
         try {
           const data = JSON.parse(event.data);
           if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('maestro:concluido', { detail: data }));
+            window.dispatchEvent(new CustomEvent('maestro:artifact', { detail: data }));
           }
+          accumulatedText += `\n\n📊 **Relatório Gerado**:\n\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\`\n`;
+          updateAssistantMessage(accumulatedText, currentThoughts);
+        } catch (err) {
+          console.error('Erro ao processar evento SSE artifact:', err);
+        }
+      });
 
-          const resumo = data.resumo || data.mensagem || 'Análise profunda concluída com sucesso.';
-          accumulatedText += `\n\n✅ **Análise Profunda Concluída!**\n${resumo}`;
+      // Legacy event adapters for backward compatibility
+      es.addEventListener('candidato_analisado', (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          emitClientToolCall('salvar_analise', data, workspaceId);
+        } catch (err) {
+          console.error('Erro ao processar candidato_analisado:', err);
+        }
+      });
+
+      es.addEventListener('concluido', (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          accumulatedText += `\n\n✅ **Análise Concluída!**\n${data.mensagem || ''}`;
           updateAssistantMessage(accumulatedText, currentThoughts);
         } catch (err) {
           console.error('Erro ao processar evento SSE concluido:', err);
@@ -382,12 +385,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       });
 
-      // Event: erro
       es.addEventListener('erro', (event) => {
         try {
           const data = JSON.parse(event.data);
-          const errMsg = data.mensagem || data.erro || 'Ocorreu um erro na análise.';
-          accumulatedText += `\n\n❌ **Falha na Execução**: ${errMsg}`;
+          accumulatedText += `\n\n❌ **Erro**: ${data.mensagem || data.erro || 'Falha na execução.'}`;
           updateAssistantMessage(accumulatedText, currentThoughts);
         } catch (err) {
           console.error('Erro ao processar evento SSE erro:', err);
@@ -396,9 +397,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       });
 
-      // General error handler
       es.onerror = (err) => {
-        console.warn('Conexão SSE encerrada ou interrompida:', err);
+        console.warn('Conexão SSE encerrada:', err);
         stopStream();
       };
     },
@@ -406,10 +406,39 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   );
 
   /**
-   * Send a new user message with intent-based prompt routing:
-   * - Deep Analysis Intent -> Calls POST /iniciar and connects to EventSource SSE stream
-   * - Metadata / Conversational Intent -> Calls POST /api/workspace/${workspaceId}/chat for instant stats response
+   * Resumes the agent after a HITL checkpoint by calling POST /resume
    */
+  const resumeCheckpoint = useCallback(
+    async (checkpointId, userChoice) => {
+      if (!workspaceId) return;
+
+      try {
+        setIsRunning(true);
+        setActiveCheckpoint(null);
+
+        const res = await fetch(`${apiBase}/workspace/${workspaceId}/deep_analysis/resume`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            checkpoint_id: checkpointId,
+            resposta: typeof userChoice === 'string' ? userChoice : JSON.stringify(userChoice)
+          })
+        });
+
+        if (!res.ok) {
+          throw new Error(`Erro ao retomar agent: HTTP ${res.status}`);
+        }
+
+        // Connect to the resumed SSE stream
+        connectStream(`${apiBase}/workspace/${workspaceId}/deep_analysis/stream`);
+      } catch (err) {
+        console.error('Erro ao retomar checkpoint:', err);
+        setIsRunning(false);
+      }
+    },
+    [workspaceId, apiBase, connectStream]
+  );
+
   const onNewMessage = useCallback(
     async (userContent) => {
       const text = extractUserText(userContent);
@@ -419,33 +448,25 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         id: `user-${Date.now()}`,
         role: 'user',
         content: [{ type: 'text', text }],
-        metadata: {
-          custom: {}
-        }
+        metadata: { custom: {} }
       };
 
       const updatedWithUser = [...messages, userMsg];
       setMessages(updatedWithUser);
 
       if (isDeepAnalysisIntent(text)) {
-        // Deep document scan requested
         try {
           await fetch(`${apiBase}/workspace/${workspaceId}/deep_analysis/iniciar`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              mensagem_livre: text,
-              apenas_potencial: 'ALTO',
-              limite: 10
-            })
+            body: JSON.stringify({ prompt_adicional: text })
           });
         } catch (err) {
-          console.warn('Aviso: endpoint /iniciar respondeu com erro ou não exigido:', err);
+          console.warn('Aviso: endpoint /iniciar:', err);
         }
 
         connectStream();
       } else {
-        // Metadata / Conversational Chat Q&A
         setIsRunning(true);
         const assistantMsgId = `assistant-${Date.now()}`;
 
@@ -461,14 +482,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           }
 
           const data = await res.json();
+          const responseText = data.response || 'Resposta do workspace processada.';
 
-          if (data.requires_deep_analysis) {
-            setIsRunning(false);
-            connectStream();
-            return;
-          }
-
-          const responseText = data.response || 'Não foi possível obter a resposta do workspace.';
           const assistantMsg = {
             id: assistantMsgId,
             role: 'assistant',
@@ -486,90 +501,24 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           setMessages(updatedWithAssistant);
           saveChatHistory(updatedWithAssistant);
         } catch (err) {
-          console.error('Erro na resposta do chat do workspace:', err);
-          const errorMsg = {
-            id: assistantMsgId,
-            role: 'assistant',
-            content: [{ type: 'text', text: `❌ Erro ao consultar workspace: ${err.message}` }],
-            metadata: {
-              unstable_state: null,
-              unstable_annotations: [],
-              unstable_data: [],
-              custom: {},
-              steps: []
-            }
-          };
-          const updatedWithError = [...updatedWithUser, errorMsg];
-          setMessages(updatedWithError);
-          saveChatHistory(updatedWithError);
+          console.error('Erro no chat:', err);
         } finally {
           setIsRunning(false);
         }
       }
     },
-    [workspaceId, apiBase, messages, connectStream, saveChatHistory]
+    [workspaceId, messages, apiBase, connectStream, saveChatHistory]
   );
 
-  /**
-   * Helper converter ensuring message objects have compliant metadata fields for @assistant-ui/react.
-   */
-  const convertMessage = useCallback((msg) => {
-    if (!msg) return msg;
-    if (msg.role === 'assistant') {
-      return {
-        ...msg,
-        metadata: {
-          unstable_state: null,
-          unstable_annotations: [],
-          unstable_data: [],
-          custom: {},
-          steps: [],
-          ...(msg.metadata || {})
-        }
-      };
-    }
-    if (msg.role === 'user') {
-      const cleanMeta = { custom: {}, ...(msg.metadata || {}) };
-      delete cleanMeta.steps;
-      delete cleanMeta.unstable_state;
-      delete cleanMeta.unstable_annotations;
-      delete cleanMeta.unstable_data;
-      return {
-        ...msg,
-        metadata: cleanMeta
-      };
-    }
-    return msg;
-  }, []);
-
-  // External store adapter configuration for @assistant-ui/react
-  const storeAdapter = {
-    messages,
-    setMessages,
-    isRunning,
-    convertMessage,
-    onNew: async (message) => {
-      await onNewMessage(message);
-    },
-    onCancel: async () => {
-      stopStream();
-    }
-  };
-
-  // Instantiate runtime with useExternalStoreRuntime from @assistant-ui/react
-  const runtime = useExternalStoreRuntime(storeAdapter);
-
   return {
-    runtime,
     messages,
     thoughts,
+    activeCheckpoint,
     sdkConversationId,
     isRunning,
-    convertMessage,
     onNewMessage,
     connectStream,
-    stopStream,
-    saveChatHistory
+    resumeCheckpoint,
+    stopStream
   };
 }
-
