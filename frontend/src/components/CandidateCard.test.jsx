@@ -46,29 +46,32 @@ const dummyCandidateC = {
 
 describe('CandidateCard Component - Scope Isolation TDD', () => {
   it('should render Candidate A items when card is clicked', () => {
-    render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
-    const cardContainers = screen.getAllByTestId('single-card-container');
-    fireEvent.click(cardContainers[0]);
+    const { unmount } = render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
+    const cardContainer = screen.getByTestId('single-card-container');
+    fireEvent.click(cardContainer);
 
     expect(screen.getByText(/Camiseta Algodão/i)).toBeDefined();
     expect(screen.queryByText(/Notebook High-End/i)).toBeNull();
+    unmount();
   });
 
   it('should render Candidate B unique items when card is clicked', () => {
-    render(<CandidateCard candidate={dummyCandidateB} isHighlighted={false} variant="B" />);
-    const cardContainers = screen.getAllByTestId('single-card-container');
-    fireEvent.click(cardContainers[0]);
+    const { unmount } = render(<CandidateCard candidate={dummyCandidateB} isHighlighted={false} variant="B" />);
+    const cardContainer = screen.getByTestId('single-card-container');
+    fireEvent.click(cardContainer);
 
     expect(screen.getByText(/Notebook High-End 16GB RAM/i)).toBeDefined();
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
+    unmount();
   });
 
   it('should NOT repeat Candidate A items for Candidate C with null metadata when clicked', () => {
-    render(<CandidateCard candidate={dummyCandidateC} isHighlighted={false} variant="B" />);
-    const cardContainers = screen.getAllByTestId('single-card-container');
-    fireEvent.click(cardContainers[0]);
+    const { unmount } = render(<CandidateCard candidate={dummyCandidateC} isHighlighted={false} variant="B" />);
+    const cardContainer = screen.getByTestId('single-card-container');
+    fireEvent.click(cardContainer);
 
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
     expect(screen.getByText(/Nenhum item cadastrado ou em processo de carregamento/i)).toBeDefined();
+    unmount();
   });
 });
