@@ -1,16 +1,17 @@
-# 🏗️ Visão Macro: Sistema Agêntico de Análise Profunda e Pesquisa de Preços
+# 🏗️ Visão Macro & Especificação Técnica: Sistema Agêntico Maestro (SDK Agent Loop)
 
-> Documento consolidado e evoluído refletindo a arquitetura agêntica com o SDK `google.antigravity`, o frontend unificado `@assistant-ui/react` (Redesign Ideia 4) e a integração do NotebookLM com fallback local.
+`effort-slug`: `maestro-sdk-loop`
+`status`: `RESOLVED / PROD-READY`
 
 ---
 
 ## 1. Filosofia de Design e Dinâmica do App
 
-```
-"O agente orquestra e aprofunda via NotebookLM (ou Fallback Local), o dashboard exibe em tempo real, o humano direciona."
+```text
+"O agente Maestro orquestra a pesquisa de mercado autonomamente via SDK google.antigravity, o dashboard sincroniza via client tools em tempo real, o humano intervém sem travar a aplicação."
 ```
 
-O aplicativo combina a potência da inteligência agêntica com um dashboard interativo não intrusivo. Os *cards* das contratações no painel do workspace mantêm o usuário sincronizado e empoderado. A pesquisa de mercado ranqueia e analisa candidatos sequencialmente, perseguindo autonomamente o quórum de 3 preços do Art. 23 da Lei 14.133/2021.
+O aplicativo combina a inteligência agêntica do Maestro com um dashboard interativo não intrusivo. A pesquisa de mercado analisa candidatos sequencialmente perseguindo autonomamente o quórum de **5 preços válidos** ($\text{score} \ge 80\%$) conforme o Art. 23 da Lei 14.133/2021.
 
 ---
 
@@ -18,57 +19,53 @@ O aplicativo combina a potência da inteligência agêntica com um dashboard int
 
 ```mermaid
 flowchart TB
-    subgraph FASE_INICIAL ["Fase 1: Triagem & Pré-filtragem"]
-        U["Usuário insere TR ou Texto"] --> O["Maestro gera CriteriosBusca"]
-        O --> B["Busca PNCP e Atas RP<br/>(3 queries simultâneas)"]
-        B --> T["Pré-filtragem SLM / Metadados<br/>(Reordena por relevância: MATCH/PARTIAL/DISCARD)"]
-        T --> L["Fila de Contratações (100vh)<br/>no Dashboard"]
+    subgraph FASE_INICIAL ["Fase 1: Ingestão & Pré-filtragem"]
+        U["Usuário insere TR ou Texto no Workspace"] --> O["Extração de critérios e ingesta PNCP"]
+        O --> L["Fila de Contratações (100vh) no Dashboard"]
     end
 
-    subgraph FASE_PROFUNDA ["Fase 2: Análise Profunda (SDK google.antigravity)"]
-        L -->|"Análise Profunda em Lote<br/>ou Botão Individual no Card"| M["🎯 MAESTRO (google.antigravity SDK)<br/>sdk_conversation_id + compaction_threshold (50k)"]
+    subgraph FASE_PROFUNDA ["Fase 2: Análise Profunda Agêntica (SDK google.antigravity)"]
+        L -->|"Pesquisa Completa / Chat"| M["🎯 MAESTRO (google.antigravity SDK Agent)<br/>stream_run() + SQLiteSession"]
         
-        M -->|Analista Primário| NL["NotebookLMDeepAnalysisTool<br/>(Google RPC)"]
-        M -->|Fallback Transparente| WK["LocalDeepAnalysisTool<br/>(PyPDF + Flash Workers)"]
+        M -->|Extração Factual| EX["extrair_especificacoes(alvo, arquivo)"]
+        M -->|Qualitative Q&A| LD["ler_documento(candidate_id, pergunta, estrategia)"]
+        M -->|CoT Component Grade| CP["comparar_itens(candidate_id)"]
+        M -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
         
-        NL --> EVAL
-        WK --> EVAL
+        CP --> EVAL{"Avaliação de Score & Quórum Art. 23"}
+        EVAL -->|Valid Count >= 5| RPT["gerar_relatorio_art23()"]
+        EVAL -->|Exaustão de Candidatos / Dúvida Recorrente| HITL["solicitar_decisao_usuario()<br/>HitlCheckpointInterrupt"]
         
-        EVAL{"Avaliação de Score & Quórum"}
-        EVAL -->|Score >= 0.80| AUTO["Auto-Aprovação Silenciosa<br/>Salva tabela no card accordion"]
-        EVAL -->|Score < 0.80 ou Quorum < 3| HITL["Tool solicitar_decisao_usuario<br/>Modal Glassmorphic HITL"]
-        
-        AUTO --> SSE["📡 Streaming SSE & Client Tools<br/>(destacar_candidato, filtrar_lista)"]
+        SV --> SSE["📡 Streaming Generic AgentEvents<br/>(thought, tool_call, tool_result, checkpoint, message, artifact)"]
         HITL --> SSE
     end
 ```
 
 ---
 
-## 3. Dinâmica HITL, Auto-Aprovação e Conservação de Dados
+## 3. Dinâmica HITL (Stateless Suspension), Auto-Aprovação e Conservação de Dados
 
 1. **Auto-Aprovação Silenciosa ($\ge 0.80$ / MATCH 100%)**:
-   Contratações avaliadas com similaridade $\ge 80\%$ (incluindo pontuação $1.0$ / MATCH 100%) são **auto-aprovadas silenciosamente**. O sistema extrai a tabela de especificações técnicas/preços, acopla no accordion do card do candidato e prossegue automaticamente para atingir o quórum de 3 preços do Art. 23.
-2. **HITL Agêntico Autônomo**:
-   O Agente Maestro chama a ferramenta `solicitar_decisao_usuario(motivo, opcoes)` apenas quando encontra similaridade parcial ($50\% \le \text{score} < 80\%$) ou quando os candidatos da lista se esgotam sem atingir o quórum legal de 3 preços.
-3. **Conservação Incremental de Dados**:
-   Nenhuma contratação pesquisada é descartada ou apagada do SQLite. Relaxar critérios amplia a amostragem sem remover itens idênticos já salvos.
-4. **Client Tool Calls (Fire-and-Forget)**:
-   Ações visuais como `destacar_candidato`, `filtrar_lista` e `rolar_para_card` são emitidas via SSE de forma unidirecional (sem travar a IA).
+   Contratações avaliadas com similaridade $\ge 80\%$ são aprovadas e salvas via `salvar_analise`. O sistema extrai a tabela de especificações técnicas/preços e atualiza o card accordion no dashboard em tempo real.
+2. **Arquitetura Stateless Suspension (HITL Protocol)**:
+   Quando o Maestro chama `solicitar_decisao_usuario`, a ferramenta dispara a exceção `HitlCheckpointInterrupt`. O serviço serializa o estado (`HitlState`) na coluna `hitl_state_json` do workspace e encerra a requisição HTTP. A retomada ocorre via `POST /api/workspace/{id}/deep_analysis/resume`, injetando uma mensagem do tipo `Tool Return` na memória do agente.
+3. **Quórum Art. 23 de 5 Preços Válidos**:
+   O relatório final estatístico (Média, Mediana, P25, P75) é gerado via `gerar_relatorio_art23` assim que atingida a amostra válida de 5 candidatos.
+4. **Client Tool Calls (UI Side-Effects)**:
+   Interações visuais (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) são emitidas como `tool_call` / `tool_result` e capturadas pelos hooks do React para animações do DOM.
 
 ---
 
-## 4. O Frontend em Ação (Redesign Ideia 4 & `@assistant-ui/react`)
+## 4. O Frontend em Ação (`@assistant-ui/react` & MaestroRuntimeAdapter)
 
-- **`AgentChatWindow.jsx`**: Desenvolvido sobre `@assistant-ui/react` em Modo Completo. Histórico de chat hidratado via `GET/PUT /api/workspaces/{workspace_id}/chat`. Passos de pensamento recolhidos no accordion `<Reasoning>`.
-- **`CandidateQueue.jsx`**: Listagem em altura total (100vh) com suporte a layout Ideia 4 (Floating Command Bar + Modal Glassmorphic) e seletor para Ideia 1 (Drawer Retrátil).
-- **`CandidateCard.jsx` & `DeepAnalysisView.jsx`**: Exibe o accordion de itens/especificações extraídos por IA em formato Markdown e o botão individual `🔬 Análise`.
+- **`AgentChatWindow.jsx`**: Desenvolvido sobre `@assistant-ui/react` consumindo `useExternalStoreRuntime`. Raciocínio agêntico exibido em bloco recolhível `<Reasoning>`.
+- **`CandidateQueue.jsx`**: Listagem em altura total (100vh) com suporte a layout Floating Command Bar e Modal Glassmorphic.
+- **`CandidateCard.jsx` & `DeepAnalysisView.jsx`**: Exibe o accordion de itens/especificações extraídos por IA em formato Markdown.
 
 ---
 
-## 5. Soluções Implementadas & Arquitetura Atualizada (Julho 2026)
+## 5. Soluções Implementadas & Arquitetura Atualizada (Agosto 2026)
 
-- **Unificação dos Agentes no SDK `google.antigravity`**: `MaestroAgentService` instanciado via SDK nativo, com `thoughts`, `tool_calls`, `compaction_threshold` (50k) e `sdk_conversation_id`.
-- **Persistência de Conversa**: Histórico de chat persistido no SQLite (`workspace_chats`) e associado ao workspace.
-- **Roteamento `RouterLLM`**: Tiers `maestro` (Pro) e `worker` (Flash) mantendo circuit breaker e retry exponencial.
-- **Resiliência NotebookLM**: Ingestão primária via NotebookLM com fallback transparente para `LocalDeepAnalysisTool`.
+- **Unificação no SDK `google.antigravity`**: `MaestroAgentService` instanciado via SDK nativo com `AgentProtocol` (`stream_run` e `build_resume_history`).
+- **Catalog de 10 Ferramentas de Domínio**: `backend/app/domain/tools.py` expõe `extrair_especificacoes`, `ler_documento`, `comparar_itens`, `salvar_analise`, `gerar_relatorio_art23`, `solicitar_decisao_usuario`, `destacar_candidato`, `buscar_pncp`, `obter_detalhes_candidato`, `listar_candidatos`.
+- **Etiquetagem AI de Documentos**: `FiltragemArquivosService` marca arquivos com `[RECOMENDADO_LEITURA]` ou `[RUIDO_BUROCRATICO]`.

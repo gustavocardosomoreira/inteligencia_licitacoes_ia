@@ -1,36 +1,34 @@
 # Architecture & System Navigation
 
-This directory documents the core architectural pillars, agent skill specifications, and system design for **Inteligência de Licitações IA**.
+This directory documents the core technical architecture pillars, system specifications, and design history for **Inteligência de Licitações IA**.
 
-## End-to-End System Pipeline
+---
+
+## Active System Architecture
 
 ```mermaid
-flowchart TD
-    A["User Search Query / TR Input"] --> B["Quad-Query Expansion Engine (3 Queries)"]
-    B --> C["PNCP API & Atas RP Integration"]
-    C --> D["Candidate Pool Ingestion"]
-    
-    subgraph PreTriage ["Phase 1: SLM Pre-Filtering (Ranking)"]
-        D --> E{"Metadados / Regex Filtering"}
-        E -->|Candidate Match| G["Batch SLM Pre-Filtering (Gemini Flash)<br/>Reorders list: MATCH / PARTIAL / DISCARD"]
+flowchart TB
+    subgraph Ingestion ["Phase 1: Ingestão & Pré-filtragem"]
+        A["User Search Query / TR Input"] --> B["Quad-Query Expansion Engine"]
+        B --> C["PNCP API & Atas RP Ingestion"]
+        C --> D["Candidate Pool Ingestion"]
     end
 
-    subgraph DeepAnalysis ["Phase 2: Agentic Deep Analysis (google-antigravity SDK)"]
-        G --> H["Document Extraction (.pdf, .zip, .7z)"]
-        H --> I["Orchestrator Maestro (sdk_conversation_id)"]
-        I -->|Primary Analyst| J["Google NotebookLM Tool"]
-        I -->|Fallback Engine| K["LocalDeepAnalysisTool (PyPDF + Flash Workers)"]
+    subgraph SDKAgent ["Phase 2: Agentic Deep Analysis (google.antigravity SDK)"]
+        D --> I["🎯 Maestro Agent (google.antigravity SDK)<br/>stream_run() + SQLiteSession"]
+        I -->|Factual Extraction| EX["extrair_especificacoes(alvo, arquivo)"]
+        I -->|Qualitative Q&A| LD["ler_documento(candidate_id, pergunta, estrategia)"]
+        I -->|CoT Component Grade| CP["comparar_itens(candidate_id)"]
+        I -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
     end
 
-    subgraph Evaluation ["Phase 3: Quorum Evaluation & HITL"]
-        J --> L{"Similarity Score Evaluation"}
-        K --> L
-        L -->|Score >= 0.80| M["Auto-Approved Silently<br/>Saved to Candidate Card Accordion"]
-        L -->|Score < 0.80 or Quorum < 3| N["HITL Checkpoint Tool<br/>(solicitar_decisao_usuario)"]
-    end
-
-    subgraph Output ["Phase 4: Synthesis Report (Art. 23)"]
-        M --> O["Market Research Report (Excel 3 Abas / PDF / JSON)"]
+    subgraph Evaluation ["Phase 3: Quorum Evaluation & HITL Protocol"]
+        CP --> EVAL{"Score Evaluation & Quorum Check"}
+        EVAL -->|Valid Prices >= 5| RPT["gerar_relatorio_art23()"]
+        EVAL -->|Exhaustion / Spec Doubts| HITL["solicitar_decisao_usuario()<br/>HitlCheckpointInterrupt"]
+        
+        SV --> SSE["📡 Streaming Generic AgentEvents<br/>(thought, tool_call, tool_result, checkpoint, message, artifact)"]
+        HITL --> SSE
     end
 ```
 
@@ -38,12 +36,27 @@ flowchart TD
 
 ## Directory Navigation
 
-### 1. Core Architectural Philosophies (`docs/architecture/philosophies/`)
-- [Philosophy 1: Custom Vector RAG](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/philosophies/philosophy_1_custom_vector_rag.md) — Local PyPDF extraction and worker agents fallback.
-- [Philosophy 2: Agentic Map-Reduce](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/philosophies/philosophy_2_agentic_map_reduce.md) — Chunked Map-Reduce query strategy for streaming SSE.
-- [Philosophy 3: NotebookLM Integration](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/philosophies/philosophy_3_notebooklm.md) — Primary deep analysis tool using Google NotebookLM RPC API.
+### 1. Canonical Technical Architecture References
+- **[system_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/system_architecture.md)**: End-to-end system execution pipeline flowchart, `google.antigravity` SDK 3-layer architecture breakdown, RouterLLM / LiteLLM multi-provider configuration, `AgentProtocol` seam, and machine-readable skill registry.
+- **[domain_and_hitl_protocol.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/domain_and_hitl_protocol.md)**: Domain Tool Catalog (`tools.py`), dual-payload JSON schema for `salvar_analise`, Art. 23 legal market research protocol (5 valid prices quorum, P25/P75 percentiles), and Stateless Suspension HITL sequence diagram (`HitlCheckpointInterrupt` + `POST /resume`).
+- **[frontend_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/frontend_architecture.md)**: Full ASCII Frontend/Backend architecture diagram, `@assistant-ui/react` runtime integration (`MaestroRuntimeAdapter.js`), Client Tool DOM events (`destacar_candidato`, `salvar_analise`, `filtrar_lista`), responsibility matrix, and PNCP Design System style tokens (`Raleway` font, navy `#003366`, slate `#f8fafc`).
 
-### 2. Frontend & UI Redesign Specifications
-- [assistant_ui_architecture.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/assistant_ui_architecture.md) — Integration architecture of `@assistant-ui/react` Full Mode, unified Maestro agent, and session persistence (`workspace_chats`).
-- [ui_layout_redesign_spec.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/ui_layout_redesign_spec.md) — UI Specification for **Ideia 4** (Floating Command Bar + Modal Glassmorphic Checkpoint) and preserved Ideia 1 (Drawer).
-- [hybrid_agent_ui_spec.md](file:///c:/Users/gusta/Documents/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/hybrid_agent_ui_spec.md) — Master SPEC for the Hybrid Agentic Application (auto-approval $\ge 80\%$, Fire-and-forget client tool calls, candidate card spec tables).
+### 2. Baseline Architecture
+- **[legacy_workflow.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/legacy_workflow.md)**: Reference baseline document mapping the original procedural pipeline logic.
+
+### 3. Architectural Subdirectories
+- **`adrs/`**: Architecture Decision Records.
+- **`agent_skills/`**: Micro-skill prompt definitions.
+- **`philosophies/`**: Core technical philosophy documents (Custom Vector RAG, Map-Reduce, NotebookLM integration).
+- **`mockups/`**: UI layout wireframe specifications.
+
+### 4. Historical & Superseded Specifications (`docs/architecture/historical/`)
+All historical draft specifications carry their original creation date prefix (`YYYY-MM-DD_`) for chronological sorting:
+- **[historical/2026-07-20_pncp_search_behavior.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/2026-07-20_pncp_search_behavior.md)**: Early PNCP search behavior specification (July 20).
+- **[historical/2026-07-26_benchmark_filtragem_semantica.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/2026-07-26_benchmark_filtragem_semantica.md)**: Semantic pre-filtering benchmark findings (July 26).
+- **[historical/2026-07-27_analise_profunda_feature_v1.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/2026-07-27_analise_profunda_feature_v1.md)**: Initial v1 analysis feature draft (July 27).
+- **[historical/2026-08-05_sdk_integration.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/2026-08-05_sdk_integration.md)**: Early 3-layer SDK integration draft (Aug 5).
+- **[historical/2026-08-05_maestro_agent_prompt_spec.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/2026-08-05_maestro_agent_prompt_spec.md)**: Early system prompt specification output from `/grill-me` (Aug 5).
+- **[historical/2026-08-05_assistant_ui_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/2026-08-05_assistant_ui_architecture.md)**: Initial `@assistant-ui/react` integration draft (Aug 5).
+- **[historical/2026-08-05_hybrid_agent_ui_spec.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/2026-08-05_hybrid_agent_ui_spec.md)**: Initial hybrid UI specification draft (Aug 5).
+- **[historical/2026-08-05_ui_layout_redesign_spec.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/historical/2026-08-05_ui_layout_redesign_spec.md)**: Initial UI redesign layout spec (Aug 5).
