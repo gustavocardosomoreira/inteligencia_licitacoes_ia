@@ -1,4 +1,6 @@
 # F1 — Live Filter and Responsive Mobile/Desktop Layout
+Date: 2026-08-05
+Type: feature
 
 **What to build:**
 Add live text filtering to the candidate list in `CandidateQueue.jsx` and optimize the entire application layout for responsive display across mobile devices, tablets, and desktop screens.

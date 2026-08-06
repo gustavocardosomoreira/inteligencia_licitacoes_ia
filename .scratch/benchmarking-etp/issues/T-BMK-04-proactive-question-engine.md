@@ -1,4 +1,6 @@
 # Ticket: T-BMK-04 — Engine de Perguntas Proativas Baseadas no TR & Persona do Agente
+Date: 2026-08-05
+Type: task
 
 **Tipo**: `grilling`
 **Status**: Closed (Resolved)

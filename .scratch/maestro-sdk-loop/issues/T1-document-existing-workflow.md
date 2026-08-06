@@ -1,4 +1,6 @@
 # T1 — Document Existing Workflow
+Date: 2026-08-05
+Type: task
 
 `wayfinder:task` · Unblocked (frontier)
 

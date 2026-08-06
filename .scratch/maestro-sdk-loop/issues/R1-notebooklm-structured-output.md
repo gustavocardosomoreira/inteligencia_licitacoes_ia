@@ -1,4 +1,6 @@
 # R1 — NotebookLM Structured Output Capabilities
+Date: 2026-08-05
+Type: research
 
 `wayfinder:research` · Unblocked (frontier)
 

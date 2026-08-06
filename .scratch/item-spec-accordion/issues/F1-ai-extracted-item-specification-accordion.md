@@ -1,4 +1,6 @@
 # F1 — AI-Extracted Item Specification Card Accordion
+Date: 2026-08-05
+Type: feature
 
 **What to build:**
 Upgrade `CandidateCard.jsx` and `DeepAnalysisView.jsx` to render AI-extracted item specifications and pricing tables in an expandable card accordion using `@assistant-ui/react-markdown`. Support both JSON and Markdown table outputs from worker micro-skills.

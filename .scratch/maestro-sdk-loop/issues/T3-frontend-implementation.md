@@ -1,4 +1,6 @@
 # T3 — Frontend Implementation
+Date: 2026-08-05
+Type: task
 
 `wayfinder:task` · **CLOSED / RESOLVED**
 

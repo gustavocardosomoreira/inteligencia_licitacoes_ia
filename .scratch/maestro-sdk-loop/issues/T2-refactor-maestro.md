@@ -1,4 +1,6 @@
 # T2 — Refactor MaestroAgentService
+Date: 2026-08-05
+Type: task
 
 `wayfinder:task` · **CLOSED / RESOLVED**
 

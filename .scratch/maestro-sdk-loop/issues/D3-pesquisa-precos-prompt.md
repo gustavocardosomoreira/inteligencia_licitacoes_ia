@@ -1,4 +1,6 @@
 # D3 — Pesquisa de Preços System Prompt Design
+Date: 2026-08-05
+Type: task
 
 `wayfinder:grilling` · **CLOSED / RESOLVED**
 

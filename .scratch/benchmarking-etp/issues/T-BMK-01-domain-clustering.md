@@ -1,4 +1,6 @@
 # Ticket: T-BMK-01 — Arquitetura do Banco de PDFs Híbrido & Domain Clustering
+Date: 2026-08-05
+Type: task
 
 **Tipo**: `research` / `grilling`
 **Status**: Closed (Resolved)

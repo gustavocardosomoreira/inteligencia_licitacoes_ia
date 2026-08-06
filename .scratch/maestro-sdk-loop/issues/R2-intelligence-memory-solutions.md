@@ -1,4 +1,6 @@
 # R2 — Intelligence Memory Solutions
+Date: 2026-08-05
+Type: research
 
 `wayfinder:research` · Unblocked (frontier)
 

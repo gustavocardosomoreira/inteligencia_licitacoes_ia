@@ -1,4 +1,6 @@
 # Ticket: T-BMK-03 — Gerador Agêntico de Minuta de ETP (Art. 18 Lei 14.133)
+Date: 2026-08-05
+Type: task
 
 **Tipo**: `research` / `grilling`
 **Status**: Closed (Decisão/Feature Futura - Rascunho)

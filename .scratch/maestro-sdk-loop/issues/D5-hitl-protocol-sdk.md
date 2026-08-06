@@ -1,4 +1,6 @@
 # D5 — HITL Protocol in SDK Model
+Date: 2026-08-05
+Type: task
 
 `wayfinder:grilling` · **CLOSED / RESOLVED**
 

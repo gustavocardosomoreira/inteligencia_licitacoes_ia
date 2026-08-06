@@ -1,4 +1,6 @@
 # F1 — Integrate assistant-ui Chat, Reasoning Accordion and Proactive HITL
+Date: 2026-08-05
+Type: feature
 
 **What to build:**
 Unify the agent chat interface into a single `AgentChatWindow.jsx` component using `@assistant-ui/react`. Render agent execution steps as collapsed `Reasoning` accordions, format Markdown tables cleanly, persist conversation thread history per workspace, and display interactive HITL checkpoints inline with 2-3 decision buttons plus 1 custom text input.

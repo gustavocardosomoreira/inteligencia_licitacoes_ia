@@ -1,4 +1,6 @@
 # Ticket: T-BMK-02 — UX/UI do Dashboard de Benchmarking Proativo
+Date: 2026-08-05
+Type: task
 
 **Tipo**: `prototype` / `grilling`
 **Status**: Closed (Resolved)

@@ -1,4 +1,6 @@
 # D2 — Domain Tool Catalog Design
+Date: 2026-08-05
+Type: task
 
 `wayfinder:grilling` · **CLOSED / RESOLVED**
 
