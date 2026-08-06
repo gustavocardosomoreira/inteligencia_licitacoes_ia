@@ -1,9 +1,9 @@
-# 03 — AI-Extracted Item Specification Card Accordion
+# F1 — AI-Extracted Item Specification Card Accordion
 
 **What to build:**
 Upgrade `CandidateCard.jsx` and `DeepAnalysisView.jsx` to render AI-extracted item specifications and pricing tables in an expandable card accordion using `@assistant-ui/react-markdown`. Support both JSON and Markdown table outputs from worker micro-skills.
 
-**Blocked by:** 02 — Integrate assistant-ui Chat, Reasoning Accordion and Proactive HITL
+**Blocked by:** Integrate assistant-ui Chat, Reasoning Accordion and Proactive HITL
 
 **Status:** completed
 
