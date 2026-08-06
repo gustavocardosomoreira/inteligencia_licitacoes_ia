@@ -1,5 +1,5 @@
 import re
-from typing import List, Callable, Tuple
+from typing import List, Callable, Tuple, Optional
 from app.domain.models import DocumentoLicitatorio
 
 # ==============================================================================
@@ -132,3 +132,28 @@ class FiltragemArquivosService:
                 documentos_aprovados.append(doc)
 
         return documentos_aprovados
+
+    @staticmethod
+    def classificar_prioridade_documento(nome_arquivo: str, doc_id: Optional[int] = None) -> str:
+        """
+        Classifica a prioridade de leitura do PDF para o agente Maestro:
+        - [PDF_CURTO_PRIORITARIO]: Atas de Registro de Preço, Contratos e Termos Aditivos (5 a 10 páginas, leitura ultra-rápida)
+        - [RECOMENDADO_LEITURA]: Termo de Referência, Projeto Básico, Edital Principal
+        - [RUIDO_BUROCRATICO]: Atas de reunião, certidões, declarações, recursos
+        """
+        nome = (nome_arquivo or "").lower()
+        
+        # Atas e Contratos são PDFs curtos (5-10 pgs) e altamente focados em especificações/preços
+        if re.search(r"ata\s?reg|registro\s?pre[çc]o|contrato|termo\s?aditivo|empenho", nome) or doc_id in (5, 6, 7, 10):
+            return "[PDF_CURTO_PRIORITARIO]"
+        
+        # Documentos técnicos principais (Edital / TR)
+        if re.search(r"termo\s?refer[êe]ncia|especifica[çc][ãa]o|memorial|projeto\s?b[áa]sico|edital", nome) or doc_id in (1, 2, 4):
+            return "[RECOMENDADO_LEITURA]"
+            
+        # Ruído burocrático
+        if re.search(r"ata\s?sess[ãa]o|homolog|adjudic|habilitac|declarac|credenc|impugn|recurso", nome):
+            return "[RUIDO_BUROCRATICO]"
+            
+        return "[RECOMENDADO_LEITURA]"
+
