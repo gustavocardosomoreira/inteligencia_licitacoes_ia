@@ -6,7 +6,7 @@ from typing import List, Optional, Dict, Any
 from dateutil.relativedelta import relativedelta
 from sqlalchemy.orm import Session
 
-from app.integrations.pncp import PNCPClient
+from app.integrations.pncp import PNCPClient, build_pncp_edital_url
 from app.domain.models import ContratacaoPNCP, AtaRegistroPrecoPNCP, ArquivoPNCP
 from app.db.models import CacheContratacao, CacheArquivo
 
@@ -23,8 +23,9 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
     )
     valor = item.get("valorTotalEstimado") or item.get("valor_global")
     item_url = item.get("item_url", "")
+    numero_controle_pncp = item.get("numero_controle_pncp") or item.get("numeroControlePNCP") or ""
     link = item.get("linkSistemaOrigem") or (
-        f"https://pncp.gov.br/app{item_url}" if item_url else None
+        f"https://pncp.gov.br/app{item_url}" if item_url else build_pncp_edital_url(numero_controle_pncp)
     )
 
     orgao_data = item.get("orgaoEntidade") or {}

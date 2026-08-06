@@ -50,6 +50,19 @@ def parse_numero_controle_pncp(numero_controle_pncp: str) -> Tuple[Optional[str]
     return None, None, None
 
 
+def build_pncp_edital_url(numero_controle_pncp: str) -> Optional[str]:
+    """
+    Gera a URL oficial do edital no portal PNCP a partir do numero_controle_pncp.
+    Exemplo: '91553966000101-1-000052/2026' -> 'https://pncp.gov.br/app/editais/91553966000101/2026/52'
+    """
+    if not numero_controle_pncp:
+        return None
+    cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+    if cnpj and ano and sequencial is not None:
+        return f"https://pncp.gov.br/app/editais/{cnpj}/{ano}/{sequencial}"
+    return f"https://pncp.gov.br/app/editais/{numero_controle_pncp.strip()}"
+
+
 class PNCPClient:
     """
     Cliente de integração de alta resiliência com o PNCP.

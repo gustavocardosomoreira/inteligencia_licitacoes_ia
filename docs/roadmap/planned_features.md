@@ -32,8 +32,11 @@
     contagem_triagem: int
     contagem_sinalizacoes_usuario: int
     From these, we will only keep total_candidatos. I want you to read what is currently available in the database and the PNCP API and help me design/choose tools/skills
+- [ ] Make all UI thingies antigravity has (tools, ., .., ..., a user message - a Worked for 9s - response feature a cool, presented cool markdown feature)
+- [ ] Make Deep Analysis 'Análise Maestro' work
 - [ ] **30/07 Enable editing chat history**
-  - Enable editing any previous message in chat history
+  - Enable editing any previous message in chat history, enable clearing chat history
+- [ ] UI update, more to be closer to multiple chats.
 ---
 
 ## 🐛 Bugs Ativos & Ajustes Imediatos em Andamento (Sprint Atual)
@@ -58,8 +61,8 @@
   - Exibir todos os preços brutos obtidos no PNCP no relatório de pesquisa de preços e destacar inconsistências estatísticas (outliers via $1.5 \times \text{IQR}$) com badges de alerta para decisão do usuário.
 - [ ] **Busca Instantânea em Todos os Metadados (Alternável)**:
   - Permitir alternar a busca instantânea para pesquisar em todos os campos de metadados dos editas.
-- [ ] **30/07 Bug: PNCP link not working **:
-	- This is because a contract with 	Id contratação PNCP: 91553966000101-1-000052/2026 is being written as "https://pncp.gov.br/app/editais/91553966000101-1-000052/2026" when it should be written as "https://pncp.gov.br/app/editais/91553966000101/2026/52"
+- [x] **30/07 Bug: PNCP link not working**:
+	- Parsing de `numero_controle_pncp` corrigido (ex: `91553966000101-1-000052/2026` para `https://pncp.gov.br/app/editais/91553966000101/2026/52`) no frontend e backend.
 - [ ] 30/07 Reasoning content is not showing as specced in this document
 - [ ] 30/07 Enable streaming for all LLM interactions
 - [ ] Make the chat window alway come to bottom

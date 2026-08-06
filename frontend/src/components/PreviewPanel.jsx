@@ -1,5 +1,6 @@
 import React from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { getPncpEditalUrl } from '../services/pncpUrl';
 import { X, ExternalLink, FileText, Download, MessageSquare, CheckCircle2, AlertTriangle, XCircle, Clock, Archive, Loader2 } from 'lucide-react';
 
 export function PreviewPanel() {
@@ -104,7 +105,7 @@ export function PreviewPanel() {
 
                 {candidate.numero_controle_pncp && (
                   <a
-                    href={`https://pncp.gov.br/app/editais/${candidate.numero_controle_pncp}`}
+                    href={getPncpEditalUrl(candidate)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="codex-pill-btn"
