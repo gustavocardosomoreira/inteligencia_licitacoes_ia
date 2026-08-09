@@ -59,9 +59,9 @@ def test_listar_candidatos_scopes_by_workspace(db_session):
     assert len(cands_ws1) == 1
     assert cands_ws1[0]["numero_controle_pncp"] == "111"
 
-def test_obter_detalhes_candidato_decorates_file_tags(db_session):
+def test_obter_detalhes_candidato(db_session):
     arquivos_mock = [
-        {"id": 1, "titulo": "Termo_de_Referencia.pdf", "tipo_documento_id": 6},
+        {"id": 1, "titulo": "Termo_de_Referencia.pdf", "tipo_documento_id": 4},
         {"id": 2, "titulo": "Ata_de_Sessao_Lances.pdf", "tipo_documento_id": 16}
     ]
     ws = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")
@@ -80,13 +80,16 @@ def test_obter_detalhes_candidato_decorates_file_tags(db_session):
     assert "arquivos" in details
     assert len(details["arquivos"]) == 2
     
-    # Assert type names are correctly populated
-    assert details["arquivos"][0]["tipo_documento_nome"] == "Projeto Básico"
-    assert details["arquivos"][1]["tipo_documento_nome"] == "Outros"
+    # tipo_documento_nome should be populated based on the enums
+    doc_4 = next(a for a in details["arquivos"] if a["id"] == 1)
+    doc_16 = next(a for a in details["arquivos"] if a["id"] == 2)
     
-    # Assert custom agent tags are removed per ADR-001
-    assert "tag" not in details["arquivos"][0]
-    assert "tag" not in details["arquivos"][1]
+    assert doc_4["tipo_documento_nome"] == "Termo de Referência"
+    assert doc_16["tipo_documento_nome"] == "Outros"
+    
+    # tags should be removed
+    assert "tag" not in doc_4
+    assert "tag" not in doc_16
 
 def test_extrair_especificacoes_alvo_tr(db_session):
     criterios = {"objeto": "Servidores Dell PowerEdge", "criterio_completo": "Proc. 16 cores, 64GB RAM"}

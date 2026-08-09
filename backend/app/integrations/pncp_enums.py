@@ -189,18 +189,6 @@ PRIORITY_BY_ID: dict[TipoDocumentoId, DocumentPriority] = {
 # Helper functions
 # ---------------------------------------------------------------------------
 
-def get_tipo_documento_nome(tipo_documento_id: int) -> str:
-    """
-    Retorna o nome legível correspondente ao tipo_documento_id.
-    Retorna 'Outros' se o ID não for reconhecido.
-    """
-    try:
-        tipo = TipoDocumentoId(tipo_documento_id)
-        return TipoDocumentoNome[tipo.name].value
-    except (ValueError, KeyError):
-        return TipoDocumentoNome.OUTROS.value
-
-
 def get_document_priority(
     doc_id: Optional[int] = None,
     doc_name: Optional[str] = None,
@@ -260,3 +248,18 @@ def is_skip_document(
 ) -> bool:
     """Retorna True se o documento for do tipo SKIP (ruído burocrático)."""
     return get_document_priority(doc_id, doc_name) == DocumentPriority.SKIP
+
+
+def get_tipo_documento_nome(tipo_documento_id: Optional[int]) -> str:
+    """
+    Retorna o nome legível (TipoDocumentoNome) correspondente ao tipo_documento_id.
+    Se não mapeado, nulo, ou id=16, retorna 'Outros'.
+    """
+    if tipo_documento_id is None:
+        return TipoDocumentoNome.OUTROS.value
+    
+    try:
+        tipo = TipoDocumentoId(tipo_documento_id)
+        return TipoDocumentoNome[tipo.name].value
+    except (ValueError, KeyError):
+        return TipoDocumentoNome.OUTROS.value

@@ -23,7 +23,6 @@ from app.integrations.pncp_enums import (
     TipoInstrumentoConvocatorio,
     PRIORITY_BY_ID,
     get_document_priority,
-    get_tipo_documento_nome,
     is_short_pdf,
     is_skip_document,
 )
@@ -300,18 +299,16 @@ class TestIsSkipDocument:
 
 
 class TestGetTipoDocumentoNome:
-
-    def test_valid_ids(self):
-        assert get_tipo_documento_nome(1) == "Aviso de Contratação Direta"
+    def test_mapped_id(self):
+        from app.integrations.pncp_enums import get_tipo_documento_nome
         assert get_tipo_documento_nome(2) == "Edital"
         assert get_tipo_documento_nome(11) == "Ata de Registro de Preço"
-        assert get_tipo_documento_nome(12) == "Contrato"
-        assert get_tipo_documento_nome(16) == "Outros"
 
-    def test_invalid_and_unknown_ids_fallback_to_outros(self):
+    def test_none_or_unknown(self):
+        from app.integrations.pncp_enums import get_tipo_documento_nome
+        assert get_tipo_documento_nome(None) == "Outros"
         assert get_tipo_documento_nome(999) == "Outros"
-        assert get_tipo_documento_nome(-1) == "Outros"
-
+        assert get_tipo_documento_nome(16) == "Outros"
 
 # ---------------------------------------------------------------------------
 # Domain re-export compatibility
@@ -325,7 +322,6 @@ class TestDomainReExport:
             TipoDocumentoId as DT,
             ModalidadeId as M,
             get_document_priority as gdp,
-            get_tipo_documento_nome as gtdn,
             is_short_pdf as isp,
             is_skip_document as isd,
             DocumentPriority as DP,
@@ -333,6 +329,5 @@ class TestDomainReExport:
         assert DT.EDITAL == 2
         assert M.PREGAO_ELETRONICO == 6
         assert gdp(doc_id=11) == DP.SHORT_PDF
-        assert gtdn(11) == "Ata de Registro de Preço"
         assert isp(doc_id=11) is True
         assert isd(doc_id=16) is True

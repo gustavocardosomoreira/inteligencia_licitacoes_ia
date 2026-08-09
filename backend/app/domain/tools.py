@@ -8,10 +8,11 @@ from sqlalchemy.orm import Session
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.hitl import HitlCheckpointInterrupt
 from app.domain.models import DocumentoLicitatorio
-from app.integrations.pncp_enums import get_tipo_documento_nome
 from app.services.ingestion import IngestionService
 from app.services.pdf_extraction import extrair_texto_pdf
 from app.llm.router import RouterLLM
+from app.integrations.pncp_enums import get_tipo_documento_nome
+
 
 
 def create_domain_tools(
@@ -81,12 +82,16 @@ def create_domain_tools(
             return {"erro": f"Candidato {candidate_id} não encontrado neste workspace."}
 
         arquivos_raw = json.loads(cand.arquivos_json) if cand.arquivos_json else []
-        
         arquivos_decorados = []
         for idx, a in enumerate(arquivos_raw):
-            doc_id = a.get("tipo_documento_id") or 16
             a_copy = dict(a)
-            a_copy["tipo_documento_nome"] = get_tipo_documento_nome(doc_id)
+            doc_id = a.get("tipo_documento_id")
+            
+            if not a_copy.get("tipo_documento_nome"):
+                a_copy["tipo_documento_nome"] = get_tipo_documento_nome(doc_id)
+            else:
+                a_copy["tipo_documento_nome"] = get_tipo_documento_nome(doc_id)
+                
             arquivos_decorados.append(a_copy)
 
         return {
