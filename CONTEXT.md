@@ -44,18 +44,16 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 ---
 
 > **`domain:documentPriority`** — Classification of PNCP attached documents by reading
-> strategy. Determined by `get_document_priority()` in `backend/app/integrations/pncp_enums.py`.
->
+> strategy. This is a conceptual guideline for the LLM agent rather than a hardcoded backend filter.
+> 
 > - `SHORT_PDF` — Atas de Registro de Preço, Contratos, Termos Aditivos
 >   (5–10 pages, prices/specs, fast scan).
 > - `FULL_PDF` — Editais, Termos de Referência, Projetos Básicos, ETPs
 >   (50–200 pages, full read required).
 > - `SKIP` — Homologações, Apostilamentos, Outros
 >   (bureaucratic noise, no value for market research).
->
-> Maps directly to the `[PDF_CURTO_PRIORITARIO]`, `[RECOMENDADO_LEITURA]`,
-> `[RUIDO_BUROCRATICO]` tags used by `FiltragemArquivosService` in
-> `backend/app/services/files.py`.
+> 
+> *Note: Legacy agent tags ([RECOMENDADO_LEITURA]) and FiltragemArquivosService were removed in Issue #55 per ADR-001. The agent now orchestrates priority natively using `tipo_documento_nome`.*
 
 ---
 
@@ -79,12 +77,12 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 ---
 
-## File-Filtering Pipeline
+## Native Agent File Orchestration
 
-> **`domain:filtagemArquivosService`** — Service in `backend/app/services/files.py`
-> that filters and prioritizes PNCP-attached documents for agent consumption.
-> Currently uses regex heuristics; will be refactored to use `TipoDocumentoId`
-> enums in a future issue (T3 in the issue_40_handoff sequence).
+> **`domain:nativeLLMFileFiltering`** — The architectural decision (Issue #55) to pass all
+> procurement files directly to the agent (annotated with exact `tipo_documento_nome`),
+> rather than pre-filtering them in the Python backend. This removes heuristic brittleness
+> and shifts the prioritization logic (e.g., checking Atas first) entirely to the agent's prompt.
 
 ---
 
