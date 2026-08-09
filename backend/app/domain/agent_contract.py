@@ -1,6 +1,12 @@
 """
 Agent-Platform Contract (D1 Specification)
 Formalizes the boundary between the platform (FastAPI/SSE, DB, UI) and any agent engine.
+
+!!! GUARD RAIL WARNING (ADR-001) !!!
+This file defines the absolute contract boundary between the platform and agents.
+Any changes to AgentProtocol, AgentEventType, or AgentInputContext will break tests
+and require explicit review against ADR-001 (Agent as Replaceable Black Box).
+Keep this contract agent-agnostic.
 """
 
 from dataclasses import dataclass, field
