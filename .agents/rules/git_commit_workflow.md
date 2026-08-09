@@ -10,3 +10,4 @@
 Whenever a meaningful feature, bug fix, ticket, or refactoring milestone is completed and verified:
 1. **Stage & Commit**: Stage relevant modified/created files (`git add .`) and write a concise, descriptive commit message summarizing the milestone.
 2. **Push to Remote**: Execute `git push` to safely persist the verified commit to GitHub. If you can't execute, present to the user.
+3. **Link on Issue Close**: When closing an issue on GitHub, cite the responsible commit SHAs in the close comment.
