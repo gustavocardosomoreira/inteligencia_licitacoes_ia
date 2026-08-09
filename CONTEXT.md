@@ -90,4 +90,4 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:ADR-001`** — The Agent is a *replaceable black box* (plug-in) behind
 > `AgentInputContext` + `AgentEventType`. Do not add agent-specific fields to
-> these boundary types. See [ADR-001](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/ADR-001-agent-platform-boundary.md).
+> these boundary types. See [ADR-001](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-001-agent-platform-boundary.md).
