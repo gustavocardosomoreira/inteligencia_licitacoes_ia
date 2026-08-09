@@ -11,7 +11,7 @@ from app.domain.models import DocumentoLicitatorio
 from app.services.ingestion import IngestionService
 from app.services.pdf_extraction import extrair_texto_pdf
 from app.llm.router import RouterLLM
-from app.integrations.pncp_enums import get_tipo_documento_nome
+from app.domain.pncp_enums import get_tipo_documento_nome
 
 
 
@@ -75,7 +75,7 @@ def create_domain_tools(
     def obter_detalhes_candidato(candidate_id: int) -> Dict[str, Any]:
         """
         Obtém os detalhes completos de um candidato, incluindo a lista de arquivos anexos
-        decorados com recomendações AI ([RECOMENDADO_LEITURA] vs [RUIDO_BUROCRATICO]).
+        com seus tipos documentais mapeados conforme enums PNCP.
         """
         cand = db.query(WorkspaceCandidate).filter_by(id=candidate_id, workspace_id=workspace_id).first()
         if not cand:
@@ -85,13 +85,9 @@ def create_domain_tools(
         arquivos_decorados = []
         for idx, a in enumerate(arquivos_raw):
             a_copy = dict(a)
+            a_copy.pop("tag", None)
             doc_id = a.get("tipo_documento_id")
-            
-            if not a_copy.get("tipo_documento_nome"):
-                a_copy["tipo_documento_nome"] = get_tipo_documento_nome(doc_id)
-            else:
-                a_copy["tipo_documento_nome"] = get_tipo_documento_nome(doc_id)
-                
+            a_copy["tipo_documento_nome"] = get_tipo_documento_nome(doc_id)
             arquivos_decorados.append(a_copy)
 
         return {
