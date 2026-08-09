@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.hitl import HitlCheckpointInterrupt
 from app.domain.models import DocumentoLicitatorio
-from app.services.files import FiltragemArquivosService
+from app.integrations.pncp_enums import get_tipo_documento_nome
 from app.services.ingestion import IngestionService
 from app.services.pdf_extraction import extrair_texto_pdf
 from app.llm.router import RouterLLM
@@ -82,27 +82,11 @@ def create_domain_tools(
 
         arquivos_raw = json.loads(cand.arquivos_json) if cand.arquivos_json else []
         
-        # Converte para modelos para passar pelo FiltragemArquivosService
-        doc_objs = [
-            DocumentoLicitatorio(
-                id=a.get("tipo_documento_id") or 16,
-                nome_arquivo=a.get("titulo") or a.get("tipo_documento_nome") or f"doc_{idx}.pdf"
-            )
-            for idx, a in enumerate(arquivos_raw)
-        ]
-
-        documentos_aprovados = FiltragemArquivosService.filtrar_arquivos_licitacao(
-            modalidade_id=6,  # Pregão padrão
-            documentos=doc_objs
-        )
-        aprovados_set = {doc.nome_arquivo for doc in documentos_aprovados}
-
         arquivos_decorados = []
         for idx, a in enumerate(arquivos_raw):
-            nome = a.get("titulo") or a.get("tipo_documento_nome") or f"doc_{idx}.pdf"
-            is_recommended = nome in aprovados_set
+            doc_id = a.get("tipo_documento_id") or 16
             a_copy = dict(a)
-            a_copy["tag"] = "[RECOMENDADO_LEITURA]" if is_recommended else "[RUIDO_BUROCRATICO]"
+            a_copy["tipo_documento_nome"] = get_tipo_documento_nome(doc_id)
             arquivos_decorados.append(a_copy)
 
         return {

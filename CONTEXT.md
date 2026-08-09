@@ -1,0 +1,95 @@
+# Domain Context — Inteligência de Licitações IA
+
+Glossário de termos de domínio e decisões estáveis do projeto.
+Atualizado conforme decisões são resolvidas via `/domain-modeling`.
+
+---
+
+## PNCP Integration Domain
+
+> **`domain:tipoDocumentoId`** — Wire-format code used by the PNCP `/arquivos` API
+> to identify the kind of file attached to a procurement (licitação, ata, or contrato).
+> Defined in [Manual de Integração PNCP §5.12](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/.scratch/manual_text.txt).
+> Lives in `TipoDocumentoId` enum at `backend/app/integrations/pncp_enums.py`.
+>
+> **Values** (from §5.12):
+> `1` = Aviso de Contratação Direta, `2` = Edital, `3` = Minuta do Contrato,
+> `4` = Termo de Referência, `5` = Anteprojeto, `6` = Projeto Básico,
+> `7` = ETP, `8` = Projeto Executivo, `9` = Mapa de Riscos, `10` = DOD,
+> `11` = Ata de Registro de Preço, `12` = Contrato, `13` = Termo de Rescisão,
+> `14` = Termo Aditivo, `15` = Termo de Apostilamento, `16` = Outros
+>
+> ⚠️ **NOT the same** as `tipo_id` / `tipoInstrumentoConvocatorioCodigo` (the search-index
+> encoding where `1 = Edital`). They are distinct code spaces.
+
+```python
+# Exemplo:
+from app.integrations.pncp_enums import TipoDocumentoId
+doc = TipoDocumentoId(11)  # Ata de Registro de Preço
+```
+
+---
+
+> **`domain:tipoInstrumentoConvocatorioCodigo`** — Search-index code returned in
+> `/api/search/` responses (`tipoInstrumentoConvocatorioCodigo` / `tipoInstrumentoConvocatorioNome`).
+> Represents the *legal instrument type* of the procurement, NOT the file kind.
+> Lives in `TipoInstrumentoConvocatorio` enum at `backend/app/integrations/pncp_enums.py`.
+>
+> `1` = Edital is the most common value; additional values may exist in the PNCP system
+> but are not yet documented in the integration manual.
+>
+> ⚠️ **NOT interchangeable** with `tipoDocumentoId`. Edital = `1` here, but Edital = `2`
+> in `tipoDocumentoId`. This is a known PNCP design inconsistency.
+
+---
+
+> **`domain:documentPriority`** — Classification of PNCP attached documents by reading
+> strategy. Determined by `get_document_priority()` in `backend/app/integrations/pncp_enums.py`.
+>
+> - `SHORT_PDF` — Atas de Registro de Preço, Contratos, Termos Aditivos
+>   (5–10 pages, prices/specs, fast scan).
+> - `FULL_PDF` — Editais, Termos de Referência, Projetos Básicos, ETPs
+>   (50–200 pages, full read required).
+> - `SKIP` — Homologações, Apostilamentos, Outros
+>   (bureaucratic noise, no value for market research).
+>
+> Maps directly to the `[PDF_CURTO_PRIORITARIO]`, `[RECOMENDADO_LEITURA]`,
+> `[RUIDO_BUROCRATICO]` tags used by `FiltragemArquivosService` in
+> `backend/app/services/files.py`.
+
+---
+
+> **`domain:modalidadeId`** — PNCP procurement modality code.
+> [Manual §5.2](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/.scratch/manual_text.txt).
+> Lives in `ModalidadeId` enum.
+>
+> `2` = Diálogo Competitivo, `3` = Concurso, `4` = Concorrência Eletrônica,
+> `5` = Concorrência Presencial, `6` = Pregão Eletrônico, `7` = Pregão Presencial,
+> `8` = Dispensa de Licitação, `9` = Inexigibilidade, `10` = Manifestação de Interesse,
+> `11` = Pré-qualificação, `12` = Credenciamento.
+
+---
+
+> **`domain:modoDisputaId`** — PNCP dispute mode code.
+> [Manual §5.3](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/.scratch/manual_text.txt).
+> Lives in `ModoDisputaId` enum.
+>
+> `1` = Aberto, `2` = Fechado, `3` = Aberto-Fechado,
+> `4` = Dispensa Com Disputa, `5` = Não se aplica.
+
+---
+
+## File-Filtering Pipeline
+
+> **`domain:filtagemArquivosService`** — Service in `backend/app/services/files.py`
+> that filters and prioritizes PNCP-attached documents for agent consumption.
+> Currently uses regex heuristics; will be refactored to use `TipoDocumentoId`
+> enums in a future issue (T3 in the issue_40_handoff sequence).
+
+---
+
+## Agent Architecture
+
+> **`domain:ADR-001`** — The Agent is a *replaceable black box* (plug-in) behind
+> `AgentInputContext` + `AgentEventType`. Do not add agent-specific fields to
+> these boundary types. See [ADR-001](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/ADR-001-agent-platform-boundary.md).

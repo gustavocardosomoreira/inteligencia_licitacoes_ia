@@ -79,9 +79,14 @@ def test_obter_detalhes_candidato_decorates_file_tags(db_session):
 
     assert "arquivos" in details
     assert len(details["arquivos"]) == 2
-    tags = [a.get("tag") for a in details["arquivos"]]
-    assert "[RECOMENDADO_LEITURA]" in tags
-    assert "[RUIDO_BUROCRATICO]" in tags
+    
+    # Assert type names are correctly populated
+    assert details["arquivos"][0]["tipo_documento_nome"] == "Projeto Básico"
+    assert details["arquivos"][1]["tipo_documento_nome"] == "Outros"
+    
+    # Assert custom agent tags are removed per ADR-001
+    assert "tag" not in details["arquivos"][0]
+    assert "tag" not in details["arquivos"][1]
 
 def test_extrair_especificacoes_alvo_tr(db_session):
     criterios = {"objeto": "Servidores Dell PowerEdge", "criterio_completo": "Proc. 16 cores, 64GB RAM"}

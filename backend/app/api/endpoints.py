@@ -20,7 +20,6 @@ from app.llm.circuit_breaker import circuit_breaker
 from app.llm.router import check_model_rate_limit
 from app.services.triage import TriageService
 from app.services.ingestion import IngestionService
-from app.services.files import FiltragemArquivosService
 from app.services.backup import BackupService
 from app.workflows.hitl import workflow_app
 from app.integrations.pncp import PNCPClient
