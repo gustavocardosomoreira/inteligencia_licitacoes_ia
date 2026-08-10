@@ -358,7 +358,7 @@ class PNCPClient:
 
         return []
 
-    def listar_arquivos(self, ncp: str, source_type: str = "contratacao") -> List[Dict[str, Any]]:
+    def listar_arquivos(self, ncp: str, source_type: str = "contratacao", id_secundario: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Listagem de arquivos associados a uma contratação, ata ou contrato.
         source_type: "contratacao" (default), "ata", "contrato"
@@ -369,7 +369,7 @@ class PNCPClient:
             return []
 
         if source_type == "ata":
-            url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/atas/{sequencial}/arquivos"
+            url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/atas/{id_secundario}/arquivos"
         elif source_type == "contrato":
             url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/contratos/{ano}/{sequencial}/arquivos"
         else:
@@ -401,7 +401,8 @@ class PNCPClient:
         numero_controle_pncp: str,
         id_documento: Union[str, int],
         source_type: str = "contratacao",
-        url_direta: Optional[str] = None
+        url_direta: Optional[str] = None,
+        id_secundario: Optional[int] = None
     ) -> Optional[bytes]:
         """
         Download de binários (PDFs) para contratações, atas ou contratos.
@@ -418,7 +419,7 @@ class PNCPClient:
         cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
         if cnpj and ano and sequencial:
             if source_type == "ata":
-                url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/atas/{sequencial}/arquivos/{id_documento}"
+                url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/atas/{id_secundario}/arquivos/{id_documento}"
             elif source_type == "contrato":
                 url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/contratos/{ano}/{sequencial}/arquivos/{id_documento}"
             else:
@@ -475,7 +476,7 @@ class PNCPClient:
         if not (cnpj and ano and sequencial):
             return []
 
-        query_str = f"{cnpj}-1-{sequencial}/{ano}"
+        query_str = f"{cnpj}-1-{sequencial:06d}/{ano}"
         params = {
             "q": query_str,
             "tipos_documento": "contrato"
