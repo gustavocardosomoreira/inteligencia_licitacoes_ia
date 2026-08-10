@@ -477,13 +477,7 @@ class PNCPClient:
         try:
             resp = self._request_with_retry(self.pncp_session, "GET", url)
             if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, list):
-                    return data
-                elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
-                    return data["data"]
-                elif isinstance(data, dict) and "items" in data and isinstance(data["items"], list):
-                    return data["items"]
+                return self._parse_arquivos_response(resp.json())
             return []
         except Exception as e:
             print(f"Erro ao buscar atas por compra para {cnpj}/{ano}/{sequencial}: {e}")

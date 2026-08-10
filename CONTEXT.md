@@ -57,6 +57,49 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 ---
 
+> **`domain:sourceType`** — Routing discriminator for PNCP file endpoints.
+> Controls which REST endpoint `PNCPClient.listar_arquivos()` and `baixar_arquivo()` call.
+> Defined as `SourceType = Literal["contratacao", "ata", "contrato"]` at
+> `backend/app/integrations/pncp.py`.
+>
+> **Values**:
+> `"contratacao"` — `/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos`
+> `"ata"` — `/orgaos/{cnpj}/compras/{ano}/atas/{sequencial}/arquivos`
+> `"contrato"` — `/orgaos/{cnpj}/contratos/{ano}/{sequencial}/arquivos`
+>
+> ⚠️ **NOT interchangeable** with `TipoDocumentoId` (wire-format file type codes)
+> or `TipoInstrumentoConvocatorio` (search-index instrument codes).
+> `sourceType` is a URL routing concern, not a document classification concern.
+
+---
+
+> **`domain:searchFirstFallback`** — Discovery pattern: try the search API first
+> (richer data, deduplication built-in), then fall back to direct REST endpoint
+> when search returns empty. Used in `buscar_contratos_por_compra()`.
+>
+> Primary: `GET /api/search/?q={cnpj}-1-{sequencial}/{ano}&tipos_documento=contrato`
+> Fallback: `GET /pncp-api/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/contratos`
+>
+> Rationale: The search API aggregates cross-entity results and handles deduplication,
+> but may miss recent entities not yet indexed. The direct REST endpoint is always
+> current but lacks search-time enrichment.
+
+---
+
+> **`domain:generalizeWithSourceType`** — Interface design pattern: extend existing
+> methods with a `source_type` routing parameter instead of creating separate methods
+> per document type. Keeps the module interface deep (few methods, polymorphic routing).
+>
+> Example: `listar_arquivos(ncp, source_type="contratacao")` routes to contratação,
+> ata, or contrato endpoints based on `source_type`. Endpoint routing is an
+> implementation detail hidden from the caller.
+>
+> Contrast: Creating `listar_arquivos_contratacao()`, `listar_atas_arquivos()`,
+> `listar_contratos_arquivos()` would produce a shallow interface (many methods,
+> thin routing logic each).
+
+---
+
 > **`domain:modalidadeId`** — PNCP procurement modality code.
 > [Manual §5.2](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/.scratch/manual_text.txt).
 > Lives in `ModalidadeId` enum.
