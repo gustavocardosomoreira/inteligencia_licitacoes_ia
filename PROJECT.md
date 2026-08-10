@@ -50,7 +50,7 @@ O **Inteligência de Licitações IA** é uma plataforma híbrida projetada para
 
 - `backend/app/services/maestro_agent.py`: Serviço do Agente Maestro utilizando o SDK nativo `google.antigravity` e `RouterLLM`.
 - `backend/app/api/analysis_stream.py`: Gerador SSE de streaming em tempo real, repassando eventos de `thoughts`, `tool_calls` e `checkpoint`.
-- `backend/app/services/deep_analysis_tools.py`: Implementação da `NotebookLMDeepAnalysisTool` e fallback `LocalDeepAnalysisTool`.
+- `backend/app/services/notebooklm_service.py`: Serviço de integração com NotebookLM e análise profunda.
 - `backend/app/llm/router.py`: Roteador LiteLLM com tiers `maestro` (Pro) e `worker` (Flash), circuit breaker e telemetria.
 - `backend/app/api/workspace_endpoints.py`: Endpoints REST para gerenciamento de workspaces, upload de TR e persistência da thread de chat (`GET/PUT /api/workspaces/{id}/chat`).
 - `frontend/src/components/AgentChatWindow.jsx`: Janela de chat agêntica unificada utilizando `@assistant-ui/react`.
