@@ -76,7 +76,14 @@ def inicializar_banco():
             "ALTER TABLE llm_providers ADD COLUMN circuit_last_failure_at DATETIME",
             "ALTER TABLE llm_providers ADD COLUMN circuit_opened_at DATETIME",
             "ALTER TABLE llm_providers ADD COLUMN tier VARCHAR DEFAULT 'any'",
-            "ALTER TABLE llm_call_logs ADD COLUMN estimated_cost FLOAT"
+            "ALTER TABLE llm_call_logs ADD COLUMN estimated_cost FLOAT",
+            "ALTER TABLE workspace_candidates ADD COLUMN atas_json TEXT",
+            "ALTER TABLE workspace_candidates ADD COLUMN atas_fetched_at DATETIME",
+            "ALTER TABLE workspace_candidates ADD COLUMN contratos_json TEXT",
+            "ALTER TABLE workspace_candidates ADD COLUMN contratos_fetched_at DATETIME",
+            "ALTER TABLE workspace_candidates ADD COLUMN arquivos_fetched_at DATETIME",
+            "ALTER TABLE cache_contratacoes ADD COLUMN source_type VARCHAR DEFAULT 'metadata'",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_cache_contratacao_ncp_source ON cache_contratacoes (numero_controle_pncp, source_type)"
         ]:
 
             try:

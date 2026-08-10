@@ -132,6 +132,8 @@ def get_workspace(
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
+    from app.services.scheduler import scheduler
+    scheduler.set_active_workspace_id(workspace_id)
     ws = service.get_workspace(db, workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")

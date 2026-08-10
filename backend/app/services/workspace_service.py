@@ -207,15 +207,6 @@ class WorkspaceService:
         db.commit()
         db.refresh(workspace)
 
-        # Trigger polite sequential background prefetch for candidate metadata (5 fast @ 300ms, up to 30 @ 5s, rest @ 10s)
-        import threading
-        thread = threading.Thread(
-            target=self.prefetch_candidate_values_sequential,
-            kwargs={"workspace_id": workspace.id, "fast_n": 5, "slow_n": 30},
-            daemon=True
-        )
-        thread.start()
-
         return workspace
 
     def prefetch_candidate_values_sequential(
@@ -223,57 +214,19 @@ class WorkspaceService:
         workspace_id: str,
         fast_n: int = 5,
         slow_n: int = 30,
-        db_session: Optional[Session] = None,
-        top_n: Optional[int] = None
+        db_session=None,
+        top_n=None
     ):
         """
-        Three-stage polite background worker:
-        - Stage 1 (first fast_n items, default 5): 300ms pause per candidate for fast initial loading.
-        - Stage 2 (items fast_n to slow_n, default #6-30): 5.0s pause per candidate for moderate background loading.
-        - Stage 3 (remaining items #31+): 10.0s pause per candidate for ultra-polite continuous background fetching.
+        DEPRECATED: This method is replaced by MetadataScheduler.
+        Kept as no-op for backward compatibility during transition.
+        The scheduler handles all background metadata enrichment now.
         """
-        if top_n is not None:
-            fast_n = top_n
-
-        import time
-        from app.db.session import SessionLocal
-        
-        db = db_session if db_session is not None else SessionLocal()
-        should_close = db_session is None
-        try:
-            candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).order_by(WorkspaceCandidate.blended_rank.asc()).all()
-            
-            for idx, cand in enumerate(candidates):
-                if cand.metadata_json is not None and cand.valor_estimado is not None:
-                    continue
-                
-                try:
-                    ingestion_svc = self.get_ingestion_service(db)
-                    meta_obj = ingestion_svc.buscar_metadados_com_cache(cand.numero_controle_pncp)
-                    if meta_obj:
-                        cand.metadata_json = json.dumps(meta_obj.model_dump(), ensure_ascii=False)
-                        cand.metadata_fetched_at = datetime.utcnow()
-                        
-                        val = meta_obj.valorTotalEstimado
-                        if not val and meta_obj.itens:
-                            val = sum((it.valorUnitarioEstimado or 0.0) * (it.quantidade or 1.0) for it in meta_obj.itens if it.valorUnitarioEstimado)
-                        if val and (cand.valor_estimado is None or cand.valor_estimado == 0.0):
-                            cand.valor_estimado = val
-                        
-                        db.commit()
-                except Exception as e:
-                    logger.error(f"Error in sequential prefetch for {cand.numero_controle_pncp}: {e}")
-                
-                # Apply Stage 1 delay (300ms for #1-5), Stage 2 delay (5s for #6-30), vs Stage 3 delay (10s for #31+)
-                if idx < fast_n:
-                    time.sleep(0.3)
-                elif idx < slow_n:
-                    time.sleep(5.0)
-                else:
-                    time.sleep(10.0)
-        finally:
-            if should_close:
-                db.close()
+        logger.info(
+            f"prefetch_candidate_values_sequential called for ws={workspace_id}, "
+            f"but this is now handled by MetadataScheduler. No-op."
+        )
+        return
 
 
 

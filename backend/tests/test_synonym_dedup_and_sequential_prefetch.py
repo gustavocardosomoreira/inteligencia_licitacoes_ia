@@ -62,7 +62,8 @@ def test_synonym_dedup_and_multi_term_search(db_session):
         assert "111" in pncp_numbers
         assert "222" in pncp_numbers
 
-def test_sequential_polite_prefetch(db_session):
+def test_sequential_polite_prefetch_is_now_noop(db_session):
+    """prefetch_candidate_values_sequential is now a no-op (replaced by MetadataScheduler)."""
     ingestion = IngestionService(db_session=db_session)
     service = WorkspaceService(ingestion_service=ingestion)
 
@@ -79,25 +80,17 @@ def test_sequential_polite_prefetch(db_session):
     db_session.add(cand)
     db_session.commit()
 
-    mock_meta = MagicMock()
-    mock_meta.valorTotalEstimado = 450000.0
-    mock_meta.itens = []
-    mock_meta.model_dump.return_value = {"valorTotalEstimado": 450000.0}
+    # Should be a no-op now
+    service.prefetch_candidate_values_sequential(ws.id, fast_n=5, slow_n=30, db_session=db_session)
 
-    with patch.object(ingestion, "buscar_metadados_com_cache", return_value=mock_meta):
-        start_time = time.time()
-        service.prefetch_candidate_values_sequential(ws.id, fast_n=5, slow_n=30, db_session=db_session)
-        elapsed = time.time() - start_time
-
-        # Verify candidate updated
-        db_session.refresh(cand)
-        assert cand.valor_estimado == 450000.0
-        assert cand.metadata_json is not None
-        # Verify polite delay was applied (>= 0.25s)
-        assert elapsed >= 0.25
+    # Verify candidate was NOT modified
+    db_session.refresh(cand)
+    assert cand.valor_estimado is None
+    assert cand.metadata_json is None
 
 
-def test_sequential_prefetch_three_tier_delays(db_session):
+def test_sequential_prefetch_three_tier_delays_is_now_noop(db_session):
+    """The three-tier delay logic now lives in MetadataScheduler._get_delay."""
     ingestion = IngestionService(db_session=db_session)
     service = WorkspaceService(ingestion_service=ingestion)
 
@@ -105,7 +98,6 @@ def test_sequential_prefetch_three_tier_delays(db_session):
     db_session.add(ws)
     db_session.commit()
 
-    # Add candidates: 0..4 (fast), 5..29 (slow), 30..34 (very slow)
     for i in range(35):
         cand = WorkspaceCandidate(
             workspace_id=ws.id,
@@ -116,26 +108,21 @@ def test_sequential_prefetch_three_tier_delays(db_session):
         db_session.add(cand)
     db_session.commit()
 
-    mock_meta = MagicMock()
-    mock_meta.valorTotalEstimado = 1000.0
-    mock_meta.itens = []
-    mock_meta.model_dump.return_value = {"valorTotalEstimado": 1000.0}
+    # Should be a no-op - no sleep calls should be made
+    service.prefetch_candidate_values_sequential(ws.id, fast_n=5, slow_n=30, db_session=db_session)
 
-    sleep_calls = []
-    def mock_sleep(seconds):
-        sleep_calls.append(seconds)
+    # Verify no candidates were modified
+    for i in range(35):
+        c = db_session.query(WorkspaceCandidate).filter_by(numero_controle_pncp=f"PNCP-{i}").first()
+        assert c.valor_estimado is None
+    
+    # Verify three-tier logic is now in MetadataScheduler
+    from app.services.scheduler import MetadataScheduler
+    s = MetadataScheduler()
+    assert s._get_delay(0) == 0.3
+    assert s._get_delay(5) == 5.0
+    assert s._get_delay(30) == 10.0
 
-    with patch.object(ingestion, "buscar_metadados_com_cache", return_value=mock_meta), \
-         patch("time.sleep", side_effect=mock_sleep):
-        service.prefetch_candidate_values_sequential(ws.id, fast_n=5, slow_n=30, db_session=db_session)
-
-    assert len(sleep_calls) == 35
-    # First 5 items (idx 0..4) should sleep 0.3s
-    assert sleep_calls[0:5] == [0.3, 0.3, 0.3, 0.3, 0.3]
-    # Next 25 items (idx 5..29) should sleep 5.0s
-    assert sleep_calls[5:30] == [5.0] * 25
-    # Remaining items (idx 30..34) should sleep 10.0s
-    assert sleep_calls[30:35] == [10.0] * 5
 
 
 def test_search_scope_atas(db_session):

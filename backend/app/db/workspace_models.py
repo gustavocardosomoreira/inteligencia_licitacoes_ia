@@ -65,6 +65,12 @@ class WorkspaceCandidate(Base):
     arquivos_json = Column(Text, nullable=True)        # Cached list of attached files
     embedding_json = Column(Text, nullable=True)       # Vector embedding serialized as JSON list
 
+    atas_json = Column(Text, nullable=True)              # Cached list of ata file metadata (raw PNCP)
+    atas_fetched_at = Column(DateTime, nullable=True)    # Timestamp of last ata fetch
+    contratos_json = Column(Text, nullable=True)         # Cached list of contrato file metadata (raw PNCP)
+    contratos_fetched_at = Column(DateTime, nullable=True) # Timestamp of last contrato fetch
+    arquivos_fetched_at = Column(DateTime, nullable=True) # Timestamp of last arquivo metadata fetch
+
     # Análise Profunda Agêntica
     potencial_aprofundamento = Column(String, nullable=True) # "ALTO", "MÉDIO", "BAIXO" (Fase 1: Varredura Rápida)
     analise_profunda_json = Column(Text, nullable=True)     # Serialized ResultadoPesquisaMercado (Fase 2)

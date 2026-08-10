@@ -281,6 +281,85 @@ class IngestionService:
                 print(f"Erro ao parsear metadados do arquivo: {e}")
         return arquivos
 
+    def _fetch_with_cache(
+        self,
+        numero_controle_pncp: str,
+        source_type: str,
+        api_fetcher,
+        normalize_fn=None,
+    ) -> List[dict]:
+        """
+        Generic cache-first fetch for any source_type.
+
+        Args:
+            numero_controle_pncp: The PNCP key to look up.
+            source_type: One of "arquivos", "atas", "contratos".
+            api_fetcher: Callable that hits the PNCP API and returns raw data.
+            normalize_fn: Optional callable to transform raw data into a list of dicts.
+        """
+        hoje = datetime.utcnow()
+        limite_validade = hoje - relativedelta(months=self.CACHE_TTL_MESES)
+
+        cache_entry = self.db.query(CacheContratacao).filter(
+            CacheContratacao.numero_controle_pncp == numero_controle_pncp,
+            CacheContratacao.source_type == source_type,
+        ).first()
+
+        if cache_entry and cache_entry.updated_at and cache_entry.updated_at >= limite_validade:
+            return json.loads(cache_entry.dados_json)
+
+        raw = api_fetcher()
+        dados = normalize_fn(raw) if normalize_fn else (raw if isinstance(raw, list) else [])
+
+        if not cache_entry:
+            cache_entry = CacheContratacao(
+                numero_controle_pncp=numero_controle_pncp,
+                source_type=source_type,
+                dados_json=json.dumps(dados),
+            )
+            self.db.add(cache_entry)
+        else:
+            cache_entry.dados_json = json.dumps(dados)
+            cache_entry.updated_at = hoje
+
+        self.db.commit()
+        return dados
+
+    def buscar_arquivos_com_cache(self, numero_controle_pncp: str) -> List[dict]:
+        """
+        Busca lista de arquivos (metadados) com cache SQLite.
+        source_type="arquivos".
+        """
+        return self._fetch_with_cache(
+            numero_controle_pncp=numero_controle_pncp,
+            source_type="arquivos",
+            api_fetcher=lambda: self.pncp_client.listar_arquivos(numero_controle_pncp, source_type="contratacao"),
+        )
+
+    def buscar_atas_com_cache(self, cnpj_orgao: str, ano_compra: int, sequencial_compra: int) -> List[dict]:
+        """
+        Busca atas de registro de preço por compra com cache SQLite.
+        source_type="atas".
+        """
+        ncp_key = f"{cnpj_orgao}-{ano_compra}-{sequencial_compra}"
+        return self._fetch_with_cache(
+            numero_controle_pncp=ncp_key,
+            source_type="atas",
+            api_fetcher=lambda: self.pncp_client.buscar_atas_por_compra(cnpj_orgao, ano_compra, sequencial_compra),
+        )
+
+    def buscar_contratos_com_cache(self, cnpj_orgao: str, ano_compra: int, sequencial_compra: int) -> List[dict]:
+        """
+        Busca contratos por compra com cache SQLite.
+        source_type="contratos".
+        """
+        ncp_key = f"{cnpj_orgao}-{ano_compra}-{sequencial_compra}"
+        return self._fetch_with_cache(
+            numero_controle_pncp=ncp_key,
+            source_type="contratos",
+            api_fetcher=lambda: self.pncp_client.buscar_contratos_por_compra(cnpj_orgao, ano_compra, sequencial_compra),
+        )
+
     def download_e_armazenar_arquivo(
         self,
         numero_controle_pncp: str,

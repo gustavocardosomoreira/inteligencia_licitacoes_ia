@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean
+from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, UniqueConstraint
 from sqlalchemy.ext.declarative import declarative_base
 from datetime import datetime
 
@@ -7,8 +7,13 @@ Base = declarative_base()
 class CacheContratacao(Base):
     __tablename__ = "cache_contratacoes"
 
+    __table_args__ = (
+        UniqueConstraint("numero_controle_pncp", "source_type", name="uq_cache_contratacao_ncp_source"),
+    )
+
     id = Column(Integer, primary_key=True, index=True)
-    numero_controle_pncp = Column(String, unique=True, index=True)
+    numero_controle_pncp = Column(String, index=True)
+    source_type = Column(String, default="metadata")  # "metadata", "arquivos", "atas", "contratos"
     dados_json = Column(String)  # Armazenará o JSON serializado retornado pela API
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

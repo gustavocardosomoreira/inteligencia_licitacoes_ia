@@ -6,6 +6,7 @@ from app.api.workspace_endpoints import router as workspace_router
 from app.api.analysis_stream import router as analysis_stream_router
 from app.db.session import inicializar_banco
 from app.core.config import settings
+from app.services.scheduler import scheduler
 
 app = FastAPI(
     title="Inteligência de Licitações IA",
@@ -25,10 +26,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Inicializa as tabelas do SQLite na inicialização do servidor
+# Inicializa as tabelas do SQLite e o scheduler na inicialização do servidor
 @app.on_event("startup")
 def startup_event():
     inicializar_banco()
+    scheduler.start()
 
 # Registra os endpoints no app
 app.include_router(api_router)
@@ -43,3 +45,7 @@ def read_root():
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
+
+@app.on_event("shutdown")
+def shutdown_event():
+    scheduler.stop()
