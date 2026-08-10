@@ -56,14 +56,18 @@ class FileEnrichmentService:
             )
 
         # Merge all three lists with source annotation
+        # Strip agent-internal tags per ADR-001 before merging
         all_files = []
         for f in arquivos:
+            f.pop("tag", None)
             f["source"] = "compra"
             all_files.append(f)
         for f in atas:
+            f.pop("tag", None)
             f["source"] = "ata"
             all_files.append(f)
         for f in contratos:
+            f.pop("tag", None)
             f["source"] = "contrato"
             all_files.append(f)
 

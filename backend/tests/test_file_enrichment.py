@@ -147,6 +147,27 @@ class TestCacheOnlyEnrichment:
 
         assert result == []
 
+    def test_strips_agent_internal_tags(self, enrichment_service, db_session):
+        """Files with agent-internal 'tag' field → tag stripped per ADR-001."""
+        arquivos = [
+            {"id": 1, "titulo": "Edital.pdf", "tipo_documento_id": 1, "tag": "agent_internal"},
+            {"id": 2, "titulo": "TR.pdf", "tipo_documento_id": 4, "tag": {"type": "internal"}}
+        ]
+        atas = [
+            {"id": 10, "titulo": "Ata.pdf", "tipo_documento_id": 8, "tag": "ata_tag"}
+        ]
+        cand = _make_candidate(
+            db_session,
+            arquivos_json=json.dumps(arquivos),
+            atas_json=json.dumps(atas),
+        )
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        assert len(result) == 3
+        for f in result:
+            assert "tag" not in f
+
     def test_only_arquivos_populated(self, enrichment_service, db_session):
         """Only arquivos_json has data, atas/contratos empty → just arquivos."""
         arquivos = [{"id": 1, "titulo": "Edital.pdf", "tipo_documento_id": 1}]
