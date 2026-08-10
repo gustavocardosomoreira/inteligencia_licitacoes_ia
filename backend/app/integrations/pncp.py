@@ -1,7 +1,7 @@
 import requests
 import time
 import re
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Union
 import urllib.parse
 
 PNCP_STATUS_VALUES = frozenset({"todos", "encerradas", "propostas_encerradas", "recebendo_proposta"})
@@ -358,17 +358,23 @@ class PNCPClient:
 
         return []
 
-    def list_licitacao_arquivos(self, numero_controle_pncp: str) -> List[Dict[str, Any]]:
+    def listar_arquivos(self, ncp: str, source_type: str = "contratacao") -> List[Dict[str, Any]]:
         """
-        4. list_licitacao_arquivos (Listagem de anexos como Editais/TRs)
-        GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos
+        Listagem de arquivos associados a uma contratação, ata ou contrato.
+        source_type: "contratacao" (default), "ata", "contrato"
         """
-        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        cnpj, ano, sequencial = parse_numero_controle_pncp(ncp)
         if not (cnpj and ano and sequencial):
-            print(f"Não foi possível extrair CNPJ/Ano/Sequencial de {numero_controle_pncp}")
+            print(f"Não foi possível extrair CNPJ/Ano/Sequencial de {ncp}")
             return []
 
-        url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos"
+        if source_type == "ata":
+            url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/atas/{sequencial}/arquivos"
+        elif source_type == "contrato":
+            url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/contratos/{ano}/{sequencial}/arquivos"
+        else:
+            url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos"
+
         try:
             resp = self._request_with_retry(self.pncp_session, "GET", url)
             if resp.status_code == 200:
@@ -377,18 +383,30 @@ class PNCPClient:
                     return data
                 elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
                     return data["data"]
+                elif isinstance(data, dict) and "items" in data and isinstance(data["items"], list):
+                    return data["items"]
             return []
         except Exception as e:
-            print(f"Erro ao listar arquivos para {numero_controle_pncp}: {e}")
+            print(f"Erro ao listar arquivos ({source_type}) para {ncp}: {e}")
             return []
 
-    def baixar_arquivo(self, numero_controle_pncp: str, id_documento: int, url_direta: Optional[str] = None) -> Optional[bytes]:
+    def list_licitacao_arquivos(self, numero_controle_pncp: str) -> List[Dict[str, Any]]:
         """
-        5. baixar_arquivo (Download de binários)
-        Tenta via url_direta, depois via GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos/{id_documento}
-        e fallback para /api/pncp/v1/contratacoes/{numero_controle}/documentos/{id_documento}/download
+        Wrapper de compatibilidade para listagem de arquivos de licitação/contratação.
         """
-        # 0. Tenta URL direta se fornecida
+        return self.listar_arquivos(numero_controle_pncp, source_type="contratacao")
+
+    def baixar_arquivo(
+        self,
+        numero_controle_pncp: str,
+        id_documento: Union[str, int],
+        source_type: str = "contratacao",
+        url_direta: Optional[str] = None
+    ) -> Optional[bytes]:
+        """
+        Download de binários (PDFs) para contratações, atas ou contratos.
+        source_type: "contratacao" (default), "ata", "contrato"
+        """
         if url_direta:
             try:
                 resp = self._request_with_retry(self.search_session, "GET", url_direta, stream=True)
@@ -399,24 +417,95 @@ class PNCPClient:
 
         cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
         if cnpj and ano and sequencial:
-            url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos/{id_documento}"
+            if source_type == "ata":
+                url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/atas/{sequencial}/arquivos/{id_documento}"
+            elif source_type == "contrato":
+                url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/contratos/{ano}/{sequencial}/arquivos/{id_documento}"
+            else:
+                url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos/{id_documento}"
+
             try:
                 resp = self._request_with_retry(self.search_session, "GET", url, stream=True)
                 if resp.status_code == 200:
                     return resp.content
             except Exception as e:
-                print(f"Aviso ao baixar arquivo via orgao url: {e}")
+                print(f"Aviso ao baixar arquivo ({source_type}) via orgao url: {e}")
 
-        # Fallback para rota v1 antiga
-        url_v1 = f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}/documentos/{id_documento}/download"
-        try:
-            resp = self._request_with_retry(self.search_session, "GET", url_v1, stream=True)
-            if resp.status_code == 200:
-                return resp.content
-        except Exception as e:
-            print(f"Erro ao baixar documento {id_documento} de {numero_controle_pncp}: {e}")
+        if source_type == "contratacao":
+            url_v1 = f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}/documentos/{id_documento}/download"
+            try:
+                resp = self._request_with_retry(self.search_session, "GET", url_v1, stream=True)
+                if resp.status_code == 200:
+                    return resp.content
+            except Exception as e:
+                print(f"Erro ao baixar documento {id_documento} de {numero_controle_pncp}: {e}")
 
         return None
+
+    def buscar_atas_por_compra(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
+        """
+        Busca a lista de Atas de Registro de Preço vinculadas a uma compra.
+        GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/atas
+        """
+        if not (cnpj and ano and sequencial):
+            return []
+
+        url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/atas"
+        try:
+            resp = self._request_with_retry(self.pncp_session, "GET", url)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, list):
+                    return data
+                elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
+                    return data["data"]
+                elif isinstance(data, dict) and "items" in data and isinstance(data["items"], list):
+                    return data["items"]
+            return []
+        except Exception as e:
+            print(f"Erro ao buscar atas por compra para {cnpj}/{ano}/{sequencial}: {e}")
+            return []
+
+    def buscar_contratos_por_compra(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
+        """
+        Busca os Contratos vinculados a uma compra.
+        1ª tentativa: GET /api/search/?q={cnpj}-1-{sequencial}/{ano}&tipos_documento=contrato
+        2ª tentativa (fallback): GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/contratos
+        """
+        if not (cnpj and ano and sequencial):
+            return []
+
+        query_str = f"{cnpj}-1-{sequencial}/{ano}"
+        params = {
+            "q": query_str,
+            "tipos_documento": "contrato"
+        }
+        try:
+            resp = self._request_with_retry(self.search_session, "GET", SEARCH_BASE_URL, params=params)
+            if resp.status_code == 200:
+                data = resp.json()
+                items = data.get("items", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                if items:
+                    return items
+        except Exception as e:
+            print(f"Aviso na busca primária de contratos via search para {query_str}: {e}")
+
+        url_fallback = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/contratos"
+        try:
+            resp = self._request_with_retry(self.pncp_session, "GET", url_fallback)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, list):
+                    return data
+                elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
+                    return data["data"]
+                elif isinstance(data, dict) and "items" in data and isinstance(data["items"], list):
+                    return data["items"]
+            return []
+        except Exception as e:
+            print(f"Erro ao buscar contratos por compra via fallback para {cnpj}/{ano}/{sequencial}: {e}")
+            return []
+
 
 
 def analisar_posicao_match(item: Dict[str, Any], termo: str) -> str:
