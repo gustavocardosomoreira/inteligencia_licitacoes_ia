@@ -98,6 +98,13 @@ class TestCacheOnlyEnrichment:
         ids = {f["id"] for f in result}
         assert ids == {1, 2, 10, 20}
 
+        # Verify source field is annotated
+        sources = {f["id"]: f["source"] for f in result}
+        assert sources[1] == "compra"
+        assert sources[2] == "compra"
+        assert sources[10] == "ata"
+        assert sources[20] == "contrato"
+
     def test_deduplicates_by_id(self, enrichment_service, db_session):
         """Same file id in two caches → appears once."""
         arquivos = [{"id": 1, "titulo": "Edital.pdf", "tipo_documento_id": 1}]

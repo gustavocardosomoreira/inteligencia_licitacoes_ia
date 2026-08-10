@@ -12,6 +12,8 @@ from app.services.ingestion import IngestionService
 from app.services.pdf_extraction import extrair_texto_pdf
 from app.llm.router import RouterLLM
 from app.domain.pncp_enums import get_tipo_documento_nome
+from app.integrations.pncp import PNCPClient
+from app.services.file_enrichment import FileEnrichmentService
 
 
 
@@ -27,6 +29,8 @@ def create_domain_tools(
     """
     llm = router_llm or RouterLLM()
     ingestion_svc = IngestionService()
+    pncp_client = PNCPClient()
+    file_enrichment_svc = FileEnrichmentService(pncp_client=pncp_client, db=db)
 
     def solicitar_decisao_usuario(
         pergunta: str,
@@ -81,14 +85,8 @@ def create_domain_tools(
         if not cand:
             return {"erro": f"Candidato {candidate_id} não encontrado neste workspace."}
 
-        arquivos_raw = json.loads(cand.arquivos_json) if cand.arquivos_json else []
-        arquivos_decorados = []
-        for idx, a in enumerate(arquivos_raw):
-            a_copy = dict(a)
-            a_copy.pop("tag", None)
-            doc_id = a.get("tipo_documento_id")
-            a_copy["tipo_documento_nome"] = get_tipo_documento_nome(doc_id)
-            arquivos_decorados.append(a_copy)
+        # Delegate enrichment to FileEnrichmentService
+        arquivos_decorados = file_enrichment_svc.enrich_candidate_files(cand)
 
         return {
             "id": cand.id,

@@ -1,5 +1,6 @@
 import json
 import pytest
+from unittest.mock import patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -60,9 +61,10 @@ def test_listar_candidatos_scopes_by_workspace(db_session):
     assert cands_ws1[0]["numero_controle_pncp"] == "111"
 
 def test_obter_detalhes_candidato(db_session):
+    """Tool delegates enrichment to FileEnrichmentService."""
     arquivos_mock = [
-        {"id": 1, "titulo": "Termo_de_Referencia.pdf", "tipo_documento_id": 4},
-        {"id": 2, "titulo": "Ata_de_Sessao_Lances.pdf", "tipo_documento_id": 16}
+        {"id": 1, "titulo": "Termo_de_Referencia.pdf", "tipo_documento_id": 4, "tipo_documento_nome": "Termo de Referência", "source": "compra"},
+        {"id": 2, "titulo": "Ata_de_Sessao_Lances.pdf", "tipo_documento_id": 16, "tipo_documento_nome": "Outros", "source": "compra"}
     ]
     ws = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")
     cand = WorkspaceCandidate(
@@ -74,22 +76,30 @@ def test_obter_detalhes_candidato(db_session):
     db_session.add_all([ws, cand])
     db_session.commit()
 
-    tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-1")}
-    details = tools["obter_detalhes_candidato"](candidate_id=cand.id)
+    with patch("app.domain.tools.FileEnrichmentService") as MockEnrichment:
+        mock_instance = MockEnrichment.return_value
+        mock_instance.enrich_candidate_files.return_value = arquivos_mock
+        tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-1")}
+        details = tools["obter_detalhes_candidato"](candidate_id=cand.id)
+
+        # Verify service was called with the candidate
+        mock_instance.enrich_candidate_files.assert_called_once()
+        call_args = mock_instance.enrich_candidate_files.call_args[0][0]
+        assert call_args.id == cand.id
 
     assert "arquivos" in details
     assert len(details["arquivos"]) == 2
-    
+
     # tipo_documento_nome should be populated based on the enums
     doc_4 = next(a for a in details["arquivos"] if a["id"] == 1)
     doc_16 = next(a for a in details["arquivos"] if a["id"] == 2)
-    
+
     assert doc_4["tipo_documento_nome"] == "Termo de Referência"
     assert doc_16["tipo_documento_nome"] == "Outros"
-    
-    # tags should be removed
-    assert "tag" not in doc_4
-    assert "tag" not in doc_16
+
+    # source field should be present
+    assert "source" in doc_4
+    assert "source" in doc_16
 
 def test_extrair_especificacoes_alvo_tr(db_session):
     criterios = {"objeto": "Servidores Dell PowerEdge", "criterio_completo": "Proc. 16 cores, 64GB RAM"}

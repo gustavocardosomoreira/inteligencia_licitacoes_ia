@@ -55,8 +55,17 @@ class FileEnrichmentService:
                 candidate, contratos, "contratos", source_type="contrato"
             )
 
-        # Merge all three lists
-        all_files = arquivos + atas + contratos
+        # Merge all three lists with source annotation
+        all_files = []
+        for f in arquivos:
+            f["source"] = "compra"
+            all_files.append(f)
+        for f in atas:
+            f["source"] = "ata"
+            all_files.append(f)
+        for f in contratos:
+            f["source"] = "contrato"
+            all_files.append(f)
 
         # Deduplicate by id (first occurrence wins)
         seen_ids: set = set()
