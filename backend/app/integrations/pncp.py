@@ -1,7 +1,7 @@
 import requests
 import time
 import re
-from typing import List, Dict, Any, Optional, Tuple, Union
+from typing import List, Dict, Any, Literal, Optional, Tuple, Union
 import urllib.parse
 
 PNCP_STATUS_VALUES = frozenset({"todos", "encerradas", "propostas_encerradas", "recebendo_proposta"})
@@ -9,6 +9,9 @@ PNCP_STATUS_VALUES = frozenset({"todos", "encerradas", "propostas_encerradas", "
 SEARCH_BASE_URL = "https://pncp.gov.br/api/search/"
 CONSULTA_BASE_URL = "https://pncp.gov.br/api/consulta/v1"
 PNCP_BASE_URL = "https://pncp.gov.br/api/pncp/v1"
+
+SourceType = Literal["contratacao", "ata", "contrato"]
+"""Discriminador de roteamento para endpoints de arquivo PNCP."""
 
 MIN_PAGE_SIZE = 10
 MAX_PAGE_SIZE = 50
@@ -358,36 +361,61 @@ class PNCPClient:
 
         return []
 
-    def listar_arquivos(self, ncp: str, source_type: str = "contratacao") -> List[Dict[str, Any]]:
+    def _build_file_url(
+        self,
+        cnpj: str,
+        ano: int,
+        sequencial: int,
+        source_type: SourceType,
+        id_documento: Optional[Union[str, int]] = None,
+    ) -> str:
+        """
+        Monta a URL de arquivo para o source_type indicado.
+        Método privado que centraliza o roteamento de endpoints.
+        """
+        if source_type == "ata":
+            base = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/atas/{sequencial}/arquivos"
+        elif source_type == "contrato":
+            base = f"{PNCP_BASE_URL}/orgaos/{cnpj}/contratos/{ano}/{sequencial}/arquivos"
+        else:
+            base = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos"
+
+        if id_documento is not None:
+            return f"{base}/{id_documento}"
+        return base
+
+    def _parse_arquivos_response(self, data: Any) -> List[Dict[str, Any]]:
+        """
+        Extrai lista de arquivos de qualquer formato de resposta da API PNCP.
+        Aceita: list direta, {"data": [...]}, ou {"items": [...]}.
+        """
+        if isinstance(data, list):
+            return data
+        elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
+            return data["data"]
+        elif isinstance(data, dict) and "items" in data and isinstance(data["items"], list):
+            return data["items"]
+        return []
+
+    def listar_arquivos(self, numero_controle_pncp: str, source_type: SourceType = "contratacao") -> List[Dict[str, Any]]:
         """
         Listagem de arquivos associados a uma contratação, ata ou contrato.
         source_type: "contratacao" (default), "ata", "contrato"
         """
-        cnpj, ano, sequencial = parse_numero_controle_pncp(ncp)
+        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
         if not (cnpj and ano and sequencial):
-            print(f"Não foi possível extrair CNPJ/Ano/Sequencial de {ncp}")
+            print(f"Não foi possível extrair CNPJ/Ano/Sequencial de {numero_controle_pncp}")
             return []
 
-        if source_type == "ata":
-            url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/atas/{sequencial}/arquivos"
-        elif source_type == "contrato":
-            url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/contratos/{ano}/{sequencial}/arquivos"
-        else:
-            url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos"
+        url = self._build_file_url(cnpj, ano, sequencial, source_type)
 
         try:
             resp = self._request_with_retry(self.pncp_session, "GET", url)
             if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, list):
-                    return data
-                elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
-                    return data["data"]
-                elif isinstance(data, dict) and "items" in data and isinstance(data["items"], list):
-                    return data["items"]
+                return self._parse_arquivos_response(resp.json())
             return []
         except Exception as e:
-            print(f"Erro ao listar arquivos ({source_type}) para {ncp}: {e}")
+            print(f"Erro ao listar arquivos ({source_type}) para {numero_controle_pncp}: {e}")
             return []
 
     def list_licitacao_arquivos(self, numero_controle_pncp: str) -> List[Dict[str, Any]]:
@@ -400,7 +428,7 @@ class PNCPClient:
         self,
         numero_controle_pncp: str,
         id_documento: Union[str, int],
-        source_type: str = "contratacao",
+        source_type: SourceType = "contratacao",
         url_direta: Optional[str] = None
     ) -> Optional[bytes]:
         """
@@ -409,7 +437,7 @@ class PNCPClient:
         """
         if url_direta:
             try:
-                resp = self._request_with_retry(self.search_session, "GET", url_direta, stream=True)
+                resp = self._request_with_retry(self.pncp_session, "GET", url_direta, stream=True)
                 if resp.status_code == 200:
                     return resp.content
             except Exception as e:
@@ -417,15 +445,10 @@ class PNCPClient:
 
         cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
         if cnpj and ano and sequencial:
-            if source_type == "ata":
-                url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/atas/{sequencial}/arquivos/{id_documento}"
-            elif source_type == "contrato":
-                url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/contratos/{ano}/{sequencial}/arquivos/{id_documento}"
-            else:
-                url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos/{id_documento}"
+            url = self._build_file_url(cnpj, ano, sequencial, source_type, id_documento)
 
             try:
-                resp = self._request_with_retry(self.search_session, "GET", url, stream=True)
+                resp = self._request_with_retry(self.pncp_session, "GET", url, stream=True)
                 if resp.status_code == 200:
                     return resp.content
             except Exception as e:
@@ -434,7 +457,7 @@ class PNCPClient:
         if source_type == "contratacao":
             url_v1 = f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}/documentos/{id_documento}/download"
             try:
-                resp = self._request_with_retry(self.search_session, "GET", url_v1, stream=True)
+                resp = self._request_with_retry(self.pncp_session, "GET", url_v1, stream=True)
                 if resp.status_code == 200:
                     return resp.content
             except Exception as e:
