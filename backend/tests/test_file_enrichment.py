@@ -1,0 +1,277 @@
+"""
+Tests for FileEnrichmentService (Issue #56).
+
+Seam: FileEnrichmentService.enrich_candidate_files(candidate) → list[dict]
+
+Mocks:
+- PNCPClient (system boundary — external API)
+- DB session (in-memory SQLite, no mock needed — real seam)
+"""
+
+import json
+import pytest
+from datetime import datetime, timezone
+from unittest.mock import MagicMock, patch
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.db.models import Base
+from app.db.workspace_models import Workspace, WorkspaceCandidate
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def db_session():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    session = Session()
+    yield session
+    session.close()
+
+
+@pytest.fixture
+def mock_pncp_client():
+    client = MagicMock()
+    client.buscar_atas_por_compra.return_value = []
+    client.buscar_contratos_por_compra.return_value = []
+    client.listar_arquivos.return_value = []
+    return client
+
+
+@pytest.fixture
+def enrichment_service(mock_pncp_client, db_session):
+    from app.services.file_enrichment import FileEnrichmentService
+    return FileEnrichmentService(pncp_client=mock_pncp_client, db=db_session)
+
+
+def _make_candidate(db_session, **kwargs):
+    """Helper to create a Workspace + WorkspaceCandidate and return the candidate."""
+    ws = Workspace(id="ws-test", descricao_necessidade="Teste", criterios_json="{}")
+    db_session.add(ws)
+    db_session.flush()
+
+    defaults = {
+        "workspace_id": "ws-test",
+        "numero_controle_pncp": "80881915000192-1-000044/2026",
+        "tem_resultado": False,
+    }
+    defaults.update(kwargs)
+    cand = WorkspaceCandidate(**defaults)
+    db_session.add(cand)
+    db_session.commit()
+    return cand
+
+
+# ===========================================================================
+# TICKET 56a — Cache-only enrichment
+# ===========================================================================
+
+class TestCacheOnlyEnrichment:
+    """Enrichment from pre-warmed DB caches — no PNCP calls."""
+
+    def test_merges_arquivos_and_atas(self, enrichment_service, db_session):
+        """All three caches populated → merged into one unified list."""
+        arquivos = [
+            {"id": 1, "titulo": "Edital.pdf", "tipo_documento_id": 1},
+            {"id": 2, "titulo": "TR.pdf", "tipo_documento_id": 4},
+        ]
+        atas = [
+            {"id": 10, "titulo": "Ata_01.pdf", "tipo_documento_id": 8},
+        ]
+        contratos = [
+            {"id": 20, "titulo": "Contrato_01.pdf", "tipo_documento_id": 3},
+        ]
+        cand = _make_candidate(
+            db_session,
+            arquivos_json=json.dumps(arquivos),
+            atas_json=json.dumps(atas),
+            contratos_json=json.dumps(contratos),
+        )
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        assert len(result) == 4
+        ids = {f["id"] for f in result}
+        assert ids == {1, 2, 10, 20}
+
+    def test_deduplicates_by_id(self, enrichment_service, db_session):
+        """Same file id in two caches → appears once."""
+        arquivos = [{"id": 1, "titulo": "Edital.pdf", "tipo_documento_id": 1}]
+        atas = [{"id": 1, "titulo": "Edital_v2.pdf", "tipo_documento_id": 1}]
+        cand = _make_candidate(
+            db_session,
+            arquivos_json=json.dumps(arquivos),
+            atas_json=json.dumps(atas),
+        )
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        assert len(result) == 1
+        assert result[0]["id"] == 1
+
+    def test_annotates_tipo_documento_nome(self, enrichment_service, db_session):
+        """Each file gets tipo_documento_nome from the enum mapping."""
+        arquivos = [
+            {"id": 1, "titulo": "Aviso.pdf", "tipo_documento_id": 1},
+            {"id": 2, "titulo": "Desconhecido.pdf", "tipo_documento_id": 999},
+            {"id": 3, "titulo": "SemTipo.pdf", "tipo_documento_id": None},
+        ]
+        cand = _make_candidate(db_session, arquivos_json=json.dumps(arquivos))
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        names = {f["id"]: f["tipo_documento_nome"] for f in result}
+        # tipo_documento_id=1 → "Aviso de Contratação Direta" (via TipoDocumentoId/Nome enums)
+        assert names[1] == "Aviso de Contratação Direta"
+        # unmapped id → "Outros"
+        assert names[2] == "Outros"
+        # None → "Outros"
+        assert names[3] == "Outros"
+
+    def test_empty_caches_returns_empty_list(self, enrichment_service, db_session):
+        """All caches empty → empty result, no errors."""
+        cand = _make_candidate(db_session)
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        assert result == []
+
+    def test_only_arquivos_populated(self, enrichment_service, db_session):
+        """Only arquivos_json has data, atas/contratos empty → just arquivos."""
+        arquivos = [{"id": 1, "titulo": "Edital.pdf", "tipo_documento_id": 1}]
+        cand = _make_candidate(db_session, arquivos_json=json.dumps(arquivos))
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        assert len(result) == 1
+        assert result[0]["titulo"] == "Edital.pdf"
+
+    def test_does_not_call_pncp_when_cache_populated(self, enrichment_service, mock_pncp_client, db_session):
+        """When all caches are warm, PNCPClient is never called."""
+        arquivos = [{"id": 1, "titulo": "Edital.pdf", "tipo_documento_id": 1}]
+        atas = [{"id": 10, "titulo": "Ata.pdf", "tipo_documento_id": 8}]
+        contratos = [{"id": 20, "titulo": "Contrato.pdf", "tipo_documento_id": 3}]
+        cand = _make_candidate(
+            db_session,
+            arquivos_json=json.dumps(arquivos),
+            atas_json=json.dumps(atas),
+            contratos_json=json.dumps(contratos),
+        )
+
+        enrichment_service.enrich_candidate_files(cand)
+
+        mock_pncp_client.buscar_atas_por_compra.assert_not_called()
+        mock_pncp_client.buscar_contratos_por_compra.assert_not_called()
+        mock_pncp_client.listar_arquivos.assert_not_called()
+
+
+# ===========================================================================
+# TICKET 56b — PNCP fallback + cache write
+# ===========================================================================
+
+class TestPNCPFallback:
+    """When cache is empty and tem_resultado=True, fall back to PNCP."""
+
+    def test_fetches_atas_when_cache_empty(self, enrichment_service, mock_pncp_client, db_session):
+        """Empty atas_json + tem_resultado=True → fetch from PNCP."""
+        mock_pncp_client.buscar_atas_por_compra.return_value = [
+            {"numeroControlePNCP": "ata-1"},
+        ]
+        mock_pncp_client.listar_arquivos.return_value = [
+            {"id": 10, "titulo": "Ata_fetched.pdf", "tipo_documento_id": 8},
+        ]
+        cand = _make_candidate(db_session, tem_resultado=True)
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        mock_pncp_client.buscar_atas_por_compra.assert_called_once()
+        mock_pncp_client.listar_arquivos.assert_called_once()
+        assert any(f["id"] == 10 for f in result)
+
+    def test_fetches_contratos_when_cache_empty(self, enrichment_service, mock_pncp_client, db_session):
+        """Empty contratos_json + tem_resultado=True → fetch from PNCP."""
+        mock_pncp_client.buscar_contratos_por_compra.return_value = [
+            {"numeroControlePNCP": "contrato-1"},
+        ]
+        mock_pncp_client.listar_arquivos.return_value = [
+            {"id": 20, "titulo": "Contrato_fetched.pdf", "tipo_documento_id": 3},
+        ]
+        cand = _make_candidate(db_session, tem_resultado=True)
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        mock_pncp_client.buscar_contratos_por_compra.assert_called_once()
+        assert any(f["id"] == 20 for f in result)
+
+    def test_no_fetch_when_tem_resultado_false(self, enrichment_service, mock_pncp_client, db_session):
+        """Empty cache + tem_resultado=False → no PNCP call."""
+        cand = _make_candidate(db_session, tem_resultado=False)
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        mock_pncp_client.buscar_atas_por_compra.assert_not_called()
+        mock_pncp_client.buscar_contratos_por_compra.assert_not_called()
+        assert result == []
+
+    def test_writes_cache_after_fetch(self, enrichment_service, mock_pncp_client, db_session):
+        """After PNCP fetch, atas_json/contratos_json are written to DB."""
+        atas_ncp = [{"numeroControlePNCP": "ata-1"}]
+        atas_files = [{"id": 10, "titulo": "Ata.pdf", "tipo_documento_id": 8}]
+        contratos_ncp = [{"numeroControlePNCP": "contrato-1"}]
+        contratos_files = [{"id": 20, "titulo": "Contrato.pdf", "tipo_documento_id": 3}]
+
+        mock_pncp_client.buscar_atas_por_compra.return_value = atas_ncp
+        mock_pncp_client.listar_arquivos.side_effect = [
+            atas_files,   # first call: atas
+            contratos_files,  # second call: contratos (if triggered)
+        ]
+        mock_pncp_client.buscar_contratos_por_compra.return_value = contratos_ncp
+
+        # Set atas_json empty but contratos_json pre-filled to test only atas path
+        cand = _make_candidate(db_session, tem_resultado=True)
+        enrichment_service.enrich_candidate_files(cand)
+
+        # Re-read candidate from DB
+        db_cand = db_session.query(WorkspaceCandidate).filter_by(id=cand.id).first()
+        assert db_cand.atas_json is not None
+        cached_atas = json.loads(db_cand.atas_json)
+        assert len(cached_atas) == 1
+        assert cached_atas[0]["id"] == 10
+        assert db_cand.atas_fetched_at is not None
+
+    def test_annotates_fetched_files_with_tipo_documento_nome(self, enrichment_service, mock_pncp_client, db_session):
+        """Files fetched from PNCP also get tipo_documento_nome."""
+        mock_pncp_client.buscar_atas_por_compra.return_value = [
+            {"numeroControlePNCP": "ata-1"},
+        ]
+        mock_pncp_client.listar_arquivos.return_value = [
+            {"id": 10, "titulo": "Ata.pdf", "tipo_documento_id": 8},
+            {"id": 11, "titulo": "Desconhecido.pdf", "tipo_documento_id": 999},
+        ]
+        cand = _make_candidate(db_session, tem_resultado=True)
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        ata_file = next(f for f in result if f["id"] == 10)
+        unknown_file = next(f for f in result if f["id"] == 11)
+        assert "tipo_documento_nome" in ata_file
+        assert "tipo_documento_nome" in unknown_file
+        assert unknown_file["tipo_documento_nome"] == "Outros"
+
+    def test_no_fetch_when_cache_already_populated(self, enrichment_service, mock_pncp_client, db_session):
+        """If atas_json already has data, no PNCP call even with tem_resultado=True."""
+        atas = [{"id": 10, "titulo": "Ata_cached.pdf", "tipo_documento_id": 8}]
+        cand = _make_candidate(
+            db_session,
+            tem_resultado=True,
+            atas_json=json.dumps(atas),
+        )
+
+        enrichment_service.enrich_candidate_files(cand)
+
+        mock_pncp_client.buscar_atas_por_compra.assert_not_called()
+        mock_pncp_client.listar_arquivos.assert_not_called()
