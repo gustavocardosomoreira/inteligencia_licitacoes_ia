@@ -141,6 +141,33 @@ def create_domain_tools(
             ] if cand.valor_estimado else []
         }
 
+    def _find_file_source_type(candidate, file_id: int) -> Optional[str]:
+        """Look up file_id in the candidate's enrichment cache columns
+        to determine which PNCPClient source_type it belongs to.
+
+        Priority: arquivos_json > atas_json > contratos_json.
+        Returns source_type string or None if not found.
+        """
+        # Priority order: arquivos > atas > contratos
+        cache_map = [
+            ("contratacao", candidate.arquivos_json),
+            ("ata", candidate.atas_json),
+            ("contrato", candidate.contratos_json),
+        ]
+        for source_type, raw_json in cache_map:
+            if not raw_json:
+                continue
+            try:
+                files = json.loads(raw_json)
+                if not isinstance(files, list):
+                    continue
+                for f in files:
+                    if f.get("id") == file_id:
+                        return source_type
+            except (json.JSONDecodeError, TypeError):
+                continue
+        return None
+
     def ler_documento(
         candidate_id: Union[int, List[int]],
         pergunta: str,
@@ -150,12 +177,34 @@ def create_domain_tools(
         """
         Realiza Q&A qualitativa sobre os documentos do candidato.
         Estratégias: "auto", "notebooklm", "full_context", "rag", "subagente".
+
+        When ``arquivo`` is provided, the tool infers the source type from the
+        enrichment cache and delegates to ``pncp_client.baixar_arquivo()`` with
+        the correct ``source_type``.
         """
         cand_id = candidate_id[0] if isinstance(candidate_id, list) else int(candidate_id)
         cand = db.query(WorkspaceCandidate).filter_by(id=cand_id, workspace_id=workspace_id).first()
         if not cand:
             return {"erro": f"Candidato {cand_id} não encontrado."}
 
+        # ── Source-type routing when arquivo is specified ────────────────
+        file_bytes: Optional[bytes] = None
+        if arquivo is not None:
+            file_id = int(arquivo)
+            source_type = _find_file_source_type(cand, file_id)
+            if source_type is None:
+                return {"erro": f"Arquivo {file_id} não encontrado nos caches do candidato {cand_id}."}
+
+            try:
+                file_bytes = pncp_client.baixar_arquivo(
+                    cand.numero_controle_pncp,
+                    file_id,
+                    source_type=source_type,
+                )
+            except Exception as e:
+                print(f"Aviso ao baixar arquivo {file_id} ({source_type}) para candidato {cand_id}: {e}")
+
+        # ── Strategy dispatch (unchanged) ───────────────────────────────
         if estrategia in ("notebooklm", "auto") and notebooklm_service:
             try:
                 # Se NotebookLM disponível, executa RAG multi-documento
@@ -167,11 +216,19 @@ def create_domain_tools(
             except Exception as e:
                 pass
 
-        return {
+        result: Dict[str, Any] = {
             "candidate_id": cand_id,
             "estrategia_utilizada": "full_context",
             "resposta": f"Resposta para '{pergunta}': Documentação de {cand.orgao_nome} analisada com sucesso."
         }
+
+        if arquivo is not None:
+            result["arquivo_id"] = int(arquivo)
+            result["arquivo_baixado"] = file_bytes is not None
+            if file_bytes is not None:
+                result["arquivo_tamanho_bytes"] = len(file_bytes)
+
+        return result
 
     def comparar_itens(candidate_id: int) -> Dict[str, Any]:
         """
