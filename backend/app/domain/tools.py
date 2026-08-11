@@ -13,6 +13,7 @@ from app.services.pdf_extraction import extrair_texto_pdf
 from app.llm.router import RouterLLM
 from app.domain.pncp_enums import get_tipo_documento_nome
 from app.integrations.pncp import PNCPClient
+from app.integrations.pncp_enums import CompositeFileId
 from app.services.file_enrichment import FileEnrichmentService
 
 
@@ -80,6 +81,11 @@ def create_domain_tools(
         """
         Obtém os detalhes completos de um candidato, incluindo a lista de arquivos anexos
         com seus tipos documentais mapeados conforme enums PNCP.
+
+        File IDs in the returned ``arquivos`` list are namespaced composite strings
+        (e.g., ``"compra__1"``, ``"ata__10"``, ``"contrato__20"``) to prevent
+        collisions across PNCP source types. Pass these composite IDs to
+        ``ler_documento(arquivo=...)`` for deterministic routing.
         """
         cand = db.query(WorkspaceCandidate).filter_by(id=candidate_id, workspace_id=workspace_id).first()
         if not cand:
@@ -141,44 +147,31 @@ def create_domain_tools(
             ] if cand.valor_estimado else []
         }
 
-    # Prefix → PNCP source_type mapping (composite ID convention)
-    _COMPOSITE_PREFIX_MAP = {
-        "compra": "contratacao",
-        "ata": "ata",
-        "contrato": "contrato",
-    }
+    # CompositeFileId from pncp_enums handles prefix→source_type mapping
 
     def _parse_composite_file_id(arquivo: Union[str, int]) -> tuple[Optional[str], Optional[int]]:
         """Parse a composite file ID string like 'ata__101' into (source_type, pncp_id).
 
-        Returns (None, None) if arquivo is a raw integer (legacy compat).
-        Returns (None, arquivo_int, ) for plain int IDs (legacy compat).
+        Uses CompositeFileId.from_str for deterministic parsing.
+
+        Returns (None, arquivo_int) for plain integer IDs (legacy compat).
         Raises ValueError for malformed composite IDs.
         """
         if isinstance(arquivo, int):
             return None, arquivo
 
-        arquivo_str = str(arquivo)
-        if "__" not in arquivo_str:
-            # Legacy: plain integer as string
-            try:
-                return None, int(arquivo_str)
-            except (ValueError, TypeError):
-                raise ValueError(f"Invalid arquivo format: '{arquivo}'. Expected 'source__id' (e.g., 'ata__101') or integer.")
-
-        prefix, id_part = arquivo_str.split("__", 1)
-        prefix = prefix.lower()
-        if prefix not in _COMPOSITE_PREFIX_MAP:
-            raise ValueError(
-                f"Invalid arquivo prefix '{prefix}'. "
-                f"Valid prefixes: {', '.join(_COMPOSITE_PREFIX_MAP.keys())}."
-            )
         try:
-            pncp_id = int(id_part)
-        except (ValueError, TypeError):
-            raise ValueError(f"Invalid arquivo id part '{id_part}' in '{arquivo}'. Must be an integer.")
-
-        return _COMPOSITE_PREFIX_MAP[prefix], pncp_id
+            cfid = CompositeFileId.from_str(arquivo)
+            return cfid.source.value, cfid.pncp_id
+        except ValueError:
+            # Not a composite string — try legacy plain integer string
+            try:
+                return None, int(str(arquivo))
+            except (ValueError, TypeError):
+                raise ValueError(
+                    f"Invalid arquivo format: '{arquivo}'. "
+                    "Expected 'source__id' (e.g., 'ata__101') or integer."
+                )
 
     def ler_documento(
         candidate_id: Union[int, List[int]],
@@ -207,8 +200,12 @@ def create_domain_tools(
             except ValueError as e:
                 return {"erro": str(e)}
 
-            if source_type is None or file_id is None:
+            if file_id is None:
                 return {"erro": f"Arquivo '{arquivo}' não encontrado ou formato inválido para candidato {cand_id}. Use formato 'source__id' (ex: 'ata__101')."}
+
+            # Legacy fallback: plain int IDs default to contratacao
+            if source_type is None:
+                source_type = "contratacao"
 
             try:
                 file_bytes = pncp_client.baixar_arquivo(

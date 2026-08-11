@@ -402,6 +402,94 @@ class TestLerDocumentoCompositeIDRouting:
         assert "bogus" in result["erro"]
 
 
+# ── Legacy fallback (Issue #60) ──────────────────────────────────────────
+
+class TestCompositeIdLegacyFallback:
+    """Plain integer IDs still work via legacy fallback path."""
+
+    def test_plain_integer_fallback(self, db_session):
+        """arquivo=999 (int) -> legacy fallback, routes to PNCP."""
+        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
+        db_session.add(ws)
+        db_session.commit()
+
+        cand = _make_candidate(db_session, "ws-1")
+
+        with patch("app.domain.tools.PNCPClient") as MockPNCP:
+            mock_client = MockPNCP.return_value
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+
+            tools = _get_tools(db_session, "ws-1")
+            result = tools["ler_documento"](
+                candidate_id=cand.id,
+                pergunta="Teste",
+                arquivo=999,
+                estrategia="full_context",
+            )
+
+            # Should fall back to legacy: source_type=None → default "contratacao"
+            assert "erro" not in result
+            assert "resposta" in result
+
+    def test_plain_integer_string_fallback(self, db_session):
+        """arquivo='999' (plain string) -> legacy fallback, routes to PNCP."""
+        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
+        db_session.add(ws)
+        db_session.commit()
+
+        cand = _make_candidate(db_session, "ws-1")
+
+        with patch("app.domain.tools.PNCPClient") as MockPNCP:
+            mock_client = MockPNCP.return_value
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+
+            tools = _get_tools(db_session, "ws-1")
+            result = tools["ler_documento"](
+                candidate_id=cand.id,
+                pergunta="Teste",
+                arquivo="999",
+                estrategia="full_context",
+            )
+
+            assert "erro" not in result
+            assert "resposta" in result
+
+    def test_legacy_fallback_does_not_break_composite_ids(self, db_session):
+        """Legacy fallback coexists with composite IDs."""
+        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
+        db_session.add(ws)
+        db_session.commit()
+
+        cand = _make_candidate(
+            db_session, "ws-1",
+            arquivos_json=json.dumps([{"id": 42, "titulo": "edital.pdf"}]),
+        )
+
+        with patch("app.domain.tools.PNCPClient") as MockPNCP:
+            mock_client = MockPNCP.return_value
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+
+            tools = _get_tools(db_session, "ws-1")
+
+            # Composite ID still works
+            result_composite = tools["ler_documento"](
+                candidate_id=cand.id,
+                pergunta="Objeto?",
+                arquivo="compra__42",
+                estrategia="full_context",
+            )
+            assert "erro" not in result_composite
+
+            # Legacy integer still works
+            result_legacy = tools["ler_documento"](
+                candidate_id=cand.id,
+                pergunta="Objeto?",
+                arquivo=42,
+                estrategia="full_context",
+            )
+            assert "erro" not in result_legacy
+
+
 # ── Fallback strategies ─────────────────────────────────────────────────
 
 class TestLerDocumentoFallbackStrategies:

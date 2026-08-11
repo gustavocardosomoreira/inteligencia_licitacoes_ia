@@ -10,8 +10,16 @@ SEARCH_BASE_URL = "https://pncp.gov.br/api/search/"
 CONSULTA_BASE_URL = "https://pncp.gov.br/api/consulta/v1"
 PNCP_BASE_URL = "https://pncp.gov.br/api/pncp/v1"
 
+from app.integrations.pncp_enums import PNCPFileSource
+
 SourceType = Literal["contratacao", "ata", "contrato"]
-"""Discriminador de roteamento para endpoints de arquivo PNCP."""
+"""Discriminador de roteamento para endpoints de arquivo PNCP.
+
+Values match PNCPFileSource enum values (not names).
+- ``PNCPFileSource.compra.value`` == ``"contratacao"``
+- ``PNCPFileSource.ata.value`` == ``"ata"``
+- ``PNCPFileSource.contrato.value`` == ``"contrato"``
+"""
 
 MIN_PAGE_SIZE = 10
 MAX_PAGE_SIZE = 50

@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from app.integrations.pncp import PNCPClient, parse_numero_controle_pncp
-from app.integrations.pncp_enums import get_tipo_documento_nome
+from app.integrations.pncp_enums import PNCPFileSource, get_tipo_documento_nome
 
 
 class FileEnrichmentService:
@@ -59,21 +59,9 @@ class FileEnrichmentService:
         # Strip agent-internal tags per ADR-001 before merging
         # Generate composite IDs to prevent collisions across sources
         all_files = []
-        for f in arquivos:
-            f.pop("tag", None)
-            f["source"] = "compra"
-            f["id"] = f"compra__{f.get('id')}"
-            all_files.append(f)
-        for f in atas:
-            f.pop("tag", None)
-            f["source"] = "ata"
-            f["id"] = f"ata__{f.get('id')}"
-            all_files.append(f)
-        for f in contratos:
-            f.pop("tag", None)
-            f["source"] = "contrato"
-            f["id"] = f"contrato__{f.get('id')}"
-            all_files.append(f)
+        all_files.extend(self._tag_and_prefix(arquivos, PNCPFileSource.compra))
+        all_files.extend(self._tag_and_prefix(atas, PNCPFileSource.ata))
+        all_files.extend(self._tag_and_prefix(contratos, PNCPFileSource.contrato))
 
         # Deduplicate by composite id (first occurrence wins)
         seen_ids: set = set()
@@ -161,3 +149,19 @@ class FileEnrichmentService:
         self._db.commit()
 
         return all_files
+
+    @staticmethod
+    def _tag_and_prefix(
+        files: List[Dict[str, Any]], source: PNCPFileSource
+    ) -> List[Dict[str, Any]]:
+        """Annotate a file list with source type and composite IDs.
+
+        Strips agent-internal 'tag' field per ADR-001 before merging.
+        """
+        result = []
+        for f in files:
+            f.pop("tag", None)
+            f["source"] = source.name
+            f["id"] = f"{source.name}__{f.get('id')}"
+            result.append(f)
+        return result

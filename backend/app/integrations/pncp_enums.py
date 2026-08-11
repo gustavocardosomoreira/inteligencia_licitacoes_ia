@@ -13,8 +13,9 @@ References:
 See also: docs/adr/ADR-002-pncp-enums-layer.md
 """
 
+from dataclasses import dataclass
 from enum import IntEnum, StrEnum
-from typing import Optional
+from typing import Optional, Union
 
 
 # ---------------------------------------------------------------------------
@@ -31,6 +32,97 @@ class DocumentPriority(StrEnum):
     SHORT_PDF = "SHORT_PDF"
     FULL_PDF = "FULL_PDF"
     SKIP = "SKIP"
+
+
+# ---------------------------------------------------------------------------
+# PNCPFileSource — composite file ID prefix registry
+# Maps DB-side prefix → PNCP API source_type
+# ---------------------------------------------------------------------------
+
+class PNCPFileSource(StrEnum):
+    """Canonical registry of PNCP file source types for composite IDs.
+
+    Each member maps a DB-side prefix (enum name) to the source_type
+    expected by PNCPClient methods (enum value).
+    """
+    compra = "contratacao"
+    ata = "ata"
+    contrato = "contrato"
+
+    @classmethod
+    def _missing_(cls, value: object) -> Optional["PNCPFileSource"]:
+        """Allow lookup by name as well as value.
+
+        This enables ``PNCPFileSource('compra')`` to work since 'compra'
+        is the name, not the value ('contratacao').
+        """
+        value_str = str(value).lower()
+        for member in cls:
+            if member.name == value_str:
+                return member
+        return None
+
+
+@dataclass(frozen=True)
+class CompositeFileId:
+    """Value object for composite file IDs like 'ata__101'.
+
+    Encodes both the source type and PNCP document ID, providing
+    deterministic parsing and formatting.
+    """
+    source: PNCPFileSource
+    pncp_id: int
+
+    def __str__(self) -> str:
+        return f"{self.source.name}__{self.pncp_id}"
+
+    @classmethod
+    def from_str(cls, raw: Union[str, int]) -> "CompositeFileId":
+        """Parse a composite ID string like 'ata__101' or 'compra__42'.
+
+        Args:
+            raw: A composite string ('ata__101'), a plain integer (legacy),
+                 or a plain integer string (legacy).
+
+        Returns:
+            A CompositeFileId if the raw value is a composite string.
+
+        Raises:
+            ValueError: If the prefix is unknown or the id part is not an integer.
+        """
+        if isinstance(raw, int):
+            raise ValueError(
+                f"Plain integer '{raw}' is not a composite ID. "
+                "Use 'source__id' format (e.g., 'ata__101')."
+            )
+
+        raw_str = str(raw)
+        if "__" not in raw_str:
+            raise ValueError(
+                f"Invalid arquivo format: '{raw}'. "
+                "Expected 'source__id' (e.g., 'ata__101')."
+            )
+
+        prefix, id_part = raw_str.split("__", 1)
+        prefix = prefix.lower()
+
+        try:
+            source = PNCPFileSource(prefix)
+        except ValueError:
+            valid = ", ".join(m.name for m in PNCPFileSource)
+            raise ValueError(
+                f"Invalid arquivo prefix '{prefix}'. "
+                f"Valid prefixes: {valid}."
+            )
+
+        try:
+            pncp_id = int(id_part)
+        except (ValueError, TypeError):
+            raise ValueError(
+                f"Invalid arquivo id part '{id_part}' in '{raw}'. Must be an integer."
+            )
+
+        return cls(source=source, pncp_id=pncp_id)
 
 
 # ---------------------------------------------------------------------------
