@@ -57,21 +57,25 @@ class FileEnrichmentService:
 
         # Merge all three lists with source annotation
         # Strip agent-internal tags per ADR-001 before merging
+        # Generate composite IDs to prevent collisions across sources
         all_files = []
         for f in arquivos:
             f.pop("tag", None)
             f["source"] = "compra"
+            f["id"] = f"compra__{f.get('id')}"
             all_files.append(f)
         for f in atas:
             f.pop("tag", None)
             f["source"] = "ata"
+            f["id"] = f"ata__{f.get('id')}"
             all_files.append(f)
         for f in contratos:
             f.pop("tag", None)
             f["source"] = "contrato"
+            f["id"] = f"contrato__{f.get('id')}"
             all_files.append(f)
 
-        # Deduplicate by id (first occurrence wins)
+        # Deduplicate by composite id (first occurrence wins)
         seen_ids: set = set()
         deduplicated: List[Dict[str, Any]] = []
         for f in all_files:

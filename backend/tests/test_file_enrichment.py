@@ -96,14 +96,14 @@ class TestCacheOnlyEnrichment:
 
         assert len(result) == 4
         ids = {f["id"] for f in result}
-        assert ids == {1, 2, 10, 20}
+        assert ids == {"compra__1", "compra__2", "ata__10", "contrato__20"}
 
         # Verify source field is annotated
         sources = {f["id"]: f["source"] for f in result}
-        assert sources[1] == "compra"
-        assert sources[2] == "compra"
-        assert sources[10] == "ata"
-        assert sources[20] == "contrato"
+        assert sources["compra__1"] == "compra"
+        assert sources["compra__2"] == "compra"
+        assert sources["ata__10"] == "ata"
+        assert sources["contrato__20"] == "contrato"
 
     def test_deduplicates_by_id(self, enrichment_service, db_session):
         """Same file id in two caches → appears once."""
@@ -117,8 +117,10 @@ class TestCacheOnlyEnrichment:
 
         result = enrichment_service.enrich_candidate_files(cand)
 
-        assert len(result) == 1
-        assert result[0]["id"] == 1
+        # Composite IDs: compra__1 and ata__1 are different
+        assert len(result) == 2
+        ids = {f["id"] for f in result}
+        assert ids == {"compra__1", "ata__1"}
 
     def test_annotates_tipo_documento_nome(self, enrichment_service, db_session):
         """Each file gets tipo_documento_nome from the enum mapping."""
@@ -133,11 +135,11 @@ class TestCacheOnlyEnrichment:
 
         names = {f["id"]: f["tipo_documento_nome"] for f in result}
         # tipo_documento_id=1 → "Aviso de Contratação Direta" (via TipoDocumentoId/Nome enums)
-        assert names[1] == "Aviso de Contratação Direta"
+        assert names["compra__1"] == "Aviso de Contratação Direta"
         # unmapped id → "Outros"
-        assert names[2] == "Outros"
+        assert names["compra__2"] == "Outros"
         # None → "Outros"
-        assert names[3] == "Outros"
+        assert names["compra__3"] == "Outros"
 
     def test_empty_caches_returns_empty_list(self, enrichment_service, db_session):
         """All caches empty → empty result, no errors."""
@@ -218,7 +220,7 @@ class TestPNCPFallback:
 
         mock_pncp_client.buscar_atas_por_compra.assert_called_once()
         mock_pncp_client.listar_arquivos.assert_called_once()
-        assert any(f["id"] == 10 for f in result)
+        assert any(f["id"] == "ata__10" for f in result)
 
     def test_fetches_contratos_when_cache_empty(self, enrichment_service, mock_pncp_client, db_session):
         """Empty contratos_json + tem_resultado=True → fetch from PNCP."""
@@ -233,7 +235,7 @@ class TestPNCPFallback:
         result = enrichment_service.enrich_candidate_files(cand)
 
         mock_pncp_client.buscar_contratos_por_compra.assert_called_once()
-        assert any(f["id"] == 20 for f in result)
+        assert any(f["id"] == "contrato__20" for f in result)
 
     def test_no_fetch_when_tem_resultado_false(self, enrichment_service, mock_pncp_client, db_session):
         """Empty cache + tem_resultado=False → no PNCP call."""
@@ -284,8 +286,8 @@ class TestPNCPFallback:
 
         result = enrichment_service.enrich_candidate_files(cand)
 
-        ata_file = next(f for f in result if f["id"] == 10)
-        unknown_file = next(f for f in result if f["id"] == 11)
+        ata_file = next(f for f in result if f["id"] == "ata__10")
+        unknown_file = next(f for f in result if f["id"] == "ata__11")
         assert "tipo_documento_nome" in ata_file
         assert "tipo_documento_nome" in unknown_file
         assert unknown_file["tipo_documento_nome"] == "Outros"
@@ -303,3 +305,49 @@ class TestPNCPFallback:
 
         mock_pncp_client.buscar_atas_por_compra.assert_not_called()
         mock_pncp_client.listar_arquivos.assert_not_called()
+
+
+# ===========================================================================
+# TICKET 57 — Composite ID (file_id collision fix)
+# ===========================================================================
+
+class TestCompositeIDs:
+    """When the same PNCP integer id appears in multiple source caches,
+    the merged list preserves both files with unique composite string IDs
+    like 'compra__1' and 'ata__1'."""
+
+    def test_duplicate_pncp_ids_produce_composite_ids(self, enrichment_service, db_session):
+        """Same PNCP id=1 in arquivos and atas -> two distinct composite IDs."""
+        arquivos = [{"id": 1, "titulo": "Edital.pdf", "tipo_documento_id": 2}]
+        atas = [{"id": 1, "titulo": "Ata.pdf", "tipo_documento_id": 11}]
+        cand = _make_candidate(
+            db_session,
+            arquivos_json=json.dumps(arquivos),
+            atas_json=json.dumps(atas),
+        )
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        # Both files must survive — no dedup loss
+        assert len(result) == 2
+        ids = {f["id"] for f in result}
+        assert ids == {"compra__1", "ata__1"}
+
+        # source annotation is preserved
+        sources = {f["id"]: f["source"] for f in result}
+        assert sources["compra__1"] == "compra"
+        assert sources["ata__1"] == "ata"
+
+    def test_composite_ids_from_contratos(self, enrichment_service, db_session):
+        """Contrato files get 'contrato__<id>' prefix."""
+        contratos = [{"id": 1, "titulo": "Contrato.pdf", "tipo_documento_id": 12}]
+        cand = _make_candidate(
+            db_session,
+            contratos_json=json.dumps(contratos),
+        )
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        assert len(result) == 1
+        assert result[0]["id"] == "contrato__1"
+        assert result[0]["source"] == "contrato"

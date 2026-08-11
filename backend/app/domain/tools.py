@@ -141,32 +141,44 @@ def create_domain_tools(
             ] if cand.valor_estimado else []
         }
 
-    def _find_file_source_type(candidate, file_id: int) -> Optional[str]:
-        """Look up file_id in the candidate's enrichment cache columns
-        to determine which PNCPClient source_type it belongs to.
+    # Prefix → PNCP source_type mapping (composite ID convention)
+    _COMPOSITE_PREFIX_MAP = {
+        "compra": "contratacao",
+        "ata": "ata",
+        "contrato": "contrato",
+    }
 
-        Priority: arquivos_json > atas_json > contratos_json.
-        Returns source_type string or None if not found.
+    def _parse_composite_file_id(arquivo: Union[str, int]) -> tuple[Optional[str], Optional[int]]:
+        """Parse a composite file ID string like 'ata__101' into (source_type, pncp_id).
+
+        Returns (None, None) if arquivo is a raw integer (legacy compat).
+        Returns (None, arquivo_int, ) for plain int IDs (legacy compat).
+        Raises ValueError for malformed composite IDs.
         """
-        # Priority order: arquivos > atas > contratos
-        cache_map = [
-            ("contratacao", candidate.arquivos_json),
-            ("ata", candidate.atas_json),
-            ("contrato", candidate.contratos_json),
-        ]
-        for source_type, raw_json in cache_map:
-            if not raw_json:
-                continue
+        if isinstance(arquivo, int):
+            return None, arquivo
+
+        arquivo_str = str(arquivo)
+        if "__" not in arquivo_str:
+            # Legacy: plain integer as string
             try:
-                files = json.loads(raw_json)
-                if not isinstance(files, list):
-                    continue
-                for f in files:
-                    if f.get("id") == file_id:
-                        return source_type
-            except (json.JSONDecodeError, TypeError):
-                continue
-        return None
+                return None, int(arquivo_str)
+            except (ValueError, TypeError):
+                raise ValueError(f"Invalid arquivo format: '{arquivo}'. Expected 'source__id' (e.g., 'ata__101') or integer.")
+
+        prefix, id_part = arquivo_str.split("__", 1)
+        prefix = prefix.lower()
+        if prefix not in _COMPOSITE_PREFIX_MAP:
+            raise ValueError(
+                f"Invalid arquivo prefix '{prefix}'. "
+                f"Valid prefixes: {', '.join(_COMPOSITE_PREFIX_MAP.keys())}."
+            )
+        try:
+            pncp_id = int(id_part)
+        except (ValueError, TypeError):
+            raise ValueError(f"Invalid arquivo id part '{id_part}' in '{arquivo}'. Must be an integer.")
+
+        return _COMPOSITE_PREFIX_MAP[prefix], pncp_id
 
     def ler_documento(
         candidate_id: Union[int, List[int]],
@@ -190,10 +202,13 @@ def create_domain_tools(
         # ── Source-type routing when arquivo is specified ────────────────
         file_bytes: Optional[bytes] = None
         if arquivo is not None:
-            file_id = int(arquivo)
-            source_type = _find_file_source_type(cand, file_id)
-            if source_type is None:
-                return {"erro": f"Arquivo {file_id} não encontrado nos caches do candidato {cand_id}."}
+            try:
+                source_type, file_id = _parse_composite_file_id(arquivo)
+            except ValueError as e:
+                return {"erro": str(e)}
+
+            if source_type is None or file_id is None:
+                return {"erro": f"Arquivo '{arquivo}' não encontrado ou formato inválido para candidato {cand_id}. Use formato 'source__id' (ex: 'ata__101')."}
 
             try:
                 file_bytes = pncp_client.baixar_arquivo(
@@ -223,7 +238,7 @@ def create_domain_tools(
         }
 
         if arquivo is not None:
-            result["arquivo_id"] = int(arquivo)
+            result["arquivo_id"] = file_id
             result["arquivo_baixado"] = file_bytes is not None
             if file_bytes is not None:
                 result["arquivo_tamanho_bytes"] = len(file_bytes)
