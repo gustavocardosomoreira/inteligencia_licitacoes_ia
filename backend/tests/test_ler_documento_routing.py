@@ -211,6 +211,31 @@ class TestLerDocumentoErrors:
         assert "erro" in result
         assert "9999" in result["erro"]
 
+    def test_download_error_returns_error_dict(self, db_session):
+        """PNCPClient.baixar_arquivo raises -> error dict returned."""
+        ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
+        ata_file = {"id": 50, "titulo": "ata_vigente.pdf"}
+        db_session.add(ws)
+        db_session.commit()
+
+        cand = _make_candidate(db_session, "ws-1", atas_json=json.dumps([ata_file]))
+
+        with patch("app.domain.tools.PNCPClient") as MockPNCP:
+            mock_client = MockPNCP.return_value
+            mock_client.baixar_arquivo.side_effect = ConnectionError("PNCP timeout")
+
+            tools = _get_tools(db_session, "ws-1")
+            result = tools["ler_documento"](
+                candidate_id=cand.id,
+                pergunta="Qual o prazo?",
+                arquivo=50,
+                estrategia="full_context",
+            )
+
+            assert "erro" in result
+            assert "50" in result["erro"]
+            assert "ata" in result["erro"]
+
     def test_candidate_not_found(self, db_session):
         ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
         db_session.add(ws)

@@ -202,7 +202,7 @@ def create_domain_tools(
                     source_type=source_type,
                 )
             except Exception as e:
-                print(f"Aviso ao baixar arquivo {file_id} ({source_type}) para candidato {cand_id}: {e}")
+                return {"erro": f"Erro ao baixar arquivo {file_id} ({source_type}) para candidato {cand_id}: {e}"}
 
         # ── Strategy dispatch (unchanged) ───────────────────────────────
         if estrategia in ("notebooklm", "auto") and notebooklm_service:
