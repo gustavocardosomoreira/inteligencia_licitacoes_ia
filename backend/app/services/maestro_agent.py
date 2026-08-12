@@ -88,8 +88,9 @@ class MaestroAgentService:
         return None
 
     def build_system_prompt(self, context: AgentInputContext) -> str:
-        """Contrói o system prompt completo integrando o prompt D3 com as instruções evoluídas do workspace."""
-        base_prompt = _load_skill_prompt("pesquisa_precos_maestro")
+        """Contrói o system prompt completo integrando o prompt modular com as instruções evoluídas do workspace."""
+        skill_name = f"{context.workspace_type}_skill"
+        base_prompt = _load_skill_prompt(skill_name)
         if not base_prompt:
             base_prompt = "Você é o Maestro Especialista em Pesquisa de Preços (Art. 23 da Lei 14.133/2021)."
 

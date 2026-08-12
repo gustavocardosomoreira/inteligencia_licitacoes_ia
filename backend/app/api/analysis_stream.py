@@ -49,7 +49,7 @@ async def _analysis_event_generator(
     
     context = AgentInputContext(
         workspace_id=ws.id,
-        workspace_type="pesquisa_precos",
+        workspace_type=ws.modo_operacao or "pesquisa_precos",
         descricao_necessidade=ws.descricao_necessidade,
         criterios=criterios,
         maestro_instructions=ws.maestro_instructions or "",

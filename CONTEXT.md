@@ -134,3 +134,22 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > **`domain:ADR-001`** — The Agent is a *replaceable black box* (plug-in) behind
 > `AgentInputContext` + `AgentEventType`. Do not add agent-specific fields to
 > these boundary types. See [ADR-001](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-001-agent-platform-boundary.md).
+
+---
+
+## Workspace & Prompt Modularity
+
+> **`domain:modoOperacao`** — Workspace-level setting that controls which skill
+> prompt the Maestro agent loads. Stored as `modo_operacao` on the `Workspace`
+> model and mapped to `AgentInputContext.workspace_type` at the API boundary.
+> Values: `"pesquisa_precos"` (default), `"benchmarking"` (future).
+> The agent's system prompt is loaded from `backend/app/skills/{modo}_skill.md`.
+> _Avoid_: `workspace_type`, `prompt_mode` (use `modo_operacao` in backend, `workspace_type` at the contract boundary)
+
+> **`domain:buscarPncp`** — Domain tool that performs expanded PNCP search when
+> the workspace's initial candidates are exhausted without reaching the Art. 23
+> quorum. The agent crafts the query from its context (original search terms +
+> evaluation learnings). The tool searches PNCP, deduplicates against existing
+> candidates by `numero_controle_pncp`, and ingests new results into the workspace.
+> See [ADR-004](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-004-buscar-pncp-side-effects.md).
+> _Avoid_: `expandir_busca`, `search_pncp` (use `buscar_pncp` consistently)

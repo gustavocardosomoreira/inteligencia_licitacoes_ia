@@ -83,7 +83,8 @@ def inicializar_banco():
             "ALTER TABLE workspace_candidates ADD COLUMN contratos_fetched_at DATETIME",
             "ALTER TABLE workspace_candidates ADD COLUMN arquivos_fetched_at DATETIME",
             "ALTER TABLE cache_contratacoes ADD COLUMN source_type VARCHAR DEFAULT 'metadata'",
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_cache_contratacao_ncp_source ON cache_contratacoes (numero_controle_pncp, source_type)"
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_cache_contratacao_ncp_source ON cache_contratacoes (numero_controle_pncp, source_type)",
+            "ALTER TABLE workspaces ADD COLUMN modo_operacao VARCHAR DEFAULT 'pesquisa_precos'",
         ]:
 
             try:
