@@ -371,6 +371,7 @@ def create_domain_tools(
         }
 
         novos = []
+        novos_db = []
         for c in contratacoes:
             if c.numero_controle_pncp in existing_ncps:
                 continue
@@ -393,21 +394,24 @@ def create_domain_tools(
             )
             db.add(db_cand)
             novos.append(c)
+            novos_db.append(db_cand)
 
         if novos:
             db.commit()
+            for db_cand in novos_db:
+                db.refresh(db_cand)
 
         return {
-            "total_novos": len(novos),
+            "total_novos": len(novos_db),
             "novos_candidatos": [
                 {
-                    "numero_controle_pncp": c.numero_controle_pncp,
-                    "title": c.title,
-                    "orgao_nome": c.orgao_nome,
-                    "uf": c.uf,
-                    "valor_estimado": c.valor_estimado,
+                    "id": db_cand.id,
+                    "title": db_cand.title,
+                    "orgao": db_cand.orgao_nome,
+                    "uf": db_cand.uf,
+                    "valor_estimado": db_cand.valor_estimado,
                 }
-                for c in novos
+                for db_cand in novos_db
             ]
         }
 

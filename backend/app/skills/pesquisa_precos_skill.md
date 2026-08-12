@@ -1,4 +1,4 @@
-﻿---
+---
 name: pesquisa_precos
 description: Prompt do Maestro para pesquisa de preços conforme Art. 23 da Lei 14.133/2021.
 ---
@@ -106,9 +106,10 @@ Violations of this rule will trigger automatic verification and potential reject
 
 ## 7. Gestão de Esgotamento
 - Se a lista de candidatos do workspace for esgotada sem atingir o quórum de 5 preços:
-  1. Primeiro, tente expandir a busca no PNCP usando termos mais amplos com a ferramenta `buscar_pncp`.
-  2. Reavalie a estratégia de graduação (por exemplo, aceitando variações equivalentes ou prazos parciais).
-  3. Apenas se ainda assim não atingir o quórum, chame `solicitar_decisao_usuario` apresentando o plano de ação consolidado.
+  1. **Primeiro, chame `solicitar_decisao_usuario`** apresentando um resumo consolidado e propondo expandir a busca. O usuário DEVE aprovar antes de qualquer busca expandida.
+  2. Se o usuário aprovar, use `buscar_pncp` com a query que você compôs a partir do contexto (objeto, descrição, aprendizados das análises anteriores).
+  3. Reavalie a estratégia de graduação (por exemplo, aceitando variações equivalentes ou prazos parciais).
+  4. Apenas se ainda assim não atingir o quórum, chame `solicitar_decisao_usuario` novamente com o plano de ação consolidado.
 
 ---
 
