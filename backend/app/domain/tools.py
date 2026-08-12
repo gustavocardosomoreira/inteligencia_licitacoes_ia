@@ -352,8 +352,64 @@ def create_domain_tools(
     def buscar_pncp(query: str) -> Dict[str, Any]:
         """
         Realiza uma busca expandida no PNCP para encontrar novos editais ou atas de registro de preços.
+        Deduplica contra candidatos existentes no workspace por numero_controle_pncp.
+        Ingere novos candidatos no workspace.
         """
-        return {"status": "sucesso", "query": query, "novos_candidatos_encontrados": 0}
+        try:
+            contratacoes = ingestion_svc.buscar_lista_contratacoes(
+                termo_busca=query,
+                max_resultados=None
+            )
+        except Exception as e:
+            return {"erro": f"Erro ao buscar no PNCP: {e}", "total_novos": 0, "novos_candidatos": []}
+
+        existing_ncps = {
+            c.numero_controle_pncp
+            for c in db.query(WorkspaceCandidate.numero_controle_pncp)
+            .filter_by(workspace_id=workspace_id)
+            .all()
+        }
+
+        novos = []
+        for c in contratacoes:
+            if c.numero_controle_pncp in existing_ncps:
+                continue
+            existing_ncps.add(c.numero_controle_pncp)
+            db_cand = WorkspaceCandidate(
+                workspace_id=workspace_id,
+                numero_controle_pncp=c.numero_controle_pncp,
+                title=c.title,
+                description=c.description,
+                valor_estimado=c.valor_estimado,
+                valor_homologado=c.valor_homologado,
+                sigiloso=c.sigiloso or False,
+                orgao_nome=c.orgao_nome,
+                uf=c.uf,
+                data_publicacao=c.data_publicacao,
+                tipo_documento=c.tipo_documento or "edital",
+                permite_adesao=c.permite_adesao,
+                data_encerramento_proposta=c.data_encerramento_proposta,
+                tem_resultado=c.tem_resultado or False,
+            )
+            db.add(db_cand)
+            novos.append(c)
+
+        if novos:
+            db.commit()
+
+        return {
+            "total_novos": len(novos),
+            "novos_candidatos": [
+                {
+                    "numero_controle_pncp": c.numero_controle_pncp,
+                    "title": c.title,
+                    "orgao_nome": c.orgao_nome,
+                    "uf": c.uf,
+                    "valor_estimado": c.valor_estimado,
+                }
+                for c in novos
+            ]
+        }
 
     return [
         solicitar_decisao_usuario,
