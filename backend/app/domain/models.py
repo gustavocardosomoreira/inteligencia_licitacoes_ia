@@ -202,3 +202,21 @@ class ResultadoPesquisaMercado(BaseModel):
     observacoes: Optional[str] = Field(None, description="Ressalvas, premissas ou incompatividades")
     compatibilidade_referencia: str = Field(..., description="ALTA | MÉDIA | BAIXA - grau de comparabilidade com o objeto referência")
 
+
+class VerificationResult(BaseModel):
+    verified: bool
+    pagina: Optional[int] = None
+    match_details: Optional[str] = None
+
+
+class ItemExtraido(BaseModel):
+    descricao: str = Field(..., description="Descrição do item extraído")
+    quantidade: Optional[float] = Field(None, description="Quantidade estipulada")
+    unidade: Optional[str] = Field(None, description="Unidade de medida")
+    valor_unitario: Optional[float] = Field(None, description="Valor unitário")
+    valor_total: Optional[float] = Field(None, description="Valor total")
+    evidence_quote: str = Field(..., description="Trecho textual exato do documento fonte")
+    verificado: bool = Field(False, description="Status da verificação programática do quote")
+    pagina: Optional[int] = Field(None, description="Número da página (1-indexed) onde a evidência foi localizada")
+
+

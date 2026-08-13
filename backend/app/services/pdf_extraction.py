@@ -52,7 +52,8 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
                     "texto": texto_compilado,
                     "paginas_processadas": limite,
                     "ocr_aplicado": False,
-                    "metodo": "pdfplumber"
+                    "metodo": "pdfplumber",
+                    "paginas": paginas_texto
                 }
     except Exception as e:
         logger.warning(f"Falha na extração nativa via pdfplumber em {filepath}: {e}. Tentando OCR...")
@@ -74,8 +75,10 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
         "texto": "\n".join(paginas_texto).strip(),
         "paginas_processadas": len(paginas_texto),
         "ocr_aplicado": False,
-        "metodo": "pdfplumber_parcial"
+        "metodo": "pdfplumber_parcial",
+        "paginas": paginas_texto
     }
+
 
 
 def _extrair_ocr_gcp_vision(filepath: str, max_pages: int = 20) -> Optional[Dict[str, Any]]:
