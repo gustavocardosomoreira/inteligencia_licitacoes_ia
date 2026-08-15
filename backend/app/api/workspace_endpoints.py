@@ -1,10 +1,12 @@
 import logging
 import json
-from typing import List, Dict, Any, Optional
+import asyncio
+from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from sse_starlette.sse import EventSourceResponse
 
 from app.db.session import get_db
 from app.services.workspace_service import WorkspaceService
@@ -286,6 +288,97 @@ def workspace_chat(
     res = llm.invoke([HumanMessage(content=prompt)])
 
     return {"response": res.content}
+
+@router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
+async def workspace_chat_stream(
+    workspace_id: str,
+    req: WorkspaceChatRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service)
+):
+    """
+    SSE streaming version of the chat endpoint.
+    Streams thought, tool_call, tool_result, pipeline_step, message, and error events.
+    """
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+
+    async def chat_event_generator() -> AsyncGenerator[dict, None]:
+        from app.llm.router import RouterLLM
+        from langchain_core.messages import HumanMessage
+
+        stats = service.get_workspace_stats(db, workspace_id)
+        stats_summary = {
+            "total_candidatos": stats.get("total_candidates", 0),
+            "total_avaliados": stats.get("total_avaliados", 0),
+            "total_pendentes": stats.get("total_pendentes", 0),
+            "total_matches": stats.get("total_matches", 0),
+            "contagem_triagem": stats.get("triagem_counts", {}),
+            "contagem_sinalizacoes_usuario": stats.get("user_flag_counts", {})
+        }
+        context_str = f"Workspace: {ws.descricao_necessidade}\nMétricas Globais do Workspace: {json.dumps(stats_summary, ensure_ascii=False)}"
+        if req.candidate_id:
+            detail = service.get_candidate_detail(db, workspace_id, req.candidate_id)
+            if detail and detail.get("candidate"):
+                c = detail["candidate"]
+                context_str += f"\nEdital #{c['numero_controle_pncp']}: {c['title']} - {c['description']}"
+                if detail.get("metadata"):
+                    context_str += f"\nMetadados e Itens: {json.dumps(detail['metadata'], ensure_ascii=False)[:1000]}"
+
+        # Emit pipeline step: preparing context
+        yield {
+            "event": "pipeline_step",
+            "data": json.dumps({"step": "preparing_context", "status": "running"}, ensure_ascii=False)
+        }
+
+        prompt = f"Contexto: {context_str}\n\nPergunta do usuário: {req.message}"
+
+        yield {
+            "event": "pipeline_step",
+            "data": json.dumps({"step": "preparing_context", "status": "complete"}, ensure_ascii=False)
+        }
+
+        # Emit pipeline step: LLM inference
+        yield {
+            "event": "pipeline_step",
+            "data": json.dumps({"step": "llm_inference", "status": "running"}, ensure_ascii=False)
+        }
+
+        try:
+            llm = RouterLLM()
+            res = llm.invoke([HumanMessage(content=prompt)])
+            response_text = res.content
+
+            yield {
+                "event": "pipeline_step",
+                "data": json.dumps({"step": "llm_inference", "status": "complete"}, ensure_ascii=False)
+            }
+
+            # Stream the response text in chunks for token-by-token display
+            chunk_size = 20
+            for i in range(0, len(response_text), chunk_size):
+                chunk = response_text[i:i + chunk_size]
+                yield {
+                    "event": "message",
+                    "data": json.dumps({"content": chunk, "delta": True}, ensure_ascii=False)
+                }
+                await asyncio.sleep(0.02)
+
+            # Final complete message
+            yield {
+                "event": "message",
+                "data": json.dumps({"content": response_text, "delta": False, "complete": True}, ensure_ascii=False)
+            }
+
+        except Exception as e:
+            logger.exception(f"Erro no chat streaming do workspace {workspace_id}: {e}")
+            yield {
+                "event": "error",
+                "data": json.dumps({"mensagem": str(e)}, ensure_ascii=False)
+            }
+
+    return EventSourceResponse(chat_event_generator(), media_type="text/event-stream")
 
 @router.get("/{workspace_id}/chat", summary="Obter histórico de mensagens e sdk_conversation_id do chat do workspace")
 def get_workspace_chat(

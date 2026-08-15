@@ -23,6 +23,7 @@ class AgentEventType(str, Enum):
     MESSAGE = "message"          # Text response to the user
     ARTIFACT = "artifact"        # Structured output (e.g. Art. 23 report payload, specs table)
     ERROR = "error"              # Exception / failure notification
+    PIPELINE_STEP = "pipeline_step"  # Pipeline progress update (step name, status)
 
 
 @dataclass

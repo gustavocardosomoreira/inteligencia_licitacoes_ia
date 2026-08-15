@@ -365,6 +365,27 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       });
 
+      es.addEventListener('pipeline_step', (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('maestro:pipeline_step', { detail: data }));
+          }
+          // Show pipeline progress in the message
+          const stepLabel = data.step === 'preparing_context' ? '📋 Preparando contexto...' :
+                            data.step === 'llm_inference' ? '🤖 Gerando resposta...' :
+                            data.step === 'quick_discard' ? '⚡ Filtro rápido de candidatos...' :
+                            data.step === 'searching_pncp' ? '🔍 Buscando no PNCP...' :
+                            data.step === 'evaluating' ? '📊 Avaliando candidatos...' :
+                            `⚙️ ${data.step}...`;
+          const stepStatus = data.status === 'complete' ? '✅' : '⏳';
+          accumulatedText += `\n\n${stepStatus} ${stepLabel}`;
+          updateAssistantMessage(accumulatedText, currentThoughts);
+        } catch (err) {
+          console.error('Erro ao processar evento SSE pipeline_step:', err);
+        }
+      });
+
       es.addEventListener('candidato_analisado', (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -468,25 +489,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         setIsRunning(true);
         const assistantMsgId = `assistant-${Date.now()}`;
 
-        try {
-          const res = await fetch(`${apiBase}/workspace/${workspaceId}/chat`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: text })
-          });
-
-          if (!res.ok) {
-            throw new Error(`Chat error HTTP ${res.status}`);
-          }
-
-          const data = await res.json();
-          const responseText = data.response || 'Resposta do workspace processada.';
-
-          const assistantMsg = {
+        // Add placeholder assistant message
+        setMessages((prev) => [
+          ...prev,
+          {
             id: assistantMsgId,
             role: 'assistant',
-            status: { type: 'complete' },
-            content: [{ type: 'text', text: responseText }],
+            status: { type: 'in_progress' },
+            content: [{ type: 'text', text: '' }],
             metadata: {
               unstable_state: null,
               unstable_annotations: [],
@@ -494,15 +504,121 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               custom: {},
               steps: []
             }
-          };
+          }
+        ]);
 
-          const updatedWithAssistant = [...updatedWithUser, assistantMsg];
-          setMessages(updatedWithAssistant);
-          saveChatHistory(updatedWithAssistant);
+        let accumulatedText = '';
+
+        // Use streaming endpoint with ReadableStream
+        try {
+          const response = await fetch(`${apiBase}/workspace/${workspaceId}/chat/stream`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'text/event-stream',
+            },
+            body: JSON.stringify({ message: text }),
+          });
+
+          if (!response.ok) {
+            throw new Error(`Chat stream error HTTP ${response.status}`);
+          }
+
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+
+            let eventType = 'message';
+            let eventData = '';
+
+            for (const line of lines) {
+              if (line.startsWith('event:')) {
+                eventType = line.slice(6).trim();
+              } else if (line.startsWith('data:')) {
+                eventData = line.slice(5).trim();
+              } else if (line === '' && eventData) {
+                try {
+                  const data = JSON.parse(eventData);
+
+                  if (eventType === 'message' && data.delta) {
+                    accumulatedText += data.content;
+                    setMessages((prev) =>
+                      prev.map((msg) =>
+                        msg.id === assistantMsgId
+                          ? { ...msg, content: [{ type: 'text', text: accumulatedText }] }
+                          : msg
+                      )
+                    );
+                  } else if (eventType === 'message' && data.complete) {
+                    // Final complete message
+                    setMessages((prev) =>
+                      prev.map((msg) =>
+                        msg.id === assistantMsgId
+                          ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
+                          : msg
+                      )
+                    );
+                  } else if (eventType === 'pipeline_step') {
+                    // Update annotation with pipeline step info
+                    setMessages((prev) =>
+                      prev.map((msg) => {
+                        if (msg.id !== assistantMsgId) return msg;
+                        return {
+                          ...msg,
+                          metadata: {
+                            ...(msg.metadata || {}),
+                            unstable_annotations: [
+                              ...((msg.metadata || {}).unstable_annotations || []),
+                              { type: 'pipeline_step', step: data.step, status: data.status }
+                            ]
+                          }
+                        };
+                      })
+                    );
+                  } else if (eventType === 'error') {
+                    accumulatedText += `\n\nErro: ${data.mensagem || 'Falha na execução.'}`;
+                    setMessages((prev) =>
+                      prev.map((msg) =>
+                        msg.id === assistantMsgId
+                          ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
+                          : msg
+                      )
+                    );
+                  }
+                } catch (parseErr) {
+                  console.debug('SSE parse skip:', parseErr);
+                }
+                eventType = 'message';
+                eventData = '';
+              }
+            }
+          }
         } catch (err) {
-          console.error('Erro no chat:', err);
+          console.error('Erro no chat stream:', err);
+          // Fallback: show error message
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === assistantMsgId
+                ? { ...msg, content: [{ type: 'text', text: `Erro: ${err.message}` }], status: { type: 'complete' } }
+                : msg
+            )
+          );
         } finally {
           setIsRunning(false);
+          // Save chat history after stream completes
+          const finalMessages = messages.concat([
+            userMsg,
+            { id: assistantMsgId, role: 'assistant', content: [{ type: 'text', text: accumulatedText || 'Resposta processada.' }] }
+          ]);
+          saveChatHistory(finalMessages);
         }
       }
     },

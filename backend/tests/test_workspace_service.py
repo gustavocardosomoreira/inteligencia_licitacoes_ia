@@ -26,7 +26,7 @@ def mock_ingestion():
             title="Aquisição de Água",
             description="Fornecimento de água mineral 20L",
             valorTotalEstimado=50000.0,
-            data_publicacao_pncp="2026-01-01",
+            data_publicacao_pncp="2026-07-01",
             modalidade_id=1,
             uf="SP"
         ),
@@ -36,7 +36,7 @@ def mock_ingestion():
             title="Locação de Caminhão Pipa",
             description="Caminhão pipa para transporte de água bruta",
             valorTotalEstimado=200000.0,
-            data_publicacao_pncp="2026-01-02",
+            data_publicacao_pncp="2026-07-02",
             modalidade_id=1,
             uf="SP"
         )
