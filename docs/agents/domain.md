@@ -27,8 +27,45 @@ This document defines the ubiquitous domain language, architectural decisions (A
 - **Auto-aprovação Silenciosa**: Candidatos com $\text{score} \ge 0.8$ são incluídos automaticamente na amostragem **sem incomodar o usuário no HITL**. A tabela de especificações é salva no card.
 - **HITL Agêntico (`solicitar_decisao_usuario`)**: Ferramenta chamada autonomamente pelo Agente Maestro para pausar o fluxo e solicitar direcionamento do usuário quando há dúvidas em itens parciais ($<80\%$) ou quando a amostragem não atinge 3 preços.
 - **Client Tool Calls**: Chamadas a ferramentas cliente (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) emitidas pelo agente via SSE em formato **Fire-and-Forget** (unidirecionais, sem travar o raciocínio da IA).
-- **NotebookLM Integration**: Engine primária para análise profunda de PDFs massivos em lote (`NotebookLMDeepAnalysisTool`). Se falhar, é feito fallback gracioso automático para `LocalDeepAnalysisTool` (PyPDF + workers locais Flash).
 - **CandidateRankingEngine**: Módulo puro de domínio em `backend/app/domain/ranking.py` encarregado de preservar a ordem natural de relevância do PNCP (termo principal primeiro, seguido dos sinônimos técnicos com deduplicação).
+
+### 4. Document Retrieval Library (`ler_documento`)
+- **`ler_documento`**: Biblioteca de recuperação de documentos com arquitetura de estratégia dispatch (ADR-008). Fase 1 (Get) compartilhada: resolve → enrich → download → extract → verify → persist → `DocumentBundle`. Fase 2 (Query) despacha para `full_context`, `rag`, ou `notebooklm`.
+- **`DocumentBundle`**: Dataclass que atua como a costura (seam) entre Fase 1 e Fase 2. Contém todos os metadados, caminhos e o texto bruto (`texto`).
+- **Composite File ID**: Formato `"{source_type}__{id}"` (ex: `"ata__101"`, `"contratacao__1"`). A biblioteca faz o parse para rotear downloads ao endpoint PNCP correto.
+- **Estratégias de Recuperação**: `full_context` (docs pequenos ≤20 pág), `rag` (docs grandes, modo local), `notebooklm` (docs grandes, modo cloud), `auto` (padrão, resolve automaticamente).
+
+### 5. Profundidade de Análise
+- **Profundidade**: Nível de profundidade da análise de um candidato. `quick` usa micro-skills com `ler_documento`. `deep` usa subagentes que iteram entre micro-skills em múltiplos arquivos.
+- **Micro-skills**: Prompts internos de LLM que realizam uma tarefa específica (extração, comparação, Q&A). Chamam `ler_documento` internamente. NÃO chamam `IngestionService` ou `PNCPClient` diretamente.
+- **Subagentes**: Agentes LLM autônomos que iteram entre micro-skills. Recebem `candidate_id`, `pergunta`, e `contexto` — NÃO recebem `pdf_text` bruto.
+
+### 6. Critérios e Similaridade
+- **`criterios_atuais`**: Dicionário de critérios ativo que pode ser refinado pelo HITL ao longo do ciclo de avaliação.
+- **`similaridadeScore`**: Pontuação de 0 a 100 calculada por `comparar_candidato`. ≥80% = auto-aprovação. 50-79% = HITL. <50% = incompatível.
+- **Dirigido**: Flag que indica se uma especificação do TR parece direcionada a um fornecedor específico. Detectado por LLM durante a análise.
+
+### 7. Memória e Aprendizado
+- **`memoriaWorkspace`**: Memória persistente no banco de dados (tabela `Workspace`). Insights de mercado salvos via `salvar_aprendizado(insight, categoria)`. Categorias: `"especificacao"`, `"modelagem"`, `"modalidade"`, `"geral"`.
+- **`hitRate`**: Proporção de candidatos com preços utilizáveis vs total avaliado. Falhas técnicas (timeouts PNCP, PDFs ilegíveis) são excluídas do denominador.
+- **Three Layers of Domain Knowledge**: Layer 1 (Classificação de Objetos), Layer 2 (Padrões de Evolução de Especificações), Layer 3 (Padrões de Documentos de Licitação).
+
+---
+
+## 📐 ADRs (Architectural Decision Records)
+
+| ADR | Title | Status |
+|-----|-------|--------|
+| ADR-001 | Agent-Platform Boundary | ACCEPTED |
+| ADR-002 | PNCP Wire-Format Enums Layer | ACCEPTED |
+| ADR-003 | Background Scheduler for PNCP Metadata | ACCEPTED |
+| ADR-004 | buscar_pncp Search + Dedup + Ingest | ACCEPTED |
+| ADR-005 | Deep Module Extraction & Evidence Verification | ACCEPTED |
+| ADR-006 | Subagent Architecture for Deep Analysis | ACCEPTED |
+| ADR-007 | HITL Aggregation Strategy & Pattern Reporting | ACCEPTED |
+| ADR-008 | ler_documento Strategy Dispatch | ACCEPTED |
+
+See `docs/adr/` for full decision records.
 
 ---
 
