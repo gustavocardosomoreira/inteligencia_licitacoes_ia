@@ -136,3 +136,169 @@ async def resume_analise(
         _analysis_event_generator(workspace_id, db, resume_history=history),
         media_type="text/event-stream"
     )
+
+
+# ── Deep Mode: Multi-Candidate Evaluation SSE ────────────────────────────
+
+class DeepModeRequest(BaseModel):
+    candidate_ids: List[int]
+    criterios: Optional[dict] = None
+
+
+async def _deep_mode_event_generator(
+    workspace_id: str,
+    candidate_ids: List[int],
+    db: Session,
+    criterios: Optional[dict] = None,
+) -> AsyncGenerator[dict, None]:
+    """
+    Generator async for deep mode multi-candidate evaluation.
+    Streams individual candidate evaluations then aggregate report.
+    """
+    ws = db.query(Workspace).filter_by(id=workspace_id).first()
+    if not ws:
+        yield {"event": "error", "data": json.dumps({"mensagem": f"Workspace {workspace_id} não encontrado."})}
+        return
+
+    # Use provided criterios or workspace defaults
+    if not criterios:
+        criterios = json.loads(ws.criterios_json) if ws.criterios_json else {}
+
+    agent_service = MaestroAgentService()
+
+    try:
+        # Step 1: Notify start
+        yield {
+            "event": "deep_mode_start",
+            "data": json.dumps({
+                "total_candidatos": len(candidate_ids),
+                "candidatos": candidate_ids,
+            }, ensure_ascii=False)
+        }
+        await asyncio.sleep(0)
+
+        # Step 2: Evaluate each candidate (streaming individual results)
+        from app.domain.tools import create_domain_tools
+        from app.services.hitl_aggregate import HITLAggregateStrategy
+
+        tools = create_domain_tools(db=db, workspace_id=workspace_id)
+        tool_dict = {fn.__name__: fn for fn in tools}
+        comparar_fn = tool_dict.get("comparar_candidato")
+
+        avaliacoes = []
+        for i, cid in enumerate(candidate_ids, 1):
+            yield {
+                "event": "candidate_evaluating",
+                "data": json.dumps({
+                    "candidate_id": cid,
+                    "progresso": f"{i}/{len(candidate_ids)}",
+                    "status": "avaliando",
+                }, ensure_ascii=False)
+            }
+            await asyncio.sleep(0)
+
+            if comparar_fn:
+                try:
+                    result = comparar_fn(candidate_id=cid, criterios=criterios)
+                    avaliacao = {
+                        "candidate_id": cid,
+                        "title": result.get("candidate_title", f"Candidato {cid}"),
+                        "similaridade": result.get("score", 0),
+                        "conformidade": len(result.get("especificacoes_atendidas", [])) * 10,
+                        "completude": 100 - len(result.get("especificacoes_nao_atendidas", [])) * 10,
+                        "confianca": 0.8 if result.get("score", 0) > 50 else 0.5,
+                        "tipo_objeto": "bem",
+                        "especificacoes_atendidas": result.get("especificacoes_atendidas", []),
+                        "especificacoes_nao_atendidas": result.get("especificacoes_nao_atendidas", []),
+                        "justificativa": result.get("justificativa", ""),
+                    }
+                    avaliacoes.append(avaliacao)
+
+                    yield {
+                        "event": "candidate_evaluated",
+                        "data": json.dumps({
+                            "candidate_id": cid,
+                            "score": result.get("score", 0),
+                            "title": result.get("candidate_title", f"Candidato {cid}"),
+                            "especificacoes_atendidas": result.get("especificacoes_atendidas", []),
+                            "especificacoes_nao_atendidas": result.get("especificacoes_nao_atendidas", []),
+                            "justificativa": result.get("justificativa", ""),
+                        }, ensure_ascii=False)
+                    }
+                    await asyncio.sleep(0)
+                except Exception as e:
+                    logger.warning(f"Erro ao avaliar candidato {cid}: {e}")
+                    yield {
+                        "event": "candidate_error",
+                        "data": json.dumps({
+                            "candidate_id": cid,
+                            "erro": str(e),
+                        }, ensure_ascii=False)
+                    }
+                    await asyncio.sleep(0)
+
+        # Step 3: Aggregate report
+        strategy = HITLAggregateStrategy(llm=agent_service.llm)
+        report = strategy.calcular_agregado(avaliacoes, criterios=criterios)
+
+        yield {
+            "event": "deep_mode_complete",
+            "data": json.dumps({
+                "total_avaliados": report.total_avaliados,
+                "ranking": [
+                    {
+                        "candidate_id": r.candidate_id,
+                        "title": r.title,
+                        "score": r.score_sintetico,
+                        "similaridade": r.similaridade_score,
+                        "conformidade": r.conformidade_score,
+                        "especificacoes_atendidas": r.especificacoes_atendidas,
+                        "especificacoes_nao_atendidas": r.especificacoes_nao_atendidas,
+                    }
+                    for r in report.ranking
+                ],
+                "especificacoes_comuns": report.especificacoes_comuns,
+                "outliers": report.outliers,
+                "alertas": report.alertas,
+                "resumo_executivo": report.resumo_executivo,
+                "recomendacao": {
+                    "candidate_id": report.recomendacao.candidate_id,
+                    "title": report.recomendacao.title,
+                    "score": report.recomendacao.score,
+                    "justificativa": report.recomendacao.justificativa,
+                } if report.recomendacao else None,
+            }, ensure_ascii=False)
+        }
+        await asyncio.sleep(0)
+
+    except Exception as e:
+        logger.exception(f"Erro no deep mode SSE do workspace {workspace_id}: {e}")
+        yield {
+            "event": "error",
+            "data": json.dumps({"mensagem": str(e)}, ensure_ascii=False)
+        }
+
+
+@router.post(
+    "/{workspace_id}/deep_mode/stream",
+    summary="Stream SSE de avaliação profunda multi-candidato"
+)
+async def deep_mode_stream(
+    workspace_id: str,
+    req: DeepModeRequest,
+    db: Session = Depends(get_db),
+):
+    if not req.candidate_ids:
+        raise HTTPException(status_code=400, detail="candidate_ids é obrigatório")
+    if len(req.candidate_ids) > 15:
+        raise HTTPException(status_code=400, detail="Máximo de 15 candidatos por avaliação")
+
+    return EventSourceResponse(
+        _deep_mode_event_generator(
+            workspace_id=workspace_id,
+            candidate_ids=req.candidate_ids,
+            db=db,
+            criterios=req.criterios,
+        ),
+        media_type="text/event-stream"
+    )
