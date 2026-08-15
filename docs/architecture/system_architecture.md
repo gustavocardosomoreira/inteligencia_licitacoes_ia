@@ -21,9 +21,10 @@ flowchart TB
     subgraph SDKAgent ["Phase 2: Agentic Deep Analysis (google.antigravity SDK)"]
         G --> H["Document Processing (.pdf, .zip, .7z)"]
         H --> I["🎯 Maestro Agent (google.antigravity SDK)<br/>stream_run() + SQLiteSession"]
-        I -->|Factual Extraction| EX["extrair_especificacoes(alvo, arquivo)"]
-        I -->|Qualitative Q&A| LD["ler_documento(candidate_id, pergunta, estrategia)"]
-        I -->|CoT Component Grade| CP["comparar_itens(candidate_id)"]
+        I -->|Structured Extraction| EX["extrair_tabela_de_precos(alvo, arquivo)"]
+        I -->|Quick Document Q&A| LD["perguntar_ao_documento(candidate_id, pergunta, arquivo)"]
+        I -->|Multi-file Deep Analysis| SA["iniciar_analise_profunda_subagente(candidate_id)"]
+        I -->|CoT Component Grade| CP["comparar_candidato(candidate_id)"]
         I -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
     end
 

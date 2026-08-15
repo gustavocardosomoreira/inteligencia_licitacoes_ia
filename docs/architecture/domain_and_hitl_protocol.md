@@ -11,16 +11,18 @@
 
 The platform exposes 10 canonical domain tools created via `create_domain_tools(db: Session, workspace_id: str) -> list[Callable]`:
 
-1. `extrair_especificacoes(alvo: str | int, arquivo: str | int = None) -> dict`: Extracts itemized specs *ipsis litteris* from Reference TR (`alvo="tr"`) or Candidate PDF (`alvo=candidate_id`). Accepts unzipped file path or attachment ID.
-2. `comparar_itens(candidate_id: int) -> dict`: Compares candidate extracted specs *ipsis litteris* against Reference TR specs using Chain-of-Thought component evaluation ("Estufa" equivalence rule).
-3. `ler_documento(candidate_id: int, pergunta: str, arquivo: str | int = None, estrategia: str = "auto") -> dict`: Qualitative Q&A over candidate attachments. Strategies: `"auto"`, `"notebooklm"`, `"rag"`, `"full_context"`.
-4. `listar_candidatos(potencial, status) -> list[dict]`: Compact candidate summary dictionaries for workspace context.
-5. `obter_detalhes_candidato(candidate_id) -> dict`: Full candidate metadata, PNCP line items, attachment files decorated with `[RECOMENDADO_LEITURA]` AI recommendation tags, and existing analysis JSON.
-6. `salvar_analise(candidate_id, analise_dict) -> dict`: Persists structured analysis JSON into `WorkspaceCandidate.analise_profunda_json` and updates `analise_profunda_status = "analyzed"`.
-7. `solicitar_decisao_usuario(pergunta, opcoes) -> dict`: Triggers Human-in-the-Loop checkpoint.
-8. `gerar_relatorio_art23() -> dict`: Calculates Art. 23 statistical report (Mean, Median, P25, P75) over analyzed candidates.
-9. `buscar_pncp(query: str) -> dict`: Break-glass tool for expanding PNCP candidate search when workspace pool is exhausted.
-10. UI side effect helpers (`destacar_candidato`, `rolar_para_card`, `filtrar_lista`).
+1. `extrair_tabela_de_precos(alvo: str | int, arquivo: str | int = None) -> dict`: Extracts itemized specs and pricing tables from reference TR or candidate PDF with `_verificar_evidencia` gating.
+2. `comparar_candidato(candidate_id: int, criterios_atuais: dict = None) -> dict`: Compares candidate extractions against TR specs using item-by-item Chain-of-Thought (CoT), returning a 0-100 score and `usable_item_filter`.
+3. `perguntar_ao_documento(candidate_id: int, pergunta: str, arquivo: str | int) -> dict`: Quick, single-file Q&A returning a concise `resumo_contextual`.
+4. `iniciar_analise_profunda_subagente(candidate_id: int) -> dict`: Spawns dedicated subagent for multi-file deep analysis with real-time SSE streaming.
+5. `salvar_aprendizado(insight: str, categoria: str) -> dict`: Saves cross-cutting market patterns to workspace DB memory.
+6. `listar_candidatos(potencial, status) -> list[dict]`: Compact candidate summary dictionaries for workspace context.
+7. `obter_detalhes_candidato(candidate_id) -> dict`: Full candidate metadata, PNCP line items, attachment files with `tipo_documento_nome`, and cached extractions.
+8. `salvar_analise(candidate_id, analise_dict) -> dict`: Persists structured analysis JSON into `WorkspaceCandidate.analise_profunda_json` with evidence quotes and file paths.
+9. `solicitar_decisao_usuario(pergunta, opcoes) -> dict`: Triggers Human-in-the-Loop checkpoint (aggregated after ~15 candidate evaluations per ADR-007).
+10. `gerar_relatorio_art23() -> dict`: Calculates Art. 23 statistical report (Mean, Median, P25, P75) over analyzed candidates.
+11. `buscar_pncp(query: str) -> dict`: Domain tool for expanding PNCP candidate search when workspace pool is exhausted.
+12. UI side effect helpers (`destacar_candidato`, `rolar_para_card`, `filtrar_lista`).
 
 ---
 

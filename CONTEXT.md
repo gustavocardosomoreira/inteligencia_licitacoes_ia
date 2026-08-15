@@ -93,10 +93,6 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > Example: `listar_arquivos(ncp, source_type="contratacao")` routes to contratação,
 > ata, or contrato endpoints based on `source_type`. Endpoint routing is an
 > implementation detail hidden from the caller.
->
-> Contrast: Creating `listar_arquivos_contratacao()`, `listar_atas_arquivos()`,
-> `listar_contratos_arquivos()` would produce a shallow interface (many methods,
-> thin routing logic each).
 
 ---
 
@@ -144,7 +140,6 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > model and mapped to `AgentInputContext.workspace_type` at the API boundary.
 > Values: `"pesquisa_precos"` (default), `"benchmarking"` (future).
 > The agent's system prompt is loaded from `backend/app/skills/{modo}_skill.md`.
-> _Avoid_: `workspace_type`, `prompt_mode` (use `modo_operacao` in backend, `workspace_type` at the contract boundary)
 
 > **`domain:buscarPncp`** — Domain tool that performs expanded PNCP search when
 > the workspace's initial candidates are exhausted without reaching the Art. 23
@@ -152,99 +147,54 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > evaluation learnings). The tool searches PNCP, deduplicates against existing
 > candidates by `numero_controle_pncp`, and ingests new results into the workspace.
 > See [ADR-004](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-004-buscar-pncp-side-effects.md).
-> _Avoid_: `expandir_busca`, `search_pncp` (use `buscar_pncp` consistently)
 
 ---
 
-## Document Extraction & Verification
+## Document Intelligence & Deep Extraction
 
-> **`domain:lerDocumentoDeepModule`** — `ler_documento` is a deep module that owns the
-> full document pipeline: download + persist (via `IngestionService` with `source_type`),
-> text extraction (via `extrair_texto_pdf`), internal LLM call for structured extraction
-> or Q&A, programmatic verification of `evidence_quote`, and persistence to `extracoes_json`.
-> The Maestro never sees raw `pdf_text` — it receives a structured result dict via `tool_result`.
-> This prevents context pollution when processing large documents (50-200 page Editais).
+> **`domain:extrairTabelaDePrecos`** — Structured extraction tool that extracts items,
+> quantities, units, prices, and specifications from a target document. Internally calls
+> `RouterLLM.with_structured_output(ExtracaoDocumento)` with JSON fallback and runs
+> programmatic evidence verification via `_verificar_evidencia`.
+> Returns `List[ItemExtraido]` and persists to `extracoes_json`.
 > See [ADR-005](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-005-deep-module-extraction-evidence-verification.md).
-> _Avoid_: breaking `ler_documento` into separate download/extract/verify steps for the Maestro to orchestrate.
 
-> **`domain:extracoesJson`** — Per-file extraction storage on `WorkspaceCandidate`.
-> Written by `ler_documento` on each document read. Contains a JSON list of extraction
-> results, each with structured specs, `evidence_quote`, and verification status.
-> Separate from `analisar_profunda_json` (aggregated final analysis written by `salvar_analise`).
-> The UI accordion reads from `extracoes_json` to show per-file item extractions.
-> _Avoid_: storing per-file extractions in `analisar_profunda_json` (that field is for aggregated output only).
+> **`domain:perguntarAoDocumento`** — Fast-path Q&A tool for answering focused questions
+> about a single document (e.g. warranty, delivery deadlines) using full-context LLM calls.
+> Returns a concise `resumo_contextual` (1-3 sentences) designed to fit in working memory.
 
-> **`domain:evidenceQuote`** — Verbatim substring from the source document that proves
-> an extracted item (spec + value) exists in the text. Produced by the LLM during structured
-> extraction, then verified programmatically via normalized substring matching against `pdf_text`.
-> If `evidence_quote` cannot be verified, the extraction is flagged as unverified and retried
-> with a stricter prompt (max 2 attempts). This is the primary hallucination resistance mechanism.
-> _Avoid_: trusting LLM-extracted values without textual grounding.
+> **`domain:iniciarAnaliseProfundaSubagente`** — Deep multi-file analysis tool that spawns
+> a dedicated SDK subagent per candidate. The subagent orchestrates micro-skills across
+> Edital, TR, Ata, and Contrato files (via NotebookLM or local fallback), emitting real-time
+> `thought` events via SSE to the UI `<Reasoning>` accordion.
+> See [ADR-006](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-006-subagent-architecture.md).
+
+> **`domain:compararCandidato`** — Domain tool that compares cached candidate extractions
+> against `criterios_atuais`. Evaluates items one-by-one via Chain-of-Thought (CoT) before
+> generating a numeric compatibility score (0-100) and a `usable_item_filter` list.
+
+> **`domain:evidenceQuote`** — Verbatim quote extracted from the source PDF. Proven via
+> programmatic verification against `pdf_text`.
 
 > **`domain:verificacaoProgramatica`** — Deterministic verification of `evidence_quote`
-> against `pdf_text`. Uses normalized substring matching (strip accents, normalize whitespace,
-> collapse numeric formatting like `R$ 4.500,00` ↔ `4500.00`). No second LLM call required.
-> If verification fails after retry, `valores_encontrados` is set to `False`.
-> _Avoid_: using a second LLM call for verification (double-hallucination risk).
+> using exact substring matching followed by RapidFuzz sliding window fuzzy matching
+> (`token_set_ratio >= 85%` or `partial_ratio >= 85%`). Captures `pagina`, `pdf_path`,
+> `context_area`, and `motivo_falha`.
 
-> **`domain:twoLayerPersistence`** — Two-layer data model for extractions on `WorkspaceCandidate`:
-> - `extracoes_json`: raw per-file extractions, written by `ler_documento`, shown in UI accordion
-> - `analisar_profunda_json`: aggregated final analysis, written by `salvar_analise`, used for Art. 23 report
-> The Maestro bridges them by reasoning over tool results and calling `salvar_analise` with the final payload.
-> _Avoid_: mixing per-file and aggregated data in a single field.
+> **`domain:criteriosAtuais`** — Dynamic criteria representing the orchestrator's evolved
+> understanding of requirements (relaxed warranties, adjusted thresholds). Passed to comparison tools.
 
-> **`domain:lerDocumentoExtractionVsQA`** — `ler_documento` supports two modes via `pergunta` parameter:
-> - `pergunta=None` → **Extraction mode**: structured output (items, prices, evidence_quotes) via Pydantic schema
-> - `pergunta="..."` → **Q&A mode**: freeform text answer to intelligence queries (e.g., "qual o prazo?")
-> Both modes share the same download → extract → LLM pipeline. The difference is the LLM prompt/schema.
-> Extraction mode is used for Pesquisa de Preços (Art. 23). Q&A mode is used for document intelligence.
+> **`domain:dirigido`** — A spec describing a single brand/model without naming it. Handled
+> as a flag, not a skip signal — search proceeds and hit-rate is learned.
 
----
+> **`domain:hitRate`** — Metric `(usable_candidates / total_evaluated)`. Technical failures
+> (e.g. timeouts) are excluded from the denominator; PNCP quick discards are included.
+> See [ADR-007](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-007-hitl-aggregation-strategy.md).
 
-> **`domain:profundidade`** — Parameter on `ler_documento` that controls analysis depth.
-> - `"quick"` — Single local LLM call. Fast, focused. For short documents (Atas, Contratos).
-> - `"deep"` — Spawns SDK subagent with all candidate PDFs. Subagent uses micro-skill prompts
->   as internal LLM calls, iterates between steps, cross-references files. Prefers NotebookLM
->   when available, falls back to local LLM. Subagent conversation persists for follow-up messages.
-> The Maestro controls depth explicitly. Default is `"quick"`.
+> **`domain:memoriaWorkspace`** — Database-backed memory on the `Workspace` table (via
+> `salvar_aprendizado`) for cross-cutting market patterns across four categories:
+> `"especificacao"`, `"modelagem"`, `"modalidade"`, `"geral"`.
 
-> **`domain:criteriosAtuais`** — Parameter on comparison tools representing the orchestrator's current
-> understanding of what matters for evaluation. Not the static `criterios_dict` from workspace creation.
-> The orchestrator passes refined criteria as it learns (e.g., relaxed warranty requirements, adjusted
-> SLA thresholds). Tools accept `Optional[dict]` — if `None`, reads original workspace criteria.
-
-> **`domain:dirigido`** — A spec that describes exactly one product without naming it — the text reads
-> like a product page copied verbatim. The law forbids mentioning brands/models, but authors describe
-> the exact characteristics of a single product. Detection via LLM parametric knowledge: "Is this spec
-> dirigido?" is a reliable heuristic. Dirigido is a flag, not a skip signal — still search for items
-> and track hit-rate.
-
-> **`domain:hitRate`** — Metric tracking how many candidates have usable prices vs total evaluated.
-> The Maestro aggregates evaluations across ~15 candidates before interrupting the user with a HITL
-> checkpoint. When hit-rate is low, the Maestro reports patterns (e.g., "warranty 36 months not found
-> in 12 of 15 candidates") and suggests spec relaxation options. The user decides: relax spec, search
-> more candidates, or change approach.
-
-> **`domain:memoriaWorkspace`** — Database-backed memory on the `Workspace` table. Written via
-> `salvar_aprendizado(insight, categoria)`. For cross-cutting market patterns, not per-candidate
-> evaluations (those are in `extracoes_json`). The existing `maestro_instructions` (Text) column
-> is the evolved prompt — memory can be stored there or in a new structured column.
-> Categories: `"especificacao"`, `"modelagem"`, `"modalidade"`, `"geral"`.
-
-> **`domain:similaridadeScore`** — Numeric score (0-100) representing how similar a candidate's items
-> are to the TR specs. Used by `comparar_candidato`. Score >= 80% triggers auto-approval in HITL.
-> Score is produced by comparing cached extractions (`extracoes_json`) against `criterios_atuais`.
-
-> **`domain:objectClassification`** — Classification of contratações by type that determines analysis
-> strategy: Bem Simples, Serviço, Serviço com Dedicação Exclusiva (independent items — compare
-> item-by-item), Contratação Integrada, Serviço de Engenharia complexo (integrated whole — look at
-> the WHOLE item list), Obra, Serviço de Engenharia simples (SINAPI/EMOP standardized — skip).
-
-> **`domain:similaritySpectrum`** — Similarity levels for Contratação Integrada:
-> 90% = same "frentes de serviço" with same items, 70% = same frentes with most items,
-> 40% = same frentes with different services, 20% = related domain, 0% = completely different.
-
-> **`domain:sinapiEmopFilter`** — Filter that skips analysis for standardized items (SINAPI/EMOP):
-> Obra civil comum, Serviço de engenharia simples (troca de portas, manutenção AC, elevador).
-> Does NOT skip Serviço de engenharia complexo with mixed items, non-SINAPI (e.g., limpeza de
-> fios + plataforma SaaS).
+> **`domain:objectClassification`** — Classification of contratações by type: Bem Simples,
+> Serviço, Serviço DEMO (independent items — compare item-by-item), Contratação Integrada,
+> Serviço de Engenharia complexo (integrated whole), Obra/Serviço simples (SINAPI/EMOP — skip).
