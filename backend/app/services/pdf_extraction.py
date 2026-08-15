@@ -1,8 +1,191 @@
 import os
+import io
+import zipfile
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 
 logger = logging.getLogger(__name__)
+
+# Magic bytes for common file formats
+_MAGIC_PDF = b'%PDF'
+_MAGIC_ZIP = b'PK\x03\x04'
+_MAGIC_RAR = b'Rar!\x1a\x07'
+_MAGIC_7Z = b'7z\xbc\xaf\x27\x1c'
+
+
+def detectar_formato(filepath: str) -> str:
+    """
+    Detecta o formato do arquivo pelos magic bytes.
+    Retorna: 'pdf', 'zip', 'rar', '7z', ou 'desconhecido'.
+    """
+    try:
+        with open(filepath, 'rb') as f:
+            header = f.read(8)
+        if header.startswith(_MAGIC_PDF):
+            return 'pdf'
+        if header.startswith(_MAGIC_ZIP):
+            return 'zip'
+        if header.startswith(_MAGIC_RAR):
+            return 'rar'
+        if header.startswith(_MAGIC_7Z):
+            return '7z'
+    except Exception as e:
+        logger.warning(f"Erro ao detectar formato de {filepath}: {e}")
+    return 'desconhecido'
+
+
+def extrair_de_arquivo(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
+    """
+    Ponto de entrada universal para extração de texto.
+    Detecta automaticamente o formato e delega para o extrator adequado.
+    Suporta: PDF, ZIP (com PDFs internos), RAR, 7Z.
+    """
+    formato = detectar_formato(filepath)
+
+    if formato == 'pdf':
+        return extrair_texto_pdf(filepath, max_pages=max_pages)
+
+    if formato == 'zip':
+        return extrair_de_zip(filepath, max_pages=max_pages)
+
+    if formato in ('rar', '7z'):
+        return extrair_de_arquivo_comprimido(filepath, formato=formato, max_pages=max_pages)
+
+    # Fallback: tenta como PDF
+    logger.warning(f"Formato desconhecido para {filepath}, tentando como PDF...")
+    return extrair_texto_pdf(filepath, max_pages=max_pages)
+
+
+def extrair_de_zip(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
+    """
+    Extrai texto de todos os PDFs dentro de um arquivo ZIP.
+    Concatena o texto de todos os PDFs encontrados.
+    """
+    if not os.path.exists(filepath):
+        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_arquivo_nao_encontrado"}
+
+    textos: List[str] = []
+    total_paginas = 0
+    ocr_usado = False
+    arquivos_processados = 0
+
+    try:
+        with zipfile.ZipFile(filepath, 'r') as zf:
+            for entry in zf.infolist():
+                if entry.is_dir():
+                    continue
+                # Check if entry is a PDF by magic bytes
+                try:
+                    with zf.open(entry) as f:
+                        header = f.read(4)
+                        f.seek(0)
+                        if not header.startswith(_MAGIC_PDF):
+                            continue
+                        # Extract to temp file
+                        import tempfile
+                        with tempfile.NamedTemporaryFile(suffix='.pdf', delete=False) as tmp:
+                            tmp.write(f.read())
+                            tmp_path = tmp.name
+                except Exception as e:
+                    logger.warning(f"Erro ao ler entrada {entry.filename} do ZIP: {e}")
+                    continue
+
+                try:
+                    result = extrair_texto_pdf(tmp_path, max_pages=max_pages)
+                    if result.get("texto"):
+                        textos.append(f"--- {entry.filename} ---\n{result['texto']}")
+                        total_paginas += result.get("paginas_processadas", 0)
+                        if result.get("ocr_aplicado"):
+                            ocr_usado = True
+                        arquivos_processados += 1
+                finally:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+    except zipfile.BadZipFile:
+        logger.error(f"Arquivo ZIP corrompido: {filepath}")
+        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_zip_corrompido"}
+    except Exception as e:
+        logger.error(f"Erro ao processar ZIP {filepath}: {e}")
+        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_zip"}
+
+    texto_compilado = "\n\n".join(textos).strip()
+    return {
+        "texto": texto_compilado,
+        "paginas_processadas": total_paginas,
+        "ocr_aplicado": ocr_usado,
+        "metodo": "zip_pdf_extraction",
+        "arquivos_no_zip": arquivos_processados,
+    }
+
+
+def extrair_de_arquivo_comprimido(filepath: str, formato: str = "rar", max_pages: int = 100) -> Dict[str, Any]:
+    """
+    Extrai texto de PDFs dentro de arquivos RAR ou 7Z.
+    Requer py7zr para 7Z e rarfile para RAR.
+    """
+    if not os.path.exists(filepath):
+        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_arquivo_nao_encontrado"}
+
+    textos: List[str] = []
+    total_paginas = 0
+    ocr_usado = False
+    arquivos_processados = 0
+
+    try:
+        if formato == '7z':
+            import py7zr
+            with py7zr.SevenZipFile(filepath, 'r') as sz:
+                import tempfile
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    sz.extractall(tmpdir)
+                    for root, dirs, files in os.walk(tmpdir):
+                        for fname in files:
+                            fpath = os.path.join(root, fname)
+                            fmt = detectar_formato(fpath)
+                            if fmt == 'pdf':
+                                result = extrair_texto_pdf(fpath, max_pages=max_pages)
+                                if result.get("texto"):
+                                    textos.append(f"--- {fname} ---\n{result['texto']}")
+                                    total_paginas += result.get("paginas_processadas", 0)
+                                    if result.get("ocr_aplicado"):
+                                        ocr_usado = True
+                                    arquivos_processados += 1
+
+        elif formato == 'rar':
+            import rarfile
+            with rarfile.RarFile(filepath, 'r') as rf:
+                import tempfile
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    rf.extractall(tmpdir)
+                    for root, dirs, files in os.walk(tmpdir):
+                        for fname in files:
+                            fpath = os.path.join(root, fname)
+                            fmt = detectar_formato(fpath)
+                            if fmt == 'pdf':
+                                result = extrair_texto_pdf(fpath, max_pages=max_pages)
+                                if result.get("texto"):
+                                    textos.append(f"--- {fname} ---\n{result['texto']}")
+                                    total_paginas += result.get("paginas_processadas", 0)
+                                    if result.get("ocr_aplicado"):
+                                        ocr_usado = True
+                                    arquivos_processados += 1
+    except ImportError as e:
+        logger.warning(f"Biblioteca ausente para formato {formato}: {e}")
+        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": f"erro_biblioteca_{formato}"}
+    except Exception as e:
+        logger.error(f"Erro ao processar {formato.upper()} {filepath}: {e}")
+        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": f"erro_{formato}"}
+
+    texto_compilado = "\n\n".join(textos).strip()
+    return {
+        "texto": texto_compilado,
+        "paginas_processadas": total_paginas,
+        "ocr_aplicado": ocr_usado,
+        "metodo": f"{formato}_pdf_extraction",
+        "arquivos_no_archive": arquivos_processados,
+    }
 
 def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
     """
