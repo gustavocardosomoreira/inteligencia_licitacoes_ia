@@ -608,6 +608,150 @@ def create_domain_tools(
             ]
         }
 
+    def extrair_dados_documento(
+        candidate_id: int,
+        arquivo: Optional[Union[str, int]] = None,
+        tipo_dados: str = "todos"
+    ) -> Dict[str, Any]:
+        """
+        Extrai dados estruturados de um documento de licitação (edital, ata, contrato).
+        Use quando precisar identificar preços, especificações técnicas, prazos, ou outros
+        dados-chave de um arquivo.
+
+        Args:
+            candidate_id: ID do candidato no workspace
+            arquivo: ID do arquivo (inteiro legado ou composite 'source__id'). Opcional.
+            tipo_dados: Tipo de dados a extrair ('precos', 'especificacoes', 'prazos', 'todos')
+        """
+        # Build extraction prompt based on tipo_dados
+        prompts = {
+            "precos": "Extraia TODOS os preços, valores unitários, valores globais, tabela de preços, e informações de orçamento do documento. Retorne em formato estruturado.",
+            "especificacoes": "Extraia TODAS as especificações técnicas, requisitos mínimos, configurações obrigatórias, certificações exigidas, e padrões técnicos do documento. Retorne em formato estruturado.",
+            "prazos": "Extraia TODOS os prazos do documento: prazo de garantia, prazo de entrega, prazo de vigência, prazos de pagamento, datas importantes. Retorne em formato estruturado.",
+            "todos": "Extraia TODOS os dados estruturados do documento, organizados em categorias: PREÇOS (valores, tabelas), ESPECIFICAÇÕES (requisitos técnicos), PRAZOS (garantia, entrega, vigência), HABILITAÇÃO (documentos exigidos), e OBRIGAÇÕES (SLAs, penalidades). Retorne em formato JSON estruturado."
+        }
+        pergunta = prompts.get(tipo_dados, prompts["todos"])
+
+        # Call ler_documento with full_context strategy
+        resultado = ler_documento(
+            pergunta=pergunta,
+            candidate_id=candidate_id,
+            arquivo=arquivo,
+            estrategia="full_context"
+        )
+
+        if resultado.get("status") == "erro":
+            return resultado
+
+        # Parse the LLM response into structured categories
+        texto_resposta = resultado.get("resposta", "")
+        bundle = resultado.get("bundle", {})
+
+        return {
+            "status": "sucesso",
+            "candidate_id": candidate_id,
+            "tipo_dados": tipo_dados,
+            "dados_extraidos": texto_resposta,
+            "fonte": {
+                "arquivo": bundle.get("file_id"),
+                "source_type": bundle.get("source_type"),
+                "paginas": bundle.get("paginas"),
+                "metodo": bundle.get("metodo_extracao"),
+            },
+            "confianca": resultado.get("confianca", 0.0),
+        }
+
+    def comparar_candidato(
+        candidate_id: int,
+        criterios: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """
+        Compara os dados extraídos de um candidato com os requisitos do usuário.
+        Retorna um score de compatibilidade e análise detalhada.
+
+        Args:
+            candidate_id: ID do candidato no workspace
+            criterios: Critérios de comparação. Se omitido, usa os critérios do workspace.
+                Pode conter: especificacoes (list), orcamento_max (number),
+                prazo_minimo_garantia (int months)
+        """
+        # Get candidate details
+        candidate = db.query(WorkspaceCandidate).filter_by(
+            id=candidate_id, workspace_id=workspace_id
+        ).first()
+        if not candidate:
+            return {"erro": f"Candidato {candidate_id} não encontrado", "status": "erro"}
+
+        # Get workspace criteria if not provided
+        if not criterios:
+            ws = db.query(Workspace).filter_by(id=workspace_id).first()
+            criterios = ws.criterios_json if ws and ws.criterios_json else {}
+
+        # Extract data from candidate documents
+        extracao = extrair_dados_documento(candidate_id=candidate_id, tipo_dados="todos")
+
+        if extracao.get("status") == "erro":
+            return {
+                "status": "parcial",
+                "candidate_id": candidate_id,
+                "erro_extracao": extracao.get("erro"),
+                "score": 0,
+                "justificativa": "Não foi possível extrair dados do candidato."
+            }
+
+        dados_extraidos = extracao.get("dados_extraidos", "")
+
+        # Build comparison prompt
+        especificacoes_req = criterios.get("especificacoes", [])
+        orcamento_max = criterios.get("orcamento_max")
+        prazo_minimo = criterios.get("prazo_minimo_garantia")
+
+        prompt_parts = ["Compare os dados extraídos do candidato com os requisitos abaixo.\n"]
+        prompt_parts.append("## DADOS EXTRAÍDOS DO CANDIDATO")
+        prompt_parts.append(dados_extraidos[:8000])  # Truncate for LLM context
+        prompt_parts.append("\n## REQUISITOS")
+        if especificacoes_req:
+            prompt_parts.append(f"Especificações obrigatórias: {especificacoes_req}")
+        if orcamento_max:
+            prompt_parts.append(f"Orçamento máximo: R$ {orcamento_max:,.2f}")
+        if prazo_minimo:
+            prompt_parts.append(f"Prazo mínimo de garantia: {prazo_minimo} meses")
+        prompt_parts.append("\nRetorne um JSON com: score (0-100), especificacoes_atendidas, especificacoes_nao_atendidas, preco_compativel (bool), prazo_compativel (bool), justificativa (texto detalhado).")
+
+        prompt = "\n".join(prompt_parts)
+
+        try:
+            resposta = llm.chat([{"role": "user", "content": prompt}])
+            import json as _json
+            # Try to parse JSON from response
+            texto = resposta.get("content", resposta) if isinstance(resposta, dict) else str(resposta)
+            # Extract JSON from response
+            if "```json" in texto:
+                texto = texto.split("```json")[1].split("```")[0].strip()
+            elif "```" in texto:
+                texto = texto.split("```")[1].split("```")[0].strip()
+
+            parsed = _json.loads(texto) if texto.strip().startswith("{") else {"justificativa": texto, "score": 50}
+        except Exception as e:
+            logger.warning(f"Erro ao parsear resposta de comparar_candidato: {e}")
+            parsed = {"justificativa": str(dados_extraidos)[:500], "score": 50}
+
+        # Normalize score
+        score = min(100, max(0, parsed.get("score", 50)))
+
+        return {
+            "status": "sucesso",
+            "candidate_id": candidate_id,
+            "candidate_title": candidate.title,
+            "score": score,
+            "especificacoes_atendidas": parsed.get("especificacoes_atendidas", []),
+            "especificacoes_nao_atendidas": parsed.get("especificacoes_nao_atendidas", []),
+            "preco_compativel": parsed.get("preco_compativel", None),
+            "prazo_compativel": parsed.get("prazo_compativel", None),
+            "justificativa": parsed.get("justificativa", ""),
+            "criterios_utilizados": criterios,
+        }
+
     return [
         solicitar_decisao_usuario,
         listar_candidatos,
@@ -618,5 +762,7 @@ def create_domain_tools(
         salvar_analise,
         destacar_candidato,
         gerar_relatorio_art23,
-        buscar_pncp
+        buscar_pncp,
+        extrair_dados_documento,
+        comparar_candidato
     ]
