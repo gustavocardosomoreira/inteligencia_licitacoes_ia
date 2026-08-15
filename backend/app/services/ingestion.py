@@ -367,7 +367,8 @@ class IngestionService:
         numero_controle_pncp: str,
         id_documento: int,
         nome_arquivo: Optional[str] = None,
-        url_direta: Optional[str] = None
+        url_direta: Optional[str] = None,
+        source_type: str = "contratacao"
     ) -> Optional[str]:
         """
         5. Faz o download do binário do arquivo, armazena no filesystem local
@@ -383,7 +384,10 @@ class IngestionService:
             return cache_entry.caminho_disco
 
         # 2. Baixa o binário da API
-        conteudo_binario = self.pncp_client.baixar_arquivo(numero_controle_pncp, id_documento, url_direta=url_direta)
+        conteudo_binario = self.pncp_client.baixar_arquivo(
+            numero_controle_pncp, id_documento,
+            source_type=source_type, url_direta=url_direta
+        )
         if not conteudo_binario:
             print(f"Falha ao obter binário do documento {id_documento} para {numero_controle_pncp}")
             return None

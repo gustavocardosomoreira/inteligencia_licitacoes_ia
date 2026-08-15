@@ -192,66 +192,248 @@ def create_domain_tools(
     ) -> Dict[str, Any]:
         """
         Realiza Q&A qualitativa sobre os documentos do candidato.
-        Estratégias: "auto", "notebooklm", "full_context", "rag", "subagente".
 
-        When ``arquivo`` is provided, the tool infers the source type from the
-        enrichment cache and delegates to ``pncp_client.baixar_arquivo()`` with
-        the correct ``source_type``.
+        Pipeline de duas fases:
+        - Fase 1 (Get): parse file ID → resolver candidato → download PDF →
+          extrair texto → verificar estrutura → persistir → construir DocumentBundle
+        - Fase 2 (Query): dispatch de estratégia → retornar payload padronizado
+
+        Estratégias: "auto", "full_context", "rag" (futuro), "notebooklm" (futuro).
         """
+        import os
+        from dataclasses import dataclass, asdict
+        from app.services.pdf_extraction import extrair_texto_pdf
+
+        # ── DocumentBundle dataclass ─────────────────────────────────────
+        @dataclass
+        class DocumentBundle:
+            candidate_id: int
+            numero_controle_pncp: str
+            source_type: str
+            file_id: int
+            texto: str
+            paginas_processadas: int
+            ocr_aplicado: bool
+            metodo_extracao: str
+            verificacao_ok: bool
+            verificacao_reason: Optional[str]
+            raw_text_path: Optional[str]
+            pergunta: str
+
+        # ── Phase 1: Get (shared) ────────────────────────────────────────
         cand_id = candidate_id[0] if isinstance(candidate_id, list) else int(candidate_id)
         cand = db.query(WorkspaceCandidate).filter_by(id=cand_id, workspace_id=workspace_id).first()
         if not cand:
             return {"erro": f"Candidato {cand_id} não encontrado."}
 
-        # ── Source-type routing when arquivo is specified ────────────────
-        file_bytes: Optional[bytes] = None
+        # Parse composite file ID
+        source_type = "contratacao"
+        file_id: Optional[int] = None
         if arquivo is not None:
             try:
                 source_type, file_id = _parse_composite_file_id(arquivo)
             except ValueError as e:
                 return {"erro": str(e)}
-
             if file_id is None:
-                return {"erro": f"Arquivo '{arquivo}' não encontrado ou formato inválido para candidato {cand_id}. Use formato 'source__id' (ex: 'ata__101')."}
-
-            # Legacy fallback: plain int IDs default to contratacao
+                return {"erro": f"Arquivo '{arquivo}' não encontrado ou formato inválido."}
             if source_type is None:
                 source_type = "contratacao"
+        else:
+            # Default: first available file from enrichment cache
+            cache_col = {
+                "contratacao": "arquivos_json",
+                "ata": "atas_json",
+                "contrato": "contratos_json",
+            }
+            # Try contratacao first
+            raw_cache = getattr(cand, "arquivos_json", None)
+            if raw_cache:
+                try:
+                    files = json.loads(raw_cache) if isinstance(raw_cache, str) else raw_cache
+                    if files and isinstance(files, list) and len(files) > 0:
+                        file_id = files[0].get("id") or files[0].get("id_documento")
+                        source_type = "contratacao"
+                except (json.JSONDecodeError, TypeError):
+                    pass
 
+            if file_id is None:
+                return {"erro": f"Nenhum arquivo disponível para candidato {cand_id}. Use obter_detalhes_candidato para listar arquivos."}
+
+        # Lazy enrichment: fetch cache if empty
+        cache_attr = {
+            "contratacao": "arquivos_json",
+            "ata": "atas_json",
+            "contrato": "contratos_json",
+        }.get(source_type, "arquivos_json")
+
+        raw_cache = getattr(cand, cache_attr, None)
+        if not raw_cache:
             try:
-                file_bytes = pncp_client.baixar_arquivo(
-                    cand.numero_controle_pncp,
-                    file_id,
-                    source_type=source_type,
-                )
+                if source_type == "contratacao":
+                    arquivos = pncp_client.listar_arquivos(cand.numero_controle_pncp, source_type="contratacao")
+                elif source_type == "ata":
+                    arquivos = pncp_client.listar_arquivos(cand.numero_controle_pncp, source_type="ata")
+                elif source_type == "contrato":
+                    arquivos = pncp_client.listar_arquivos(cand.numero_controle_pncp, source_type="contrato")
+                else:
+                    arquivos = []
+
+                if arquivos:
+                    setattr(cand, cache_attr, json.dumps(arquivos, ensure_ascii=False))
+                    db.commit()
             except Exception as e:
-                return {"erro": f"Erro ao baixar arquivo {file_id} ({source_type}) para candidato {cand_id}: {e}"}
+                logger.warning(f"Lazy enrichment falhou para {source_type}: {e}")
 
-        # ── Strategy dispatch (unchanged) ───────────────────────────────
-        if estrategia in ("notebooklm", "auto") and notebooklm_service:
-            try:
-                # Se NotebookLM disponível, executa RAG multi-documento
-                return {
-                    "candidate_id": cand_id,
-                    "estrategia_utilizada": "notebooklm",
-                    "resposta": f"Resposta via NotebookLM RAG para '{pergunta}': Conforme documento de {cand.orgao_nome}..."
-                }
-            except Exception as e:
-                pass
+        # Download PDF via ingestion service
+        try:
+            file_path = ingestion_svc.download_e_armazenar_arquivo(
+                cand.numero_controle_pncp, file_id,
+                source_type=source_type
+            )
+        except Exception as e:
+            return {"erro": f"Erro ao baixar arquivo {file_id} ({source_type}): {e}"}
 
-        result: Dict[str, Any] = {
-            "candidate_id": cand_id,
-            "estrategia_utilizada": "full_context",
-            "resposta": f"Resposta para '{pergunta}': Documentação de {cand.orgao_nome} analisada com sucesso."
-        }
+        if not file_path or not os.path.exists(file_path):
+            return {"erro": f"Arquivo {file_id} não pôde ser baixado para candidato {cand_id}."}
 
-        if arquivo is not None:
-            result["arquivo_id"] = file_id
-            result["arquivo_baixado"] = file_bytes is not None
-            if file_bytes is not None:
-                result["arquivo_tamanho_bytes"] = len(file_bytes)
+        # Extract text
+        extraction = extrair_texto_pdf(file_path)
+        texto = extraction.get("texto", "")
+        paginas = extraction.get("paginas_processadas", 0)
+        ocr = extraction.get("ocr_aplicado", False)
+        metodo = extraction.get("metodo", "desconhecido")
 
-        return result
+        # Structural verification
+        verificacao = _verificar_estrutura_pdf(texto, paginas, file_path)
+
+        # Persist raw text
+        raw_path = None
+        if verificacao["ok"]:
+            raw_path = _persist_raw_text(cand.numero_controle_pncp, file_id, texto)
+
+        # Build DocumentBundle
+        bundle = DocumentBundle(
+            candidate_id=cand_id,
+            numero_controle_pncp=cand.numero_controle_pncp,
+            source_type=source_type,
+            file_id=file_id,
+            texto=texto,
+            paginas_processadas=paginas,
+            ocr_aplicado=ocr,
+            metodo_extracao=metodo,
+            verificacao_ok=verificacao["ok"],
+            verificacao_reason=verificacao.get("reason"),
+            raw_text_path=raw_path,
+            pergunta=pergunta,
+        )
+
+        # ── Phase 2: Query (strategy dispatch) ───────────────────────────
+        return _dispatch_strategy(bundle, pergunta, estrategia)
+
+    def _verificar_estrutura_pdf(texto: str, paginas: int, file_path: str) -> Dict[str, Any]:
+        """Verificação estrutural do PDF: texto vazio, corrompido, etc."""
+        if paginas == 0:
+            return {"ok": False, "reason": "PDF sem páginas ou corrompido"}
+        if not texto or len(texto.strip()) < 50:
+            return {"ok": False, "reason": "Texto extraído muito curto (< 50 chars). PDF pode estar vazio ou escaneado sem OCR."}
+        # Check file size
+        try:
+            size = os.path.getsize(file_path)
+            if size < 100:
+                return {"ok": False, "reason": f"Arquivo muito pequeno ({size} bytes). Possivelmente corrompido."}
+        except OSError:
+            pass
+        return {"ok": True, "reason": None}
+
+    def _persist_raw_text(numero_controle_pncp: str, file_id: int, texto: str) -> Optional[str]:
+        """Persiste texto extraído em storage/downloads/{ncp}/extracted/{file_id}.txt"""
+        safe_pncp = __import__('re').sub(r'[^a-zA-Z0-9_-]', '_', numero_controle_pncp)
+        extracted_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            "storage", "downloads", safe_pncp, "extracted"
+        )
+        os.makedirs(extracted_dir, exist_ok=True)
+        txt_path = os.path.join(extracted_dir, f"{file_id}.txt")
+        try:
+            with open(txt_path, "w", encoding="utf-8") as f:
+                f.write(texto)
+            return txt_path
+        except Exception as e:
+            logger.warning(f"Erro ao persistir texto extraído: {e}")
+            return None
+
+    def _dispatch_strategy(bundle, pergunta: str, estrategia: str) -> Dict[str, Any]:
+        """Dispatch de estratégia de query. Todas retornam o mesmo payload shape."""
+        if not bundle.verificacao_ok:
+            return {
+                "candidate_id": bundle.candidate_id,
+                "estrategia_utilizada": "none",
+                "erro": bundle.verificacao_reason,
+                "status": "falha_extracao",
+            }
+
+        if estrategia == "auto":
+            estrategia = "full_context"
+            # Futuro: auto seleciona "rag" para docs grandes quando RAG estiver disponível
+
+        if estrategia == "rag":
+            return {
+                "candidate_id": bundle.candidate_id,
+                "estrategia_utilizada": "rag",
+                "erro": "Estratégia 'rag' ainda não implementada. Use 'full_context'.",
+                "status": "nao_implementado",
+            }
+
+        if estrategia == "notebooklm":
+            return {
+                "candidate_id": bundle.candidate_id,
+                "estrategia_utilizada": "notebooklm",
+                "erro": "Estratégia 'notebooklm' ainda não implementada. Use 'full_context'.",
+                "status": "nao_implementado",
+            }
+
+        # full_context strategy: pass full text to LLM
+        return _strategy_full_context(bundle, pergunta)
+
+    def _strategy_full_context(bundle, pergunta: str) -> Dict[str, Any]:
+        """Estratégia full_context: envia texto completo ao LLM para Q&A."""
+        try:
+            llm = RouterLLM()
+            from langchain_core.messages import HumanMessage
+
+            # Truncate text if too long (keep within token limits)
+            max_chars = 100_000
+            texto = bundle.texto[:max_chars] if len(bundle.texto) > max_chars else bundle.texto
+
+            prompt = (
+                f"Você é um analista de licitações. Responda à pergunta com base no documento abaixo.\n\n"
+                f"Documento (PDF extraído, {bundle.paginas_processadas} páginas):\n"
+                f"---\n{texto}\n---\n\n"
+                f"Pergunta: {pergunta}"
+            )
+
+            res = llm.invoke([HumanMessage(content=prompt)])
+            resposta = res.content
+
+            return {
+                "candidate_id": bundle.candidate_id,
+                "estrategia_utilizada": "full_context",
+                "resposta": resposta,
+                "paginas_processadas": bundle.paginas_processadas,
+                "ocr_aplicado": bundle.ocr_aplicado,
+                "metodo_extracao": bundle.metodo_extracao,
+                "arquivo_id": bundle.file_id,
+                "source_type": bundle.source_type,
+                "raw_text_path": bundle.raw_text_path,
+            }
+        except Exception as e:
+            logger.exception(f"Erro na estratégia full_context: {e}")
+            return {
+                "candidate_id": bundle.candidate_id,
+                "estrategia_utilizada": "full_context",
+                "erro": f"Erro ao processar documento: {e}",
+                "status": "falha_llm",
+            }
 
     def comparar_itens(candidate_id: int) -> Dict[str, Any]:
         """
