@@ -205,3 +205,148 @@ class MaestroAgentService:
         db.commit()
 
         return history
+
+    async def run_candidate_evaluation(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_ids: List[int],
+        criterios: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Run HITL evaluation loop for up to 15 candidates.
+        For each candidate: extract data → compare → generate score.
+        Returns aggregate report when all candidates are evaluated.
+        """
+        from app.services.hitl_aggregate import HITLAggregateStrategy
+
+        if len(candidate_ids) > 15:
+            return {"erro": "Máximo de 15 candidatos por avaliação", "status": "erro"}
+
+        # Get workspace criteria
+        if not criterios:
+            ws = db.query(Workspace).filter_by(id=workspace_id).first()
+            criterios = ws.criterios_json if ws and ws.criterios_json else {}
+
+        # Evaluate each candidate
+        avaliacoes = []
+        for cid in candidate_ids:
+            try:
+                # Use comparar_candidato tool
+                from app.domain.tools import create_domain_tools
+                tools = create_domain_tools(db=db, workspace_id=workspace_id)
+                tool_dict = {fn.__name__: fn for fn in tools}
+
+                comparar_fn = tool_dict.get("comparar_candidato")
+                if comparar_fn:
+                    result = comparar_fn(candidate_id=cid, criterios=criterios)
+                    if result.get("status") != "erro":
+                        avaliacoes.append({
+                            "candidate_id": cid,
+                            "title": result.get("candidate_title", f"Candidato {cid}"),
+                            "similaridade": result.get("score", 0),
+                            "conformidade": len(result.get("especificacoes_atendidas", [])) * 10,
+                            "completude": 100 - len(result.get("especificacoes_nao_atendidas", [])) * 10,
+                            "confianca": 0.8 if result.get("score", 0) > 50 else 0.5,
+                            "tipo_objeto": "bem",  # Default; could be extracted from candidate metadata
+                            "especificacoes_atendidas": result.get("especificacoes_atendidas", []),
+                            "especificacoes_nao_atendidas": result.get("especificacoes_nao_atendidas", []),
+                            "justificativa": result.get("justificativa", ""),
+                        })
+            except Exception as e:
+                logger.warning(f"Erro ao avaliar candidato {cid}: {e}")
+                avaliacoes.append({
+                    "candidate_id": cid,
+                    "title": f"Candidato {cid}",
+                    "similaridade": 0,
+                    "conformidade": 0,
+                    "completude": 0,
+                    "confianca": 0.0,
+                    "tipo_objeto": "desconhecido",
+                    "especificacoes_atendidas": [],
+                    "especificacoes_nao_atendidas": [],
+                    "justificativa": f"Erro na avaliação: {e}",
+                })
+
+        # Generate aggregate report
+        strategy = HITLAggregateStrategy(llm=self.llm)
+        report = strategy.calcular_agregado(avaliacoes, criterios=criterios)
+
+        return {
+            "status": "sucesso",
+            "total_avaliados": report.total_avaliados,
+            "ranking": [
+                {
+                    "candidate_id": r.candidate_id,
+                    "title": r.title,
+                    "score": r.score_sintetico,
+                    "similaridade": r.similaridade_score,
+                    "conformidade": r.conformidade_score,
+                    "especificacoes_atendidas": r.especificacoes_atendidas,
+                    "especificacoes_nao_atendidas": r.especificacoes_nao_atendidas,
+                }
+                for r in report.ranking
+            ],
+            "especificacoes_comuns": report.especificacoes_comuns,
+            "outliers": report.outliers,
+            "alertas": report.alertas,
+            "resumo_executivo": report.resumo_executivo,
+            "recomendacao": {
+                "candidate_id": report.recomendacao.candidate_id,
+                "title": report.recomendacao.title,
+                "score": report.recomendacao.score,
+                "justificativa": report.recomendacao.justificativa,
+            } if report.recomendacao else None,
+        }
+
+    def capture_user_decision(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+        decisao: Literal["aprovar", "rejeitar", "aprofundar", "ajustar"],
+        justificativa: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Capture user decision for a candidate in the HITL flow.
+        Persists to workspace memory for future reference.
+        """
+        ws = db.query(Workspace).filter_by(id=workspace_id).first()
+        if not ws:
+            return {"erro": "Workspace não encontrado", "status": "erro"}
+
+        candidate = db.query(WorkspaceCandidate).filter_by(
+            id=candidate_id, workspace_id=workspace_id
+        ).first()
+        if not candidate:
+            return {"erro": f"Candidato {candidate_id} não encontrado", "status": "erro"}
+
+        # Update candidate status based on decision
+        if decisao == "aprovar":
+            candidate.potencial_aprofundamento = "aprovado"
+        elif decisao == "rejeitar":
+            candidate.potencial_aprofundamento = "rejeitado"
+            candidate.situacao = "descartado"
+        elif decisao == "aprofundar":
+            candidate.potencial_aprofundamento = "aprofundar"
+            candidate.analise_profunda_status = "pendente"
+        elif decisao == "ajustar":
+            # User wants to modify criteria; no candidate status change
+            pass
+
+        # Store decision in workspace memory
+        import json
+        memoria = ws.maestro_instructions or ""
+        memoria += f"\n[CANDIDATO {candidate_id}] Decisão: {decisao}"
+        if justificativa:
+            memoria += f" — {justificativa}"
+        ws.maestro_instructions = memoria.strip()
+
+        db.commit()
+
+        return {
+            "status": "sucesso",
+            "candidate_id": candidate_id,
+            "decisao": decisao,
+            "mensagem": f"Decisão '{decisao}' registrada para candidato {candidate_id}.",
+        }
