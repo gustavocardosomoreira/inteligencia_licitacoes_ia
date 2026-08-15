@@ -40,9 +40,9 @@ Extend the `ler_documento` domain tool to support reading files from Atas and Co
 ```python
 def ler_documento(
     candidate_id: int,
-    pergunta: str,
-    arquivo: str | int = None,  # file ID
-    estrategia: str = "auto"
+    pergunta: str = None, 
+    arquivo: str | int | list[int] = None,  # Supports single file or list for ZIP sub-files
+    estrategia: str = "auto" # rag, notebooklm, full_context
 ) -> dict:
 ```
 
@@ -56,6 +56,15 @@ def ler_documento(
 3. Tool calls `pncp_client.baixar_arquivo(ncp, doc_id, source_type=source_type)`
 4. Pass retrieved PDF binary to PDF text extraction service (`pdf_service.py`)
 5. Route to LLM for Q&A
+
+### 2.5. Transparent ZIP & Binary Handling
+
+- If the requested file is a ZIP:
+  - If < 20MB: Extract into sub-files (e.g., `1_1`, `1_2`), update the DB marking the ZIP as extracted, and return a graceful warning to the orchestrator: *"This is a ZIP file. It has been extracted. New file IDs available: 1_1, 1_2. Please call ler_documento on these new IDs."*
+  - If > 20MB: **FAIL** and explicitly ask the LLM for permission before extracting.
+- If the files are PDFs (or extracted sub-files), they are ingested into the chosen retrieval strategy (e.g., indexed by the RAG library).
+
+**Note on Strategy Implementations:** The original specifications for `notebooklm`, `rag`, and `full_context` in Section 4 are kept as historical/stub requirements. `ler_documento` acts as the document retrieval library executing these strategies under the hood to prevent LLM context pollution. A separate subagent task will be spawned to research and integrate a suitable GitHub RAG library.
 
 ### 3. PDF Extraction
 

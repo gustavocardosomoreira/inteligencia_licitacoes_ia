@@ -226,18 +226,25 @@ class MaestroAgentService:
         # Get workspace criteria
         if not criterios:
             ws = db.query(Workspace).filter_by(id=workspace_id).first()
-            criterios = ws.criterios_json if ws and ws.criterios_json else {}
+            if ws and ws.criterios_json:
+                try:
+                    import json
+                    criterios = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json
+                except (json.JSONDecodeError, TypeError):
+                    criterios = {}
+            else:
+                criterios = {}
+
+        # Create tools once (outside the loop)
+        from app.domain.tools import create_domain_tools
+        tools = create_domain_tools(db=db, workspace_id=workspace_id)
+        tool_dict = {fn.__name__: fn for fn in tools}
+        comparar_fn = tool_dict.get("comparar_candidato")
 
         # Evaluate each candidate
         avaliacoes = []
         for cid in candidate_ids:
             try:
-                # Use comparar_candidato tool
-                from app.domain.tools import create_domain_tools
-                tools = create_domain_tools(db=db, workspace_id=workspace_id)
-                tool_dict = {fn.__name__: fn for fn in tools}
-
-                comparar_fn = tool_dict.get("comparar_candidato")
                 if comparar_fn:
                     result = comparar_fn(candidate_id=cid, criterios=criterios)
                     if result.get("status") != "erro":
@@ -335,7 +342,6 @@ class MaestroAgentService:
             pass
 
         # Store decision in workspace memory
-        import json
         memoria = ws.maestro_instructions or ""
         memoria += f"\n[CANDIDATO {candidate_id}] Decisão: {decisao}"
         if justificativa:

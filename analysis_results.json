@@ -1,0 +1,345 @@
+[
+  {
+    "num": 64,
+    "title": "[maestro-logic] Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 0,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths, workflow/logic steps)",
+    "has_edge_cases": true,
+    "edge_case_summary": "Yes (timeout, fallback)",
+    "refs": "#49, #50, #52, #53, #61, #62, #63",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "# PRD: Document Intelligence System — Deep Module, Subagent Architecture & Domain Knowledge\r \r > **Issue**: Supersedes #49, #61, #62, #63 (consolidates into one coherent spec)\r > **Status**: ready-for"
+  },
+  {
+    "num": 75,
+    "title": "[maestro-logic] T11: PNCP Quick Discard",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 11,
+    "has_impl": true,
+    "impl_summary": "Yes (workflow/logic steps)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "#64",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "## Parent\r \r #64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge\r \r ## What to build\r \r PNCP quick discard: the orchestrator can reject a contratação based on PNC"
+  },
+  {
+    "num": 74,
+    "title": "[maestro-logic] T10: Cross-Candidate Comparison",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 10,
+    "has_impl": true,
+    "impl_summary": "Yes (workflow/logic steps)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "#64",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "## Parent\r \r #64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge\r \r ## What to build\r \r Cross-candidate comparison: the ability to compare specs between two candi"
+  },
+  {
+    "num": 73,
+    "title": "[maestro-logic] T9: Deep Mode SSE Streaming",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 10,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "#52, #53, #64",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "## Parent\r \r #64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge\r \r ## What to build\r \r SSE streaming for deep mode subagent thoughts. Subagent reasoning streams "
+  },
+  {
+    "num": 72,
+    "title": "[maestro-logic] T8: Subagent Architecture - ler_documento Deep Mode (Local)",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 19,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths, workflow/logic steps)",
+    "has_edge_cases": true,
+    "edge_case_summary": "Yes (fallback)",
+    "refs": "#64",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "COMPLETE",
+    "body_preview": "## Parent\r \r #64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge\r \r ## What to build\r \r Deep analysis subagent architecture: the Maestro calls `iniciar_analise_pr"
+  },
+  {
+    "num": 71,
+    "title": "[maestro-logic] T7: HITL Aggregate Strategy (15 Evaluations)",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 12,
+    "has_impl": true,
+    "impl_summary": "Yes (workflow/logic steps)",
+    "has_edge_cases": true,
+    "edge_case_summary": "Yes (timeout)",
+    "refs": "#50, #64",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "COMPLETE",
+    "body_preview": "## Parent\r \r #64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge\r \r ## What to build\r \r HITL aggregate strategy: the orchestrator evaluates candidates without int"
+  },
+  {
+    "num": 70,
+    "title": "[maestro-logic] T5: ler_documento Quick Mode (Extraction + Q&A)",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 10,
+    "has_impl": true,
+    "impl_summary": "Yes (code blocks/schemas, file paths)",
+    "has_edge_cases": true,
+    "edge_case_summary": "Yes (edge cases)",
+    "refs": "#68, #69",
+    "has_changes": true,
+    "changes_summary": "Yes",
+    "rating": "COMPLETE",
+    "body_preview": "# ler_documento Quick Mode  ## Summary  Implement the `ler_documento` document retrieval library as the single entry point for reading procurement documents from PNCP. Micro-skills (price extraction, "
+  },
+  {
+    "num": 69,
+    "title": "[maestro-logic] T3: Tool Catalog - comparar_candidato (Spec Comparison)",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 13,
+    "has_impl": true,
+    "impl_summary": "Yes (workflow/logic steps)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "#64",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "## Parent\r \r #64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge\r \r ## What to build\r \r - **`comparar_candidato_skill(candidate_id: int, criterios_atuais: Optiona"
+  },
+  {
+    "num": 68,
+    "title": "[maestro-logic] T2: Tool Catalog - extrair_dados_documento (Quick Extraction)",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 10,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths, workflow/logic steps)",
+    "has_edge_cases": true,
+    "edge_case_summary": "Yes (fallback)",
+    "refs": "#64",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "COMPLETE",
+    "body_preview": "## Parent\r \r #64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge\r \r ## What to build\r \r `extrair_tabela_de_precos_skill(candidate_id, arquivo, criterios_atuais, c"
+  },
+  {
+    "num": 63,
+    "title": "[maestro-logic] NotebookLM RAG Integration for Document Intelligence",
+    "labels": [
+      "wayfinder:task"
+    ],
+    "ac_count": 0,
+    "has_impl": false,
+    "impl_summary": "No",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "None",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "MINIMAL",
+    "body_preview": "# NotebookLM RAG Integration for Document Intelligence... "
+  },
+  {
+    "num": 62,
+    "title": "[maestro-logic] RAG: Local RAG Library for Intelligent Document Q&A",
+    "labels": [
+      "wayfinder:task"
+    ],
+    "ac_count": 0,
+    "has_impl": false,
+    "impl_summary": "No",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "None",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "MINIMAL",
+    "body_preview": "# Local RAG Library for Intelligent Document Q&A... "
+  },
+  {
+    "num": 61,
+    "title": "[maestro-logic] PDF Text Extraction & Real LLM Q&A in ler_documento",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 0,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths, workflow/logic steps)",
+    "has_edge_cases": true,
+    "edge_case_summary": "Yes (fallback)",
+    "refs": "#40, #49, #50, #58, #62, #63, #64",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "# Deep Module PDF Extraction & Real LLM Q&A — `ler_documento` Retrieval Library\r \r > **Superseded by #64** — This issue has been consolidated into the master spec. The body below is kept as historical"
+  },
+  {
+    "num": 58,
+    "title": "[feature] Support ZIP extraction and binary format detection for PNCP files",
+    "labels": [],
+    "ac_count": 0,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths)",
+    "has_edge_cases": true,
+    "edge_case_summary": "Yes (fallback)",
+    "refs": "None",
+    "has_changes": true,
+    "changes_summary": "Yes",
+    "rating": "PARTIAL",
+    "body_preview": "## Problem Statement\r \r Currently, the pipeline assumes all files downloaded from PNCP are PDFs. This causes severe issues when procurements upload ZIP files (e.g. bundling the Edital, TR, and spreads"
+  },
+  {
+    "num": 53,
+    "title": "[ui-features] T8: Chain-of-Thought / Reasoning Content Accordion Display",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 3,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "#40, #50",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "# Ticket T8: Chain-of-Thought / Reasoning Content Accordion Display\r \r **Part of #40**\r **Track**: `ui-features` | **Labels**: `ready-for-agent`, `wayfinder:task`\r **Blockers**: Depends on #50 (W8)\r \r"
+  },
+  {
+    "num": 52,
+    "title": "[ui-features] T7: SSE Token Streaming for Agent Chat & Card Accordions",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 3,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "#40, #50",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "# Ticket T7: SSE Token Streaming for Agent Chat & Card Accordions\r \r **Part of #40**\r **Track**: `ui-features` | **Labels**: `ready-for-agent`, `wayfinder:task`\r **Blockers**: Depends on #50 (W8)\r \r -"
+  },
+  {
+    "num": 50,
+    "title": "[maestro-logic] W8: HITL Análise Maestro Candidate Flow Integration",
+    "labels": [
+      "ready-for-agent",
+      "wayfinder:task"
+    ],
+    "ac_count": 4,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths, workflow/logic steps)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "#40",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "# Ticket W8: HITL Análise Maestro Candidate Flow Integration\r \r **Part of #40**\r **Track**: `maestro-logic` | **Labels**: `ready-for-agent`, `wayfinder:task`\r **Blocked by**: #W4, #W5, #W6\r \r ---\r \r #"
+  },
+  {
+    "num": 7,
+    "title": "[benchmarking-etp] Ticket: T-BMK-04 — Engine de Perguntas Proativas Baseadas no TR & Persona do Agente",
+    "labels": [],
+    "ac_count": 0,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "None",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "> 📅 **Historical Issue Metadata** > - **Created Date**: 2026-07-30 > - **Resolved Date**: 2026-08-05 > - **Track / Feature**: `benchmarking-etp` > - **Original Source**: `T-BMK-04-proactive-question-e"
+  },
+  {
+    "num": 6,
+    "title": "[benchmarking-etp] Ticket: T-BMK-03 — Gerador Agêntico de Minuta de ETP (Art. 18 Lei 14.133)",
+    "labels": [],
+    "ac_count": 0,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "None",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "> 📅 **Historical Issue Metadata** > - **Created Date**: 2026-07-30 > - **Resolved Date**: 2026-08-05 > - **Track / Feature**: `benchmarking-etp` > - **Original Source**: `T-BMK-03-etp-generator-spec.m"
+  },
+  {
+    "num": 5,
+    "title": "[benchmarking-etp] Ticket: T-BMK-02 — UX/UI do Dashboard de Benchmarking Proativo",
+    "labels": [],
+    "ac_count": 0,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "None",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "> 📅 **Historical Issue Metadata** > - **Created Date**: 2026-07-30 > - **Resolved Date**: 2026-08-05 > - **Track / Feature**: `benchmarking-etp` > - **Original Source**: `T-BMK-02-benchmarking-dashboa"
+  },
+  {
+    "num": 4,
+    "title": "[benchmarking-etp] Ticket: T-BMK-01 — Arquitetura do Banco de PDFs Híbrido & Domain Clustering",
+    "labels": [],
+    "ac_count": 0,
+    "has_impl": true,
+    "impl_summary": "Yes (file paths)",
+    "has_edge_cases": false,
+    "edge_case_summary": "No",
+    "refs": "None",
+    "has_changes": false,
+    "changes_summary": "No",
+    "rating": "PARTIAL",
+    "body_preview": "> 📅 **Historical Issue Metadata** > - **Created Date**: 2026-07-30 > - **Resolved Date**: 2026-08-05 > - **Track / Feature**: `benchmarking-etp` > - **Original Source**: `T-BMK-01-domain-clustering.md"
+  }
+]

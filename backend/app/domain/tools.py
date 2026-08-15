@@ -685,7 +685,13 @@ def create_domain_tools(
         # Get workspace criteria if not provided
         if not criterios:
             ws = db.query(Workspace).filter_by(id=workspace_id).first()
-            criterios = ws.criterios_json if ws and ws.criterios_json else {}
+            if ws and ws.criterios_json:
+                try:
+                    criterios = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json
+                except (json.JSONDecodeError, TypeError):
+                    criterios = {}
+            else:
+                criterios = {}
 
         # Extract data from candidate documents
         extracao = extrair_dados_documento(candidate_id=candidate_id, tipo_dados="todos")

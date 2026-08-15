@@ -1,0 +1,1762 @@
+============================== ISSUE #64: [maestro-logic] Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+# PRD: Document Intelligence System — Deep Module, Subagent Architecture & Domain Knowledge
+
+> **Issue**: Supersedes #49, #61, #62, #63 (consolidates into one coherent spec)
+> **Status**: ready-for-agent
+> **Labels**: ready-for-agent, wayfinder:task
+
+---
+
+## Problem Statement
+
+The Maestro orchestrator needs to analyze public procurement documents (Editais, Atas, Contratos) from PNCP to support two primary use cases: **Pesquisa de Preços** (Art. 23, Lei 14.133) and **Benchmarking** (similar contratações analysis). Q&A over documents is a natural LLM capability (not a separate use case) always available through `perguntar_ao_documento`. Currently, `perguntar_ao_documento` is a stub that returns hardcoded strings. The orchestrator has no way to extract real document data, verify extraction accuracy, reason about document similarity, or learn from evaluation patterns.
+
+The user is a public procurement analyst. Their manual workflow involves: reading TRs, classifying objects, searching PNCP for comparable contratações, evaluating item-level spec similarity, tracking hit-rates across evaluations, and making judgments about spec relaxation when search results are scarce. This workflow is iterative, domain-intensive, and currently impossible to automate with the existing stub implementation.
+
+## Solution
+
+Build an informed document intelligence system with four layers:
+
+1. **Extraction & Analysis Skills** — The Maestro can use `perguntar_ao_documento_skill` for quick Q&A, or `iniciar_analise_profunda_subagente` for deep analysis (spawns SDK subagent with NotebookLM-like behavior). Both modes produce structured, verified extraction results.
+
+2. **Subagent Architecture** — Deep mode spawns one persistent SDK subagent per candidate. The subagent has access to all candidate PDFs and uses shared micro-skill prompts (from `backend/app/skills/`) as internal LLM calls. The subagent "thinks, tries things" — iterating between skills before returning. The orchestrator can send follow-up messages to the subagent (conversation persists). Subagent thoughts stream through SSE in real-time.
+
+3. **Evidence Verification** — Every extracted fact (prices, specs) includes an `evidence_quote` (verbatim substring from source document). A shared `_verificar_evidencia()` helper validates quotes programmatically via normalized substring matching. Failed verifications trigger retry with stricter prompts (max 2 attempts). Page-level tracking enables PDF miniature UI.
+
+4. **Domain Knowledge Integration** — Object classification (Bem Simples, Serviço, Contratação Integrada, Obra), similarity spectrum (90%/70%/40%/20%/0%), dirigido detection, SINAPI/EMOP filter, pricing structure patterns, hit-rate tracking, and PNCP quick discard.
+
+5. **Memory & HITL** — Database-backed memory (Workspace table) for orchestrator insights. HITL is triggered after aggregating ~15 candidate evaluations, reporting patterns and suggesting spec relaxations.
+
+## User Stories
+
+### Extraction & Verification
+1. As a procurement analyst, I want `extrair_tabela_de_precos_skill` to extract items with prices from a candidate's Ata de Registro de Preço, so that I can use real prices for my Art. 23 report.
+2. As a procurement analyst, I want every extracted price to include a verbatim text quote from the source document, so that I can verify the price is real and not hallucinated.
+3. As a procurement analyst, I want the system to automatically verify evidence quotes against the raw PDF text, so that hallucinated prices are caught before they reach my report.
+4. As a procurement analyst, I want failed verifications to trigger a retry with a stricter prompt, so that the LLM gets a second chance to extract correctly.
+5. As a procurement analyst, I want extracted items to include description, quantity, unit, unit price, and total price — not just the price — so that I can understand what the price refers to.
+6. As a procurement analyst, I want to see which PDF page each evidence quote came from, so that I can hover over the citation and see a PDF miniature or click to open the PDF at that page.
+
+### Deep Analysis
+7. As a procurement analyst, I want to trigger deep analysis on a candidate, so that the system reads ALL candidate files (Ata, Edital, Contrato) and produces a consolidated extraction.
+8. As a procurement analyst, I want the deep analysis subagent to think and iterate (like NotebookLM), so that it cross-references between files and produces higher-quality results.
+9. As a procurement analyst, I want the subagent's reasoning to stream in real-time via the `<Reasoning>` accordion, so that I can see what the system is thinking as it analyzes.
+10. As a procurement analyst, I want the subagent conversation to persist after it finishes, so that I can ask follow-up questions ("did you check the annexes?") without re-analyzing.
+11. As a procurement analyst, I want deep mode to prefer NotebookLM (multi-file grounded reasoning) when available, falling back to local LLM with micro-skill pipeline.
+12. As a procurement analyst, I want quick mode to use a single local LLM call for fast, focused extraction from short documents (Atas, Contratos).
+
+### Spec Comparison
+13. As a procurement analyst, I want to compare a candidate's extracted specs against my TR criteria, so that I get a compatibility score (0-100).
+14. As a procurement analyst, I want to compare using my current understanding of what matters (which evolves as I learn), so that I can refine criteria without re-extracting documents.
+15. As a procurement analyst, I want comparison results to use cached extractions (from `extracoes_json`) when available, so that I don't re-download and re-extract PDFs unnecessarily.
+
+### Object Classification & Similarity
+16. As a procurement analyst, I want the system to classify contratações by type (Bem Simples, Serviço, Serviço com Dedicação Exclusiva, Contratação Integrada, Obra, Serviço de Engenharia), so that the right analysis strategy is applied.
+17. As a procurement analyst, I want Contratação Integrada analysis to look at the WHOLE item list for similarity (not individual items), so that integrated solutions are compared correctly.
+18. As a procurement analyst, I want Bem/Serviço analysis to compare items independently, so that individual spec matches are evaluated.
+19. As a procurement analyst, I want the system to detect when a spec is "dirigido" (describes exactly one product without naming it), so that I can flag potential bid rigging.
+20. As a procurement analyst, I want the system to skip standardized items (SINAPI/EMOP) for obras and simple serviços de engenharia, so that the app focuses on non-standard procurement.
+
+### Hit-Rate & HITL
+21. As a procurement analyst, I want the system to track hit-rate (how many candidates have usable prices vs total evaluated). Technical failures (PNCP timeouts, unparseable PDFs) are excluded from the denominator. PNCP Quick Discards count as a signal.
+22. As a procurement analyst, I want the system to aggregate evaluations across ~15 candidates before interrupting me, so that I'm not bothered after every low-score candidate.
+23. As a procurement analyst, I want the HITL prompt to report patterns (e.g., "warranty 36 months not found in 12 of 15 candidates") and suggest options (relax spec / search more / change approach), so that I can make an informed decision.
+24. As a procurement analyst, I want the HITL prompt to include a "tip" with a clickable drill-down showing full reasons with PDF sources, so that I can verify the pattern before deciding.
+
+### Memory & Learning
+25. As a procurement analyst, I want the orchestrator to save insights to database-backed memory (Workspace table), so that it learns patterns across candidates (e.g., "this type of item is often bundled with irrigation").
+26. As a procurement analyst, I want the orchestrator to proactively suggest spec relaxations based on patterns it observes, so that I don't have to manually figure out what to change.
+27. As a procurement analyst, I want the orchestrator to be proactive and helpful but not annoying — saving important domain insights without asking me to confirm every observation.
+
+### PNCP Quick Discard
+28. As a procurement analyst, I want the system to sometimes reject a contratação based on its PNCP description alone (without opening the document), so that obviously irrelevant candidates don't waste analysis time.
+29. As a procurement analyst, I want the system to use PNCP item list descriptions (when available and well-defined) for early similarity assessment, so that document reading skills are not always mandatory.
+
+### Cross-Candidate Comparison
+30. As a procurement analyst, I want to compare specs between two candidates I've already analyzed (using cached extractions), so that I can benchmark them side-by-side without re-extracting.
+31. As a procurement analyst, I want the orchestrator to spawn a cross-examiner subagent if it deems it necessary, so that cross-candidate deep comparison is possible.
+
+## Implementation Decisions
+
+### D1: Platform Tools & Micro-Skills Catalog
+
+The architecture strictly separates underlying execution wrappers from LLM prompting intelligence.
+
+#### 1. Platform Tools (Generic Python Executables)
+- `obter_detalhes_candidato`: Get candidate details with unified file list.
+- `ler_documento`: Internal Document Retrieval Library (handles ZIP routing and executes RAG/NotebookLM strategies to prevent context pollution). *Not exposed directly as a raw text dumper to the Maestro.*
+- `_verificar_evidencia`: Programmatic RapidFuzz validation of quotes against raw `pdf_text`.
+- `iniciar_analise_profunda_subagente`: Delegate heavy, multi-file analysis to subagent.
+- `salvar_analise(candidate_id, analise_dict)`: MUST be updated to support persisting `evidence_quote`, `motivo_falha` and `pdf_path` fields.
+- `salvar_aprendizado(insight: str, categoria: str)`: saves cross-eval patterns to DB memory.
+- `gerar_relatorio_art23`: MUST be updated to parse the new `analisar_profunda_json` schema to extract and render evidence quotes.
+- `solicitar_decisao_usuario`, `buscar_pncp`, UI helpers (`destacar_candidato`, `rolar_para_card`, `filtrar_lista`)
+
+#### 2. Micro-Skills (Internal Prompts available to Maestro & Subagents)
+- `extrair_tabela_de_precos_skill`: Extracts structured items (List[ItemExtraido]) with `with_structured_output` (Pydantic) and JSON fallback. Calls `ler_documento` and `_verificar_evidencia` under the hood. (Replaces/absorbs old `extrair_precos` and `extrair_especificacoes`).
+- `comparar_candidato_skill`: Compares a candidate against the TR. **CoT Evaluation Requirement**: MUST evaluate specs item-by-item explicitly before scoring. Returns a numerical 0-100 score AND a "Usable Item Filter" list flagging valid vs. discarded items. (Replaces `comparar_itens`).
+- `perguntar_ao_documento_skill`: Quick Q&A for specific questions about a single file. Calls `ler_documento` with `pergunta` and `estrategia`.
+
+**Tools to delete:**
+- `extrair_especificacoes` (absorbed into `extrair_tabela_de_precos_skill`)
+- `comparar_itens` (absorbed into `comparar_candidato_skill`)
+- Old raw variants of `extrair_dados_documento` and `ler_documento` (replaced by the library and skills)
+
+### D2: perguntar_ao_documento_skill vs iniciar_analise_profunda_subagente
+
+The orchestrator analyzes documents through two distinct paths:
+
+**1. `perguntar_ao_documento_skill` (Quick Mode)**
+- **Purpose**: Fast answers from a single file (e.g., "what is the warranty?", "is there a delivery schedule?").
+- **Execution**: Uses the Micro-Skill to call the `ler_documento` retrieval library. Returns a `resumo_contextual` (1-3 sentences) designed to fit efficiently into the Maestro's working memory.
+
+**2. `iniciar_analise_profunda_subagente` (Deep Mode)**
+- **Purpose**: Deep analysis across multiple files (Edital + Ata + Contrato).
+- **Signature**: `iniciar_analise_profunda_subagente(candidate_id: int)`
+- **Execution**: Spawns a persistent subagent that executes micro-skills iteratively (reads full text, maps items semantically, verifies scope divergence, extracts prices). Returns a layered JSON report.
+- **Paths**:
+  - *NotebookLM*: Preferred path because NotebookLM can hold and reason across multiple files at once.
+  - *Local SDK Subagent*: Fallback path utilizing local prompts.
+
+### D3: Subagent Architecture
+
+**One subagent per candidate** (persistent conversation). The Maestro can also spawn cross-examiner subagents for cross-candidate comparison if it deems it necessary.
+
+The subagent receives:
+- Pre-extracted PDF texts (local path) OR file paths for NotebookLM upload
+- Current `criterios_atuais` from the orchestrator
+- `contexto_maestro` steering context
+- Access to micro-skill prompts (loaded from `backend/app/skills/` markdown files — single source of truth)
+
+The subagent executes micro-skills as internal LLM calls (C1 pattern from grill session):
+- Each micro-skill is a separate `llm.invoke()` call the subagent makes
+- Each step produces a structured result the orchestrator could inspect via the communication protocol
+- The subagent decides *when* to use each skill (not forced into a pipeline)
+- The subagent "thinks, tries things" between skill calls — iterating, cross-referencing
+
+Micro-skills available to subagent:
+- `analisar_escopo` — identify what's being contracted
+- `extrair_precos` — extract items with prices + evidence quotes
+- `comparar_specs` — extract SLAs, certifications, compare against criteria
+- `avaliar_compatibilidade` — produce final score 0-100
+
+**ADR-001 compliance:** Micro-skills are prompt-layer concerns (Layer 2), not platform tools. They live in `backend/app/skills/` as markdown files. Both platform tools and subagents load the same files — single source of truth.
+
+### D4: Evidence Verification Algorithm (Programmatic Quality Gate)
+
+```python
+def _verificar_evidencia(quotes: list[str], paginas_texto: list[str] | str) -> list[VerificationResult]:
+    # 1. Normalize both quote and PDF text:
+    #    - Strip accents (á→a, ç→c)
+    #    - Normalize whitespace & line breaks (collapse \r\n, \n, tabs, hyphens at line-breaks)
+    #    - Collapse numeric formatting: "R$ 4.500,00" ↔ "4500.00", "R$ 1.234,56" ↔ "1234.56"
+    # 2. Match algorithm: FUZZY MATCHING (RapidFuzz / Levenshtein sliding window):
+    #    - Exact substring match is tried first for speed (100% confidence).
+    #    - If exact fails, apply sliding window fuzzy matching (e.g. rapidfuzz.fuzz.partial_ratio >= 85%
+    #      or token_set_ratio >= 85%) across each page.
+    #    - This absorbs OCR noise, line-wrap hyphens, table formatting artifacts, and minor punctuation differences.
+    # 3. Track page number where best fuzzy match was found.
+    # 4. Extract `context_area`: ~200-300 characters of surrounding text from the PDF around the matched quote, to provide a rich UI preview without needing to render the entire PDF immediately.
+    # 5. Return VerificationResult(verified: bool, pagina: Optional[int], match_score: float, match_details: str, context_area: Optional[str])
+```
+
+Called automatically by:
+- `extrair_tabela_de_precos_skill` (quick extraction)
+- `perguntar_ao_documento_skill` (Q&A)
+- Deep subagent (each extraction step)
+
+**Page-level tracking:** `extrair_texto_pdf` extracts page-by-page. During verification, the page where the quote was found is recorded. The UI can then:
+- Show "Page 5" next to the evidence
+- Hover → render PDF page 5 as thumbnail
+- Click → open PDF at page 5 in OS viewer
+
+**Item extraction schema:**
+```python
+class ItemExtraido(BaseModel):
+    descricao: str           # Item description as written in document
+    quantidade: float        # Quantity
+    unidade: str             # Unit (un, kg, m, cx, etc.)
+    valor_unitario: float    # Unit price
+    valor_total: float       # Total price
+    modo_adjudicacao: str    # "Por Item" or "Por Lote" (Crucial for benchmarking)
+    estrutura_preco: Optional[str] = None # E.g., "Locação Mensal", "Franquia", "Preço Bomba"
+    perfil_equipe: Optional[str] = None   # E.g., "Engenheiro Sênior" (cost drivers)
+    evidence_quote: str      # Verbatim quote from PDF containing this fact
+    verificado: bool         # True if evidence_quote was found in PDF text
+    motivo_falha: Optional[str] = None # E.g., "Valor R$ 1.200,00 não localizado no texto"
+    pagina: Optional[int] = None  # Page number where quote was found
+    pdf_path: Optional[str] = None # Exact file path so UI can open the correct OS document
+    context_area: Optional[str] = None # Surrounding text block from PDF for rich UI preview
+```
+
+**Verification can verify:** concrete facts (prices, quantities, dates, spec values).
+**Verification cannot verify:** conclusions ("grau_compatibilidade: ALTA", "SLA superior ao exigido").
+
+### D5: Object Classification & Analysis Strategy
+
+| Object Type | Items Nature | Pesquisa de Preços | Benchmarking |
+|---|---|---|---|
+| Bem Simples | Independent | Compare item-by-item | Compare requirements, qualificação, modalidade |
+| Serviço | Independent | Compare item-by-item | Compare requirements, qualificação, modalidade |
+| Serviço DEMO | Independent | Compare item-by-item | Compare requirements, qualificação, modalidade |
+| Serviço de Engenharia (simples) | Standardized (SINAPI/EMOP) | Skip — app not meant for this | Skip |
+| Serviço de Engenharia (complexo) | Non-standard, mixed | Treat as Contratação Integrada | Look at whole + individual items |
+| Obra | Standardized (SINAPI/EMOP) | Skip — app not meant for this | Skip |
+| Contratação Integrada | Integrated whole | Look at WHOLE for similarity | Look at whole + individual items |
+
+**Similarity spectrum (Contratação Integrada):**
+- 90% — Same "frentes de serviço" with same items
+- 70% — Same "frentes" with most items, some missing/merged. **Item Reuse Rule:** Individual items can still be reused for *pesquisa de preços* IF their specific scope hasn't merged or expanded (e.g., items 2-11 are usable, but item 1 is not because the reference's items 1+9 were merged into it).
+- 40% — Same "frentes" with different services
+- 20% — Related domain but different object type
+- 0% — Completely different domain
+
+**Benchmarking dimensions (ranked by importance):**
+
+For Contratação Integrada:
+1. Item list similarity
+2. Pricing structure
+3. Qualificação técnica, modalidade, consórcio, subcontratação
+
+For Bens, Serviços, Serviço DEMO:
+1. Is the item as specced available? (dirigido? do similar contratações exist?)
+2. Pricing structure / form of payment
+3. Qualificação técnica, modalidade, etc.
+
+For Concessões (e.g., Concessão Aeroportuária):
+- Complex document structures (PEA, PGI, tarifas, matriz de riscos, plantas de investimento).
+- Benchmarking must compare document completeness and risk matrices, not just item prices.
+
+### D6: Dirigido Detection
+
+A spec is "dirigido" when it describes exactly one product without naming it — the text reads like a product page copied verbatim. The LLM's parametric knowledge detects this reliably.
+
+**Implementation:** Include in the extraction prompt: "Is this spec dirigido? (Does it describe exactly one product without naming it?)" — the LLM answers yes/no with reasoning.
+
+**Important:** Even if dirigido, still search for items. Dirigido is a flag, not a skip signal. Track hit-rate regardless.
+
+### D7: SINAPI/EMOP Filter
+
+Skip analysis for:
+- Obra civil comum (SINAPI standardized)
+- Serviço de engenharia simples: troca de portas, manutenção de ar condicionado, manutenção de elevador (SINAPI/EMOP standardized)
+
+Do NOT skip for:
+- Serviço de engenharia complexo with mixed items, non-SINAPI (e.g., limpeza de fios + plataforma SaaS)
+- Serviço de engenharia with SaaS + service + materials mix
+
+### D8: Pricing Structure Patterns
+
+**Locação:** mensal, franquia, franquia ilimitada
+**Aquisição:** preço bomba, preço distribuidor
+**Serviço:** por diária, por mensal, por unico (mobilização)
+
+These structures are NOT comparable across types (locação mensal ≠ aquisição).
+
+### D9: PNCP Quick Discard
+
+The orchestrator can sometimes reject a contratação based on PNCP metadata alone:
+- Object description is clearly different domain
+- Item list descriptions (when available in PNCP) are clearly unrelated
+- **Novel items (e.g., Bueiro Smart)**: Bem Simples with very few comparables on the market. Requires immediate spec relaxation or a pivot to a benchmarking approach.
+- **Sigiloso flag**: If candidate is marked `sigiloso=True`, verify if document is accessible despite the flag. If truly sealed, fail gracefully with an explanation without attempting to access.
+
+`perguntar_ao_documento_skill` and deep extraction are NOT always mandatory — PNCP item list descriptions can suffice for early assessment.
+
+### D9.5: Ingestion and Storage Nuances
+
+- **`nome_arquivo` Lookup:** When downloading PDFs via `IngestionService`, the tool must lookup the `nome_arquivo` from the enrichment cache (`arquivos_json`, `atas_json`, or `contratos_json`) so that the downloaded files have human-readable names for manual browsing.
+- **`source_type` Routing:** `IngestionService.download_e_armazenar_arquivo` must be modified to accept a `source_type` parameter to route downloads to the correct PNCP endpoint (contratacao, ata, contrato).
+
+### D10: HITL Strategy
+
+The orchestrator evaluates candidates without interruption for ~15 evaluations. It tracks:
+- **Hit-rate**: how many candidates have usable prices vs total evaluated. **Crucial Nuance**: Technical failures (PNCP timeouts, unparseable PDFs) MUST be excluded from the denominator. PNCP Quick Discards *do* affect the calculation as a signal.
+- Common failures: which specs are consistently not found
+- Pattern detection: pricing structure patterns, item availability patterns
+
+After ~15 evaluations, if hit-rate is low or patterns emerge:
+- Report to user with aggregated insight
+- Suggest spec relaxation options
+- Include "tip" with clickable drill-down showing full reasons with PDF sources
+- User decides: relax spec / search more candidates / change approach
+
+The orchestrator is proactive and helpful but not annoying — it doesn't ask for confirmation on every observation.
+
+### D11: Memory
+
+Database-backed memory on the `Workspace` table. The `salvar_aprendizado(insight, categoria)` tool saves insights to the database, not a text file. The existing `maestro_instructions` (Text) column is the evolved prompt — memory can be stored there or in a new structured column.
+
+Memory is for cross-cutting market patterns, not per-candidate evaluations (those are in `extracoes_json`). Memory operates across **Three Layers of Domain Knowledge**:
+- **Layer 1: Object Classification** (from `manual_classificacao_objetos` — e.g., identifying Bem Simples vs. Serviço de Engenharia Complexo).
+- **Layer 2: Specification Evolution Patterns** (from *pesquisa de preços* experience — e.g., how to relax "aço inox 304" to "material resistente à corrosão" when hit rates are low).
+- **Layer 3: Procurement Document Patterns** (from benchmarking experience — e.g., how organs model TRs, the difference between Pregão and Concorrência).
+
+Examples:
+- "Estufa is often bundled with irrigation in this market"
+- "Serviço de engenharia complexo often mixes SINAPI items with custom items"
+- "Pregão eletrônico tends to have lower prices than presencial for the same item"
+
+Categories: `"especificacao"`, `"modelagem"`, `"modalidade"`, `"geral"`. Each entry is timestamped and categorized.
+
+### D12: Deep Subagent Return Shape (Layered)
+
+```python
+{
+    "profundidade": "deep",
+    "arquivos_analisados": [
+        {"arquivo": "ata__101", "especificacoes": [...], "valores_encontrados": True},
+        {"arquivo": "contrato__5", "especificacoes": [...], "valores_encontrados": True},
+        {"arquivo": "contratacao__1", "especificacoes": [...], "valores_encontrados": False}
+    ],
+    "consolidado": {
+        "especificacoes_finais": [...],  # merged across files
+        "comparacao": {...},
+        "score_compatibilidade": 85
+    },
+    "subagent_id": "analyst_42",  # for follow-up messaging
+    "status": "sucesso"
+}
+```
+
+Per-file breakdown enables cascade logic (Section 4.4: "if no prices in ata, try contrato"). Consolidated view helps the orchestrator reason about the candidate as a whole.
+
+### D13: Cross-Candidate Comparison
+
+The orchestrator can compare specs between candidates using `comparar_candidato` with cached `extracoes_json`. For deep cross-candidate comparison, the orchestrator can spawn a cross-examiner subagent that receives extractions from both candidates.
+
+### D14: SSE Events for Deep Mode
+
+Subagent thoughts stream through the main SSE pipe as `thought` events with a `subagent` field:
+```
+SSE: tool_call {name: "iniciar_analise_profunda_subagente", args: {candidate_id: 42}}
+SSE: thought {subagent: "analyst_42", text: "Reading ata__101..."}
+SSE: thought {subagent: "analyst_42", text: "Found 3 items, verifying prices..."}
+SSE: thought {subagent: "analyst_42", text: "Cross-referencing with edital..."}
+SSE: tool_result {especificacoes: [...], ...}
+```
+
+The frontend already renders `<Reasoning>` accordions for thoughts. No new SSE infrastructure needed.
+
+## Testing Decisions
+
+### What makes a good test
+- Test external behavior (tool inputs → tool outputs), not implementation details
+- Use real PNCP data structures (mock the API, not the data shape)
+- Evidence verification tests should use real PDF text (not mocked strings)
+- Subagent tests should verify the SDK subagent is spawned with correct parameters
+
+### Modules to test
+1. `_verificar_evidencia()` — programmatic verification with known-good and known-bad quotes
+2. `extrair_tabela_de_precos_skill` — extraction produces items with evidence quotes
+3. `perguntar_ao_documento_skill` — Q&A returns grounded answers
+4. `iniciar_analise_profunda_subagente` — subagent is spawned, returns layered result
+5. `comparar_candidato_skill` — cache-first comparison produces 0-100 score
+6. `salvar_aprendizado` — saves structured insights to database (Workspace table)
+7. Object classification — correct type detection from document metadata
+8. Dirigido detection — LLM flagging directed specs
+
+### Prior art
+- `test_agent_contract_freeze.py` — ADR-001 boundary enforcement
+- `test_scheduler_wiring_45d.py` — scheduler integration tests
+- Existing tests in `backend/tests/` follow pytest conventions
+
+## Out of Scope
+
+- **Benchmarking mode implementation** — future feature, spec only covers pesquisa_precos and intelligence
+- **ETP generation** — not part of document intelligence
+- **Updating `gerar_relatorio_art23` Tool** — The final report generation tool MUST be updated to parse the new `analisar_profunda_json` schema, specifically to extract and render the `evidence_quote` and `pdf_path` fields for the final output.
+- **Automated spec relaxation** — the orchestrator suggests, the user decides
+- **Homogenization** — don't homogenize automatically; save items with similarity scores
+- **Cross-session memory** — memory is per-workspace only for now
+- **NotebookLM integration details** — covered in separate issue #63
+- **Local RAG library integration** — covered in separate issue #62
+- **UI implementation** — covered in issues #52 (SSE) and #53 (CoT accordion)
+
+## Further Notes
+
+### Domain Knowledge Sources
+This spec synthesizes domain knowledge from:
+- User's manual workflow (ETP/GR elaboration)
+- Trello boards exported as JSON (procurement workspace with process tracking)
+- Skill prompts: `pesquisa_mercado.md`, `comparar_specs.md`, `avaliar_compatibilidade.md`, `notebooklm_analyst.md`, `workspace_agent.md`
+- ADRs: ADR-001 (agent boundary), ADR-005 (deep module extraction)
+
+### ADR Updates Required
+- **ADR-006**: Subagent architecture (one per candidate, persistent conversation, micro-skill library)
+- **ADR-007**: HITL aggregate strategy (15 evaluations, pattern reporting)
+- **CONTEXT.md updates**: add terms for `profundidade`, `criterios_atuais`, `similaridadeScore`, `dirigido`, `hitRate`, `memoriaWorkspace`
+
+### Dependencies
+- Issue #52 (SSE Token Streaming) — needed for real-time subagent thought display
+- Issue #53 (CoT Accordion) — needed for subagent reasoning display
+- Issue #50 (HITL Análise Maestro) — needed for aggregate HITL strategy
+- Issue #61 (PDF Extraction & Real LLM Q&A) — superseded by this spec
+- Issue #62 (Local RAG Library) — fallback for deep mode when NotebookLM unavailable
+- Issue #63 (NotebookLM Integration) — preferred engine for deep mode
+
+
+
+============================== ISSUE #75: [maestro-logic] T11: PNCP Quick Discard ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+## Parent
+
+#64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge
+
+## What to build
+
+PNCP quick discard: the orchestrator can reject a contratação based on PNCP metadata alone, without opening documents. This saves analysis time by skipping obviously irrelevant candidates early.
+
+### Why this exists
+
+`perguntar_ao_documento` is expensive — it downloads PDFs, extracts text, calls the LLM. For candidates that are clearly irrelevant, this is wasted effort. Quick discard catches these early.
+
+### Two signals for discard
+
+**1. Object description clearly different domain:**
+- PNCP search results include a `description` field
+- If it's obviously unrelated (e.g., "Medicamentos hospitalares" when searching for "estufa agrícola"), skip
+- The orchestrator uses the object classification system (Ticket 4) to assess domain match
+
+**2. Item list descriptions clearly unrelated:**
+- PNCP sometimes includes item list descriptions in search results
+- If the item list is well-defined enough to assess similarity without opening the document, use it for early assessment
+- Example: PNCP shows "Item 1: Notebook Dell Latitude 5540" when searching for "estufa agrícola" → clearly unrelated
+
+### Confidence threshold
+
+Discard decisions must be HIGH CONFIDENCE. The orchestrator should only discard when it's SURE the candidate is irrelevant. If there's any doubt, it should open the document.
+
+**Rule of thumb:** If the object description or item list contains terms from a completely different domain (medical, IT, automotive when searching for agricultural), discard. If the terms are ambiguous or related, open the document.
+
+### Relationship to object classification
+
+Quick discard uses the same classification framework as Ticket 4:
+- If the candidate's object type is Obra or Serviço de Engenharia simples (SINAPI/EMOP), and the TR is for Bens/Serviços, discard
+- If the candidate's domain is clearly different (e.g., "medicamentos" vs "estufas"), discard
+- If the candidate's object type matches but items differ, open the document to assess
+
+1. Orchestrator fetches `candidate.itens_pncp` from DB.
+2. Formats a minimal prompt for `gpt-4o-mini`: "Here is the target scope. Here is a list of items this candidate sold. Can you immediately determine if this is a 0% match? (e.g. searching for 'Notebooks', items are 'Papel Higiênico' and 'Sabonete')."
+3. If `gpt-4o-mini` returns `{"discard": true, "reason": "different domain"}`, orchestrator skips downloading PDFs entirely.
+
+**Hard Exceptions (DO NOT DISCARD):**
+- **The "Non-Descript Item" Exception:** If the PNCP listing has only one item with a "non-descript name" (e.g., "Serviço"), you CANNOT trust the metadata to discard it. The document *must* be opened and read.
+- **The "Engineering Vocabulary" Trap:** Terms like "serviço técnico especializado", "manutenção de ar condicionado", and "troca de portas" often trigger deep extraction unnecessarily or get discarded wrongly. These specific vocabulary terms must route explicitly to the SINAPI/EMOP standardized discard pile or be read fully if they match the user's specific non-standard target.
+
+### Relationship to hit-rate
+
+Discarded candidates affect the hit-rate calculation. If too many candidates are discarded, this is itself a signal:
+- "15 of 20 candidates were discarded — the search may be too broad"
+- "All candidates in this domain are irrelevant — consider changing search terms"
+
+The orchestrator should report discard patterns in HITL aggregate analysis (Ticket 7).
+
+### Logging discard decisions
+
+Discard decisions should be logged/auditable:
+- Why was this candidate discarded? (object description mismatch, item list mismatch)
+- What confidence level? (high, medium)
+- This information feeds into HITL reporting
+
+### False positive handling
+
+If a candidate is wrongly discarded:
+- The user can manually override by requesting full analysis
+- The orchestrator logs the override for learning
+- Future similar candidates are not discarded
+
+### `domain:nativeLLMFileFiltering` connection
+
+Quick discard is related to the pattern where the agent receives all files annotated with `tipo_documento_nome` and makes prioritization decisions natively. Quick discard is a higher-level filter (before file-level decisions).
+
+### `domain:documentPriority` connection
+
+Document priority classification (SHORT_PDF, FULL_PDF, SKIP) affects whether to discard or analyze:
+- SKIP documents (Outros, Termo de Apostilamento) → always discard
+- SHORT_PDF documents (Atas, Contratos) → always analyze
+- FULL_PDF documents (Editais, TRs) → analyze if metadata passes quick discard
+
+### `domain:buscarPncp` relationship
+
+Quick discard happens after `buscar_pncp` returns search results but before `perguntar_ao_documento` is called. It's a filter between search and analysis.
+
+### PNCP item list availability
+
+PNCP sometimes includes item list descriptions in the search API response. This is not always available — the orchestrator should check if item list data exists before attempting quick discard based on items.
+
+## Acceptance criteria
+
+- [ ] Orchestrator checks PNCP metadata before calling `perguntar_ao_documento`
+- [ ] Skip candidates with clearly unrelated object descriptions
+- [ ] Use PNCP item list descriptions for early similarity assessment when available
+- [ ] If metadata is ambiguous, fall back to full document analysis
+- [ ] No new platform tool — this is orchestrator-level logic
+- [ ] Discard decisions logged with reason and confidence level
+- [ ] Discarded candidates affect hit-rate calculation
+- [ ] User can override discard decisions
+- [ ] False positive handling implemented (override + logging)
+- [ ] Uses object classification framework from Ticket 4
+- [ ] Documented in skill prompts as a decision pattern
+
+## Blocked by
+
+- Ticket 4 (Domain Knowledge — needs object classification for domain matching)
+
+
+
+============================== ISSUE #74: [maestro-logic] T10: Cross-Candidate Comparison ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+## Parent
+
+#64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge
+
+## What to build
+
+Cross-candidate comparison: the ability to compare specs between two candidates the user has already analyzed. Uses cached extractions (`extracoes_json`) — no re-extraction needed.
+
+### Why this exists
+
+The user may want to compare two promising candidates side-by-side. For example: "These two contractors have similar item lists, but which one has better pricing?" This enables benchmarking use cases.
+
+### Two paths
+
+**Quick path:** `comparar_candidato` already supports this — pass candidate A's extractions as "criteria" to compare against candidate B's extractions. This is a cache-first operation.
+
+**Deep path:** The orchestrator can spawn a cross-examiner subagent that receives extractions from both candidates and does a deeper analysis:
+- "These two contractors have different pricing structures but similar SLAs"
+- "Candidate A has better warranty terms but Candidate B has lower prices"
+- "The item lists are 70% similar — same frentes with most items"
+
+### Scoring mechanism
+
+Cross-candidate comparison reuses the same `similaridadeScore` (0-100) from `comparar_candidato`. The score represents how similar the two candidates are to each other, using the same similarity spectrum:
+- 90% — Same "frentes de serviço" with same items
+- 70% — Same "frentes" with most items, some missing/merged
+- 40% — Same "frentes" with different services
+- 20% — Related domain but different object type
+- 0% — Completely different domain
+
+### Object classification affects comparison
+
+Different object types need different comparison strategies:
+- **Bem/Serviço:** Compare item-by-item (independent items)
+- **Contratação Integrada:** Compare whole item list (integrated)
+- **Obra/Serviço de Engenharia simples:** SKIP (SINAPI/EMOP standardized)
+
+The comparison must respect the object type of both candidates.
+
+### Pricing structure awareness
+
+Pricing structures are NOT comparable across types (D8):
+- Locação mensal ≠ aquisição
+- Franquia ≠ ilimitada
+- The comparison must detect and flag pricing structure mismatches
+
+### Cross-examiner subagent architecture
+
+The cross-examiner subagent is a variant of the T8 subagent:
+- Receives extractions from BOTH candidates (not just one)
+- Uses the same micro-skill prompts
+- Produces a side-by-side comparison
+
+Parameters:
+- `candidato_a_extractions`: from `extracoes_json` of candidate A
+- `candidato_b_extractions`: from `extracoes_json` of candidate B
+- `criterios_atuais`: the original TR specs (for context)
+- `contexto_maestro`: steering context (e.g., "Focus on pricing comparison")
+
+### Return shape
+
+Analogous to D12 but for two candidates:
+```python
+{
+    "candidato_a": {"especificacoes": [...], "score": 85},
+    "candidato_b": {"especificacoes": [...], "score": 72},
+    "comparacao": {
+        "similaridade": 70,  # 70% similar
+        "diferencas": [...],
+        "vantagens_a": [...],
+        "vantagens_b": [...]
+    },
+    "subagent_id": "cross_examiner_42",
+    "status": "sucesso"
+}
+```
+
+### Two-layer persistence
+
+Both candidates' extractions are read from `extracoes_json`. The cross-candidate comparison result is NOT persisted (it's a transient analysis).
+
+### Benchmarking boundary
+
+The spec says "Benchmarking mode implementation — future feature." Cross-candidate comparison is a benchmarking capability, but it's a building block, not the full benchmarking workflow. This ticket implements the comparison tool; the full benchmarking workflow is out of scope.
+
+## Acceptance criteria
+
+- [ ] `comparar_candidato` accepts another candidate's extractions as `criterios_atuais`
+- [ ] Cross-candidate comparison uses cached extractions (no re-download)
+- [ ] Orchestrator can spawn cross-examiner subagent for deep comparison
+- [ ] Cross-examiner subagent receives extractions from both candidates
+- [ ] Returns side-by-side comparison (items, prices, specs, scores)
+- [ ] Uses similarity spectrum (90%/70%/40%/20%/0%) for comparison
+- [ ] Respects object classification (independent vs integrated)
+- [ ] Detects pricing structure mismatches
+- [ ] Works with both independent items and integrated contratações
+- [ ] Cross-examiner subagent uses same micro-skill prompts as T8
+
+## Blocked by
+
+- Ticket 3 (comparar_candidato — comparison tool must exist)
+- Ticket 8 (Subagent Architecture — for deep cross-candidate comparison)
+
+
+
+============================== ISSUE #73: [maestro-logic] T9: Deep Mode SSE Streaming ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+## Parent
+
+#64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge
+
+## What to build
+
+SSE streaming for deep mode subagent thoughts. Subagent reasoning streams through the main SSE pipe as `thought` events with a `subagent` field. The frontend renders these in a `<Reasoning>` accordion (existing UI component from Issue #53).
+
+### Why this exists
+
+Deep mode subagents think for a long time — reading files, iterating between micro-skills, cross-referencing. Without streaming, the user sees nothing until the subagent finishes. SSE streaming shows the subagent's reasoning in real-time.
+
+### SSE event format
+
+```
+SSE: tool_call {name: "perguntar_ao_documento", args: {candidate_id: 42, profundidade: "deep"}}
+SSE: thought {subagent: "analyst_42", text: "Reading ata__101..."}
+SSE: thought {subagent: "analyst_42", text: "Found 3 items, verifying prices..."}
+SSE: thought {subagent: "analyst_42", text: "Cross-referencing with edital..."}
+SSE: tool_result {especificacoes: [...], ...}
+```
+
+The `subagent` field distinguishes subagent thoughts from orchestrator thoughts. The `subagent` field contains the subagent conversation ID.
+
+### Both paths must stream
+
+- **Deep + Local:** SDK subagent streams events through the AGY SDK communication protocol
+- **Deep + NotebookLM:** NotebookLM API response streams through the existing SSE infrastructure
+
+Both paths emit the same `thought` events with `subagent` field. The frontend doesn't need to know which path is active.
+
+### Error/failure streaming
+
+If the subagent fails mid-stream:
+- Emit a `thought` event with error message: `{"subagent": "analyst_42", "text": "Error: PDF download failed for arquivo__3"}`
+- Emit a `tool_result` with error status
+- The frontend renders the error in the accordion
+
+### Frontend data contract
+
+The frontend uses `ReasoningPart` and `useReasoning.ts` (from Issue #53). The data contract:
+- `thought` events are appended to the reasoning list
+- Each thought has `subagent` field (conversation ID) and `text` field
+- The accordion groups thoughts by subagent conversation ID
+- User can expand/collapse each subagent's reasoning
+
+### No new infrastructure
+
+Reuses existing:
+- SSE pipe (from Issue #52)
+- `ReasoningPart` component (from Issue #53)
+- `useReasoning.ts` hook (from Issue #53)
+
+## Acceptance criteria
+
+- [ ] Subagent `thought` events appear in main SSE pipe with `subagent` field
+- [ ] `subagent` field contains subagent conversation ID
+- [ ] Frontend renders subagent thoughts in `<Reasoning>` accordion (existing UI)
+- [ ] No new SSE infrastructure — reuses existing
+- [ ] Works with both local and NotebookLM subagent paths
+- [ ] Subagent thoughts are distinguishable from orchestrator thoughts
+- [ ] Error events stream correctly when subagent fails
+- [ ] Frontend groups thoughts by subagent conversation ID
+- [ ] **UI Accordion Updates:** When an item is extracted, emit an event so the frontend "item specs accordion" (below the contratação) updates in real-time, *before* the final orchestrator report.
+- [ ] **Markdown Citations:** Ensure the LLM generates markdown citations (e.g., `[Page 5]`) that map to the `pdf_path` so the frontend knows exactly where to render the hover miniature.
+
+## Blocked by
+
+- Ticket 8 (Subagent Architecture — needs spawned subagent to stream)
+- Issue #52 (SSE Token Streaming — SSE infrastructure must exist)
+- Issue #53 (CoT Accordion — frontend must render reasoning)
+
+
+
+============================== ISSUE #72: [maestro-logic] T8: Subagent Architecture - ler_documento Deep Mode (Local) ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+## Parent
+
+#64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge
+
+## What to build
+
+Deep analysis subagent architecture: the Maestro calls `iniciar_analise_profunda_subagente` to spawn one persistent SDK subagent per candidate. The subagent iterates between **micro-skills** (`extrair_tabela_de_precos_skill`, `perguntar_ao_documento_skill`, `comparar_candidato_skill`) which internally use the `ler_documento` **Document Retrieval Library**. The subagent "thinks, tries things" — iterating between skills before returning results.
+
+> **Architecture Note:** The subagent does NOT call `ler_documento` as a raw platform tool. It uses micro-skills which internally call the `ler_documento` retrieval library. This prevents context pollution from raw PDF text.
+
+### Two deep sub-paths
+
+Spec D2 defines two sub-paths:
+- **Deep + NotebookLM:** upload PDFs → NotebookLM grounded reasoning → verify evidence quotes → return (PREFERRED when available)
+- **Deep + Local:** spawn subagent with file references → subagent calls `ler_documento` via micro-skills → return (FALLBACK)
+
+This ticket implements Deep + Local. NotebookLM integration is a separate concern.
+
+### Why subagents
+
+The subagent "thinks, tries things" — it iterates between skills, cross-references files, and produces a richer analysis than a single LLM call. This is the difference between quick extraction and deep analysis.
+
+### What the Maestro passes to the subagent
+
+The Maestro does **NOT** pass pre-extracted PDF text. It passes lightweight references — the subagent calls `ler_documento` itself (via micro-skills) to retrieve documents on demand:
+
+```python
+iniciar_analise_profunda_subagente(
+    candidate_id=42,
+    arquivos=["ata__101", "contrato__5", "contratacao__1"],  # composite file IDs
+    perguntas=["Quais são os preços homologados?", "Qual o prazo de vigência?"],
+    criterios_atuais={...},     # current evaluation criteria
+    contexto_maestro="Foco em preços"  # steering context
+)
+```
+
+The subagent receives:
+- `candidate_id` — to resolve the candidate from DB
+- `arquivos` — list of composite file IDs (`"source_type__file_id"`) to iterate over
+- `perguntas` — optional questions for Q&A mode
+- `criterios_atuais` — current evaluation criteria from the orchestrator
+- `contexto_maestro` — steering context
+- Access to micro-skill prompts (loaded from `backend/app/skills/` markdown files — single source of truth)
+
+The subagent then iterates: for each file, it calls micro-skills which internally call `ler_documento(candidate_id, arquivo=file_id)` to download, extract, and process the PDF. This is lazy — documents are fetched on demand, not pre-loaded.
+
+### Subagent architecture
+
+**One subagent per candidate** (persistent conversation). The Maestro can also spawn cross-examiner subagents for cross-candidate comparison (Ticket 10).
+
+**`salvar_analise(candidate_id, analise_dict)`** — an orchestrator tool to save the results.
+- `analise_dict` receives the JSON payload.
+- **CRITICAL REQUIREMENT:** The `analise_dict` payload MUST support persisting `evidence_quote` and `pdf_path` fields from the subagent's extractions so they pass through to the database for the UI.
+
+### Micro-skill execution (C1 pattern)
+
+The subagent executes micro-skills as internal LLM calls:
+- Each micro-skill is a separate `llm.invoke()` call the subagent makes
+- Each step produces a structured result the orchestrator could inspect via the communication protocol
+- The subagent decides *when* to use each skill (not forced into a pipeline)
+- The subagent "thinks, tries things" between skill calls — iterating, cross-referencing
+
+Micro-skills available:
+- `analisar_escopo` — identify what's being contracted
+- `extrair_precos` — extract items with prices + evidence quotes (calls `ler_documento` internally)
+- `comparar_specs` — extract SLAs, certifications, compare against criteria (reads from `extracoes_json`)
+- `avaliar_compatibilidade` — produce final score 0-100
+
+### ADR-001 compliance
+
+Micro-skills are prompt-layer concerns (Layer 2), not platform tools. They live in `backend/app/skills/` as markdown files. Both platform tools and subagents load the same files — single source of truth. This is why they're NOT registered as platform tools.
+
+### Return shape (D12 — layered)
+
+```python
+{
+    "profundidade": "deep",
+    "arquivos_analisados": [
+        {"arquivo": "ata__101", "especificacoes": [...], "valores_encontrados": True},
+        {"arquivo": "contrato__5", "especificacoes": [...], "valores_encontrados": True},
+        {"arquivo": "contratacao__1", "especificacoes": [...], "valores_encontrados": False}
+    ],
+    "consolidado": {
+        "especificacoes_finais": [...],  # merged across files
+        "comparacao": {...},
+        "score_compatibilidade": 85
+    },
+    "subagent_id": "analyst_42",  # for follow-up messaging
+    "status": "sucesso"
+}
+```
+
+Per-file breakdown enables cascade logic: "if no prices in ata, try contrato."
+
+### Cascade logic
+
+The subagent reads files in priority order (Atas → Contratos → Editais). If a file yields no prices, it tries the next file. This mirrors the document reading cascade from `pesquisa_precos_skill.md`.
+
+### Follow-up messaging
+
+The orchestrator can send follow-up messages to the subagent after completion:
+- "Did you check the annexes?"
+- "Can you re-extract with focus on warranty terms?"
+- "Cross-reference the ata with the contrato"
+
+This uses the AGY SDK communication protocol. The `subagent_id` in the return shape enables this.
+
+### Critical architectural constraint: Maestro never sees raw pdf_text
+
+The Maestro never sees raw `pdf_text` — it receives the structured result dict via `tool_result`. This prevents context pollution when processing large documents. The subagent handles all document retrieval internally via `ler_documento`.
+
+### Two-layer persistence
+
+- `extracoes_json` — per-file raw extractions (each file's extractions saved here)
+- `analisar_profunda_json` — aggregated final analysis (the consolidated result)
+
+### `estrategia` parameter
+
+The `estrategia` parameter (`"auto"` | `"notebooklm"` | `"rag"` | `"full_context"`) controls which sub-path is used. For Deep + Local, `estrategia="auto"` or `estrategia="rag"`.
+
+### ADR-006
+
+This ticket creates ADR-006: Subagent architecture (one subagent per candidate, persistent conversation, micro-skills as prompts).
+
+## Acceptance criteria
+
+- [ ] `iniciar_analise_profunda_subagente(candidate_id, arquivos, perguntas, criterios_atuais, contexto_maestro)` spawns SDK subagent with correct parameters
+- [ ] Maestro passes file IDs (composite format) and questions — NOT pre-extracted PDF text
+- [ ] Subagent receives `candidate_id`, `arquivos`, `perguntas`, `criterios_atuais`, and `contexto_maestro` from orchestrator
+- [ ] Subagent calls `ler_documento` via micro-skills to retrieve documents on demand (lazy fetching)
+- [ ] Subagent uses micro-skill prompts from `backend/app/skills/` as internal LLM calls
+- [ ] Subagent decides when to use each skill (not forced pipeline)
+- [ ] Each micro-skill call produces structured result the orchestrator can inspect
+- [ ] Subagent conversation persists after completion
+- [ ] Follow-up messaging to subagent works via SDK protocol
+- [ ] Returns layered dict with `profundidade="deep"`, per-file breakdown, consolidated view, and subagent_id
+- [ ] **Semantic Item Mapping:** Subagent NEVER assumes "Item 1 in Ata = Item 1 in TR." Ata items may be renumbered or refer to *Lotes*. Subagent performs semantic mapping by description, internal codes, or explicit text references.
+- [ ] **Scope Divergence Check:** Before accepting a price, subagent reads the TR's technical spec to verify the candidate hasn't absorbed the scope of multiple reference subitems into a single line item.
+- [ ] **Score & Extract:** Produces `analisar_profunda_json` summarizing exact matches, partial matches (with rationale), "false similarities", and final prices.
+- [ ] Saves per-file extractions to `extracoes_json` and consolidated report to `analisar_profunda_json`
+- [ ] ADR-001 compliance: micro-skills are prompts, not platform tools
+- [ ] ADR-006 created
+- [ ] Deep + Local path works independently of NotebookLM availability
+- [ ] Maestro never sees raw pdf_text — structured result only
+- [ ] Tests verify subagent spawning, micro-skill execution, layered return, and persistent follow-up conversation
+
+## Blocked by
+
+- Ticket 1 (Evidence Verification Helper)
+- Ticket 5 (ler_documento Quick Mode — foundation for deep mode)
+
+
+
+============================== ISSUE #71: [maestro-logic] T7: HITL Aggregate Strategy (15 Evaluations) ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+## Parent
+
+#64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge
+
+## What to build
+
+HITL aggregate strategy: the orchestrator evaluates candidates without interruption for ~15 evaluations, then goes to the user with aggregated insights. This is the core intelligence loop — the orchestrator learns from evaluations and reports patterns.
+
+### Why this exists
+
+The orchestrator is proactive but not annoying. It doesn't ask for confirmation on every candidate. Instead, it aggregates evaluations and reports patterns when they emerge. The user decides what to do next.
+
+### Hit-rate metric (domain:hitRate)
+
+Hit-rate = how many candidates have usable prices / total evaluated. "Usable" means:
+- Price was found in the document
+- Price was verified by `_verificar_evidencia()`
+- Price is comparable to the TR specs (same pricing structure)
+
+Hit-rate is tracked as an internal counter, not a new tool.
+
+### What the orchestrator tracks
+
+During the 15-evaluation cycle, the orchestrator tracks:
+- **Hit-rate:** usable prices / total evaluated
+- **Common failures:** which specs are consistently not found across candidates
+- **Pattern detection:** pricing structure patterns, item availability patterns
+- **Dirigido signals:** if many candidates are flagged as dirigido, the spec itself may be dirigido
+
+### After ~15 evaluations
+
+If hit-rate is low or patterns emerge, the orchestrator:
+
+1. **Reports aggregated insight** — not raw data, but patterns:
+   - "Warranty 36 months not found in 12 of 15 candidates"
+   - "Most candidates offer 12-month warranty"
+   - "Item X was found in 14 of 15 candidates — good availability"
+
+**Crucial Metric Rule (Hit-Rate):** Technical failures (e.g., PNCP API timeouts, unparseable PDFs, OCR failures) MUST be excluded from the hit-rate denominator. A 5% hit-rate means 5% of *successfully parsed and evaluated* candidates had prices, not that the API failed 95% of the time. Do not interrupt the user to "relax specs" if the failure was technical.
+
+2. **Suggests concrete options:**
+   - "Relax warranty requirement from 36 to 12 months"
+   - "Search for more candidates (current pool exhausted)"
+   - "Change approach (e.g., consider locação instead of aquisição)"
+
+3. **Includes "tip" with drill-down:**
+   - Tip shows the aggregated pattern
+   - Drill-down shows full reasons with PDF sources (page-level evidence)
+   - User can hover over citations to see PDF miniature or click to open in OS
+
+4. **User decides:**
+   - Relax spec → orchestrator updates `criterios_atuais` and continues
+   - Search more → orchestrator uses `buscar_pncp` to expand the pool
+   - Change approach → orchestrator adjusts strategy
+
+### Score >= 80% auto-approval
+
+When `comparar_candidato` returns a score >= 80%, the candidate is flagged as auto-approval in HITL. The orchestrator includes this in its aggregated report.
+
+### Criteria refinement loop
+
+When the user decides to relax a spec, the orchestrator updates `criterios_atuais`. This refined criteria is passed to subsequent `comparar_candidato` calls. The loop is:
+1. Evaluate candidates with initial criteria
+2. Detect patterns (e.g., "warranty 36 months not found")
+3. Suggest relaxation to user
+4. User approves → update `criterios_atuais`
+5. Re-evaluate remaining candidates with refined criteria
+
+### Memory integration (domain:memoriaWorkspace)
+
+When the user approves a relaxation or insight, the orchestrator saves it via `salvar_aprendizado(insight, categoria)` (Ticket 6). This persists the learning for future workspaces.
+
+### Works with both modes
+
+HITL aggregate strategy works with both:
+- Quick mode (micro-skills: `extrair_tabela_de_precos_skill`, `perguntar_ao_documento_skill`, `comparar_candidato_skill` calling `ler_documento` library)
+- Deep mode (`iniciar_analise_profunda_subagente(candidate_id)` spawning a subagent that iterates between micro-skills)
+
+The 15-evaluation threshold is the same regardless of depth.
+
+### ADR-007
+
+This ticket creates ADR-007: HITL aggregate strategy (15 evaluations, pattern reporting).
+
+### External dependency
+
+Issue #50 (HITL Análise Maestro) is needed for the aggregate HITL strategy. This ticket builds on top of it.
+
+## Acceptance criteria
+
+- [ ] Orchestrator tracks hit-rate across evaluations (internal counter, not a new tool)
+- [ ] Orchestrator detects common failures (specs consistently not found across candidates)
+- [ ] HITL checkpoint triggered after ~15 evaluations (configurable)
+- [ ] HITL prompt includes aggregated patterns, not raw data
+- [ ] HITL prompt suggests concrete options (relax spec X / search more / change approach)
+- [ ] HITL prompt includes "tip" with drill-down to PDF sources for pattern verification
+- [ ] Score >= 80% flagged as auto-approval
+- [ ] Criteria refinement loop implemented (user decision → update criterios_atuais)
+- [ ] Memory integration: approved insights saved via `salvar_aprendizado`
+- [ ] Works with both quick and deep `perguntar_ao_documento` modes
+- [ ] ADR-007 created
+- [ ] Orchestrator continues evaluating after user decision (new cycle of 15)
+
+## Blocked by
+
+- Ticket 3 (comparar_candidato — needs comparison scores)
+- Ticket 4 (Domain Knowledge — needs object classification and similarity logic)
+- Ticket 6 (Memory — needs `salvar_aprendizado` for saving insights)
+- Issue #50 (HITL Análise Maestro — needed for aggregate HITL strategy)
+
+
+
+============================== ISSUE #70: [maestro-logic] T5: ler_documento Quick Mode (Extraction + Q&A) ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+# ler_documento Quick Mode
+
+## Summary
+
+Implement the `ler_documento` document retrieval library as the single entry point for reading procurement documents from PNCP. Micro-skills (price extraction, Q&A, etc.) delegate document access to this library. The Maestro never downloads documents directly.
+
+**Two-phase pipeline architecture:**
+- **Phase 1 (Get)** — shared by all strategies: parse file ID → resolve candidate → lazy enrichment → download PDF → extract text → structural verify → persist to disk → build `DocumentBundle`
+- **Phase 2 (Query)** — strategy dispatch: `full_context` (now), `rag` (future), `notebooklm` (future). All strategies return the same payload shape.
+
+## Composite file IDs
+
+`ler_documento` uses composite file IDs to route to the correct PNCP endpoint:
+
+```python
+_parse_composite_file_id("ata__101")    # → source_type="ata", file_id=101
+_parse_composite_file_id("contrato__5")  # → source_type="contrato", file_id=5
+_parse_composite_file_id(42)             # → source_type="contratacao", file_id=42 (legacy)
+```
+
+| `source_type`  | PNCP endpoint           | Cache column        |
+|----------------|-------------------------|---------------------|
+| `"contratacao"` | `/contratacao/{id}/arquivo` | `arquivos_json`     |
+| `"ata"`         | `/atas/{id}/arquivo`       | `atas_json`         |
+| `"contrato"`    | `/contratos/{id}/arquivo`  | `contratos_json`    |
+
+## Pipeline
+
+```python
+def ler_documento(candidate_id, pergunta, arquivo, estrategia="auto"):
+    # --- Phase 1: Get (shared) ---
+    source_type, file_id = _parse_composite_file_id(arquivo)
+    cand = db.query(WorkspaceCandidate).filter_by(id=cand_id).first()
+    cache_json = _get_enrichment_cache(cand, source_type)  # lazy fetch if empty
+    file_meta = _find_file_in_cache(cache_json, file_id)
+    file_path = ingestion_service.download_e_armazenar_arquivo(
+        cand.numero_controle_pncp, file_id, source_type=source_type
+    )
+    extraction = extrair_texto_pdf(file_path)
+    verificacao = _verificar_estrutura_pdf(extraction)
+    if not verificacao["ok"]:
+        return {"erro": verificacao["reason"], "status": "falha_extracao"}
+    raw_path = _persist_raw_text(cand.numero_controle_pncp, file_id, extraction["texto"])
+    bundle = DocumentBundle(...)
+    
+    # --- Phase 2: Query (strategy) ---
+    return _dispatch_strategy(bundle, pergunta, estrategia)
+```
+
+## Strategy dispatch
+
+All strategies return the **same payload shape**. Callers don't know which strategy ran.
+
+```python
+def _dispatch_strategy(bundle, pergunta, estrategia):
+    if estrategia == "auto":
+        estrategia = "full_context" if bundle.paginas_processadas <= 20 else "full_context"
+        # Future: auto selects "rag" for large docs when RAG is available
+    handlers = {
+        "full_context": _strategy_full_context,
+        "rag": _strategy_rag,          # FUTURE
+        "notebooklm": _strategy_notebooklm,  # FUTURE
+    }
+    return handlers[estrategia](bundle, pergunta)
+```
+
+- **`full_context`** — Passes full PDF text to LLM (THIS TICKET)
+- **`rag`** — Chunk + embed + retrieve relevant sections (FUTURE)
+- **`notebooklm`** — Upload PDF + grounded Q&A (FUTURE)
+
+## Key rules
+
+- `ler_documento` is a **platform tool** in `tools.py` — micro-skills call it via tool harness
+- Enrichment cache (`arquivos_json`, `atas_json`, `contratos_json`) is lazily fetched if empty
+- Structural verification is mandatory — catches empty/corrupt PDFs before Phase 2
+- Raw text persisted to `storage/downloads/{ncp}/extracted/{file_id}.txt`
+- Future strategies receive `DocumentBundle` and must NOT re-download
+
+## Changes
+
+- `tools.py` — Replace `ler_documento` stub; add `DocumentBundle`, strategy dispatch, `_verificar_estrutura_pdf`
+- `ingestion.py` — Add `source_type` param to `download_e_armazenar_arquivo`
+
+## Full spec
+
+See [`docs/architecture/ler_documento_spec.md`](../docs/architecture/ler_documento_spec.md) for the complete implementation spec including edge cases, acceptance criteria, and future strategy contracts.
+
+## Acceptance criteria
+
+- [ ] `ler_documento("ata__101")` downloads PDF, extracts, verifies, persists, returns payload
+- [ ] `ler_documento("contrato__5")` routes to contrato PNCP endpoint
+- [ ] Enrichment cache lazy-fetches when empty
+- [ ] `download_e_armazenar_arquivo` passes `source_type` to `baixar_arquivo`
+- [ ] Structural verification catches empty/corrupt PDFs
+- [ ] `estrategia="rag"` and `estrategia="notebooklm"` return clear "not yet implemented" errors
+- [ ] `DocumentBundle` is the seam between Phase 1 and Phase 2
+- [ ] Return payload shape is identical regardless of strategy
+- [ ] Existing tests pass
+- [ ] New tests for all edge cases
+
+## Micro-skills
+
+See:
+- #68 — `extrair_tabela_de_precos_skill` (price extraction)
+- #69 — `perguntar_ao_documento_skill` (document Q&A)
+
+
+
+============================== ISSUE #69: [maestro-logic] T3: Tool Catalog - comparar_candidato (Spec Comparison) ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+## Parent
+
+#64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge
+
+## What to build
+
+- **`comparar_candidato_skill(candidate_id: int, criterios_atuais: Optional[dict[str, Any] | list[dict[str, Any]] | str] = None, contexto_maestro: Optional[str] = None)`** — a **micro-skill** (internal LLM prompt) that evaluates compatibility. Internally calls the `ler_documento` retrieval library for document access.
+  - **CoT Evaluation Requirement:** It MUST evaluate the specs item by item explicitly (like a Chain-of-Thought) *before* determining the final score, to better structurally justify the grade.
+  - It returns:
+    1. A numeric compatibility score (0-100%).
+    2. A "Usable Item Filter" list: explicitly flagging which items are valid for benchmarking and which must be discarded (e.g., "Item 1 merged scope → INVALID. Items 2-11 → VALID").
+  This replaces the old `comparar_itens` and `avaliar_compatibilidade` stubs.
+
+> **Architecture Note:** Under the new architecture, the Maestro calls micro-skills (like `comparar_candidato_skill`), NOT raw platform tools. This micro-skill uses the `ler_documento` Document Retrieval Library internally to access candidate documents, preventing context pollution.
+
+### Why this exists
+
+The orchestrator needs to evaluate how similar a candidate's items are to the TR specs. The old stubs were disconnected — this tool unifies comparison into a single cache-first tool.
+
+### Cache-first design
+
+This tool reads from `extracoes_json` (written by `extrair_tabela_de_precos` or `perguntar_ao_documento`). It does NOT re-download or re-extract PDFs. If `extracoes_json` is empty, return an error telling the orchestrator to extract first.
+
+### Object classification → comparison strategy
+
+The comparison strategy depends on the object type (from D5 table):
+
+| Object Type | Comparison Strategy |
+|---|---|
+| Bem Simples | Compare item-by-item (independent items) |
+| Serviço | Compare item-by-item (independent items) |
+| Serviço DEMO | Compare item-by-item (independent items) |
+| Serviço de Engenharia (simples) | SKIP — app not meant for SINAPI/EMOP standardized |
+| Serviço de Engenharia (complexo) | Treat as Contratação Integrada (whole list) |
+| Obra | SKIP — app not meant for SINAPI/EMOP standardized |
+| Contratação Integrada | Look at WHOLE item list for similarity |
+
+### Similarity spectrum (Contratação Integrada)
+
+When comparing integrated contratações, use this 5-level scale:
+
+- **90-100%** — Virtually identical specs, quantities, matching accessories, and matching pricing structures.
+- **70-89%** — Minor differences (e.g., brand varies, minor accessory missing but core item and pricing structure match).
+- **40-69%** — Incomplete accessory clusters (Contratação Integrada missing key subitems) or partial scope matches.
+- **1-39%** — "False Similarity" traps. For example, the reference is an integrated service but the candidate is just raw supply ("Material Elétrico"). Or the textual descriptions match 90%, but the **Unit of Measure / Pricing Structure** is incompatible (e.g., "Locação Mensal" vs "Locação Diária", or "Preço Bomba" vs "Preço Distribuidor").
+- **0%** — Different object type, completely incompatible metric, or candidate is priced "Por Lote" while reference is "Por Item".
+
+### Benchmarking dimensions (ranked by importance)
+
+**For Contratação Integrada:**
+1. Item list similarity (most important)
+2. Pricing structure
+3. Qualificação técnica, modalidade, consórcio, subcontratação
+
+**For Bens, Serviços, Serviço DEMO:**
+1. Is the item as specced available? (dirigido? do similar contratações exist?)
+2. Pricing structure / form of payment
+3. Qualificação técnica, modalidade, etc.
+
+### Pricing structure awareness
+
+Pricing structures are NOT comparable across types (D8):
+- **Locação:** mensal, franquia, franquia ilimitada
+- **Aquisição:** preço bomba, preço distribuidor
+- **Serviço:** por diária, por mensal, por único (mobilização)
+
+A locação mensal price cannot be compared to an aquisição price. The tool must detect and flag this mismatch.
+
+### Strict Homogenization Rule
+- **DO NOT** homogenize prices automatically (e.g. dividing a 3m pipe by 3 or dividing monthly cleaning by m²).
+- Services have fixed overheads (equipe, mobilização, supervisão) that do NOT scale linearly.
+- For bens with different units/pack sizes, simply assign a lower similarity score and note the discrepancy. Never calculate or learn automatic conversion factors.
+
+### Dirigido flag influence
+
+If the extraction flagged the spec as dirigido (D6), this influences comparison:
+- Low item availability is expected (the spec describes one specific product)
+- The tool should NOT penalize low availability — it should report it as expected
+- The orchestrator uses this signal when deciding whether to relax the spec
+
+### `criterios_atuais` semantics
+
+The `criterios_atuais` parameter is the orchestrator's evolving understanding of what matters — NOT the static `criterios_dict` from workspace creation. The orchestrator passes refined criteria as it learns (e.g., relaxed warranty requirements, adjusted SLA thresholds). If `None`, reads original workspace criteria.
+
+### `contexto_maestro` semantics
+
+The `contexto_maestro` parameter is a steering context from the orchestrator — e.g., "Focus on pricing, the user cares about cost above all" or "This is a benchmarking analysis, prioritize item list similarity." The comparison tool uses this to weight its scoring.
+
+### Two-layer persistence
+
+- `extracoes_json` — per-file raw extractions (written by `extrair_tabela_de_precos`)
+- `analisar_profunda_json` — aggregated final analysis (written by this tool or `perguntar_ao_documento` deep mode)
+
+This tool reads from `extracoes_json` and writes the comparison result to `analisar_profunda_json`.
+
+## Acceptance criteria
+
+- [ ] Tool registered on the platform with correct signature
+- [ ] Reads cached extractions from `extracoes_json`
+- [ ] Compares extracted items against `criterios_atuais`
+- [ ] Returns score 0-100 with breakdown
+- [ ] Handles independent items (Bem/Serviço) with item-by-item comparison
+- [ ] Handles integrated (Contratação Integrada) with whole-list comparison
+- [ ] Uses similarity spectrum (90%/70%/40%/20%/0%) for integrated contratações
+- [ ] Detects pricing structure mismatches (locação vs aquisição)
+- [ ] Respects dirigido flag (doesn't penalize low availability)
+- [ ] Score >= 80% flagged as auto-approval candidate
+- [ ] `contexto_maestro` influences scoring weights
+- [ ] `comparar_itens` and `avaliar_compatibilidade` stubs deleted and references removed
+- [ ] Tests verify cache-first behavior and score validation
+
+## Blocked by
+
+- Ticket 2 (extrair_tabela_de_precos — needs extractions in `extracoes_json` to compare)
+
+
+
+============================== ISSUE #68: [maestro-logic] T2: Tool Catalog - extrair_dados_documento (Quick Extraction) ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+## Parent
+
+#64 — Document Intelligence System: Deep Module, Subagent Architecture & Domain Knowledge
+
+## What to build
+
+`extrair_tabela_de_precos_skill(candidate_id, arquivo, criterios_atuais, contexto_maestro)` — a **micro-skill** (internal LLM prompt) that extracts items with prices from a single PDF. Internally calls the `ler_documento` retrieval library for document access and `_verificar_evidencia` for verification. This replaces the old `extrair_especificacoes` stub (which returned hardcoded strings).
+
+> **Architecture Note:** Under the new architecture, the Maestro does NOT call `ler_documento` directly as a raw text tool. Instead, it calls micro-skills like this one, which use the `ler_documento` Document Retrieval Library internally. This prevents context pollution.
+
+### Why this exists
+
+The orchestrator needs structured extraction from procurement documents. The old `extrair_especificacoes` was a stub — it returned hardcoded strings without actually reading PDFs. This tool implements the real extraction pipeline.
+
+### Document reading cascade (from pesquisa_precos_skill.md)
+
+The tool follows a priority order when choosing which document to read:
+
+**Read first (short, high-value):**
+- Ata de Registro de Preço (5-10 pages) — final negotiated prices
+- Contrato (5-10 pages) — final contracted prices
+- Termo Aditivo (5-10 pages) — price amendments
+- Minuta do Contrato (5-10 pages) — draft contract with negotiated terms
+
+**Fallback (if no prices found in short docs):**
+- Edital (50-200 pages) — full procurement notice
+- Termo de Referência (50-200 pages) — technical requirements
+- Projeto Básico (50-200 pages) — basic project with cost estimates
+- Estudo Técnico Preliminar (50-200 pages) — preliminary technical study
+
+**Skip:**
+- Outros — miscellaneous documents
+- Termo de Apostilamento — administrative amendments (no prices)
+- Termo de Rescisão — contract termination
+- DOD — daily official diary
+
+### What it delivers
+
+This micro-skill is an **LLM extraction concern only**. All document retrieval (download, caching, text extraction, PDF persistence) is handled by the `ler_documento` Document Retrieval Library. The micro-skill:
+
+1. Calls `ler_documento(candidate_id, arquivo=...)` which returns `{pdf_text, filepath, source_type, nome_arquivo}`
+2. Passes `pdf_text` to the LLM with structured extraction prompt
+3. Verifies extracted evidence quotes
+4. Returns structured extraction results
+
+### Non-hallucination rule
+
+**Mandatory:** The LLM MUST ONLY extract prices that are explicitly written in the document text.
+- Do NOT infer, estimate, or calculate prices not directly stated
+- Do NOT use prices from previous analyses or external knowledge
+- If a price is ambiguous or partially stated, mark as "uncertain" and cite exact text
+- If no price found, state "no price found" — do not guess
+
+### Sigiloso handling
+
+Some candidates are marked `sigiloso=True` in the database. For these:
+- If the document is accessible (metadata says `sigiloso` but file is available), proceed normally
+- If the document is truly sealed (no file available), return an error with explanation
+- Do NOT attempt to access sealed documents
+
+### Extraction flow
+
+1. Call `ler_documento(candidate_id, arquivo=arquivo)` to retrieve the document. The library handles: composite file ID parsing, source type inference from enrichment cache, PDF download via `IngestionService`, text extraction via `extrair_texto_pdf`, and raw text persistence to disk.
+2. Call local LLM with structured extraction prompt (from `pesquisa_precos_skill.md`).
+   - **IMPLEMENTATION DETAIL:** Use LangChain's `with_structured_output` (Pydantic) to enforce the `ItemExtraido` schema.
+   - **FALLBACK MECHANISM:** Because LLMs sometimes struggle with rigid tool calls, you MUST implement a prompt-based JSON fallback. If `with_structured_output` fails or hallucinates, fall back to a raw `.invoke()` with a system prompt instructing it to return raw JSON matching the schema, and parse it manually.
+3. For each extracted item, include `evidence_quote` (verbatim text from PDF).
+4. Verify each `evidence_quote` via `_verificar_evidencia()` (Ticket 1).
+5. If verification fails, retry with stricter prompt (max 2 attempts).
+6. Save structured result to `extracoes_json` on the candidate.
+7. Return structured dict with items, verification status, page numbers, and a brief `resumo_contextual` (1-2 sentences summarizing the document).
+
+### Item extraction schema
+
+```python
+def extrair_tabela_de_precos(
+    candidate_id: int,
+    arquivo: Optional[str | int] = None,
+    criterios_atuais: Optional[dict[str, Any]] = None,
+    contexto_maestro: Optional[str] = None
+) -> dict[str, Any]:
+    pass
+
+class ItemExtraido(BaseModel):
+    descricao: str           # Item description as written in document
+    quantidade: float        # Quantity
+    unidade: str             # Unit (un, kg, m, cx, etc.)
+    valor_unitario: float    # Unit price
+    valor_total: float       # Total price
+    modo_adjudicacao: str    # "Por Item" or "Por Lote" (Crucial for benchmarking)
+    estrutura_preco: Optional[str] = None # E.g., "Locação Mensal", "Franquia 5000km", "Preço Bomba"
+    perfil_equipe: Optional[str] = None   # E.g., "Engenheiro Sênior", specific certifications (cost drivers)
+    evidence_quote: str      # Verbatim quote from PDF
+    verificado: bool         # True if verified by _verificar_evidencia
+    pagina: Optional[int] = None  # Page number
+    pdf_path: Optional[str] = None # Exact file path for UI OS linking
+    context_area: Optional[str] = None # Surrounding text block from PDF for rich UI preview
+```
+
+### Graceful degradation
+
+- If `ler_documento` returns an error (download failed, empty PDF): propagate the error message, don't crash
+- If LLM extraction fails: return error with message
+- If all items fail verification: return items with `verificado=False`, let orchestrator decide
+
+## Acceptance criteria
+
+- [ ] Tool registered on the platform with correct signature
+- [ ] Calls `ler_documento(candidate_id, arquivo=...)` for all document retrieval — no direct `IngestionService` or `PNCPClient` calls
+- [ ] LLM returns structured items with evidence_quotes and a `resumo_contextual`
+- [ ] Each evidence_quote is verified via `_verificar_evidencia()` (Ticket 1)
+- [ ] Failed verification triggers retry with stricter prompt (max 2 attempts)
+- [ ] Structured results saved to `extracoes_json` on the candidate
+- [ ] Returns structured dict with items, verification status, page numbers
+- [ ] Handles sigiloso candidates gracefully
+- [ ] Graceful degradation on `ler_documento` errors
+- [ ] `extrair_especificacoes` stub is deleted and references removed
+
+## Blocked by
+
+- Ticket 1 (Evidence Verification Helper)
+- Ticket 5 (ler_documento Quick Mode — provides the retrieval library)
+
+
+
+============================== ISSUE #63: [maestro-logic] NotebookLM RAG Integration for Document Intelligence ==============================
+Labels: ['wayfinder:task']
+--------------------------------------------------------------------------------
+# NotebookLM RAG Integration for Document Intelligence...
+
+
+
+============================== ISSUE #62: [maestro-logic] RAG: Local RAG Library for Intelligent Document Q&A ==============================
+Labels: ['wayfinder:task']
+--------------------------------------------------------------------------------
+# Local RAG Library for Intelligent Document Q&A...
+
+
+
+============================== ISSUE #61: [maestro-logic] PDF Text Extraction & Real LLM Q&A in ler_documento ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+# Deep Module PDF Extraction & Real LLM Q&A — `ler_documento` Retrieval Library
+
+> **Superseded by #64** — This issue has been consolidated into the master spec. The body below is kept as historical reference.
+
+**Part of #40**
+**Labels:** `ready-for-agent`, `wayfinder:task`
+**Blocked by:** none
+**Blocks:** #49 (verification absorbed), #50 (accordion reads extracoes_json)
+
+---
+
+## Problem Statement
+
+`ler_documento` is currently a stub that returns a hardcoded string. The Maestro receives no real extracted data. This blocks #49 (Non-Hallucination Verifier) which needs `pdf_text` to verify extracted values, and #50 (HITL flow) which needs structured data for the UI accordion.
+
+**NOTE:** Under the new architecture, `ler_documento` is a **Document Retrieval Library** (not a raw tool). The Maestro calls **micro-skills** (`extrair_tabela_de_precos_skill`, `perguntar_ao_documento_skill`) which internally use the `ler_documento` library. The library handles ZIP routing, RAG/NotebookLM strategies, and returns high-signal context to prevent LLM context pollution.
+
+## Solution
+
+Implement `ler_documento` as a **Document Retrieval Library** that owns the full document pipeline: ZIP routing + extraction, download + persist (via `IngestionService` with `source_type`), text extraction (via `extrair_texto_pdf`), retrieval strategy execution (RAG, NotebookLM, full_context), and transparent ZIP unwrapping. Micro-skills (`extrair_tabela_de_precos_skill`, `perguntar_ao_documento_skill`) call this library internally.
+
+## User Stories
+
+1. As a Maestro agent, I want to call `extrair_tabela_de_precos_skill` (backed by `ler_documento` library) with a composite file ID and get structured extraction results (items, prices, evidence quotes) without seeing raw PDF text, so I can reason about candidates without context pollution.
+2. As a Maestro agent, I want to call `perguntar_ao_documento_skill` (backed by `ler_documento` library) with `pergunta="qual o prazo?"` for intelligence Q&A, so I can answer user questions about documents.
+3. As a Maestro agent, I want to receive `valores_encontrados=true/false` and `status` in the tool result, so I know whether to cascade to the next document (Ata→Contrato→Edital).
+4. As an auditor, I want every extracted price to include a verbatim `evidence_quote` from the document, so hallucinated values can be detected programmatically.
+5. As an auditor, I want unverifiable extractions to be retried with a stricter prompt before being flagged, so borderline OCR/formatting issues don't cause false rejections.
+6. As a user browsing `storage/downloads/`, I want human-readable filenames (via `nome_arquivo`), so I can manually inspect downloaded files.
+7. As a frontend component, I want the accordion below a contratação card to show per-file extractions from `extracoes_json`, so I can see items and prices in real time.
+8. As a developer, I want `ler_documento` to persist extractions to `extracoes_json` (per-file) separately from `analisar_profunda_json` (aggregated), so the two-layer data model is clean.
+
+## Implementation Decisions
+
+### Deep Module Architecture (ADR-005)
+
+`ler_documento` is the **Document Retrieval Library** that hides the full pipeline from the Maestro. The Maestro calls **micro-skills** (`extrair_tabela_de_precos_skill`, `perguntar_ao_documento_skill`) which use `ler_documento` internally. The Maestro never sees raw `pdf_text` — it receives a structured result dict via `tool_result`. This prevents context pollution when processing large documents (50-200 page Editais where `pdf_text` can be 100K+ chars).
+
+### Signature
+
+```python
+def ler_documento(
+    candidate_id: int,
+    pergunta: Optional[str] = None,
+    arquivo: Optional[Union[str, int]] = None,
+    estrategia: str = "auto"
+) -> Dict[str, Any]:
+```
+
+### Mode Branching
+
+- `pergunta=None` → **Extraction mode**: structured output via Pydantic schema (items, prices, evidence_quotes). Used for Pesquisa de Preços (Art. 23).
+- `pergunta="..."` → **Q&A mode**: freeform text answer to intelligence queries. Used for document intelligence.
+
+### Internal Pipeline Steps
+
+1. Resolve candidate + parse composite file ID via `_parse_composite_file_id(arquivo)`
+2. Download + persist via `ingestion_svc.download_e_armazenar_arquivo(ncp, file_id, nome_arquivo, source_type)` — extended with `source_type` param
+3. Extract text via `extrair_texto_pdf(filepath)` — runs once, OCR handled internally
+4. Save extracted text to `storage/downloads/{ncp}/extracted/{file_id}.txt`
+5. Branch: extraction mode (Pydantic structured output) vs Q&A mode (freeform)
+6. Verify `evidence_quote` programmatically (normalized substring match)
+7. Retry with stricter prompt if <50% verified (max 2 attempts, prompt-only — `pdf_text` unchanged)
+8. Persist to `extracoes_json` column on `WorkspaceCandidate`
+9. Return structured result
+
+### Structured Output (Extraction Mode)
+
+Uses `RouterLLM.with_structured_output(ExtracaoDocumento)` via LangChain, with prompt-based JSON fallback for models that don't support native schema enforcement.
+
+```python
+class ItemExtraido(BaseModel):
+    descricao: str
+    valor_unitario: float
+    quantidade: Optional[float] = None
+    unidade: Optional[str] = None
+    evidence_quote: str  # verbatim substring from PDF
+    verificado: bool
+
+class ExtracaoDocumento(BaseModel):
+    especificacoes: list[ItemExtraido]
+    valores_encontrados: bool
+    resumo_contextual: str  # 1-2 sentence summary for Maestro memory
+```
+
+### Evidence Verification (ADR-005)
+
+Programmatic normalized substring matching against `pdf_text`:
+- Strip accents, normalize whitespace
+- Collapse numeric formatting (`R$ 4.500,00` ↔ `4500.00`)
+- If verification fails → retry with stricter prompt (max 2 attempts)
+- If all retries fail → `valores_encontrados=False`, `status="parcial"`
+
+### Two-Layer Persistence
+
+- `extracoes_json` (NEW column): per-file extractions, written by `ler_documento`, shown in UI accordion
+- `analisar_profunda_json` (existing): aggregated final analysis, written by `salvar_analise`, used for Art. 23 report
+
+### IngestionService Extension
+
+`download_e_armazenar_arquivo` extended with:
+- `source_type: str = "contratacao"` — passed through to `pncp_client.baixar_arquivo()`
+- `nome_arquivo` — for human-readable filenames in `storage/downloads/`
+
+### Return Contract (Extraction Mode)
+
+```python
+{
+    "arquivo": "Ata de Registro de Preço nº 2024/001",
+    "source": "ata",
+    "estrategia_utilizada": "full_context",
+    "especificacoes": [
+        {
+            "descricao": "Notebook Dell Inspiron i7, 16GB RAM",
+            "valor_unitario": 4500.00,
+            "quantidade": 10,
+            "unidade": "un",
+            "evidence_quote": "Notebook Dell Inspiron i7 - R$ 4.500,00",
+            "verificado": true
+        }
+    ],
+    "valores_encontrados": true,
+    "resumo_contextual": "Ata contém 1 item homologado com preço verificado.",
+    "paginas_processadas": 8,
+    "ocr_aplicado": false,
+    "metodo": "pdfplumber",
+    "pdf_text_path": "storage/downloads/NCP-2024-001/extracted/ata__101.txt",
+    "status": "sucesso"
+}
+```
+
+### Return Contract (Q&A Mode)
+
+```python
+{
+    "arquivo": "Edital de Pregão Eletrônico nº 001/2024",
+    "source": "contratacao",
+    "estrategia_utilizada": "full_context",
+    "resposta": "O prazo de entrega é de 30 dias úteis.",
+    "evidence_quote": "5.1 - O prazo de entrega será de 30 (trinta) dias úteis.",
+    "verificado": true,
+    "paginas_processadas": 45,
+    "ocr_aplicado": false,
+    "metodo": "pdfplumber",
+    "pdf_text_path": "storage/downloads/NCP-2024-001/extracted/contratacao__1.txt",
+    "status": "sucesso"
+}
+```
+
+## Testing Decisions
+
+- Test external behavior: `extrair_tabela_de_precos_skill(candidate_id, arquivo="ata__101")` returns structured extraction with verified quotes (internally calls `ler_documento` library)
+- Mock PNCPClient for download, mock RouterLLM for extraction
+- Test extraction mode and Q&A mode separately
+- Test verification: valid quote passes, invalid quote fails, retry triggers stricter prompt
+- Test legacy integer file ID fallback (source_type defaults to contratacao)
+- Prior art: `test_ler_documento_routing.py`, `test_domain_tools.py`
+- New file: `backend/tests/test_ler_documento_real_reading.py`
+
+## Out of Scope
+
+- Local RAG library integration (future issue #62)
+- NotebookLM RAG integration (future issue #63)
+- `salvar_analise` aggregation logic (existing, unchanged)
+- ZIP extraction (Issue #58)
+
+
+
+
+============================== ISSUE #58: [feature] Support ZIP extraction and binary format detection for PNCP files ==============================
+Labels: []
+--------------------------------------------------------------------------------
+## Problem Statement
+
+Currently, the pipeline assumes all files downloaded from PNCP are PDFs. This causes severe issues when procurements upload ZIP files (e.g. bundling the Edital, TR, and spreadsheets together):
+
+1. **Blind Extension:** `download_e_armazenar_arquivo()` saves the file with a fallback `.pdf` extension even if the binary is a ZIP file.
+2. **Extraction Failure:** `extrair_texto_pdf()` expects a valid PDF format. If it receives a ZIP saved as a `.pdf`, the extraction (via `pdfplumber`) will crash or fail entirely, yielding no text.
+3. **No Batch Support:** The extraction pipeline only handles single PDFs, not archives of documents.
+
+## Expected Behavior
+
+1. **Format Detection**: Detect the actual MIME type or magic bytes of the downloaded file. Don't blindly append `.pdf`.
+2. **ZIP Extraction**: If a ZIP is detected, extract its contents. Flatten the extracted PDFs/DOCs into the candidate's file list with proper `nome_arquivo` and `source_type` routing (ADR-002, ADR-005).
+3. **Graceful Fallback**: If a file cannot be text-extracted, mark as unreadable with `valores_encontrados=False` and explanatory log rather than crashing the extraction pipeline.
+
+## Affected Files
+- `backend/app/services/ingestion.py` (`download_e_armazenar_arquivo`)
+- `backend/app/services/pdf_extraction.py`
+
+
+
+============================== ISSUE #53: [ui-features] T8: Chain-of-Thought / Reasoning Content Accordion Display ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+# Ticket T8: Chain-of-Thought / Reasoning Content Accordion Display
+
+**Part of #40**
+**Track**: `ui-features` | **Labels**: `ready-for-agent`, `wayfinder:task`
+**Blockers**: Depends on #50 (W8)
+
+---
+
+## 🎯 Objective
+Render Chain-of-Thought / `<thinking>` content from LLM models inside a collapsible UI accordion in the chat window.
+
+## 📁 File Targets
+- `frontend/src/components/AgentChatWindow.jsx`
+- `frontend/src/components/ReasoningAccordion.jsx` *(NEW)*
+
+## 📐 Detailed Technical Requirements
+1. **Subagent Grouping**:
+   - The `<Reasoning>` accordion groups incoming `thought` events by `subagent` conversation ID (ADR-006 / Ticket 9).
+2. **Interactive Citations**:
+   - Support hover miniature previews and direct PDF opening via markdown citation syntax (`[Page X]`) mapping to `pdf_path` (ADR-005).
+
+## ✅ Acceptance Criteria
+- [ ] LLM thinking blocks are collapsible and styled distinctly from user-facing answers.
+- [ ] Accordion defaults to collapsed state so user isn't overwhelmed.
+- [ ] Subagent reasoning steps are grouped cleanly by conversation ID.
+
+
+
+============================== ISSUE #52: [ui-features] T7: SSE Token Streaming for Agent Chat & Card Accordions ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+# Ticket T7: SSE Token Streaming for Agent Chat & Card Accordions
+
+**Part of #40**
+**Track**: `ui-features` | **Labels**: `ready-for-agent`, `wayfinder:task`
+**Blockers**: Depends on #50 (W8)
+
+---
+
+## 🎯 Objective
+Enable Server-Sent Events (SSE) token-by-token streaming for `AgentChatWindow` and candidate card analysis accordions instead of waiting for full LLM completion.
+
+## 📁 File Targets
+- `frontend/src/components/AgentChatWindow.jsx`
+- `frontend/src/services/api.js`
+- `backend/app/api/endpoints/deep_analysis.py`
+
+## 📐 Detailed Technical Requirements
+1. **Event Types**:
+   - Stream `thought` events with `subagent: "<conversation_id>"` from deep mode subagents (ADR-006 / Ticket 9).
+   - Stream partial data flushes (`maestro:item_extraido`) for real-time UI accordion updates during extraction.
+2. **Agent-Platform Contract**:
+   - Emits strongly typed `AgentEvent` objects (`THOUGHT`, `TOOL_CALL`, `TOOL_RESULT`, `CHECKPOINT`, `MESSAGE`, `ARTIFACT`, `ERROR`).
+
+## ✅ Acceptance Criteria
+- [ ] Agent responses stream tokens in real-time in the UI.
+- [ ] Real-time subagent reasoning thoughts visible during candidate deep analysis.
+- [ ] Item specifications accordion updates in real-time as extractions complete.
+
+
+
+============================== ISSUE #50: [maestro-logic] W8: HITL Análise Maestro Candidate Flow Integration ==============================
+Labels: ['ready-for-agent', 'wayfinder:task']
+--------------------------------------------------------------------------------
+# Ticket W8: HITL Análise Maestro Candidate Flow Integration
+
+**Part of #40**
+**Track**: `maestro-logic` | **Labels**: `ready-for-agent`, `wayfinder:task`
+**Blocked by**: #W4, #W5, #W6
+
+---
+
+## 🎯 Objective
+Connect the frontend "Análise Maestro" candidate card button to the backend single-candidate analysis flow, streaming progress to UI accordions and supporting the HITL suspension protocol (`HitlCheckpointInterrupt`).
+
+## 📁 File Targets
+- `backend/app/api/endpoints/deep_analysis.py`
+- `frontend/src/components/CandidateCard.jsx`
+- `frontend/src/services/api.js`
+
+## 📐 Detailed Technical Requirements
+1. **API Endpoint (`deep_analysis.py`)**:
+   - `POST /api/workspace/{id}/candidato/{candidate_id}/analisar`:
+   - Trigger single-candidate analysis flow using the updated domain tools (`iniciar_analise_profunda_subagente`, `extrair_tabela_de_precos_skill`, `comparar_candidato_skill`).
+   - Stream SSE events (`maestro:candidato_analisado`).
+2. **HITL Checkpoint Handling**:
+   - If `solicitar_decisao_usuario` is called, persist state to `hitl_state_json` and emit SSE checkpoint event.
+   - Respects ADR-007 (~15 evaluations batching threshold for autonomous runs, single-candidate invocation for manual triggers).
+   - Resume via `POST /api/workspace/{id}/deep_analysis/resume`.
+3. **Frontend Accordion Update (`CandidateCard.jsx`)**:
+   - Render extracted `itens_tabela` and `specs_tecnicas` (including `evidence_quote`, `pagina`, and `pdf_path`) inside accordion upon receiving `maestro:candidato_analisado`.
+
+## ✅ Acceptance Criteria
+- [ ] Clicking "Análise Maestro" on a candidate card triggers backend analysis.
+- [ ] Results stream into the candidate card accordion in real time.
+- [ ] HITL checkpoints suspend and resume cleanly without losing context.
+- [ ] Conforms to ADR-005, ADR-006, and ADR-007.
+
+## 🧪 Testing Plan
+- Run manual UI verification and `pytest backend/tests/test_deep_analysis_endpoint.py`.
+
+
+
+
+============================== ISSUE #7: [benchmarking-etp] Ticket: T-BMK-04 — Engine de Perguntas Proativas Baseadas no TR & Persona do Agente ==============================
+Labels: []
+--------------------------------------------------------------------------------
+> 📅 **Historical Issue Metadata**
+> - **Created Date**: 2026-07-30
+> - **Resolved Date**: 2026-08-05
+> - **Track / Feature**: `benchmarking-etp`
+> - **Original Source**: `T-BMK-04-proactive-question-engine.md`
+
+Date: 2026-08-05
+Type: task
+
+**Tipo**: `grilling`
+**Status**: Closed (Resolved)
+
+## Question
+
+Como o Agente Maestro analisa o Termo de Referência (TR) do órgão + a base de PDFs do PNCP + o histórico de conversa com o usuário para gerar **Chips de Perguntas Personalizadas** em tempo real no chat/dashboard?
+
+---
+
+## Resolution
+
+- **Dinâmica de Cruzamento Tríplice**:
+  1. *Análise do TR / Objeto*: A micro-skill `analisar_tr_orgao.md` (feature futura) extrai pontos críticos e riscos de clausulado do usuário.
+  2. *Consulta ao Cluster do PNCP*: O Maestro consulta o NotebookLM do Cluster Temático identificando divergências e padrões frequentes nos órgãos públicos.
+  3. *Chips Contextuais Dinâmicos*: O backend envia de 3 a 4 chips customizados por caso (ex: alertas de riscos de prazos, exigências de qualificação técnica e SLAs predominantes).
+- **Persona do Agente (Consultor Especialista em Compras Públicas)**:
+  - O agente adota a persona de um **Assessor Técnico-Jurídico sênior em Licitações**, respondendo de forma didática, pedagógica e fundamentada em dados empíricos do PNCP + doutrina/jurisprudência do TCU, sem usar "textão" desnecessário.
+- **Execução One-Click**: O clique no chip dispara a pesquisa RAG no cluster e exibe as respostas com evidências e gráficos.
+
+
+============================== ISSUE #6: [benchmarking-etp] Ticket: T-BMK-03 — Gerador Agêntico de Minuta de ETP (Art. 18 Lei 14.133) ==============================
+Labels: []
+--------------------------------------------------------------------------------
+> 📅 **Historical Issue Metadata**
+> - **Created Date**: 2026-07-30
+> - **Resolved Date**: 2026-08-05
+> - **Track / Feature**: `benchmarking-etp`
+> - **Original Source**: `T-BMK-03-etp-generator-spec.md`
+
+Date: 2026-08-05
+Type: task
+
+**Tipo**: `research` / `grilling`
+**Status**: Closed (Decisão/Feature Futura - Rascunho)
+
+## Question
+
+Como estruturar a micro-skill e o pipeline agêntico que compila o conhecimento acumulado no Banco de PDFs do PNCP nos elementos do Estudo Técnico Preliminar (ETP)?
+
+---
+
+## Resolution
+
+- **Flexibilidade de Entradas**: O Modo Benchmarking aceita entradas abertas (DOD - Documento de Formalização da Demanda, texto bruto descritivo ou rascunhos de ETP incompletos).
+- **Foco Principal do App (Levantamento de Mercado)**: O core do app é entregar a inteligência empírica do **Levantamento de Mercado** e contratações correlatas do PNCP.
+- **Estrutura Rascunho para Futuro**: A geração automática completa das 13 seções do ETP fica registrada como um rascunho de especificação técnica para uma **fase futura**, evitando complexidade desnecessária no MVP atual de Pesquisa de Preços.
+
+
+============================== ISSUE #5: [benchmarking-etp] Ticket: T-BMK-02 — UX/UI do Dashboard de Benchmarking Proativo ==============================
+Labels: []
+--------------------------------------------------------------------------------
+> 📅 **Historical Issue Metadata**
+> - **Created Date**: 2026-07-30
+> - **Resolved Date**: 2026-08-05
+> - **Track / Feature**: `benchmarking-etp`
+> - **Original Source**: `T-BMK-02-benchmarking-dashboard-ui.md`
+
+Date: 2026-08-05
+Type: task
+
+**Tipo**: `prototype` / `grilling`
+**Status**: Closed (Resolved)
+
+## Question
+
+Como desenhar o layout de tela do **Modo Benchmarking** no frontend React para entregar inteligência empírica de forma "fluida", "não atritiva" e visualmente deslumbrante?
+
+---
+
+## Resolution
+
+- **Layout do Modo Benchmarking (ETP)**:
+  1. **Topo & Seletor de Memória**: Alternador de modo (Pesquisa de Preços vs Benchmarking) + chaveador `[ 🧠 Modo Memória ]` para expandir a busca do workspace ativo para o cluster histórico do PNCP.
+  2. **Dossiê de Inteligência Empírica (Top Dashboard Grid)**: 3 cards sintéticos de alto nível (Garantias/SLAs, Qualificação Técnica Predominante e Modelo de Parcelamento).
+  3. **Barra de Chips de Perguntas Proativas**: Chips horizontais de 1-clique derivados da análise do TR e riscos do PNCP.
+  4. **Fila de Contratações (100vh)**: Listagem de editais com accordion de tabela de especificações extraídas e botão `🔬 Análise`.
+  5. **Floating Command Bar + Botão ETP**: Pílula flutuante de comando fixada no rodapé central contendo a ação primária `[ 📄 Gerar Minuta de ETP ]`.
+
+
+============================== ISSUE #4: [benchmarking-etp] Ticket: T-BMK-01 — Arquitetura do Banco de PDFs Híbrido & Domain Clustering ==============================
+Labels: []
+--------------------------------------------------------------------------------
+> 📅 **Historical Issue Metadata**
+> - **Created Date**: 2026-07-30
+> - **Resolved Date**: 2026-08-05
+> - **Track / Feature**: `benchmarking-etp`
+> - **Original Source**: `T-BMK-01-domain-clustering.md`
+
+Date: 2026-08-05
+Type: task
+
+**Tipo**: `research` / `grilling`
+**Status**: Closed (Resolved)
+
+## Question
+
+Como estruturar o **Banco de PDFs do PNCP Híbrido/Acumulativo por Similaridade** para que o aplicativo aproveite os PDFs baixados em workspaces anteriores sem causar *Context Overload* (estouro da janela de contexto de tokens do LLM)?
+
+---
+
+## Resolution
+
+- **Cadernos por Cluster Temático (NotebookLM Pro)**: O sistema gerencia Cadernos no NotebookLM organizados por clusters de objetos (ex: `ti.software`, `veiculos.manutencao`), aproveitando a capacidade estendida do NotebookLM Pro (até 200 fontes por caderno).
+- **Escopo por Workspace vs "Modo Memória"**:
+  - *Modo Padrão*: As queries do NotebookLM utilizam o filtro de fontes (`selected_sources`) restrito aos arquivos baixados no workspace ativo, garantindo isolamento estrito.
+  - *Modo Memória (Ativado via UI/IA)*: O usuário ou a IA podem expandir o escopo para incluir fontes históricas acumuladas no cluster temático de workspaces anteriores, ativando a inteligência empírica histórica.
+- **Aproveitamento Duplo**: O mecanismo serve tanto para o **Modo Pesquisa de Preços** (ampliar amostras se o quórum de 3 preços secar) quanto para o **Modo Benchmarking ETP** (identificar cláusulas e padrões empíricos do mercado público).
+
+

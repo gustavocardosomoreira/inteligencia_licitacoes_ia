@@ -1,0 +1,67 @@
+{
+  "body": "# ler_documento Quick Mode\n\n## Summary\n\nImplement the `ler_documento` document retrieval library as the single entry point for reading procurement documents from PNCP. Micro-skills (price extraction, Q&A, etc.) delegate document access to this library. The Maestro never downloads documents directly.\n\n**Two-phase pipeline architecture:**\n- **Phase 1 (Get)** — shared by all strategies: parse file ID → resolve candidate → lazy enrichment → download PDF → extract text → structural verify → persist to disk → build `DocumentBundle`\n- **Phase 2 (Query)** — strategy dispatch: `full_context` (now), `rag` (future), `notebooklm` (future). All strategies return the same payload shape.\n\n## Composite file IDs\n\n`ler_documento` uses composite file IDs to route to the correct PNCP endpoint:\n\n```python\n_parse_composite_file_id(\"ata__101\")    # → source_type=\"ata\", file_id=101\n_parse_composite_file_id(\"contrato__5\")  # → source_type=\"contrato\", file_id=5\n_parse_composite_file_id(42)             # → source_type=\"contratacao\", file_id=42 (legacy)\n```\n\n| `source_type`  | PNCP endpoint           | Cache column        |\n|----------------|-------------------------|---------------------|\n| `\"contratacao\"` | `/contratacao/{id}/arquivo` | `arquivos_json`     |\n| `\"ata\"`         | `/atas/{id}/arquivo`       | `atas_json`         |\n| `\"contrato\"`    | `/contratos/{id}/arquivo`  | `contratos_json`    |\n\n## Pipeline\n\n```python\ndef ler_documento(candidate_id, pergunta, arquivo, estrategia=\"auto\"):\n    # --- Phase 1: Get (shared) ---\n    source_type, file_id = _parse_composite_file_id(arquivo)\n    cand = db.query(WorkspaceCandidate).filter_by(id=cand_id).first()\n    cache_json = _get_enrichment_cache(cand, source_type)  # lazy fetch if empty\n    file_meta = _find_file_in_cache(cache_json, file_id)\n    file_path = ingestion_service.download_e_armazenar_arquivo(\n        cand.numero_controle_pncp, file_id, source_type=source_type\n    )\n    extraction = extrair_texto_pdf(file_path)\n    verificacao = _verificar_estrutura_pdf(extraction)\n    if not verificacao[\"ok\"]:\n        return {\"erro\": verificacao[\"reason\"], \"status\": \"falha_extracao\"}\n    raw_path = _persist_raw_text(cand.numero_controle_pncp, file_id, extraction[\"texto\"])\n    bundle = DocumentBundle(...)\n    \n    # --- Phase 2: Query (strategy) ---\n    return _dispatch_strategy(bundle, pergunta, estrategia)\n```\n\n## Strategy dispatch\n\nAll strategies return the **same payload shape**. Callers don't know which strategy ran.\n\n```python\ndef _dispatch_strategy(bundle, pergunta, estrategia):\n    if estrategia == \"auto\":\n        estrategia = \"full_context\" if bundle.paginas_processadas <= 20 else \"full_context\"\n        # Future: auto selects \"rag\" for large docs when RAG is available\n    handlers = {\n        \"full_context\": _strategy_full_context,\n        \"rag\": _strategy_rag,          # FUTURE\n        \"notebooklm\": _strategy_notebooklm,  # FUTURE\n    }\n    return handlers[estrategia](bundle, pergunta)\n```\n\n- **`full_context`** — Passes full PDF text to LLM (THIS TICKET)\n- **`rag`** — Chunk + embed + retrieve relevant sections (FUTURE)\n- **`notebooklm`** — Upload PDF + grounded Q&A (FUTURE)\n\n## Key rules\n\n- `ler_documento` is a **platform tool** in `tools.py` — micro-skills call it via tool harness\n- Enrichment cache (`arquivos_json`, `atas_json`, `contratos_json`) is lazily fetched if empty\n- Structural verification is mandatory — catches empty/corrupt PDFs before Phase 2\n- Raw text persisted to `storage/downloads/{ncp}/extracted/{file_id}.txt`\n- Future strategies receive `DocumentBundle` and must NOT re-download\n\n## Changes\n\n- `tools.py` — Replace `ler_documento` stub; add `DocumentBundle`, strategy dispatch, `_verificar_estrutura_pdf`\n- `ingestion.py` — Add `source_type` param to `download_e_armazenar_arquivo`\n\n## Full spec\n\nSee [`docs/architecture/ler_documento_spec.md`](../docs/architecture/ler_documento_spec.md) for the complete implementation spec including edge cases, acceptance criteria, and future strategy contracts.\n\n## Acceptance criteria\n\n- [ ] `ler_documento(\"ata__101\")` downloads PDF, extracts, verifies, persists, returns payload\n- [ ] `ler_documento(\"contrato__5\")` routes to contrato PNCP endpoint\n- [ ] Enrichment cache lazy-fetches when empty\n- [ ] `download_e_armazenar_arquivo` passes `source_type` to `baixar_arquivo`\n- [ ] Structural verification catches empty/corrupt PDFs\n- [ ] `estrategia=\"rag\"` and `estrategia=\"notebooklm\"` return clear \"not yet implemented\" errors\n- [ ] `DocumentBundle` is the seam between Phase 1 and Phase 2\n- [ ] Return payload shape is identical regardless of strategy\n- [ ] Existing tests pass\n- [ ] New tests for all edge cases\n\n## Micro-skills\n\nSee:\n- #68 — `extrair_tabela_de_precos_skill` (price extraction)\n- #69 — `perguntar_ao_documento_skill` (document Q&A)\n",
+  "comments": [
+    {
+      "id": "IC_kwDOTUcKvM8AAAABOmyMWA",
+      "author": {
+        "login": "gustavocardosomoreira"
+      },
+      "authorAssociation": "OWNER",
+      "body": "**Blocked by:** #65 (T1: Evidence Verification Helper), #68 (T2: extrair_dados_documento)",
+      "createdAt": "2026-08-13T02:17:36Z",
+      "includesCreatedEdit": false,
+      "isMinimized": false,
+      "minimizedReason": "",
+      "reactionGroups": [],
+      "url": "https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/70#issuecomment-5275159640",
+      "viewerDidAuthor": true
+    },
+    {
+      "id": "IC_kwDOTUcKvM8AAAABO-jUgw",
+      "author": {
+        "login": "gustavocardosomoreira"
+      },
+      "authorAssociation": "OWNER",
+      "body": "**Architectural correction (2026-08-14):** Micro-skills must NOT call `IngestionService`/`PNCPClient` directly. All document retrieval (download, caching, text extraction, persistence) is owned by the `ler_documento` Document Retrieval Library. Micro-skills call `ler_documento(candidate_id, arquivo=...)` and receive `{pdf_text, filepath, source_type}`. This keeps download wiring in one place and micro-skills focused on LLM concerns.",
+      "createdAt": "2026-08-15T02:30:14Z",
+      "includesCreatedEdit": false,
+      "isMinimized": false,
+      "minimizedReason": "",
+      "reactionGroups": [],
+      "url": "https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/70#issuecomment-5300081795",
+      "viewerDidAuthor": true
+    },
+    {
+      "id": "IC_kwDOTUcKvM8AAAABO-kyrA",
+      "author": {
+        "login": "gustavocardosomoreira"
+      },
+      "authorAssociation": "OWNER",
+      "body": "**Architectural update (2026-08-14):** Added _verificar_evidencia as a **mandatory step** in the ler_documento pipeline. The flow is now: get → extract text → **verify** → persist → return. Two verification layers: (1) structural verification in ler_documento (is PDF text extractable, non-empty, not corrupted) and (2) semantic verification in micro-skills (evidence quotes against source text). Both mandatory.",
+      "createdAt": "2026-08-15T02:35:41Z",
+      "includesCreatedEdit": false,
+      "isMinimized": false,
+      "minimizedReason": "",
+      "reactionGroups": [],
+      "url": "https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/70#issuecomment-5300105900",
+      "viewerDidAuthor": true
+    },
+    {
+      "id": "IC_kwDOTUcKvM8AAAABO-0KbA",
+      "author": {
+        "login": "gustavocardosomoreira"
+      },
+      "authorAssociation": "OWNER",
+      "body": "**Forward-compatibility update (2026-08-15):** Restructured `ler_documento` as a **two-phase pipeline** to support future RAG and NotebookLM strategies.\n\n**Phase 1 (Get)** — shared by ALL strategies:\n- Parse composite file ID → resolve candidate → lazy enrichment fetch → download PDF → extract text → structural verify → persist to disk → build `DocumentBundle`\n\n**Phase 2 (Query)** — strategy dispatch:\n- `full_context` → LLM with full text (IMPLEMENTED NOW)\n- `rag` → chunk + embed + retrieve relevant sections (PLACEHOLDER)\n- `notebooklm` → upload PDF + grounded Q&A (PLACEHOLDER)\n\n**Key invariant:** All strategies return the **same payload shape**. Callers (micro-skills) don't know or care which strategy ran. RAG and NotebookLM plug into `_dispatch_strategy` without changing the interface.\n\n**`DocumentBundle`** is the seam between phases — a dataclass containing everything any strategy needs (texto, file_path, candidate, etc.). Strategies never re-download or re-extract.\n\n**`auto` resolution:** Small docs (<=20 pages) → `full_context`. Large docs (>20 pages) → `full_context` until RAG is available, then switches to `rag` automatically.\n",
+      "createdAt": "2026-08-15T03:40:42Z",
+      "includesCreatedEdit": false,
+      "isMinimized": false,
+      "minimizedReason": "",
+      "reactionGroups": [],
+      "url": "https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/70#issuecomment-5300357740",
+      "viewerDidAuthor": true
+    }
+  ],
+  "number": 70,
+  "title": "[maestro-logic] T5: ler_documento Quick Mode (Extraction + Q&A)"
+}
