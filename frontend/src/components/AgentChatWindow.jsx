@@ -10,6 +10,8 @@ import {
   CheckCircle2, AlertCircle, Play, Filter, CornerDownRight,
   X, Minimize2, Maximize2
 } from 'lucide-react';
+import { GroupedReasoning } from './ReasoningAccordion';
+import '../styles/reasoning.css';
 
 /**
  * Helper to extract string text from message content structures.
@@ -463,11 +465,13 @@ export function AgentChatWindow({ displayMode = 'floating', isOpen = true, onClo
                 </div>
               ))}
 
-              {/* Reasoning / Thinking Accordion */}
-              <Reasoning
-                thoughts={thoughts}
-                isOpen={isReasoningOpen}
-                onToggle={() => setIsReasoningOpen(!isReasoningOpen)}
+              {/* Reasoning / Thinking Accordion — enhanced with subagent grouping */}
+              <GroupedReasoning
+                thoughts={thoughts.map((t, i) =>
+                  typeof t === 'string'
+                    ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }
+                    : t
+                )}
               />
 
               {/* Proactive HITL Checkpoint Card */}
