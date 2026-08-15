@@ -36,13 +36,15 @@ class QuickDiscardReport:
 
 # ── Rejection Thresholds ──────────────────────────────────────────────────
 
-# Keywords that indicate irrelevant candidates
+# Keywords that indicate clearly different domain (NOT procurement modality)
+# These are terms from completely unrelated domains that should trigger discard
 _KEYWORDS_IRRELEVANT = [
-    "pregão eletrônico",  # Wrong modality
-    "ata de registro",    # Not a new procurement
-    "contratação direta", # Different process
-    "dispensa de licitação",  # Different process
-    "inexigibilidade",    # Different process
+    "medicamentos hospitalares",  # Medical domain
+    "veículos automotores",       # Automotive domain
+    "softwares de gestão",        # IT domain (generic)
+    "alimentos perecíveis",       # Food service domain
+    "material hospitalar",        # Medical domain
+    "equipamentos médicos",       # Medical domain
 ]
 
 # Price mismatch thresholds (percentage)

@@ -693,19 +693,39 @@ def create_domain_tools(
             else:
                 criterios = {}
 
-        # Extract data from candidate documents
-        extracao = extrair_dados_documento(candidate_id=candidate_id, tipo_dados="todos")
+        # Read from cache first (extracoes_json)
+        candidate = db.query(WorkspaceCandidate).filter_by(
+            id=candidate_id, workspace_id=workspace_id
+        ).first()
+        if not candidate:
+            return {"erro": f"Candidato {candidate_id} não encontrado", "status": "erro"}
 
-        if extracao.get("status") == "erro":
-            return {
-                "status": "parcial",
-                "candidate_id": candidate_id,
-                "erro_extracao": extracao.get("erro"),
-                "score": 0,
-                "justificativa": "Não foi possível extrair dados do candidato."
-            }
+        dados_extraidos = ""
+        if candidate.extracoes_json:
+            try:
+                extracoes = json.loads(candidate.extracoes_json) if isinstance(candidate.extracoes_json, str) else candidate.extracoes_json
+                # Aggregate all cached extractions
+                if isinstance(extracoes, list):
+                    dados_extraidos = "\n".join(str(item) for item in extracoes)
+                elif isinstance(extracoes, dict):
+                    dados_extraidos = json.dumps(extracoes, ensure_ascii=False, indent=2)
+                else:
+                    dados_extraidos = str(extracoes)
+            except (json.JSONDecodeError, TypeError):
+                dados_extraidos = ""
 
-        dados_extraidos = extracao.get("dados_extraidos", "")
+        # Only extract if cache is empty
+        if not dados_extraidos:
+            extracao = extrair_dados_documento(candidate_id=candidate_id, tipo_dados="todos")
+            if extracao.get("status") == "erro":
+                return {
+                    "status": "parcial",
+                    "candidate_id": candidate_id,
+                    "erro_extracao": extracao.get("erro"),
+                    "score": 0,
+                    "justificativa": "Não foi possível extrair dados do candidato."
+                }
+            dados_extraidos = extracao.get("dados_extraidos", "")
 
         # Build comparison prompt
         especificacoes_req = criterios.get("especificacoes", [])

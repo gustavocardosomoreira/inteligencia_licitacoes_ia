@@ -25,12 +25,12 @@ class TestVerificarRelevanciaRapida:
     def test_irrelevant_keyword_rejected(self):
         """Test that candidates with irrelevant keywords are rejected."""
         razoes = verificar_relevancia_rapida(
-            "Pregão Eletrônico 123/2024",
+            "Medicamentos Hospitalares 123/2024",
             "Aquisição de materiais",
             {}
         )
         assert len(razoes) > 0
-        assert any("pregão eletrônico" in r.lower() for r in razoes)
+        assert any("medicamentos hospitalares" in r.lower() for r in razoes)
 
     def test_type_mismatch_rejected(self):
         """Test that type mismatch is flagged."""
