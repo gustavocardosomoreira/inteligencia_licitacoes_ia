@@ -48,6 +48,7 @@ class WorkspaceCandidate(Base):
     permite_adesao = Column(Boolean, nullable=True)   # Para Atas RP
     data_encerramento_proposta = Column(String, nullable=True) # Prazo final para recebimento de propostas
     tem_resultado = Column(Boolean, default=False, nullable=True) # Indica se edital/item possui vencedor homologado
+    situacao = Column(String, nullable=True)               # Status PNCP: ATIVA, CANCELADA, ANULADA, REVOGADA, SUSPENSA, DESERTA, FRACASSADA
 
     
     es_rank = Column(Integer, nullable=True)           # Initial rank position from PNCP

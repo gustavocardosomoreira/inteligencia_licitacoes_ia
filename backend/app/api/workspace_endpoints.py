@@ -147,6 +147,7 @@ def get_workspace_candidates(
     triagem_resultado: Optional[str] = Query(default=None, description="Filtra por MATCH, COMPLETO, PARCIAL, DISCARD"),
     slm_tier: Optional[str] = Query(default=None, description="Deprecated alias para triagem_resultado"),
     user_flag: Optional[str] = Query(default=None, description="Filtra por applicable, unapplicable"),
+    exclude_discarded: bool = Query(default=False, description="Excluir candidatos descartados pelo Quick Discard"),
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
@@ -160,7 +161,8 @@ def get_workspace_candidates(
         limit=limit,
         offset=offset,
         triagem_resultado=triagem_resultado or slm_tier,
-        user_flag=user_flag
+        user_flag=user_flag,
+        exclude_discarded=exclude_discarded
     )
     return candidates
 

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.db.workspace_models import Workspace, WorkspaceCandidate, WorkspaceChat
 from app.domain.models import ContratacaoPNCP, CriteriosBusca
 from app.services.ingestion import IngestionService
+from app.services.quick_discard import avaliar_descarte_rapido
 from app.services.triage import TriageService
 from app.llm.router import RouterLLM
 from app.domain.ranking import CandidateRankingEngine, RankingCandidateInput
@@ -117,7 +118,8 @@ class WorkspaceService:
                 "tipo_documento": "ata",
                 "permite_adesao": ata.permite_adesao,
                 "data_encerramento_proposta": None,
-                "tem_resultado": True
+                "tem_resultado": True,
+                "situacao": ata.situacao
             }
 
         def parse_edital_to_dict(ed):
@@ -134,7 +136,8 @@ class WorkspaceService:
                 "tipo_documento": "edital",
                 "permite_adesao": None,
                 "data_encerramento_proposta": getattr(ed, "data_encerramento_proposta", None),
-                "tem_resultado": getattr(ed, "existe_resultado", False)
+                "tem_resultado": getattr(ed, "existe_resultado", False),
+                "situacao": getattr(ed, "situacao", None)
             }
 
         # Multi-term fetch & deduplication across search terms
@@ -195,12 +198,35 @@ class WorkspaceService:
                 permite_adesao=cand_dict["permite_adesao"],
                 data_encerramento_proposta=cand_dict.get("data_encerramento_proposta"),
                 tem_resultado=cand_dict.get("tem_resultado", False),
+                situacao=cand_dict.get("situacao"),
                 es_rank=seq_rank,
                 semantic_similarity=None,
                 blended_rank=float(seq_rank),
                 embedding_json=None
             )
             db.add(db_cand)
+
+        # Quick Discard — apply deterministic heuristics before commit
+        all_candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace.id).all()
+        discarded_count = 0
+        for cand in all_candidates:
+            evaluation = avaliar_descarte_rapido(
+                situacao=cand.situacao,
+                data_publicacao=cand.data_publicacao,
+                data_encerramento_proposta=cand.data_encerramento_proposta,
+                title=cand.title,
+                description=cand.description,
+                sigiloso=cand.sigiloso or False,
+                arquivos_json=cand.arquivos_json,
+                query_text=descricao_necessidade,
+            )
+            if evaluation.discard:
+                cand.triagem_resultado = "DISCARD"
+                cand.triagem_justificativa = evaluation.justification
+                discarded_count += 1
+
+        if discarded_count > 0:
+            logger.info(f"Quick Discard: {discarded_count}/{total_candidates} candidatos descartados deterministicamente")
 
         workspace.total_candidates = total_candidates
         workspace.status = "ready"
@@ -303,7 +329,8 @@ class WorkspaceService:
         offset: int = 0,
         triagem_resultado: Optional[str] = None,
         slm_tier: Optional[str] = None,
-        user_flag: Optional[str] = None
+        user_flag: Optional[str] = None,
+        exclude_discarded: bool = False
     ) -> List[WorkspaceCandidate]:
         """
         Retrieves workspace candidates ordered by blended_rank ASC.
@@ -312,6 +339,11 @@ class WorkspaceService:
         effective_filter = triagem_resultado or slm_tier
         if effective_filter:
             query = query.filter_by(triagem_resultado=effective_filter)
+        elif exclude_discarded:
+            query = query.filter(
+                (WorkspaceCandidate.triagem_resultado != "DISCARD") |
+                (WorkspaceCandidate.triagem_resultado.is_(None))
+            )
         if user_flag:
             query = query.filter_by(user_flag=user_flag)
             

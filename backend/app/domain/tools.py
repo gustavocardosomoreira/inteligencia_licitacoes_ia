@@ -2,10 +2,8 @@ import os
 import json
 import uuid
 import numpy as np
-from datetime import datetime
 from typing import List, Dict, Any, Optional, Union
 from sqlalchemy.orm import Session
-
 
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.hitl import HitlCheckpointInterrupt
@@ -53,16 +51,26 @@ def create_domain_tools(
 
     def listar_candidatos(
         potencial: Optional[str] = None,
-        status: Optional[str] = None
+        status: Optional[str] = None,
+        situacao: Optional[str] = None,
+        exclude_descartados: bool = True
     ) -> List[Dict[str, Any]]:
         """
         Lista todos os candidatos cadastrados no workspace com seus metadados e status de análise.
+        Por padrão, exclui candidatos descartados pelo Quick Discard (triagem_resultado=DISCARD).
         """
         query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
         if potencial:
             query = query.filter_by(potencial_aprofundamento=potencial)
         if status:
             query = query.filter_by(analise_profunda_status=status)
+        if situacao:
+            query = query.filter_by(situacao=situacao)
+        if exclude_descartados:
+            query = query.filter(
+                (WorkspaceCandidate.triagem_resultado != "DISCARD") |
+                (WorkspaceCandidate.triagem_resultado.is_(None))
+            )
             
         candidates = query.all()
         return [
@@ -74,7 +82,8 @@ def create_domain_tools(
                 "valor_estimado": c.valor_estimado,
                 "potencial_aprofundamento": c.potencial_aprofundamento,
                 "triagem_resultado": c.triagem_resultado,
-                "analise_profunda_status": c.analise_profunda_status
+                "analise_profunda_status": c.analise_profunda_status,
+                "situacao": c.situacao,
             }
             for c in candidates
         ]
@@ -403,45 +412,18 @@ def create_domain_tools(
             for db_cand in novos_db:
                 db.refresh(db_cand)
 
-    def salvar_aprendizado(
-        insight: str,
-        categoria: str = "geral"
-    ) -> Dict[str, Any]:
-        """
-        Salva um aprendizado de mercado ou padrão de modelagem no banco de dados na tabela Workspace.
-        Categorias válidas: 'especificacao', 'modelagem', 'modalidade', 'geral'.
-        """
-        ws = db.query(Workspace).filter_by(id=workspace_id).first()
-        if not ws:
-            return {"erro": f"Workspace {workspace_id} não encontrado."}
-
-        novo_aprendizado = {
-            "insight": insight,
-            "categoria": categoria,
-            "registrado_em": datetime.utcnow().isoformat()
-        }
-
-        current = ws.maestro_instructions or ""
-        try:
-            aprendizados = json.loads(current) if current.startswith("[") else []
-            if not isinstance(aprendizados, list):
-                aprendizados = []
-        except Exception:
-            aprendizados = []
-
-        if not any(a.get("insight") == insight for a in aprendizados):
-            aprendizados.append(novo_aprendizado)
-
-        ws.maestro_instructions = json.dumps(aprendizados, ensure_ascii=False, indent=2)
-        ws.maestro_instructions_updated_at = datetime.utcnow()
-        db.commit()
-        db.refresh(ws)
-
         return {
-            "status": "sucesso",
-            "workspace_id": workspace_id,
-            "total_aprendizados": len(aprendizados),
-            "ultimo_aprendizado": novo_aprendizado
+            "total_novos": len(novos_db),
+            "novos_candidatos": [
+                {
+                    "id": db_cand.id,
+                    "title": db_cand.title,
+                    "orgao": db_cand.orgao_nome,
+                    "uf": db_cand.uf,
+                    "valor_estimado": db_cand.valor_estimado,
+                }
+                for db_cand in novos_db
+            ]
         }
 
     return [
@@ -452,9 +434,7 @@ def create_domain_tools(
         ler_documento,
         comparar_itens,
         salvar_analise,
-        salvar_aprendizado,
         destacar_candidato,
         gerar_relatorio_art23,
         buscar_pncp
     ]
-
