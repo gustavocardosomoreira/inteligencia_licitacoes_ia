@@ -20,14 +20,6 @@ class WindowKey(NamedTuple):
     workspace_id: str
     start_idx: int
 
-@dataclass
-class WindowRequest:
-    workspace_id: str
-    db: Any
-    start_idx: int
-    batch_size: int
-    trigger_prefetch: bool
-
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +220,13 @@ class PNCPQuickDiscard:
             elif "```" in texto:
                 texto = texto.split("```")[1].split("```")[0].strip()
 
+            # Strict order check
+            idx_reason = texto.find('"reason"')
+            idx_is_irrelevant = texto.find('"is_irrelevant"')
+            if idx_reason > -1 and idx_is_irrelevant > -1 and idx_reason > idx_is_irrelevant:
+                logger.warning("JSON parser: 'is_irrelevant' apareceu antes de 'reason'. Ignorando para proteger CoT.")
+                texto = '{"avaliacoes": []}'
+
             parsed = json.loads(texto)
             raw_list = parsed.get("avaliacoes", [])
             for item_dict in raw_list:
@@ -332,7 +331,8 @@ class PNCPQuickDiscardWindowDispatcher:
         db: Any,
         start_idx: int = 0,
         batch_size: int = 15,
-        trigger_prefetch: bool = True
+        trigger_prefetch: bool = True,
+        db_session_factory: Any = None
     ) -> Dict[str, Any]:
         """
         Obtém candidatos na fatia [start_idx, start_idx + batch_size).
@@ -344,6 +344,10 @@ class PNCPQuickDiscardWindowDispatcher:
         dispara a avaliação da próxima janela [start_idx + batch_size, ...).
         """
         from app.db.workspace_models import Workspace, WorkspaceCandidate
+        from app.db.session import SessionLocal
+
+        if db_session_factory is None:
+            db_session_factory = SessionLocal
 
         # Normaliza início do batch para múltiplos de batch_size
         batch_start = (start_idx // batch_size) * batch_size
@@ -414,23 +418,25 @@ class PNCPQuickDiscardWindowDispatcher:
                 next_batch_start = batch_start + batch_size
                 next_key = self._get_window_key(workspace_id, next_batch_start)
                 if self._window_states.get(next_key) not in ("FETCHING", "COMPLETED"):
-                    # Dispara avaliação antecipada da próxima janela em background
-                    req = WindowRequest(
-                        workspace_id=workspace_id,
-                        db=db,
-                        start_idx=next_batch_start,
-                        batch_size=batch_size,
-                        trigger_prefetch=False
-                    )
+                    # Dispara avaliação antecipada da próxima janela em background com nova sessão DB
+                    def prefetch_worker(wid: str, start: int, size: int):
+                        worker_db = db_session_factory()
+                        try:
+                            self.obter_ou_avaliar_janela(
+                                workspace_id=wid,
+                                db=worker_db,
+                                start_idx=start,
+                                batch_size=size,
+                                trigger_prefetch=False,
+                                db_session_factory=db_session_factory
+                            )
+                        finally:
+                            if hasattr(worker_db, "close"):
+                                worker_db.close()
+
                     threading.Thread(
-                        target=self.obter_ou_avaliar_janela,
-                        kwargs={
-                            "workspace_id": req.workspace_id,
-                            "db": req.db,
-                            "start_idx": req.start_idx,
-                            "batch_size": req.batch_size,
-                            "trigger_prefetch": req.trigger_prefetch
-                        },
+                        target=prefetch_worker,
+                        args=(workspace_id, next_batch_start, batch_size),
                         daemon=True
                     ).start()
 

@@ -281,7 +281,7 @@ class TestPNCPQuickDiscard:
         dispatcher._window_states[WindowKey("ws_123", 0)] = "FETCHING"
         
         db_mock = MagicMock()
-        res = dispatcher.obter_ou_avaliar_janela(workspace_id="ws_123", db=db_mock, start_idx=0, batch_size=15)
+        res = dispatcher.obter_ou_avaliar_janela(workspace_id="ws_123", db=db_mock, start_idx=0, batch_size=15, db_session_factory=lambda: db_mock)
         
         assert res["status"] == "FETCHING"
         assert llm.chat.call_count == 0  # Não chamou LLM novamente!
@@ -310,7 +310,7 @@ class TestPNCPQuickDiscard:
         db_mock.query.return_value.filter_by.return_value.first.return_value = ws_mock
         mock_db_window(db_mock, [cand1, cand2])
         
-        res = dispatcher.obter_ou_avaliar_janela(workspace_id="ws_test", db=db_mock, start_idx=0, batch_size=15)
+        res = dispatcher.obter_ou_avaliar_janela(workspace_id="ws_test", db=db_mock, start_idx=0, batch_size=15, db_session_factory=lambda: db_mock)
         
         assert res["status"] == "COMPLETED"
         assert cand1.triagem_resultado == "DISCARD"
@@ -348,7 +348,7 @@ class TestPNCPQuickDiscard:
         ]
         
         # Consulta no índice 13 (gatilho de prefetch da próxima janela)
-        res = dispatcher.obter_ou_avaliar_janela(workspace_id="ws_test", db=db_mock, start_idx=13, batch_size=15, trigger_prefetch=True)
+        res = dispatcher.obter_ou_avaliar_janela(workspace_id="ws_test", db=db_mock, start_idx=13, batch_size=15, trigger_prefetch=True, db_session_factory=lambda: db_mock)
         
         assert res["status"] == "COMPLETED"
         assert dispatcher.is_window_completed("ws_test", 15) or dispatcher.is_window_fetching("ws_test", 15)
