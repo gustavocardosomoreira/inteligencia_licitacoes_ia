@@ -8,11 +8,124 @@ don't match the workspace criteria before expensive deep analysis.
 Refs: #75 [maestro-logic] T11: PNCP Quick Discard
 """
 import logging
+import json
 from dataclasses import dataclass, field
-from typing import List, Dict, Any, Optional, Literal
+from typing import List, Dict, Any, Optional
+
+from app.llm.router import RouterLLM
+from app.schemas.pncp_discard import AvaliacaoItem, AvaliacaoLoteResponse
 
 logger = logging.getLogger(__name__)
 
+
+def reconciliar_resultados_lote(
+    requested_ids: List[int],
+    returned_results: List[AvaliacaoItem]
+) -> List[AvaliacaoItem]:
+    """
+    Reconcilia o lote de IDs solicitados contra os resultados retornados pelo LLM.
+    - Preserva a integridade e ordem de `requested_ids`.
+    - Aplica Fail-Open (is_irrelevant=False) para qualquer ID omitido pelo LLM.
+    - Ignora IDs alucinados que não faziam parte do lote original.
+    """
+    requested_set = set(requested_ids)
+    returned_map = {r.candidate_id: r for r in returned_results if r.candidate_id in requested_set}
+
+    reconciled = []
+    for cid in requested_ids:
+        if cid in returned_map:
+            reconciled.append(returned_map[cid])
+        else:
+            reconciled.append(
+                AvaliacaoItem(
+                    candidate_id=cid,
+                    reason="Omitido pelo LLM (Fail-Open de Segurança). Mantido para análise profunda.",
+                    confidence="low",
+                    is_irrelevant=False
+                )
+            )
+    return reconciled
+
+
+HARD_EXCEPTION_KEYWORDS = [
+    "serviço técnico especializado",
+    "servico tecnico especializado",
+    "engenharia",
+    "reforma",
+    "obra",
+    "obras",
+    "projeto básico",
+    "projeto executivo",
+    "manutenção predial",
+    "manutencao predial",
+    "sinapi",
+    "emop",
+    "manutenção de ar condicionado",
+    "troca de portas",
+]
+
+GENERIC_NON_DESCRIPT_TERMS = {
+    "serviço", "serviços", "servico", "servicos",
+    "compra", "compras",
+    "aquisição", "aquisicao",
+    "material", "materiais",
+    "fornecimento", "fornecimentos",
+    "contratação", "contratacao",
+    "prestação", "prestacao",
+    "item", "itens",
+}
+
+
+def aplicar_defesa_em_profundidade(
+    candidates: List[Dict[str, Any]],
+    evaluations: List[AvaliacaoItem]
+) -> List[AvaliacaoItem]:
+    """
+    Aplica camada de Defesa em Profundidade contra alucinações de descarte rápido do LLM.
+    Se o LLM tiver marcado `is_irrelevant=True`, verifica se o candidato cai em:
+    1. 'Non-Descript Item' (título/descrição com apenas 1 termo genérico).
+    2. 'Engineering Vocabulary Trap' (termos técnicos de engenharia/serviços padronizados).
+    Caso positivo, reverte para `is_irrelevant=False` e anexa aviso de auditoria.
+    """
+    cand_by_id = {c.get("id"): c for c in candidates}
+    updated_evaluations = []
+
+    for ev in evaluations:
+        if not ev.is_irrelevant:
+            updated_evaluations.append(ev)
+            continue
+
+        cand = cand_by_id.get(ev.candidate_id, {})
+        title = (cand.get("title") or "").strip().lower()
+        desc = (cand.get("descricao") or cand.get("description") or "").strip().lower()
+        full_text = f"{title} {desc}".strip()
+
+        # Check Non-Descript item (e.g. title is simply 'Serviço' or empty description with single generic word)
+        words = [w for w in title.split() if w]
+        is_non_descript = False
+        if len(words) <= 1 and (not words or words[0] in GENERIC_NON_DESCRIPT_TERMS):
+            is_non_descript = True
+        elif title in GENERIC_NON_DESCRIPT_TERMS and not desc:
+            is_non_descript = True
+
+        # Check Engineering Vocabulary Trap
+        is_engineering_trap = any(keyword in full_text for keyword in HARD_EXCEPTION_KEYWORDS)
+
+        if is_non_descript or is_engineering_trap:
+            motivo_override = "Non-Descript Item" if is_non_descript else "Vocabulário de Engenharia / Exceção Sensível"
+            new_reason = f"[DEFESA EM PROFUNDIDADE: {motivo_override}] {ev.reason}"
+            updated_evaluations.append(
+                AvaliacaoItem(
+                    candidate_id=ev.candidate_id,
+                    reason=new_reason,
+                    confidence="low",
+                    is_irrelevant=False
+                )
+            )
+        else:
+            updated_evaluations.append(ev)
+
+    return updated_evaluations
 
 @dataclass
 class QuickDiscardResult:
@@ -21,8 +134,8 @@ class QuickDiscardResult:
     title: str
     discarded: bool
     razoes: List[str] = field(default_factory=list)
-    score_rapido: float = 0.0  # 0-100, only set if not discarded
-
+    score_rapido: float = 0.0  # Optional heuristic score
+    confidence: str = "low"    # low, medium, high
 
 @dataclass
 class QuickDiscardReport:
@@ -33,143 +146,123 @@ class QuickDiscardReport:
     resultados: List[QuickDiscardResult]
     razoes_comuns: List[str] = field(default_factory=list)
 
-
-# ── Rejection Thresholds ──────────────────────────────────────────────────
-
-# Keywords that indicate clearly different domain (NOT procurement modality)
-# These are terms from completely unrelated domains that should trigger discard
-_KEYWORDS_IRRELEVANT = [
-    "medicamentos hospitalares",  # Medical domain
-    "veículos automotores",       # Automotive domain
-    "softwares de gestão",        # IT domain (generic)
-    "alimentos perecíveis",       # Food service domain
-    "material hospitalar",        # Medical domain
-    "equipamentos médicos",       # Medical domain
-]
-
-# Price mismatch thresholds (percentage)
-_PRECO_TOLERANCIA_ALTA = 0.5  # 50% above reference
-_PRECO_TOLERANCIA_BAIXA = 0.3  # 30% below reference (suspiciously cheap)
-
-# Minimum score threshold for quick pass
-_SCORE_MINIMO = 30.0
-
-
-def verificar_relevancia_rapida(
-    candidate_title: str,
-    candidate_descricao: str,
-    criterios: Dict[str, Any],
-) -> List[str]:
-    """
-    Quick relevance check against workspace criteria.
-    Returns list of rejection reasons (empty if candidate passes).
-    """
-    razoes = []
-    texto = f"{candidate_title} {candidate_descricao}".lower()
-
-    # Check for irrelevant keywords
-    for kw in _KEYWORDS_IRRELEVANT:
-        if kw in texto:
-            razoes.append(f"Contém termo irrelevante: '{kw}'")
-
-    # Check object type mismatch
-    tipo_objeto = criterios.get("tipo_objeto", "").lower()
-    if tipo_objeto and tipo_objeto not in texto:
-        razoes.append(f"Tipo de objeto '{tipo_objeto}' não encontrado no título/descrição")
-
-    # Check UF (state) mismatch
-    ufs = criterios.get("ufs", [])
-    if ufs:
-        uf_match = any(uf.lower() in texto for uf in ufs)
-        if not uf_match:
-            razoes.append(f"UF(s) {ufs} não encontrada no título/descrição")
-
-    return razoes
-
-
-def verificar_preco_rapido(
-    candidate_preco: Optional[float],
-    preco_referencia: Optional[float],
-) -> List[str]:
-    """
-    Quick price check against reference price.
-    Returns list of rejection reasons (empty if price is acceptable).
-    """
-    razoes = []
-
-    if candidate_preco is None or preco_referencia is None:
-        return razoes  # Can't check price without reference
-
-    if preco_referencia <= 0:
-        return razoes
-
-    diferenca = (candidate_preco - preco_referencia) / preco_referencia
-
-    if diferenca > _PRECO_TOLERANCIA_ALTA:
-        razoes.append(
-            f"Preço {diferenca*100:.1f}% acima do referencial "
-            f"(máx. {_PRECO_TOLERANCIA_ALTA*100:.0f}%)"
-        )
-    elif diferenca < -_PRECO_TOLERANCIA_BAIXA:
-        razoes.append(
-            f"Preço suspeitosamente baixo ({diferenca*100:.1f}% abaixo do referencial)"
-        )
-
-    return razoes
-
-
-def verificar_score_rapido(
-    candidate_data: Dict[str, Any],
-    criterios: Dict[str, Any],
-) -> float:
-    """
-    Calculate a quick relevance score (0-100) without LLM calls.
-    Uses simple heuristics for fast screening.
-    """
-    score = 50.0  # Base score
-
-    # Title match bonus
-    title = candidate_data.get("title", "").lower()
-    descricao = candidate_data.get("descricao", "").lower()
-    texto = f"{title} {descricao}"
-
-    # Check for key terms from criteria
-    palavras_chave = criterios.get("palavras_chave", [])
-    if palavras_chave:
-        matches = sum(1 for p in palavras_chave if p.lower() in texto)
-        score += min(30.0, matches * 10.0)
-
-    # Check for object type match
-    tipo_objeto = criterios.get("tipo_objeto", "").lower()
-    if tipo_objeto and tipo_objeto in texto:
-        score += 15.0
-
-    # Check for UF match
-    ufs = criterios.get("ufs", [])
-    if ufs and any(uf.lower() in texto for uf in ufs):
-        score += 10.0
-
-    # Check price if available
-    preco = candidate_data.get("preco")
-    preco_ref = criterios.get("preco_referencia")
-    if preco and preco_ref and preco_ref > 0:
-        diferenca = abs(preco - preco_ref) / preco_ref
-        if diferenca < 0.2:
-            score += 15.0  # Close to reference
-        elif diferenca < 0.5:
-            score += 5.0   # Reasonable range
-
-    return min(100.0, max(0.0, score))
-
-
 class PNCPQuickDiscard:
     """
-    Performs fast rejection of irrelevant PNCP candidates.
-
-    Usage:
-        discard = PNCPQuickDiscard()
-        report = discard.analisar_rapido(candidates, criterios)
+    Performs fast rejection of irrelevant PNCP candidates using an LLM in batches of up to 15 items.
     """
+    def __init__(self, llm=None):
+        self.llm = llm or RouterLLM()
+
+    def avaliar_lote_llm(
+        self,
+        candidates_batch: List[Dict[str, Any]],
+        criterios: Dict[str, Any]
+    ) -> List[AvaliacaoItem]:
+        """
+        Avalia um lote de até 15 candidatos em uma única chamada ao LLM.
+        Aplica:
+        1. Prompt estruturado com Reason-First CoT e regras de classificação de objeto.
+        2. Instrução coercitiva para não omitir nem agrupar candidatos.
+        3. Set-Diff Reconciliation para garantir Fail-Open em qualquer omissão.
+        4. Defesa em Profundidade contra alucinações em Hard Exceptions.
+        """
+        if len(candidates_batch) > 15:
+            raise ValueError(f"O tamanho do lote ({len(candidates_batch)}) excede o máximo de 15 candidatos.")
+
+        if not candidates_batch:
+            return []
+
+        requested_ids = [c.get("id") for c in candidates_batch if c.get("id") is not None]
+
+        # Micro-skill Object Classification rules
+        obj_class = criterios.get("tipo_objeto", "Bem")
+        if obj_class == "Serviço":
+            obj_rule = "Atenção: Trata-se de SERVIÇO. Avalie o escopo e os KPIs/SLAs se existirem."
+        elif obj_class == "Contratação Integrada":
+            obj_rule = "Atenção: Trata-se de CONTRATAÇÃO INTEGRADA. Avalie o projeto/obra como um todo."
+        else:
+            obj_rule = "Atenção: Trata-se de BEM. Avalie item a item rigorosamente."
+
+        # Format candidate batch
+        candidates_formatted = []
+        for c in candidates_batch:
+            cid = c.get("id")
+            title = c.get("title", "")
+            desc = c.get("descricao") or c.get("description") or ""
+            itens = c.get("itens_pncp", [])
+            itens_str = json.dumps(itens, ensure_ascii=False) if itens else "Nenhum item PNCP estruturado disponível."
+            candidates_formatted.append(
+                f"--- Candidato ID {cid} ---\n"
+                f"Título: {title}\n"
+                f"Descrição: {desc}\n"
+                f"Itens PNCP: {itens_str}\n"
+            )
+        candidates_block = "\n".join(candidates_formatted)
+
+        prompt = (
+            "Você é um avaliador rápido de licitações. Sua tarefa é decidir se cada edital (candidato) "
+            "deve ser DESCARTADO IMEDIATAMENTE (is_irrelevant=true) porque é claramente irrelevante para os critérios (0% match).\n"
+            f"{obj_rule}\n\n"
+            "Exceções importantes (NÃO descarte se):\n"
+            "- Itens são descritos de forma genérica ('Non-Descript Items') mas podem ser o que queremos.\n"
+            "- Vocabulário de engenharia que pode encobrir os itens procurados.\n\n"
+            f"=== Critérios do Usuário ===\n{json.dumps(criterios, ensure_ascii=False)}\n\n"
+            f"=== Lote de Candidatos (Total: {len(candidates_batch)}) ===\n{candidates_block}\n\n"
+            "ATENÇÃO: Você DEVE avaliar exatamente todos os candidatos fornecidos e retornar um array JSON 'avaliacoes' "
+            "com exatamente um objeto por candidate_id. NUNCA pule, omita ou agrupe candidatos.\n"
+            "Cada objeto DEVE conter 'candidate_id', 'reason' (justificativa minuciosa antes da decisão), "
+            "'confidence' ('low'|'medium'|'high') e 'is_irrelevant' (true/false).\n\n"
+            "Retorne APENAS um JSON no formato:\n"
+            '{"avaliacoes": [{"candidate_id": 1, "reason": "...", "confidence": "high", "is_irrelevant": true}]}'
+        )
+
+        returned_evaluations: List[AvaliacaoItem] = []
+        try:
+            resposta = self.llm.chat([
+                {"role": "system", "content": "Você é um assistente rápido de triagem. Responda apenas em JSON estrito seguindo o schema."},
+                {"role": "user", "content": prompt}
+            ])
+            texto = resposta.get("content", resposta) if isinstance(resposta, dict) else str(resposta)
+            if "```json" in texto:
+                texto = texto.split("```json")[1].split("```")[0].strip()
+            elif "```" in texto:
+                texto = texto.split("```")[1].split("```")[0].strip()
+
+            parsed = json.loads(texto)
+            raw_list = parsed.get("avaliacoes", [])
+            for item_dict in raw_list:
+                try:
+                    returned_evaluations.append(AvaliacaoItem(**item_dict))
+                except Exception as item_err:
+                    logger.warning(f"Erro ao instanciar AvaliacaoItem: {item_err}")
+        except Exception as e:
+            logger.warning(f"Erro no LLM Quick Discard Batch: {e}")
+
+        # Step 2: Set-Diff Reconciliation
+        reconciled = reconciliar_resultados_lote(requested_ids, returned_evaluations)
+
+        # Step 3: Defense in Depth
+        final_evaluations = aplicar_defesa_em_profundidade(candidates_batch, reconciled)
+
+        return final_evaluations
+
+    def avaliar_candidato_llm(self, candidate_data: Dict[str, Any], criterios: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Compatibilidade legada para avaliação de 1 candidato isolado.
+        Delega para avaliar_lote_llm.
+        """
+        cid = candidate_data.get("id", 1)
+        if candidate_data.get("id") is None:
+            candidate_data = {**candidate_data, "id": cid}
+        evaluations = self.avaliar_lote_llm([candidate_data], criterios)
+        if evaluations:
+            ev = evaluations[0]
+            return {
+                "is_irrelevant": ev.is_irrelevant,
+                "confidence": ev.confidence,
+                "reason": ev.reason
+            }
+        return {"is_irrelevant": False, "confidence": "low", "reason": "Erro na avaliação"}
 
     def analisar_rapido(
         self,
@@ -177,56 +270,43 @@ class PNCPQuickDiscard:
         criterios: Dict[str, Any],
         preco_referencia: Optional[float] = None,
     ) -> QuickDiscardReport:
-        """
-        Analyze candidates and quickly reject irrelevant ones.
-
-        Args:
-            candidates: List of candidate dicts with:
-                - id, title, descricao, preco (optional)
-            criterios: Workspace criteria for matching
-            preco_referencia: Reference price for price checks
-
-        Returns:
-            QuickDiscardReport with discarded/maintained candidates
-        """
         resultados = []
         razoes_counter = {}
 
-        for cand in candidates:
-            cid = cand.get("id", 0)
-            title = cand.get("title", f"Candidato {cid}")
-            descricao = cand.get("descricao", "")
+        # Process in batches of 15
+        batch_size = 15
+        for i in range(0, len(candidates), batch_size):
+            batch = candidates[i:i + batch_size]
+            # Ensure each candidate has an id
+            batch_clean = []
+            for idx, c in enumerate(batch):
+                if c.get("id") is None:
+                    c_copy = dict(c)
+                    c_copy["id"] = i + idx + 1
+                    batch_clean.append(c_copy)
+                else:
+                    batch_clean.append(c)
 
-            # Relevance check
-            razoes = verificar_relevancia_rapida(title, descricao, criterios)
+            evaluations = self.avaliar_lote_llm(batch_clean, criterios)
 
-            # Price check
-            preco_razoes = verificar_preco_rapido(
-                cand.get("preco"), preco_referencia
-            )
-            razoes.extend(preco_razoes)
+            cands_by_id = {c.get("id"): c for c in batch_clean}
+            for ev in evaluations:
+                cand_info = cands_by_id.get(ev.candidate_id, {})
+                title = cand_info.get("title", f"Candidato {ev.candidate_id}")
+                if ev.is_irrelevant:
+                    razoes_counter[ev.reason] = razoes_counter.get(ev.reason, 0) + 1
 
-            # Quick score
-            score = verificar_score_rapido(cand, criterios)
+                resultados.append(QuickDiscardResult(
+                    candidate_id=ev.candidate_id,
+                    title=title,
+                    discarded=ev.is_irrelevant,
+                    razoes=[ev.reason] if ev.reason else [],
+                    score_rapido=0.0,
+                    confidence=ev.confidence
+                ))
 
-            # Determine if discarded
-            discarded = len(razoes) > 0 or score < _SCORE_MINIMO
-
-            # Count rejection reasons
-            for razao in razoes:
-                razoes_counter[razao] = razoes_counter.get(razao, 0) + 1
-
-            resultados.append(QuickDiscardResult(
-                candidate_id=cid,
-                title=title,
-                discarded=discarded,
-                razoes=razoes,
-                score_rapido=score,
-            ))
-
-        # Common rejection reasons (appearing in >30% of discarded)
         discarded_count = sum(1 for r in resultados if r.discarded)
-        threshold = max(1, int(discarded_count * 0.3))
+        threshold = max(1, int(discarded_count * 0.3)) if discarded_count > 0 else 1
         razoes_comuns = [r for r, count in razoes_counter.items() if count >= threshold]
 
         return QuickDiscardReport(
@@ -236,3 +316,138 @@ class PNCPQuickDiscard:
             resultados=resultados,
             razoes_comuns=razoes_comuns,
         )
+
+
+class PNCPQuickDiscardWindowDispatcher:
+    """
+    Gerencia a avaliação de janelas (batches de 15) de candidatos com prefetching preguiçoso (Lazy Windowing).
+    Garante idempotência de chamadas concorrentes através de travas de estado in-memory.
+    """
+    def __init__(self, quick_discard: Optional[PNCPQuickDiscard] = None):
+        self.quick_discard = quick_discard or PNCPQuickDiscard()
+        self._window_states: Dict[str, str] = {}  # "ws_id:start_idx" -> "PENDING" | "FETCHING" | "COMPLETED"
+
+    def _get_window_key(self, workspace_id: str, start_idx: int) -> str:
+        return f"{workspace_id}:{start_idx}"
+
+    def is_window_fetching(self, workspace_id: str, start_idx: int) -> bool:
+        return self._window_states.get(self._get_window_key(workspace_id, start_idx)) == "FETCHING"
+
+    def is_window_completed(self, workspace_id: str, start_idx: int) -> bool:
+        return self._window_states.get(self._get_window_key(workspace_id, start_idx)) == "COMPLETED"
+
+    def obter_ou_avaliar_janela(
+        self,
+        workspace_id: str,
+        db: Any,
+        start_idx: int = 0,
+        batch_size: int = 15,
+        trigger_prefetch: bool = True
+    ) -> Dict[str, Any]:
+        """
+        Obtém candidatos na fatia [start_idx, start_idx + batch_size).
+        Se houver candidatos sem triagem_resultado:
+        - Aplica trava FETCHING para idempotência.
+        - Executa avaliar_lote_llm.
+        - Persiste os resultados no banco de dados.
+        Se trigger_prefetch=True e o índice estiver no limiar de gatilho (>= batch_size - 2),
+        dispara a avaliação da próxima janela [start_idx + batch_size, ...).
+        """
+        from app.db.workspace_models import Workspace, WorkspaceCandidate
+
+        # Normaliza início do batch para múltiplos de batch_size
+        batch_start = (start_idx // batch_size) * batch_size
+        window_key = self._get_window_key(workspace_id, batch_start)
+
+        if self._window_states.get(window_key) == "FETCHING":
+            return {"status": "FETCHING", "candidatos": [], "workspace_id": workspace_id, "start_idx": batch_start}
+
+        # 1. Buscar workspace e critérios
+        ws = db.query(Workspace).filter_by(id=workspace_id).first()
+        criterios = {}
+        if ws and getattr(ws, "criterios_json", None):
+            try:
+                criterios = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json
+            except Exception:
+                criterios = {}
+
+        # 2. Consultar candidatos da janela
+        cands_query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
+        if hasattr(WorkspaceCandidate, "blended_rank"):
+            cands_query = cands_query.order_by(WorkspaceCandidate.blended_rank.asc(), WorkspaceCandidate.id.asc())
+        else:
+            cands_query = cands_query.order_by(WorkspaceCandidate.id.asc())
+
+        cands = cands_query.offset(batch_start).limit(batch_size).all()
+
+        if not cands:
+            return {"status": "COMPLETED", "candidatos": [], "workspace_id": workspace_id, "start_idx": batch_start}
+
+        # 3. Verificar quais candidatos precisam de avaliação
+        cands_pendentes = [c for c in cands if getattr(c, "triagem_resultado", None) is None]
+
+        if cands_pendentes:
+            self._window_states[window_key] = "FETCHING"
+            try:
+                # Prepara dicionários para o LLM
+                batch_dicts = []
+                for c in cands_pendentes:
+                    itens = []
+                    if getattr(c, "itens_pncp_json", None):
+                        try:
+                            itens = json.loads(c.itens_pncp_json)
+                        except Exception:
+                            itens = []
+                    batch_dicts.append({
+                        "id": c.id,
+                        "title": c.title,
+                        "descricao": getattr(c, "description", None) or getattr(c, "descricao", ""),
+                        "itens_pncp": itens
+                    })
+
+                evaluations = self.quick_discard.avaliar_lote_llm(batch_dicts, criterios)
+                eval_by_id = {ev.candidate_id: ev for ev in evaluations}
+
+                for c in cands_pendentes:
+                    ev = eval_by_id.get(c.id)
+                    if ev:
+                        c.triagem_resultado = "DISCARD" if ev.is_irrelevant else "KEEP"
+                        c.triagem_justificativa = ev.reason
+                        if hasattr(c, "triagem_confianca"):
+                            c.triagem_confianca = ev.confidence
+
+                db.commit()
+                self._window_states[window_key] = "COMPLETED"
+            except Exception as e:
+                logger.error(f"Erro ao avaliar janela {window_key}: {e}")
+                self._window_states[window_key] = "PENDING"
+        else:
+            self._window_states[window_key] = "COMPLETED"
+
+        # 4. Trigger Prefetch para a próxima janela se estivermos no limiar (ex: item 13 ou 14)
+        if trigger_prefetch:
+            index_in_batch = start_idx - batch_start
+            if index_in_batch >= (batch_size - 2) or start_idx >= (batch_start + batch_size - 2):
+                next_batch_start = batch_start + batch_size
+                next_key = self._get_window_key(workspace_id, next_batch_start)
+                if self._window_states.get(next_key) not in ("FETCHING", "COMPLETED"):
+                    # Dispara avaliação antecipada da próxima janela
+                    self.obter_ou_avaliar_janela(
+                        workspace_id=workspace_id,
+                        db=db,
+                        start_idx=next_batch_start,
+                        batch_size=batch_size,
+                        trigger_prefetch=False
+                    )
+
+        descartados = sum(1 for c in cands if getattr(c, "triagem_resultado", None) == "DISCARD")
+        mantidos = len(cands) - descartados
+
+        return {
+            "status": "COMPLETED",
+            "workspace_id": workspace_id,
+            "start_idx": batch_start,
+            "candidatos": cands,
+            "descartados": descartados,
+            "mantidos": mantidos
+        }
