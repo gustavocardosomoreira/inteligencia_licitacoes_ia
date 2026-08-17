@@ -1,9 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Plus, Trash2, ArrowUp, ArrowDown, Edit2, CheckCircle2, XCircle, ShieldAlert, Cpu, ExternalLink, Activity, Power, DollarSign, Layers, GripVertical } from 'lucide-react';
+import { useWorkspaceStore } from '../store/workspaceStore';
+import { Settings, Plus, Trash2, ArrowUp, ArrowDown, Edit2, CheckCircle2, XCircle, ShieldAlert, Cpu, ExternalLink, Activity, Power, DollarSign, Layers, GripVertical, Sparkles, Eye, EyeOff, PanelRight } from 'lucide-react';
 
 const API_BASE = 'http://localhost:8000/api';
 
 export function ConfigPage() {
+  const showThinking = useWorkspaceStore((state) => state.showThinking);
+  const setShowThinking = useWorkspaceStore((state) => state.setShowThinking);
+  const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
+  const setDefaultChatLayout = useWorkspaceStore((state) => state.setDefaultChatLayout);
+
   const [providers, setProviders] = useState([]);
   const [statusData, setStatusData] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -384,7 +390,96 @@ export function ConfigPage() {
             </div>
           </form>
         </div>
-      )}
+      {/* Preferências do Agente Maestro & Chat */}
+      <div className="codex-card" style={{ marginBottom: '24px', padding: '20px 24px', backgroundColor: 'var(--color-surface)', borderLeft: '4px solid #0284c7' }}>
+        <h3 style={{ fontSize: '15px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px' }}>
+          <Sparkles size={16} color="#0284c7" /> Preferências do Agente Maestro & Chat
+        </h3>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+          {/* Verbosity / Thinking Control */}
+          <div style={{ padding: '14px', backgroundColor: 'var(--color-surface-subtle)', borderRadius: '8px', border: '1px solid var(--color-border)' }}>
+            <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              {showThinking ? <Eye size={13} color="#0284c7" /> : <EyeOff size={13} color="#64748b" />}
+              Exibição de Raciocínio (Chain-of-Thought)
+            </div>
+            <div style={{ fontSize: '11.5px', color: 'var(--color-text-muted)', marginBottom: '10px' }}>
+              Controla se as etapas internas e raciocínios dos subagentes são exibidos no chat.
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setShowThinking(false)}
+                className={`codex-pill-btn ${!showThinking ? '' : 'codex-pill-btn-secondary'}`}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '11px',
+                  backgroundColor: !showThinking ? '#0284c7' : 'transparent',
+                  color: !showThinking ? '#ffffff' : 'var(--color-text-secondary)',
+                  border: !showThinking ? '1px solid #0284c7' : '1px solid var(--color-border)'
+                }}
+              >
+                Modo Conciso (Padrão)
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowThinking(true)}
+                className={`codex-pill-btn ${showThinking ? '' : 'codex-pill-btn-secondary'}`}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '11px',
+                  backgroundColor: showThinking ? '#0284c7' : 'transparent',
+                  color: showThinking ? '#ffffff' : 'var(--color-text-secondary)',
+                  border: showThinking ? '1px solid #0284c7' : '1px solid var(--color-border)'
+                }}
+              >
+                Modo Detalhado (CoT Ativo)
+              </button>
+            </div>
+          </div>
+
+          {/* Default Window Layout */}
+          <div style={{ padding: '14px', backgroundColor: 'var(--color-surface-subtle)', borderRadius: '8px', border: '1px solid var(--color-border)' }}>
+            <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <PanelRight size={13} color="#0284c7" />
+              Comportamento de Abertura do Chat (Desktop)
+            </div>
+            <div style={{ fontSize: '11.5px', color: 'var(--color-text-muted)', marginBottom: '10px' }}>
+              Define se ao clicar no botão ícone o assistente abre como janela flutuante inferior ou painel lateral.
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setDefaultChatLayout('floating')}
+                className={`codex-pill-btn ${defaultChatLayout === 'floating' ? '' : 'codex-pill-btn-secondary'}`}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '11px',
+                  backgroundColor: defaultChatLayout === 'floating' ? '#0284c7' : 'transparent',
+                  color: defaultChatLayout === 'floating' ? '#ffffff' : 'var(--color-text-secondary)',
+                  border: defaultChatLayout === 'floating' ? '1px solid #0284c7' : '1px solid var(--color-border)'
+                }}
+              >
+                Janela Central Inferior
+              </button>
+              <button
+                type="button"
+                onClick={() => setDefaultChatLayout('drawer')}
+                className={`codex-pill-btn ${defaultChatLayout === 'drawer' ? '' : 'codex-pill-btn-secondary'}`}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '11px',
+                  backgroundColor: defaultChatLayout === 'drawer' ? '#0284c7' : 'transparent',
+                  color: defaultChatLayout === 'drawer' ? '#ffffff' : 'var(--color-text-secondary)',
+                  border: defaultChatLayout === 'drawer' ? '1px solid #0284c7' : '1px solid var(--color-border)'
+                }}
+              >
+                Painel Lateral (Drawer)
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Providers Detailed List */}
       {loading && providers.length === 0 ? (

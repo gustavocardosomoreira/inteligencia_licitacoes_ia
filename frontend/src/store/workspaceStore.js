@@ -674,6 +674,37 @@ export const useWorkspaceStore = create((set, get) => ({
       alert(`Falha ao exportar relatório: ${err.message}`);
       return false;
     }
+  },
+
+  // ── Preferências do Usuário (Chat & Raciocínio) ──────────────────────────
+  showThinking: (() => {
+    try {
+      return localStorage.getItem('maestro_show_thinking') === 'true';
+    } catch {
+      return false;
+    }
+  })(),
+
+  defaultChatLayout: (() => {
+    try {
+      return localStorage.getItem('maestro_default_chat_layout') || 'floating';
+    } catch {
+      return 'floating';
+    }
+  })(),
+
+  setShowThinking: (show) => {
+    try {
+      localStorage.setItem('maestro_show_thinking', String(show));
+    } catch {}
+    set({ showThinking: show });
+  },
+
+  setDefaultChatLayout: (layout) => {
+    try {
+      localStorage.setItem('maestro_default_chat_layout', layout);
+    } catch {}
+    set({ defaultChatLayout: layout });
   }
 }));
 

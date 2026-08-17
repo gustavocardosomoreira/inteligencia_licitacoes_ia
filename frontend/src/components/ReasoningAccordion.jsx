@@ -16,6 +16,7 @@ export default function ReasoningAccordion({
   subagentId = null,
   defaultExpanded = false,
   onCitationClick,
+  onInspectSubagent
 }) {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
   const [lastSeenCount, setLastSeenCount] = useState(0);
@@ -50,40 +51,65 @@ export default function ReasoningAccordion({
     }
   }, [isExpanded, filteredThoughts.length]);
 
-  // Auto-expand on first thought
   useEffect(() => {
-    if (filteredThoughts.length > 0 && prevThoughtCountRef.current === 0) {
-      // Don't auto-expand, just show the badge
-    }
     prevThoughtCountRef.current = filteredThoughts.length;
   }, [filteredThoughts.length]);
 
   if (filteredThoughts.length === 0) return null;
 
-  const label = subagentId
-    ? `[${subagentId}] (${filteredThoughts.length} pensamentos)`
-    : `Raciocínio do agente (${filteredThoughts.length} pensamentos)`;
-
   return (
     <div className="reasoning-accordion">
-      <button
-        className="reasoning-accordion__trigger"
-        onClick={() => setIsExpanded(!isExpanded)}
-        aria-expanded={isExpanded}
-      >
-        <span className="reasoning-accordion__icon">
-          {isExpanded ? '▼' : '▶'}
-        </span>
-        <span className="reasoning-accordion__label">{label}</span>
-        {unreadCount > 0 && (
-          <span className="reasoning-accordion__badge">{unreadCount}</span>
-        )}
-        {!isExpanded && filteredThoughts.length > 0 && (
-          <span className="reasoning-accordion__new-indicator">
-            Novos pensamentos
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+        <button
+          className="reasoning-accordion__trigger"
+          onClick={() => setIsExpanded(!isExpanded)}
+          aria-expanded={isExpanded}
+          style={{ flex: 1 }}
+        >
+          <span className="reasoning-accordion__icon">
+            {isExpanded ? '▼' : '▶'}
           </span>
+          <span className="reasoning-accordion__label">
+            {subagentId ? `Subagente ${subagentId} (${filteredThoughts.length} pensamentos)` : `Raciocínio do agente (${filteredThoughts.length} pensamentos)`}
+          </span>
+          {unreadCount > 0 && (
+            <span className="reasoning-accordion__badge">{unreadCount}</span>
+          )}
+        </button>
+
+        {subagentId && onInspectSubagent && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspectSubagent({
+                subagent_id: subagentId,
+                name: `Subagente ${subagentId}`,
+                text: filteredThoughts.map((t) => t.text || JSON.stringify(t)).join('\n')
+              });
+            }}
+            className="interactive-chip"
+            style={{
+              padding: '2px 8px',
+              fontSize: '10px',
+              fontWeight: '700',
+              fontFamily: 'var(--font-mono)',
+              borderRadius: '4px',
+              backgroundColor: 'rgba(56, 189, 248, 0.15)',
+              border: '1px solid rgba(56, 189, 248, 0.4)',
+              color: '#38bdf8',
+              cursor: 'pointer',
+              marginRight: '8px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px'
+            }}
+            title="Abrir detalhes e transcript do subagente"
+          >
+            <span>Inspecionar</span>
+          </button>
         )}
-      </button>
+      </div>
 
       {isExpanded && (
         <div className="reasoning-accordion__content" ref={contentRef}>
@@ -103,7 +129,7 @@ export default function ReasoningAccordion({
 /**
  * GroupedReasoning — Renders all subagent groups + main agent thoughts.
  */
-export function GroupedReasoning({ thoughts = [], onCitationClick }) {
+export function GroupedReasoning({ thoughts = [], onCitationClick, onInspectSubagent }) {
   const subagentIds = useMemo(() => {
     const ids = new Set();
     thoughts.forEach((t) => {
@@ -121,6 +147,7 @@ export function GroupedReasoning({ thoughts = [], onCitationClick }) {
         thoughts={thoughts}
         subagentId={null}
         onCitationClick={onCitationClick}
+        onInspectSubagent={onInspectSubagent}
       />
 
       {/* Subagent groups */}
@@ -130,6 +157,7 @@ export function GroupedReasoning({ thoughts = [], onCitationClick }) {
           thoughts={thoughts}
           subagentId={id}
           onCitationClick={onCitationClick}
+          onInspectSubagent={onInspectSubagent}
         />
       ))}
     </div>

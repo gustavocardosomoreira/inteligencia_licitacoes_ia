@@ -4,7 +4,8 @@ import { HomePage } from './pages/HomePage';
 import { WorkspacePage } from './pages/WorkspacePage';
 import { ConfigPage } from './pages/ConfigPage';
 import { LLMStatusBar } from './components/LLMStatusBar';
-import { LayoutGrid, FolderGit2, Settings, Sparkles } from 'lucide-react';
+import { ChatUIPrototype } from './components/prototype/ChatUIPrototype';
+import { LayoutGrid, FolderGit2, Settings, Sparkles, Smartphone } from 'lucide-react';
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -84,6 +85,15 @@ export default function App() {
           )}
 
           <button
+            onClick={() => setActiveTab('prototype')}
+            className={`codex-pill-btn ${activeTab === 'prototype' ? '' : 'codex-pill-btn-secondary'}`}
+            style={{ padding: '4px 10px', fontSize: '12px', backgroundColor: activeTab === 'prototype' ? '#0284c7' : 'rgba(2, 132, 199, 0.1)', color: activeTab === 'prototype' ? '#ffffff' : '#0284c7', borderColor: '#38bdf8' }}
+            title="Explorar Protótipo Interativo Desktop & Mobile"
+          >
+            <Smartphone size={13} /> 🔬 Protótipo UI
+          </button>
+
+          <button
             onClick={() => setActiveTab('config')}
             className={`codex-pill-btn ${activeTab === 'config' ? '' : 'codex-pill-btn-secondary'}`}
             style={{ padding: '4px 10px', fontSize: '12px' }}
@@ -98,6 +108,7 @@ export default function App() {
         <ErrorBoundary key={activeTab}>
           {activeTab === 'home' && <HomePage />}
           {activeTab === 'workspace' && <WorkspacePage />}
+          {activeTab === 'prototype' && <ChatUIPrototype />}
           {activeTab === 'config' && <ConfigPage />}
         </ErrorBoundary>
       </main>
