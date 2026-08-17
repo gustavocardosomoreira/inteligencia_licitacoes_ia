@@ -14,7 +14,6 @@ class AvaliacaoItem(BaseModel):
     """
     candidate_id: int = Field(description="ID único do candidato no banco de dados")
     reason: str = Field(description="Justificativa minuciosa e fundamentada da análise preliminar de pertinência")
-    confidence: Literal["low", "medium", "high"] = Field(default="low", description="Nível de confiança da avaliação")
     is_irrelevant: bool = Field(description="Verdadeiro se o candidato deve ser descartado imediatamente por ser claramente irrelevante (0% match)")
 
 

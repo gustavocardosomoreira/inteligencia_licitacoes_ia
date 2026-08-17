@@ -9,11 +9,25 @@ Refs: #75 [maestro-logic] T11: PNCP Quick Discard
 """
 import logging
 import json
+import threading
 from dataclasses import dataclass, field
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, NamedTuple
 
 from app.llm.router import RouterLLM
 from app.schemas.pncp_discard import AvaliacaoItem, AvaliacaoLoteResponse
+
+class WindowKey(NamedTuple):
+    workspace_id: str
+    start_idx: int
+
+@dataclass
+class WindowRequest:
+    workspace_id: str
+    db: Any
+    start_idx: int
+    batch_size: int
+    trigger_prefetch: bool
+
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +54,6 @@ def reconciliar_resultados_lote(
                 AvaliacaoItem(
                     candidate_id=cid,
                     reason="Omitido pelo LLM (Fail-Open de Segurança). Mantido para análise profunda.",
-                    confidence="low",
                     is_irrelevant=False
                 )
             )
@@ -118,7 +131,6 @@ def aplicar_defesa_em_profundidade(
                 AvaliacaoItem(
                     candidate_id=ev.candidate_id,
                     reason=new_reason,
-                    confidence="low",
                     is_irrelevant=False
                 )
             )
@@ -135,7 +147,6 @@ class QuickDiscardResult:
     discarded: bool
     razoes: List[str] = field(default_factory=list)
     score_rapido: float = 0.0  # Optional heuristic score
-    confidence: str = "low"    # low, medium, high
 
 @dataclass
 class QuickDiscardReport:
@@ -174,15 +185,6 @@ class PNCPQuickDiscard:
 
         requested_ids = [c.get("id") for c in candidates_batch if c.get("id") is not None]
 
-        # Micro-skill Object Classification rules
-        obj_class = criterios.get("tipo_objeto", "Bem")
-        if obj_class == "Serviço":
-            obj_rule = "Atenção: Trata-se de SERVIÇO. Avalie o escopo e os KPIs/SLAs se existirem."
-        elif obj_class == "Contratação Integrada":
-            obj_rule = "Atenção: Trata-se de CONTRATAÇÃO INTEGRADA. Avalie o projeto/obra como um todo."
-        else:
-            obj_rule = "Atenção: Trata-se de BEM. Avalie item a item rigorosamente."
-
         # Format candidate batch
         candidates_formatted = []
         for c in candidates_batch:
@@ -201,8 +203,7 @@ class PNCPQuickDiscard:
 
         prompt = (
             "Você é um avaliador rápido de licitações. Sua tarefa é decidir se cada edital (candidato) "
-            "deve ser DESCARTADO IMEDIATAMENTE (is_irrelevant=true) porque é claramente irrelevante para os critérios (0% match).\n"
-            f"{obj_rule}\n\n"
+            "deve ser DESCARTADO IMEDIATAMENTE (is_irrelevant=true) porque é claramente irrelevante para os critérios (0% match).\n\n"
             "Exceções importantes (NÃO descarte se):\n"
             "- Itens são descritos de forma genérica ('Non-Descript Items') mas podem ser o que queremos.\n"
             "- Vocabulário de engenharia que pode encobrir os itens procurados.\n\n"
@@ -210,10 +211,9 @@ class PNCPQuickDiscard:
             f"=== Lote de Candidatos (Total: {len(candidates_batch)}) ===\n{candidates_block}\n\n"
             "ATENÇÃO: Você DEVE avaliar exatamente todos os candidatos fornecidos e retornar um array JSON 'avaliacoes' "
             "com exatamente um objeto por candidate_id. NUNCA pule, omita ou agrupe candidatos.\n"
-            "Cada objeto DEVE conter 'candidate_id', 'reason' (justificativa minuciosa antes da decisão), "
-            "'confidence' ('low'|'medium'|'high') e 'is_irrelevant' (true/false).\n\n"
+            "Cada objeto DEVE conter 'candidate_id', 'reason' (justificativa minuciosa antes da decisão) e 'is_irrelevant' (true/false).\n\n"
             "Retorne APENAS um JSON no formato:\n"
-            '{"avaliacoes": [{"candidate_id": 1, "reason": "...", "confidence": "high", "is_irrelevant": true}]}'
+            '{"avaliacoes": [{"candidate_id": 1, "reason": "...", "is_irrelevant": true}]}'
         )
 
         returned_evaluations: List[AvaliacaoItem] = []
@@ -221,7 +221,7 @@ class PNCPQuickDiscard:
             resposta = self.llm.chat([
                 {"role": "system", "content": "Você é um assistente rápido de triagem. Responda apenas em JSON estrito seguindo o schema."},
                 {"role": "user", "content": prompt}
-            ])
+            ], response_format={"type": "json_object"})
             texto = resposta.get("content", resposta) if isinstance(resposta, dict) else str(resposta)
             if "```json" in texto:
                 texto = texto.split("```json")[1].split("```")[0].strip()
@@ -245,24 +245,6 @@ class PNCPQuickDiscard:
         final_evaluations = aplicar_defesa_em_profundidade(candidates_batch, reconciled)
 
         return final_evaluations
-
-    def avaliar_candidato_llm(self, candidate_data: Dict[str, Any], criterios: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Compatibilidade legada para avaliação de 1 candidato isolado.
-        Delega para avaliar_lote_llm.
-        """
-        cid = candidate_data.get("id", 1)
-        if candidate_data.get("id") is None:
-            candidate_data = {**candidate_data, "id": cid}
-        evaluations = self.avaliar_lote_llm([candidate_data], criterios)
-        if evaluations:
-            ev = evaluations[0]
-            return {
-                "is_irrelevant": ev.is_irrelevant,
-                "confidence": ev.confidence,
-                "reason": ev.reason
-            }
-        return {"is_irrelevant": False, "confidence": "low", "reason": "Erro na avaliação"}
 
     def analisar_rapido(
         self,
@@ -301,8 +283,7 @@ class PNCPQuickDiscard:
                     title=title,
                     discarded=ev.is_irrelevant,
                     razoes=[ev.reason] if ev.reason else [],
-                    score_rapido=0.0,
-                    confidence=ev.confidence
+                    score_rapido=0.0
                 ))
 
         discarded_count = sum(1 for r in resultados if r.discarded)
@@ -325,16 +306,25 @@ class PNCPQuickDiscardWindowDispatcher:
     """
     def __init__(self, quick_discard: Optional[PNCPQuickDiscard] = None):
         self.quick_discard = quick_discard or PNCPQuickDiscard()
-        self._window_states: Dict[str, str] = {}  # "ws_id:start_idx" -> "PENDING" | "FETCHING" | "COMPLETED"
+        self._window_states: Dict[WindowKey, str] = {}  # WindowKey -> "PENDING" | "FETCHING" | "COMPLETED"
 
-    def _get_window_key(self, workspace_id: str, start_idx: int) -> str:
-        return f"{workspace_id}:{start_idx}"
+    def _get_window_key(self, workspace_id: str, start_idx: int) -> WindowKey:
+        return WindowKey(workspace_id=workspace_id, start_idx=start_idx)
 
     def is_window_fetching(self, workspace_id: str, start_idx: int) -> bool:
         return self._window_states.get(self._get_window_key(workspace_id, start_idx)) == "FETCHING"
 
     def is_window_completed(self, workspace_id: str, start_idx: int) -> bool:
         return self._window_states.get(self._get_window_key(workspace_id, start_idx)) == "COMPLETED"
+
+    def _fetch_window_candidates(self, db: Any, workspace_id: str, batch_start: int, batch_size: int):
+        from app.db.workspace_models import WorkspaceCandidate
+        cands_query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
+        if hasattr(WorkspaceCandidate, "blended_rank"):
+            cands_query = cands_query.order_by(WorkspaceCandidate.blended_rank.asc(), WorkspaceCandidate.id.asc())
+        else:
+            cands_query = cands_query.order_by(WorkspaceCandidate.id.asc())
+        return cands_query.offset(batch_start).limit(batch_size).all()
 
     def obter_ou_avaliar_janela(
         self,
@@ -372,13 +362,7 @@ class PNCPQuickDiscardWindowDispatcher:
                 criterios = {}
 
         # 2. Consultar candidatos da janela
-        cands_query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
-        if hasattr(WorkspaceCandidate, "blended_rank"):
-            cands_query = cands_query.order_by(WorkspaceCandidate.blended_rank.asc(), WorkspaceCandidate.id.asc())
-        else:
-            cands_query = cands_query.order_by(WorkspaceCandidate.id.asc())
-
-        cands = cands_query.offset(batch_start).limit(batch_size).all()
+        cands = self._fetch_window_candidates(db, workspace_id, batch_start, batch_size)
 
         if not cands:
             return {"status": "COMPLETED", "candidatos": [], "workspace_id": workspace_id, "start_idx": batch_start}
@@ -413,8 +397,7 @@ class PNCPQuickDiscardWindowDispatcher:
                     if ev:
                         c.triagem_resultado = "DISCARD" if ev.is_irrelevant else "KEEP"
                         c.triagem_justificativa = ev.reason
-                        if hasattr(c, "triagem_confianca"):
-                            c.triagem_confianca = ev.confidence
+                        c.triagem_confianca = "low"
 
                 db.commit()
                 self._window_states[window_key] = "COMPLETED"
@@ -431,14 +414,25 @@ class PNCPQuickDiscardWindowDispatcher:
                 next_batch_start = batch_start + batch_size
                 next_key = self._get_window_key(workspace_id, next_batch_start)
                 if self._window_states.get(next_key) not in ("FETCHING", "COMPLETED"):
-                    # Dispara avaliação antecipada da próxima janela
-                    self.obter_ou_avaliar_janela(
+                    # Dispara avaliação antecipada da próxima janela em background
+                    req = WindowRequest(
                         workspace_id=workspace_id,
                         db=db,
                         start_idx=next_batch_start,
                         batch_size=batch_size,
                         trigger_prefetch=False
                     )
+                    threading.Thread(
+                        target=self.obter_ou_avaliar_janela,
+                        kwargs={
+                            "workspace_id": req.workspace_id,
+                            "db": req.db,
+                            "start_idx": req.start_idx,
+                            "batch_size": req.batch_size,
+                            "trigger_prefetch": req.trigger_prefetch
+                        },
+                        daemon=True
+                    ).start()
 
         descartados = sum(1 for c in cands if getattr(c, "triagem_resultado", None) == "DISCARD")
         mantidos = len(cands) - descartados

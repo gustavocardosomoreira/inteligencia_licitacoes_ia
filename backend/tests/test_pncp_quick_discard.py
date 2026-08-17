@@ -9,7 +9,7 @@ from app.services.pncp_quick_discard import (
 )
 
 class MockLLM:
-    def chat(self, messages):
+    def chat(self, messages, **kwargs):
         content = messages[1]["content"]
         import re
         cand_blocks = re.findall(r'--- Candidato ID (\d+) ---', content)
@@ -18,13 +18,18 @@ class MockLLM:
             for cid_str in cand_blocks:
                 cid = int(cid_str)
                 if "Medicamentos" in content and cid == 2:
-                    evals.append({"candidate_id": cid, "reason": "Medicamentos não são notebooks", "confidence": "high", "is_irrelevant": True})
+                    evals.append({"candidate_id": cid, "reason": "Medicamentos não são notebooks", "is_irrelevant": True})
                 elif "Canetas" in content:
-                    evals.append({"candidate_id": cid, "reason": "Canetas não batem", "confidence": "medium", "is_irrelevant": True})
+                    evals.append({"candidate_id": cid, "reason": "Canetas não batem", "is_irrelevant": True})
                 else:
-                    evals.append({"candidate_id": cid, "reason": "OK", "confidence": "high", "is_irrelevant": False})
+                    evals.append({"candidate_id": cid, "reason": "OK", "is_irrelevant": False})
             return json.dumps({"avaliacoes": evals})
-        return json.dumps({"avaliacoes": [{"candidate_id": 1, "reason": "OK", "confidence": "high", "is_irrelevant": False}]})
+        return json.dumps({"avaliacoes": [{"candidate_id": 1, "reason": "OK", "is_irrelevant": False}]})
+
+def mock_db_window(db_mock, candidates):
+    db_mock.query.return_value.filter_by.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = candidates
+    # Also support fallback for blended_rank check
+    db_mock.query.return_value.filter_by.return_value.order_by.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = candidates
 
 class TestPNCPQuickDiscard:
     def test_empty_candidates(self):
@@ -50,8 +55,8 @@ class TestPNCPQuickDiscard:
     def test_report_structure(self):
         qd = PNCPQuickDiscard(llm=MagicMock())
         qd.avaliar_lote_llm = MagicMock(return_value=[
-            AvaliacaoItem(candidate_id=1, reason="Foo", confidence="high", is_irrelevant=True),
-            AvaliacaoItem(candidate_id=2, reason="Foo", confidence="high", is_irrelevant=True)
+            AvaliacaoItem(candidate_id=1, reason="Foo", is_irrelevant=True),
+            AvaliacaoItem(candidate_id=2, reason="Foo", is_irrelevant=True)
         ])
         
         cands = [{"id": 1}, {"id": 2}]
@@ -66,7 +71,7 @@ class TestPNCPQuickDiscard:
         qd = PNCPQuickDiscard(llm=llm)
         
         # Simulando chat
-        llm.chat.return_value = '{"avaliacoes": [{"candidate_id": 1, "is_irrelevant": false, "confidence": "high", "reason": "test"}]}'
+        llm.chat.return_value = '{"avaliacoes": [{"candidate_id": 1, "is_irrelevant": false, "reason": "test"}]}'
         
         candidate = {
             "id": 1,
@@ -79,7 +84,7 @@ class TestPNCPQuickDiscard:
         qd.avaliar_lote_llm([candidate], criterios)
         
         prompt = llm.chat.call_args[0][0][1]["content"]
-        assert "Atenção: Trata-se de SERVIÇO" in prompt
+        assert "Atenção: Trata-se de SERVIÇO" not in prompt
         assert "Item A" in prompt
 
     def test_schema_reason_first_ordering(self):
@@ -91,7 +96,6 @@ class TestPNCPQuickDiscard:
         
         assert "candidate_id" in properties
         assert "reason" in properties
-        assert "confidence" in properties
         assert "is_irrelevant" in properties
         
         # Enforce that 'reason' appears before 'is_irrelevant'
@@ -106,9 +110,9 @@ class TestPNCPQuickDiscard:
 
         requested = [1, 2, 3]
         returned = [
-            AvaliacaoItem(candidate_id=1, reason="A", confidence="high", is_irrelevant=True),
-            AvaliacaoItem(candidate_id=2, reason="B", confidence="medium", is_irrelevant=False),
-            AvaliacaoItem(candidate_id=3, reason="C", confidence="high", is_irrelevant=True),
+            AvaliacaoItem(candidate_id=1, reason="A", is_irrelevant=True),
+            AvaliacaoItem(candidate_id=2, reason="B", is_irrelevant=False),
+            AvaliacaoItem(candidate_id=3, reason="C", is_irrelevant=True),
         ]
         
         reconciled = reconciliar_resultados_lote(requested, returned)
@@ -124,9 +128,9 @@ class TestPNCPQuickDiscard:
 
         requested = [10, 20, 30, 40, 50]
         returned = [
-            AvaliacaoItem(candidate_id=10, reason="OK", confidence="high", is_irrelevant=True),
-            AvaliacaoItem(candidate_id=30, reason="OK", confidence="high", is_irrelevant=True),
-            AvaliacaoItem(candidate_id=50, reason="OK", confidence="high", is_irrelevant=True),
+            AvaliacaoItem(candidate_id=10, reason="OK", is_irrelevant=True),
+            AvaliacaoItem(candidate_id=30, reason="OK", is_irrelevant=True),
+            AvaliacaoItem(candidate_id=50, reason="OK", is_irrelevant=True),
         ]
         
         reconciled = reconciliar_resultados_lote(requested, returned)
@@ -140,11 +144,9 @@ class TestPNCPQuickDiscard:
         # Omissões 20 e 40
         assert by_id[20].is_irrelevant is False
         assert "Fail-Open" in by_id[20].reason
-        assert by_id[20].confidence == "low"
         
         assert by_id[40].is_irrelevant is False
         assert "Fail-Open" in by_id[40].reason
-        assert by_id[40].confidence == "low"
 
     def test_set_diff_reconciliation_com_alucinacoes(self):
         """LLM retornou um ID 999 que não foi solicitado."""
@@ -153,8 +155,8 @@ class TestPNCPQuickDiscard:
 
         requested = [1, 2]
         returned = [
-            AvaliacaoItem(candidate_id=1, reason="A", confidence="high", is_irrelevant=True),
-            AvaliacaoItem(candidate_id=999, reason="Alucinado", confidence="high", is_irrelevant=True),
+            AvaliacaoItem(candidate_id=1, reason="A", is_irrelevant=True),
+            AvaliacaoItem(candidate_id=999, reason="Alucinado", is_irrelevant=True),
         ]
         
         reconciled = reconciliar_resultados_lote(requested, returned)
@@ -172,7 +174,7 @@ class TestPNCPQuickDiscard:
         from app.services.pncp_quick_discard import aplicar_defesa_em_profundidade
 
         candidates = [{"id": 1, "title": "Medicamentos Hospitalares", "descricao": "Amoxicilina"}]
-        evals = [AvaliacaoItem(candidate_id=1, reason="Medicamentos", confidence="high", is_irrelevant=True)]
+        evals = [AvaliacaoItem(candidate_id=1, reason="Medicamentos", is_irrelevant=True)]
         
         result = aplicar_defesa_em_profundidade(candidates, evals)
         assert len(result) == 1
@@ -184,7 +186,7 @@ class TestPNCPQuickDiscard:
         from app.services.pncp_quick_discard import aplicar_defesa_em_profundidade
 
         candidates = [{"id": 2, "title": "Serviço", "descricao": ""}]
-        evals = [AvaliacaoItem(candidate_id=2, reason="LLM achou irrelevante", confidence="high", is_irrelevant=True)]
+        evals = [AvaliacaoItem(candidate_id=2, reason="LLM achou irrelevante", is_irrelevant=True)]
         
         result = aplicar_defesa_em_profundidade(candidates, evals)
         assert len(result) == 1
@@ -197,7 +199,7 @@ class TestPNCPQuickDiscard:
         from app.services.pncp_quick_discard import aplicar_defesa_em_profundidade
 
         candidates = [{"id": 3, "title": "Contratação de engenharia", "descricao": "Serviço técnico especializado de reforma"}]
-        evals = [AvaliacaoItem(candidate_id=3, reason="LLM descartou", confidence="high", is_irrelevant=True)]
+        evals = [AvaliacaoItem(candidate_id=3, reason="LLM descartou", is_irrelevant=True)]
         
         result = aplicar_defesa_em_profundidade(candidates, evals)
         assert len(result) == 1
@@ -209,7 +211,7 @@ class TestPNCPQuickDiscard:
         llm = MagicMock()
         # Mock do retorno com 15 itens
         evals_mock = [
-            {"candidate_id": i, "reason": f"Justificativa item {i}", "confidence": "high", "is_irrelevant": (i % 2 == 0)}
+            {"candidate_id": i, "reason": f"Justificativa item {i}", "is_irrelevant": (i % 2 == 0)}
             for i in range(1, 16)
         ]
         llm.chat.return_value = json.dumps({"avaliacoes": evals_mock})
@@ -239,8 +241,8 @@ class TestPNCPQuickDiscard:
         llm = MagicMock()
         # Envia 3 itens, LLM devolve 2 (omite item 3) e descarta item 2 ('Serviço')
         evals_mock = [
-            {"candidate_id": 1, "reason": "Medicamentos", "confidence": "high", "is_irrelevant": True},
-            {"candidate_id": 2, "reason": "Achei irrelevante", "confidence": "high", "is_irrelevant": True},
+            {"candidate_id": 1, "reason": "Medicamentos", "is_irrelevant": True},
+            {"candidate_id": 2, "reason": "Achei irrelevante", "is_irrelevant": True},
         ]
         llm.chat.return_value = json.dumps({"avaliacoes": evals_mock})
         
@@ -266,17 +268,17 @@ class TestPNCPQuickDiscard:
 
     def test_window_state_idempotency(self):
         """Garante que requisições concorrentes na mesma janela em estado FETCHING não duplicam chamadas LLM."""
-        from app.services.pncp_quick_discard import PNCPQuickDiscardWindowDispatcher
+        from app.services.pncp_quick_discard import PNCPQuickDiscardWindowDispatcher, WindowKey
         
         llm = MagicMock()
-        evals_mock = [{"candidate_id": 1, "reason": "OK", "confidence": "high", "is_irrelevant": False}]
+        evals_mock = [{"candidate_id": 1, "reason": "OK", "is_irrelevant": False}]
         llm.chat.return_value = json.dumps({"avaliacoes": evals_mock})
         
         qd = PNCPQuickDiscard(llm=llm)
         dispatcher = PNCPQuickDiscardWindowDispatcher(quick_discard=qd)
         
         # Simula estado FETCHING manualmente
-        dispatcher._window_states["ws_123:0"] = "FETCHING"
+        dispatcher._window_states[WindowKey("ws_123", 0)] = "FETCHING"
         
         db_mock = MagicMock()
         res = dispatcher.obter_ou_avaliar_janela(workspace_id="ws_123", db=db_mock, start_idx=0, batch_size=15)
@@ -291,8 +293,8 @@ class TestPNCPQuickDiscard:
         
         llm = MagicMock()
         evals_mock = [
-            {"candidate_id": 1, "reason": "Irrelevante", "confidence": "high", "is_irrelevant": True},
-            {"candidate_id": 2, "reason": "OK", "confidence": "high", "is_irrelevant": False}
+            {"candidate_id": 1, "reason": "Irrelevante", "is_irrelevant": True},
+            {"candidate_id": 2, "reason": "OK", "is_irrelevant": False}
         ]
         llm.chat.return_value = json.dumps({"avaliacoes": evals_mock})
         
@@ -306,7 +308,7 @@ class TestPNCPQuickDiscard:
         
         ws_mock = MagicMock(id="ws_test", criterios_json='{"tipo_objeto": "Bem"}')
         db_mock.query.return_value.filter_by.return_value.first.return_value = ws_mock
-        db_mock.query.return_value.filter_by.return_value.order_by.return_value.offset.return_value.limit.return_value.all.return_value = [cand1, cand2]
+        mock_db_window(db_mock, [cand1, cand2])
         
         res = dispatcher.obter_ou_avaliar_janela(workspace_id="ws_test", db=db_mock, start_idx=0, batch_size=15)
         
@@ -320,7 +322,7 @@ class TestPNCPQuickDiscard:
         from app.services.pncp_quick_discard import PNCPQuickDiscardWindowDispatcher
         
         llm = MagicMock()
-        evals_mock = [{"candidate_id": i, "reason": "OK", "confidence": "high", "is_irrelevant": False} for i in range(1, 31)]
+        evals_mock = [{"candidate_id": i, "reason": "OK", "is_irrelevant": False} for i in range(1, 31)]
         llm.chat.return_value = json.dumps({"avaliacoes": evals_mock})
         
         qd = PNCPQuickDiscard(llm=llm)
