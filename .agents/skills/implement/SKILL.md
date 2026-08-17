@@ -10,8 +10,8 @@ Use /tdd where possible, at pre-agreed seams.
 
 Run typechecking regularly, single test files regularly, and the full test suite once at the end.
 
-Once implementation and tests pass, launch a **Strict Lead QA & Architectural Auditor Subagent** with full context of the issue, spec, and conversation. The auditor must aggressively check for any shortcuts (e.g. static UI stubs, unhandled touch/mobile ergonomics, layout shifts, hardcoded mocks, or shallow tests). Interactively remediate all findings until the auditor subagent certifies 100% unconditional satisfaction.
+Once implementation is done and tests pass, you MUST spawn a Strict QA & Spec Auditor subagent using `invoke_subagent`. Prompt this subagent to relentlessly audit your work against the spec and check for ANY shortcuts or incomplete features. Interactively fix any flaws it points out. DO NOT PROCEED until this auditor subagent gives 100% unconditional approval.
 
-Once the auditor subagent approves, use /code-review to review the work, and interactively fix any mistakes it points out until it approves.
+After receiving the QA Auditor's approval, use /code-review to perform the final standards and architecture review, and interactively fix any mistakes it points out until it approves.
 
 Commit your work to the current branch.
