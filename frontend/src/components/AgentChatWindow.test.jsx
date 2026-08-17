@@ -6,16 +6,19 @@ import { AgentChatWindow } from './AgentChatWindow';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 // Mock the adapter
+const mockOnNewMessage = vi.fn();
 vi.mock('../adapters/MaestroRuntimeAdapter', () => ({
   useMaestroRuntimeAdapter: () => ({
     runtime: {},
     messages: [
       { id: 'm1', role: 'user', content: 'Olá Maestro' },
-      { id: 'm2', role: 'assistant', content: 'Olá! Como posso ajudar?' }
+      { id: 'm2', role: 'assistant', content: '| Órgão | Valor |\n|---|---|\n| Cascavel/PR | R$ 685.000 |' }
     ],
-    thoughts: [],
+    thoughts: [
+      { id: 't1', subagent_id: '42', tool_name: 'ler_documento', text: 'Item 4.2 exige tração 4x4.' }
+    ],
     isRunning: false,
-    onNewMessage: vi.fn()
+    onNewMessage: mockOnNewMessage
   })
 }));
 
@@ -24,15 +27,18 @@ vi.mock('@assistant-ui/react', () => ({
   AssistantRuntimeProvider: ({ children }) => <div>{children}</div>
 }));
 
-describe('AgentChatWindow Component (Ticket 1 / Issue #77)', () => {
+describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite)', () => {
   beforeEach(() => {
+    mockOnNewMessage.mockClear();
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Pregão Eletrônico 45/2026' },
       analysisStatus: 'idle',
       analysisProgress: { atual: 0, total: 0 },
       checkpointData: null,
       showThinking: false,
-      defaultChatLayout: 'floating'
+      defaultChatLayout: 'floating',
+      respondCheckpoint: vi.fn(),
+      cancelDeepAnalysis: vi.fn()
     });
   });
 
@@ -48,7 +54,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77)', () => {
     expect(restingBtn.title).toBe('Abrir Agente Maestro AI');
   });
 
-  it('expands into active chat window when resting FAB is clicked', () => {
+  it('expands into active chat window and renders markdown tables cleanly', () => {
     render(<AgentChatWindow isOpen={true} />);
 
     const restingBtn = screen.getByTestId('resting-chat-pill');
@@ -56,7 +62,8 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77)', () => {
 
     expect(screen.getByTestId('active-chat-window')).toBeDefined();
     expect(screen.getByText('Agente Maestro')).toBeDefined();
-    expect(screen.getByText('Olá Maestro')).toBeDefined();
+    expect(screen.getByText('Cascavel/PR')).toBeDefined();
+    expect(screen.getByText('R$ 685.000')).toBeDefined();
   });
 
   it('collapses back to resting FAB when minimize button is clicked', () => {
@@ -88,10 +95,18 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77)', () => {
     expect(screen.getByTitle('Desafixar para Janela Central')).toBeDefined();
   });
 
-  it('renders AGY 2.0 Question Modal when checkpoint status is triggered', () => {
+  it('renders AGY 2.0 Question Modal with dynamic options and dispatches decision', () => {
+    const mockRespondCheckpoint = vi.fn();
     useWorkspaceStore.setState({
       analysisStatus: 'checkpoint',
-      checkpointData: { mensagem: 'Dúvida de similaridade no item 3.' }
+      checkpointData: {
+        mensagem: 'Dúvida de similaridade no item 3.',
+        opcoes: [
+          { id: 'opt_a', label: 'Opção Custom A', desc: 'Descrição da Opção A' },
+          { id: 'opt_b', label: 'Opção Custom B', desc: 'Descrição da Opção B' }
+        ]
+      },
+      respondCheckpoint: mockRespondCheckpoint
     });
 
     render(<AgentChatWindow isOpen={true} />);
@@ -99,8 +114,64 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77)', () => {
     // Open chat
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
-    expect(screen.getByText(/AGY 2.0 • Decisão do Usuário/i)).toBeDefined();
+    expect(screen.getByTestId('agy-question-modal-overlay')).toBeDefined();
     expect(screen.getByText('Dúvida de similaridade no item 3.')).toBeDefined();
+    expect(screen.getByText('Opção Custom A')).toBeDefined();
+
+    // Select second option and confirm
+    fireEvent.click(screen.getByText('Opção Custom B'));
+    const confirmBtn = screen.getByText('Confirmar Decisão');
+    fireEvent.click(confirmBtn);
+
+    expect(mockRespondCheckpoint).toHaveBeenCalledWith({
+      acao: 'opt_b',
+      apenas_potencial: null,
+      mensagem_livre: null
+    });
+  });
+
+  it('opens and closes the rich Subagent Inspector modal with timeline steps', () => {
+    useWorkspaceStore.setState({
+      showThinking: true
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    // Subagent inspect button in accordion
+    const inspectBtn = screen.getByTitle('Abrir detalhes e transcript do subagente');
+    expect(inspectBtn).toBeDefined();
+
+    fireEvent.click(inspectBtn);
+
+    // Subagent modal is now visible
+    expect(screen.getByTestId('subagent-inspector-modal')).toBeDefined();
+    expect(screen.getAllByText(/Subagente 42/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('ler_documento').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Item 4.2 exige tração 4x4./i).length).toBeGreaterThanOrEqual(1);
+
+    // Click back button
+    const backBtn = screen.getByText('Voltar ao Chat Principal');
+    fireEvent.click(backBtn);
+
+    expect(screen.queryByTestId('subagent-inspector-modal')).toBeNull();
+  });
+
+  it('triggers cancelDeepAnalysis when Interromper button is clicked during processing', () => {
+    const mockCancel = vi.fn();
+    useWorkspaceStore.setState({
+      analysisStatus: 'analisando',
+      cancelDeepAnalysis: mockCancel
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    const cancelBtn = screen.getByText('Interromper');
+    expect(cancelBtn).toBeDefined();
+
+    fireEvent.click(cancelBtn);
+    expect(mockCancel).toHaveBeenCalled();
   });
 
   it('minimizes active window when Escape key is pressed', () => {
@@ -114,17 +185,5 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77)', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
 
     expect(screen.getByTestId('resting-chat-pill')).toBeDefined();
-  });
-
-  it('renders subagent inspector when subagent inspect button is clicked', () => {
-    useWorkspaceStore.setState({
-      showThinking: true
-    });
-
-    render(<AgentChatWindow isOpen={true} />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
-
-    // The subagent inspector modal is mounted in DOM
-    expect(screen.getByTestId('active-chat-window')).toBeDefined();
   });
 });

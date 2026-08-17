@@ -85,6 +85,7 @@ export default function ReasoningAccordion({
               onInspectSubagent({
                 subagent_id: subagentId,
                 name: `Subagente ${subagentId}`,
+                thoughts: filteredThoughts,
                 text: filteredThoughts.map((t) => t.text || JSON.stringify(t)).join('\n')
               });
             }}
@@ -111,8 +112,8 @@ export default function ReasoningAccordion({
         )}
       </div>
 
-      {isExpanded && (
-        <div className="reasoning-accordion__content" ref={contentRef}>
+      <div className={`reasoning-accordion__collapse ${isExpanded ? 'reasoning-accordion__collapse--expanded' : ''}`}>
+        <div className="reasoning-accordion__inner" ref={contentRef}>
           {filteredThoughts.map((thought, index) => (
             <ThoughtBubble
               key={thought.id || index}
@@ -121,7 +122,7 @@ export default function ReasoningAccordion({
             />
           ))}
         </div>
-      )}
+      </div>
     </div>
   );
 }

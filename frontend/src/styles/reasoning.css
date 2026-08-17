@@ -153,12 +153,38 @@
   50% { opacity: 0.5; }
 }
 
-.reasoning-accordion__content {
-  max-height: 400px;
+/* ── Zero-CLS CSS Grid Accordion Transition ────────────────────────── */
+.reasoning-accordion__collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.reasoning-accordion__collapse--expanded {
+  grid-template-rows: 1fr;
+}
+
+.reasoning-accordion__inner {
+  min-height: 0;
+  overflow: hidden;
+  max-height: 380px;
   overflow-y: auto;
-  padding: 8px 14px;
+  padding: 0 14px;
   background: var(--color-surface-subtle, #fafbfc);
+  transition: padding 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+  opacity: 0;
+}
+
+.reasoning-accordion__collapse--expanded .reasoning-accordion__inner {
+  padding: 8px 14px 12px 14px;
   border-top: 1px solid var(--color-border-light, #f1f5f9);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reasoning-accordion__collapse {
+    transition: none !important;
+  }
 }
 
 .grouped-reasoning {

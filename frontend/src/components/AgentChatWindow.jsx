@@ -5,10 +5,10 @@ import { AssistantRuntimeProvider } from '@assistant-ui/react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
-  Bot, Send, Loader2, Sparkles, ChevronDown, ChevronRight,
-  CheckCircle2, AlertCircle, Play, Filter, CornerDownRight,
-  X, Minimize2, PanelRight, ExternalLink, Terminal, ArrowLeft,
-  HelpCircle, Sparkle
+  Send, Loader2, Sparkles,
+  CheckCircle2, AlertCircle,
+  X, Minimize2, PanelRight, Terminal, ArrowLeft,
+  HelpCircle, Code2, ListOrdered
 } from 'lucide-react';
 import { GroupedReasoning } from './ReasoningAccordion';
 import '../styles/reasoning.css';
@@ -114,13 +114,19 @@ function MessageMarkdown({ content }) {
 }
 
 /**
- * Subagent Inspector Modal (AGY 2.0 Sub-Chat / Transcript Modal).
+ * Subagent Inspector Modal (AGY 2.0 Sub-Chat / Rich Transcript Modal).
  */
 function SubagentInspector({ subagent, onClose }) {
+  const [viewMode, setViewMode] = useState('timeline'); // 'timeline' | 'raw'
+
   if (!subagent) return null;
+
+  const thoughts = Array.isArray(subagent.thoughts) ? subagent.thoughts : [];
+  const rawText = subagent.text || JSON.stringify(subagent, null, 2);
 
   return (
     <div
+      data-testid="subagent-inspector-modal"
       style={{
         position: 'absolute',
         inset: 0,
@@ -134,34 +140,143 @@ function SubagentInspector({ subagent, onClose }) {
         animation: 'fadeIn 0.2s ease'
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255, 255, 255, 0.12)', paddingBottom: '8px' }}>
+      {/* Header */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255, 255, 255, 0.12)', paddingBottom: '10px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Terminal size={16} color="#38bdf8" />
+          <div style={{ width: '26px', height: '26px', borderRadius: '6px', backgroundColor: 'rgba(56, 189, 248, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <Terminal size={15} color="#38bdf8" />
+          </div>
           <div>
-            <div style={{ fontSize: '12px', fontWeight: '700', color: '#38bdf8' }}>
-              Subagente: {subagent.subagent_id || subagent.name || 'Micro-Skill'}
+            <div style={{ fontSize: '12.5px', fontWeight: '700', color: '#38bdf8' }}>
+              {subagent.name || `Subagente ${subagent.subagent_id || 'Especializado'}`}
             </div>
-            <div style={{ fontSize: '10px', color: '#94a3b8' }}>
-              {subagent.role || 'Processamento Especializado'}
+            <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>
+              ID: <span style={{ fontFamily: 'var(--font-mono)' }}>{subagent.subagent_id || 'analyst'}</span> • Status: <span style={{ color: '#22c55e', fontWeight: '600' }}>Concluído</span>
             </div>
           </div>
         </div>
-        <button onClick={onClose} className="interactive-btn" style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '2px' }}>
-          <X size={16} />
-        </button>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', backgroundColor: 'rgba(255, 255, 255, 0.08)', borderRadius: '6px', padding: '2px' }}>
+            <button
+              type="button"
+              onClick={() => setViewMode('timeline')}
+              className="interactive-btn"
+              style={{
+                padding: '2px 8px',
+                fontSize: '10.5px',
+                fontWeight: '600',
+                border: 'none',
+                borderRadius: '4px',
+                backgroundColor: viewMode === 'timeline' ? '#0284c7' : 'transparent',
+                color: '#ffffff',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px'
+              }}
+            >
+              <ListOrdered size={11} /> Passos ({thoughts.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('raw')}
+              className="interactive-btn"
+              style={{
+                padding: '2px 8px',
+                fontSize: '10.5px',
+                fontWeight: '600',
+                border: 'none',
+                borderRadius: '4px',
+                backgroundColor: viewMode === 'raw' ? '#0284c7' : 'transparent',
+                color: '#ffffff',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px'
+              }}
+            >
+              <Code2 size={11} /> JSON Bruto
+            </button>
+          </div>
+
+          <button onClick={onClose} className="interactive-btn" style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '4px' }}>
+            <X size={16} />
+          </button>
+        </div>
       </div>
 
+      {/* Content Body */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '12px 0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-        <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>
-          Detalhes de Execução do Subagente:
-        </div>
-        <div className="interactive-chip" style={{ padding: '8px 10px', backgroundColor: 'rgba(255, 255, 255, 0.05)', borderRadius: '6px', borderLeft: '3px solid #0284c7' }}>
-          <div style={{ fontSize: '11px', color: '#e2e8f0' }}>{subagent.text || JSON.stringify(subagent)}</div>
-        </div>
+        {viewMode === 'timeline' ? (
+          thoughts.length > 0 ? (
+            thoughts.map((t, idx) => {
+              const textContent = typeof t === 'string' ? t : t.text || JSON.stringify(t);
+              const toolName = t.tool_name || (t.text?.includes('ler_documento') ? 'ler_documento' : t.text?.includes('comparar') ? 'comparar_candidato' : 'raciocinio');
+
+              return (
+                <div
+                  key={idx}
+                  className="interactive-chip"
+                  style={{
+                    padding: '10px 12px',
+                    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                    borderRadius: '8px',
+                    borderLeft: '3px solid #0284c7',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '10.5px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontFamily: 'var(--font-mono)', fontWeight: '700', color: '#38bdf8' }}>
+                        Passo #{idx + 1}
+                      </span>
+                      <span style={{ padding: '1px 6px', borderRadius: '4px', backgroundColor: 'rgba(56, 189, 248, 0.15)', color: '#7dd3fc', fontFamily: 'var(--font-mono)' }}>
+                        {toolName}
+                      </span>
+                    </div>
+                    <span style={{ color: '#64748b' }}>Executado com sucesso</span>
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: '#e2e8f0', lineHeight: '1.45', marginTop: '2px' }}>
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{textContent}</ReactMarkdown>
+                  </div>
+                </div>
+              );
+            })
+          ) : (
+            <div className="interactive-chip" style={{ padding: '12px', backgroundColor: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', borderLeft: '3px solid #0284c7' }}>
+              <div style={{ fontSize: '11.5px', color: '#e2e8f0' }}>{rawText}</div>
+            </div>
+          )
+        ) : (
+          <pre
+            style={{
+              flex: 1,
+              backgroundColor: 'rgba(0, 0, 0, 0.5)',
+              padding: '12px',
+              borderRadius: '8px',
+              border: '1px solid rgba(255, 255, 255, 0.1)',
+              color: '#38bdf8',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '11px',
+              overflowX: 'auto',
+              whiteSpace: 'pre-wrap'
+            }}
+          >
+            {rawText}
+          </pre>
+        )}
       </div>
 
-      <button onClick={onClose} className="codex-pill-btn interactive-btn" style={{ padding: '6px', fontSize: '11px', backgroundColor: '#0284c7', color: '#fff', border: 'none' }}>
-        <ArrowLeft size={12} /> Voltar ao Chat Principal
+      {/* Footer Back Button */}
+      <button
+        onClick={onClose}
+        className="codex-pill-btn interactive-btn"
+        style={{ padding: '8px', fontSize: '11.5px', backgroundColor: '#0284c7', color: '#fff', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+      >
+        <ArrowLeft size={13} /> Voltar ao Chat Principal
       </button>
     </div>
   );
@@ -171,19 +286,24 @@ function SubagentInspector({ subagent, onClose }) {
  * AGY 2.0 Question Modal Dialog (Rendered on top of chat for HITL decisions).
  */
 function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
-  const [selectedOption, setSelectedOption] = useState('expandir');
-  const [customText, setCustomText] = useState('');
-
-  if (!isOpen) return null;
-
-  const options = [
+  const defaultOptions = [
     { id: 'expandir', label: 'Aceitar Parciais (50%+)', desc: 'Inclui itens análogos na amostragem legal do Art. 23' },
     { id: 'apenas_100', label: 'Manter Apenas MATCH 100%', desc: 'Descarta parciais e restringe a candidatos idênticos' },
     { id: 'redirecionar', label: 'Redirecionar Foco da Pesquisa', desc: 'Especificar critérios ou filtros adicionais por texto livre' },
   ];
 
+  const dynamicOptions = checkpointData?.opcoes && Array.isArray(checkpointData.opcoes) && checkpointData.opcoes.length > 0
+    ? checkpointData.opcoes
+    : defaultOptions;
+
+  const [selectedOption, setSelectedOption] = useState(dynamicOptions[0]?.id || 'expandir');
+  const [customText, setCustomText] = useState('');
+
+  if (!isOpen) return null;
+
   return (
     <div
+      data-testid="agy-question-modal-overlay"
       style={{
         position: 'absolute',
         inset: 0,
@@ -200,7 +320,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
       <div
         style={{
           width: '100%',
-          maxWidth: '450px',
+          maxWidth: '460px',
           backgroundColor: '#0f172a',
           border: '1px solid rgba(234, 179, 8, 0.45)',
           borderRadius: '16px',
@@ -230,7 +350,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {options.map((opt) => (
+            {dynamicOptions.map((opt) => (
               <label
                 key={opt.id}
                 onClick={() => setSelectedOption(opt.id)}
@@ -257,7 +377,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
                   <div style={{ fontSize: '11.5px', fontWeight: '700', color: selectedOption === opt.id ? '#38bdf8' : '#ffffff' }}>
                     {opt.label}
                   </div>
-                  <div style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '2px' }}>{opt.desc}</div>
+                  {opt.desc && <div style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '2px' }}>{opt.desc}</div>}
                 </div>
               </label>
             ))}
@@ -315,6 +435,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const [isMobile, setIsMobile] = useState(typeof window !== 'undefined' ? window.innerWidth < 768 : false);
   const [inspectingSubagent, setInspectingSubagent] = useState(null);
   const [isQuestionModalOpen, setIsQuestionModalOpen] = useState(false);
+  const [touchStartY, setTouchStartY] = useState(null);
 
   const messagesEndRef = useRef(null);
 
@@ -389,7 +510,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   };
 
   const handleHitlAction = (decisao, apenasPotencial = null, customText = null) => {
-    const freeText = customText !== null ? customText.trim() : null;
+    const freeText = customText && typeof customText === 'string' && customText.trim() ? customText.trim() : null;
 
     respondCheckpoint({
       acao: decisao,
@@ -420,7 +541,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         data-testid="resting-chat-pill"
         style={{
           position: 'fixed',
-          bottom: '16px',
+          bottom: 'max(16px, env(safe-area-inset-bottom, 16px))',
           left: '50%',
           transform: 'translateX(-50%)',
           zIndex: 1000,
@@ -459,7 +580,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 borderRadius: '18px 18px 0 0',
                 borderTop: '1px solid rgba(255, 255, 255, 0.2)',
                 animation: 'slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
-                zIndex: 1050
+                zIndex: 1050,
+                paddingBottom: 'max(12px, env(safe-area-inset-bottom, 12px))'
               }
             : isDrawer
             ? {
@@ -494,9 +616,20 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           transition: 'all 0.28s cubic-bezier(0.16, 1, 0.3, 1)'
         }}
       >
-        {/* Mobile Top Drag Handle Bar */}
+        {/* Mobile Top Drag Handle Bar with Swipe-down Gesture */}
         {isMobile && (
-          <div style={{ width: '100%', display: 'flex', justifyContent: 'center', padding: '6px 0 2px 0', cursor: 'grab' }}>
+          <div
+            data-testid="mobile-drag-handle"
+            onTouchStart={(e) => setTouchStartY(e.touches[0].clientY)}
+            onTouchEnd={(e) => {
+              if (touchStartY !== null) {
+                const diff = e.changedTouches[0].clientY - touchStartY;
+                if (diff > 60) setIsMinimized(true);
+                setTouchStartY(null);
+              }
+            }}
+            style={{ width: '100%', display: 'flex', justifyContent: 'center', padding: '8px 0 4px 0', cursor: 'grab', touchAction: 'none' }}
+          >
             <div style={{ width: '36px', height: '4px', backgroundColor: 'rgba(255, 255, 255, 0.35)', borderRadius: '2px' }} />
           </div>
         )}
@@ -618,7 +751,11 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         )}
 
         {/* Message Feed */}
-        <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        <div
+          role="log"
+          aria-live="polite"
+          style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
+        >
           {messages.map((msg) => (
             <div
               key={msg.id}
@@ -680,7 +817,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#94a3b8', fontSize: '12px', padding: '4px 0' }}>
               <Sparkles size={13} color="#38bdf8" />
               <span>Agente Maestro digitando</span>
-              <span style={{ display: 'inline-block', width: '2px', height: '14px', backgroundColor: '#38bdf8', animation: 'pulse-caret 1s infinite' }} />
+              <span aria-hidden="true" style={{ display: 'inline-block', width: '2px', height: '14px', backgroundColor: '#38bdf8', animation: 'pulse-caret 1s infinite' }} />
             </div>
           )}
 
@@ -688,7 +825,17 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         </div>
 
         {/* Input Composer */}
-        <form onSubmit={handleSendMessage} style={{ display: 'flex', gap: '8px', padding: '10px 12px', borderTop: '1px solid rgba(255, 255, 255, 0.1)', backgroundColor: 'rgba(0, 0, 0, 0.25)', flexShrink: 0 }}>
+        <form
+          onSubmit={handleSendMessage}
+          style={{
+            display: 'flex',
+            gap: '8px',
+            padding: '10px 12px',
+            borderTop: '1px solid rgba(255, 255, 255, 0.1)',
+            backgroundColor: 'rgba(0, 0, 0, 0.25)',
+            flexShrink: 0
+          }}
+        >
           <input
             type="text"
             value={inputTask}
