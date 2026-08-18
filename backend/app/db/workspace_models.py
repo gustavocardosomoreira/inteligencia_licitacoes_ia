@@ -1,12 +1,8 @@
 from sqlalchemy import Column, Integer, String, Float, DateTime, Text, ForeignKey, Boolean
 from sqlalchemy.orm import relationship
-from datetime import datetime, timezone
 import uuid
 
-def _utcnow():
-    """Timezone-aware UTC now."""
-    return datetime.now(timezone.utc)
-
+from app.db.base import _utcnow
 from app.db.models import Base
 
 class Workspace(Base):

@@ -1,12 +1,8 @@
 from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, UniqueConstraint
 from sqlalchemy.ext.declarative import declarative_base
-from datetime import datetime, timezone
+from app.db.base import _utcnow
 
 Base = declarative_base()
-
-def _utcnow():
-    """Timezone-aware UTC now."""
-    return datetime.now(timezone.utc)
 
 
 class CacheContratacao(Base):

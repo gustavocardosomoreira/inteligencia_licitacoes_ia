@@ -265,14 +265,14 @@ workflow.add_conditional_edges(
 
 workflow.add_edge("node_finalizar", END)
 
-# Initialize checkpointer for LangGraph workflow state persistence
-# In production, use PostgreSQL; in tests, use MemorySaver
+# Initialize checkpointer for LangGraph workflow state persistence.
+# Production uses PostgreSQL; tests use MemorySaver (set by conftest.py).
 if DATABASE_URL.startswith("postgresql"):
     from langgraph.checkpoint.postgres import PostgresSaver
     memory = PostgresSaver.from_conn_string(DATABASE_URL)
     memory.setup()
 else:
-    # For tests (SQLite in-memory), use a simple in-memory checkpointer
+    # Test seam: MemorySaver for in-memory test databases
     from langgraph.checkpoint.memory import MemorySaver
     memory = MemorySaver()
 

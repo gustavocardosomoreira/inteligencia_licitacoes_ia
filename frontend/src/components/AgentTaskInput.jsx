@@ -20,7 +20,8 @@ export function AgentTaskInput() {
     setAgentResult(null);
 
     try {
-      const res = await fetch(`http://localhost:8000/api/workspace/${currentWorkspace.id}/agent-task`, {
+      const API_BASE = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
+      const res = await fetch(`${API_BASE}/workspace/${currentWorkspace.id}/agent-task`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ instruction: instruction.trim() })

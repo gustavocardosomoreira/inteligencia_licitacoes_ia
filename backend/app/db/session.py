@@ -9,7 +9,6 @@ import logging
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy.pool import StaticPool
 
 from app.db.models import Base
 import app.db.workspace_models  # noqa: F401 — register models with Base
@@ -30,8 +29,12 @@ if not DATABASE_URL:
         "postgresql://user:pass@host:5432/dbname"
     )
 
-# SQLite in-memory databases need special handling for tests
+# Test seam: SQLite in-memory databases need StaticPool and check_same_thread.
+# Production always uses PostgreSQL with connection pooling.
+# This branching is the ONLY place SQLite is referenced — no business logic
+# branches on the database driver.
 if DATABASE_URL.startswith("sqlite"):
+    from sqlalchemy.pool import StaticPool
     engine = create_engine(
         DATABASE_URL,
         connect_args={"check_same_thread": False},

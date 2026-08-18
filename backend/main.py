@@ -15,10 +15,13 @@ from app.services.scheduler import scheduler
 
 logger = logging.getLogger(__name__)
 
+# Railway injects $PORT at runtime; default to 8000 for local development
+PORT = int(os.environ.get("PORT", "8000"))
+
 app = FastAPI(
     title="Inteligência de Licitações IA",
     description="API para pesquisa e análise de licitações via PNCP",
-    version="0.2.0",
+    version="0.3.0",
 )
 
 # Configuração de CORS para permitir que o Frontend (Vite) acesse a API
@@ -68,7 +71,12 @@ def read_root():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok"}
+    """Health check endpoint for Railway liveness/readiness probes."""
+    return {
+        "status": "ok",
+        "version": app.version,
+        "database": "postgresql",
+    }
 
 @app.on_event("shutdown")
 def shutdown_event():
