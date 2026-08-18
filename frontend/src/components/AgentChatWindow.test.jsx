@@ -186,4 +186,28 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     expect(screen.getByTestId('resting-chat-pill')).toBeDefined();
   });
+
+  it('renders mobile drag handle and minimizes on swipe-down touch gesture on mobile', () => {
+    // Set window to mobile viewport
+    window.innerWidth = 500;
+    fireEvent(window, new Event('resize'));
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    const dragHandle = screen.getByTestId('mobile-drag-handle');
+    expect(dragHandle).toBeDefined();
+
+    // Simulate touch swipe down (> 70px)
+    fireEvent.touchStart(dragHandle, { touches: [{ clientY: 100 }] });
+    fireEvent.touchMove(dragHandle, { touches: [{ clientY: 200 }] });
+    fireEvent.touchEnd(dragHandle, { changedTouches: [{ clientY: 200 }] });
+
+    // Should be minimized back to resting pill
+    expect(screen.getByTestId('resting-chat-pill')).toBeDefined();
+
+    // Reset window width
+    window.innerWidth = 1024;
+    fireEvent(window, new Event('resize'));
+  });
 });

@@ -622,6 +622,32 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const [inspectingSubagent, setInspectingSubagent] = useState(null);
   const [isQuestionModalOpen, setIsQuestionModalOpen] = useState(false);
   const [touchStartY, setTouchStartY] = useState(null);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const handleTouchStart = (e) => {
+    setTouchStartY(e.touches[0].clientY);
+    setIsDragging(true);
+  };
+
+  const handleTouchMove = (e) => {
+    if (touchStartY !== null) {
+      const currentY = e.touches[0].clientY;
+      const diff = currentY - touchStartY;
+      if (diff > 0) {
+        setDragOffsetY(diff);
+      }
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (dragOffsetY > 70) {
+      setIsMinimized(true);
+    }
+    setDragOffsetY(0);
+    setTouchStartY(null);
+    setIsDragging(false);
+  };
 
   const messagesEndRef = useRef(null);
 
@@ -769,8 +795,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 boxShadow: '0 -10px 40px rgba(0,0,0,0.5)',
                 display: 'flex',
                 flexDirection: 'column',
-                transform: 'translateY(0)',
-                transition: 'transform 0.4s cubic-bezier(0.16, 1, 0.3, 1)',
+                transform: `translateY(${dragOffsetY}px)`,
+                transition: isDragging ? 'none' : 'transform 0.35s cubic-bezier(0.16, 1, 0.3, 1)',
                 zIndex: 1000,
                 paddingBottom: 'max(16px, env(safe-area-inset-bottom, 16px))'
               }
@@ -803,25 +829,40 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           display: 'flex',
           flexDirection: 'column',
           color: '#ffffff',
-          overflow: 'hidden',
-          transition: 'all 0.28s cubic-bezier(0.16, 1, 0.3, 1)'
+          overflow: 'hidden'
         }}
       >
         {/* Mobile Top Drag Handle Bar with Swipe-down Gesture */}
         {isMobile && (
           <div
             data-testid="mobile-drag-handle"
-            onTouchStart={(e) => setTouchStartY(e.touches[0].clientY)}
-            onTouchEnd={(e) => {
-              if (touchStartY !== null) {
-                const diff = e.changedTouches[0].clientY - touchStartY;
-                if (diff > 60) setIsMinimized(true);
-                setTouchStartY(null);
-              }
+            role="slider"
+            aria-label="Arrastar para fechar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={dragOffsetY}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            style={{
+              width: '100%',
+              display: 'flex',
+              justifyContent: 'center',
+              padding: '12px 0 6px 0',
+              cursor: 'grab',
+              touchAction: 'none',
+              userSelect: 'none'
             }}
-            style={{ width: '100%', display: 'flex', justifyContent: 'center', padding: '8px 0 4px 0', cursor: 'grab', touchAction: 'none' }}
           >
-            <div style={{ width: '36px', height: '4px', backgroundColor: 'rgba(255, 255, 255, 0.35)', borderRadius: '2px' }} />
+            <div
+              style={{
+                width: '40px',
+                height: '4px',
+                backgroundColor: 'rgba(255, 255, 255, 0.35)',
+                borderRadius: '2px',
+                transition: 'background-color 0.2s'
+              }}
+            />
           </div>
         )}
 
