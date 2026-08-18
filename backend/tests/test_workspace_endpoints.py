@@ -3,8 +3,6 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-
-from main import app
 from app.db.session import get_db, Base
 from app.api.workspace_endpoints import get_workspace_service
 from app.domain.models import ContratacaoPNCP
@@ -60,6 +58,7 @@ def client(db_session, mock_ingestion):
     def override_get_service():
         return service
 
+    from main import app
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_workspace_service] = override_get_service
     

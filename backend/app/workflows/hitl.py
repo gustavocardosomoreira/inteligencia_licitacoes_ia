@@ -1,15 +1,13 @@
 import os
-import sqlite3
 from typing import TypedDict, List, Dict, Any, Optional, Set
 from langgraph.graph import StateGraph, END
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langchain_core.runnables import RunnableConfig
 
 from app.domain.models import CriteriosBusca, ContratacaoPNCP
 from app.llm.factory import obter_llm
 from app.services.triage import TriageService
 from app.services.ingestion import IngestionService
-from app.db.session import DB_PATH, SessionLocal
+from app.db.session import SessionLocal, DATABASE_URL
 
 def update_workflow_progress(
     thread_id: Optional[str],
@@ -267,13 +265,16 @@ workflow.add_conditional_edges(
 
 workflow.add_edge("node_finalizar", END)
 
-# Certifica que a pasta data/db/ existe fisicamente antes de conectar
-os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-
-# Conexão SQLite compartilhada para persistência thread-safe
-conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-conn.execute("PRAGMA journal_mode=WAL;")
-memory = SqliteSaver(conn)
+# Initialize checkpointer for LangGraph workflow state persistence
+# In production, use PostgreSQL; in tests, use MemorySaver
+if DATABASE_URL.startswith("postgresql"):
+    from langgraph.checkpoint.postgres import PostgresSaver
+    memory = PostgresSaver.from_conn_string(DATABASE_URL)
+    memory.setup()
+else:
+    # For tests (SQLite in-memory), use a simple in-memory checkpointer
+    from langgraph.checkpoint.memory import MemorySaver
+    memory = MemorySaver()
 
 workflow_app = workflow.compile(
     checkpointer=memory,

@@ -1,7 +1,11 @@
 from sqlalchemy import Column, Integer, String, Float, DateTime, Text, ForeignKey, Boolean
 from sqlalchemy.orm import relationship
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
+
+def _utcnow():
+    """Timezone-aware UTC now."""
+    return datetime.now(timezone.utc)
 
 from app.db.models import Base
 
@@ -24,8 +28,8 @@ class Workspace(Base):
     sdk_conversation_id = Column(String, nullable=True)  # SDK Antigravity Conversation ID para rastreamento de sessão do Maestro
     modo_operacao = Column(String, default="pesquisa_precos")  # "pesquisa_precos", "benchmarking"
     hitl_state_json = Column(Text, nullable=True)       # Serialized HitlState JSON for stateless suspension
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
     candidates = relationship("WorkspaceCandidate", back_populates="workspace", cascade="all, delete-orphan")
     chats = relationship("WorkspaceChat", back_populates="workspace", cascade="all, delete-orphan")
@@ -57,27 +61,27 @@ class WorkspaceCandidate(Base):
     
     triagem_resultado = Column(String, nullable=True)     # "MATCH", "COMPLETO", "PARCIAL", "DISCARD"
     triagem_justificativa = Column(Text, nullable=True)  # Justificativa de triagem IA
-    triagem_avaliado_em = Column(DateTime, nullable=True)
+    triagem_avaliado_em = Column(DateTime(timezone=True), nullable=True)
     
     user_flag = Column(String, nullable=True)          # "applicable", "unapplicable"
-    user_flag_at = Column(DateTime, nullable=True)
+    user_flag_at = Column(DateTime(timezone=True), nullable=True)
     
     metadata_json = Column(Text, nullable=True)        # Cached metadados_contratacao
-    metadata_fetched_at = Column(DateTime, nullable=True)
+    metadata_fetched_at = Column(DateTime(timezone=True), nullable=True)
     arquivos_json = Column(Text, nullable=True)        # Cached list of attached files
     embedding_json = Column(Text, nullable=True)       # Vector embedding serialized as JSON list
 
     atas_json = Column(Text, nullable=True)              # Cached list of ata file metadata (raw PNCP)
-    atas_fetched_at = Column(DateTime, nullable=True)    # Timestamp of last ata fetch
+    atas_fetched_at = Column(DateTime(timezone=True), nullable=True)    # Timestamp of last ata fetch
     contratos_json = Column(Text, nullable=True)         # Cached list of contrato file metadata (raw PNCP)
-    contratos_fetched_at = Column(DateTime, nullable=True) # Timestamp of last contrato fetch
-    arquivos_fetched_at = Column(DateTime, nullable=True) # Timestamp of last arquivo metadata fetch
+    contratos_fetched_at = Column(DateTime(timezone=True), nullable=True) # Timestamp of last contrato fetch
+    arquivos_fetched_at = Column(DateTime(timezone=True), nullable=True) # Timestamp of last arquivo metadata fetch
 
     # Análise Profunda Agêntica
     potencial_aprofundamento = Column(String, nullable=True) # "ALTO", "MÉDIO", "BAIXO" (Fase 1: Varredura Rápida)
     analise_profunda_json = Column(Text, nullable=True)     # Serialized ResultadoPesquisaMercado (Fase 2)
     analise_profunda_status = Column(String, nullable=True)   # "pending", "scanning", "analyzed"
-    analise_profunda_updated_at = Column(DateTime, nullable=True) # Data/hora da última análise realizada
+    analise_profunda_updated_at = Column(DateTime(timezone=True), nullable=True) # Data/hora da última análise realizada
     raciocinio_comparacao = Column(Text, nullable=True)     # Serialized Chain-of-Thought component comparison
     duvidas_pendentes = Column(Text, nullable=True)         # Agent doubts/questions logged during extraction
 
@@ -92,6 +96,6 @@ class WorkspaceChat(Base):
     candidate_id = Column(Integer, ForeignKey("workspace_candidates.id"), nullable=True)
     role = Column(String, nullable=False)               # "user", "assistant", "system"
     content = Column(Text, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
 
     workspace = relationship("Workspace", back_populates="chats")

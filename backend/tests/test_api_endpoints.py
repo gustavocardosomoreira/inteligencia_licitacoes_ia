@@ -1,7 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
 from unittest.mock import patch, MagicMock
-from main import app
 from app.db.models import Base, LLMProvider
 from app.domain.models import CriteriosBusca, TipoClassificacao
 from sqlalchemy import create_engine
@@ -21,6 +20,7 @@ def client_with_db():
     
     # Overwrite get_db in endpoints
     from app.db.session import get_db
+    from main import app
     def override_get_db():
         db = TestingSessionLocal()
         try:

@@ -7,7 +7,6 @@ import json
 from unittest.mock import MagicMock, patch
 
 from sqlalchemy.pool import StaticPool
-from main import app
 from app.db.session import get_db
 from app.db.models import Base
 from app.db.workspace_models import Base as WorkspaceBase, Workspace, WorkspaceCandidate
@@ -25,10 +24,14 @@ def override_get_db():
     finally:
         db.close()
 
-app.dependency_overrides[get_db] = override_get_db
-client = TestClient(app)
+@pytest.fixture
+def client():
+    from main import app
+    app.dependency_overrides[get_db] = override_get_db
+    yield TestClient(app)
+    app.dependency_overrides.clear()
 
-def test_iniciar_analise_endpoint():
+def test_iniciar_analise_endpoint(client):
     response = client.post(
         "/api/workspace/ws_test_123/deep_analysis/iniciar",
         json={"prompt_adicional": "Teste"}
@@ -38,7 +41,7 @@ def test_iniciar_analise_endpoint():
     assert data["workspace_id"] == "ws_test_123"
     assert "stream_url" in data
 
-def test_responder_checkpoint_endpoint():
+def test_responder_checkpoint_endpoint(client):
     db = TestingSessionLocal()
     ws = Workspace(id="ws_test_123", descricao_necessidade="WS", criterios_json=json.dumps({}), status="ready")
     db.merge(ws)

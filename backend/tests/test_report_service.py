@@ -12,7 +12,6 @@ from sqlalchemy.pool import StaticPool
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.services.report_service import calcular_estatisticas_art23, ReportService
-from main import app
 from app.db.session import get_db
 
 test_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -27,10 +26,12 @@ def override_get_db():
 
 @pytest.fixture(autouse=True)
 def setup_db():
+    from main import app
     app.dependency_overrides[get_db] = override_get_db
     Base.metadata.create_all(bind=test_engine)
     yield
     Base.metadata.drop_all(bind=test_engine)
+    from main import app
     app.dependency_overrides.pop(get_db, None)
 
 def test_statistical_calculations_accuracy():
@@ -167,6 +168,7 @@ def test_report_endpoints(mock_sintese_fn):
         "parecer_tecnico_auditavel": "Parecer de teste mock",
         "boas_praticas_alertas": ["Alerta mock"]
     }
+    from main import app
     client = TestClient(app)
     db = TestingSessionLocal()
     try:

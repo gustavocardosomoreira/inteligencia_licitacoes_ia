@@ -6,14 +6,20 @@ from typing import List, Dict, Any, Optional
 import json
 import logging
 import uuid
-import sqlite3
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
 from datetime import datetime, timedelta
 from sqlalchemy import func
-from app.db.session import get_db, DB_PATH
-from app.db.models import LLMProvider, LLMCallLog
+from app.db.session import get_db, SessionLocal, engine
+from app.db.models import (
+    CacheContratacao,
+    CacheArquivo,
+    LLMProvider,
+    LLMCallLog,
+    WorkflowProgress,
+)
+from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.models import CriteriosBusca, LLMProviderSchema, LLMProviderOrderSchema, LLMToggleSchema
 from app.llm.factory import obter_llm
 from app.llm.circuit_breaker import circuit_breaker
@@ -765,19 +771,19 @@ def pre_search_counts(request: PreSearchCountsRequest):
 @router.get("/workflow/history")
 def listar_historico_workflows():
     """
-    Lista todos os workflows registrados no SQLite do LangGraph checkpointer.
+    Lista todos os workflows registrados no PostgreSQL LangGraph checkpointer.
     """
-    conn = sqlite3.connect(DB_PATH)
+    from app.workflows.hitl import memory
+
+    thread_ids: list[str] = []
     try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT DISTINCT thread_id FROM checkpoints ORDER BY thread_id DESC;")
-        thread_ids = [row[0] for row in cursor.fetchall()]
+        for checkpoint in memory.list(None):
+            tid = checkpoint.config.get("configurable", {}).get("thread_id")
+            if tid and tid not in thread_ids:
+                thread_ids.append(tid)
     except Exception as e:
-        logger.error(f"Erro ao listar threads do SQLite: {e}")
-        thread_ids = []
-    finally:
-        conn.close()
-        
+        logger.error(f"Erro ao listar threads do PostgreSQL: {e}")
+
     history = []
     for tid in thread_ids:
         try:
@@ -796,7 +802,7 @@ def listar_historico_workflows():
                 })
         except Exception as e:
             logger.error(f"Erro ao buscar estado da thread {tid}: {e}")
-            
+
     return history
 
 @router.get("/workflow/{thread_id}/result")

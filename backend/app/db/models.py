@@ -1,8 +1,13 @@
 from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, UniqueConstraint
 from sqlalchemy.ext.declarative import declarative_base
-from datetime import datetime
+from datetime import datetime, timezone
 
 Base = declarative_base()
+
+def _utcnow():
+    """Timezone-aware UTC now."""
+    return datetime.now(timezone.utc)
+
 
 class CacheContratacao(Base):
     __tablename__ = "cache_contratacoes"
@@ -14,8 +19,8 @@ class CacheContratacao(Base):
     id = Column(Integer, primary_key=True, index=True)
     numero_controle_pncp = Column(String, index=True)
     source_type = Column(String, default="metadata")  # "metadata", "arquivos", "atas", "contratos"
-    dados_json = Column(String)  # Armazenará o JSON serializado retornado pela API
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    dados_json = Column(String)  # JSON serializado retornado pela API
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 class CacheArquivo(Base):
     __tablename__ = "cache_arquivos"
@@ -25,7 +30,7 @@ class CacheArquivo(Base):
     id_documento = Column(Integer)
     nome_arquivo = Column(String)
     caminho_disco = Column(String)
-    download_date = Column(DateTime, default=datetime.utcnow)
+    download_date = Column(DateTime(timezone=True), default=_utcnow)
 
 class LLMProvider(Base):
     __tablename__ = "llm_providers"
@@ -44,8 +49,8 @@ class LLMProvider(Base):
     base_backoff_seconds = Column(Float, nullable=True, default=1.0)
     circuit_state = Column(String, nullable=False, default="closed")
     circuit_failure_count = Column(Integer, nullable=False, default=0)
-    circuit_last_failure_at = Column(DateTime, nullable=True)
-    circuit_opened_at = Column(DateTime, nullable=True)
+    circuit_last_failure_at = Column(DateTime(timezone=True), nullable=True)
+    circuit_opened_at = Column(DateTime(timezone=True), nullable=True)
     enabled = Column(Boolean, default=True)
     priority = Column(Integer, default=0)
     tier = Column(String, default="any")  # "maestro", "worker", or "any"
@@ -64,7 +69,7 @@ class LLMCallLog(Base):
     completion_tokens = Column(Integer, nullable=True)
     estimated_cost = Column(Float, nullable=True)
     latency = Column(Float, nullable=True)
-    timestamp = Column(DateTime, default=datetime.utcnow)
+    timestamp = Column(DateTime(timezone=True), default=_utcnow)
 
 class WorkflowProgress(Base):
     __tablename__ = "workflow_progress"
@@ -75,5 +80,5 @@ class WorkflowProgress(Base):
     total_items = Column(Integer, default=0)
     processed_items = Column(Integer, default=0)
     status = Column(String, nullable=False)  # "running", "paused", "completed", "error"
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 

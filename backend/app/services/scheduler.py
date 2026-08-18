@@ -178,8 +178,10 @@ class MetadataScheduler:
 
     def _needs_fetch(self, candidate: WorkspaceCandidate, fetch_type: str) -> bool:
         """Check if a candidate needs a specific type of fetch."""
+        from dateutil.relativedelta import relativedelta
+
         hoje = datetime.utcnow()
-        limite = hoje - timedelta(months=self.CACHE_TTL_MESES)
+        limite = hoje - relativedelta(months=self.CACHE_TTL_MESES)
 
         if fetch_type == "metadata":
             return (
