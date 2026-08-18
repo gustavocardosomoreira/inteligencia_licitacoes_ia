@@ -42,7 +42,8 @@ def test_procurement_repository_fetch_deduplicate_and_rank(in_memory_db):
             orgao_nome="PREFEITURA DE ARACAJU",
             uf="SE",
             valor_estimado=15000.0,
-            data_publicacao="2026-07-30T10:00:00"
+            modalidade_id=1,
+            data_publicacao_pncp="2026-07-30T10:00:00"
         ),
         ContratacaoPNCP(
             id=2,
@@ -52,7 +53,8 @@ def test_procurement_repository_fetch_deduplicate_and_rank(in_memory_db):
             orgao_nome="PREFEITURA DE SOCORRO",
             uf="SE",
             valor_estimado=90000.0,
-            data_publicacao="2026-07-30T10:00:00"
+            modalidade_id=1,
+            data_publicacao_pncp="2026-07-30T10:00:00"
         )
     ]
 

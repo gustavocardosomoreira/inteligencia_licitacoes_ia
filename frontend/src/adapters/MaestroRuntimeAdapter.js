@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useExternalStoreRuntime } from '@assistant-ui/react';
+import { useWorkspaceStore } from '../store/workspaceStore';
 
 const API_BASE = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
 
@@ -102,16 +103,60 @@ function emitClientToolCall(toolName, args, workspaceId) {
 }
 
 /**
- * Custom hook managing Maestro agent thread state & SSE stream connection.
- * Integrates directly with @assistant-ui/react via useExternalStoreRuntime.
+ * useMaestroRuntimeAdapter
+ * A custom React hook that adapts the Maestro backend SSE stream and state to the @assistant-ui/react runtime.
+ * Resolves Issue #52 (SSE Token Streaming) and Issue #80 (Multi-Thread Workspace Architecture).
+ *
+ * @param {Object} props
+ * @param {string} props.workspaceId - The current active workspace ID
+ * @param {string} [props.apiBase] - The base URL for the API
+ * @returns {Object} { messages, thoughts, isRunning, ... }
  */
 export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
-  const [messages, setMessages] = useState([WELCOME_MESSAGE]);
-  const [thoughts, setThoughts] = useState([]);
-  const [activeCheckpoint, setActiveCheckpoint] = useState(null);
-  const [sdkConversationId, setSdkConversationId] = useState(null);
+  const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
+  const activeThread = useWorkspaceStore(state => state.threads.find(t => t.id === activeThreadId));
+  const updateThreadState = useWorkspaceStore(state => state.updateThreadState);
+  
+  const messages = (activeThread?.messages?.length > 0) ? activeThread.messages : [WELCOME_MESSAGE];
+  const thoughts = activeThread?.thoughts || [];
+  const activeCheckpoint = activeThread?.checkpointData || null;
+  const sdkConversationId = activeThread?.sdkConversationId || null;
+
   const [isRunning, setIsRunning] = useState(false);
   const eventSourceRef = useRef(null);
+  const activeStreamThreadIdRef = useRef(null);
+
+  const updateThreadMessages = useCallback((targetThreadId, updater) => {
+    if (!targetThreadId) return;
+    const currentMsgs = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.messages || [WELCOME_MESSAGE];
+    const nextMsgs = typeof updater === 'function' ? updater(currentMsgs) : updater;
+    updateThreadState(targetThreadId, { messages: nextMsgs });
+  }, [updateThreadState]);
+
+  const updateThreadThoughts = useCallback((targetThreadId, updater) => {
+    if (!targetThreadId) return;
+    const currentThoughts = useWorkspaceStore.getState().threads.find(t => t.id === targetThreadId)?.thoughts || [];
+    const nextThoughts = typeof updater === 'function' ? updater(currentThoughts) : updater;
+    updateThreadState(targetThreadId, { thoughts: nextThoughts });
+  }, [updateThreadState]);
+
+  const setMessages = useCallback((updater) => {
+    updateThreadMessages(useWorkspaceStore.getState().activeThreadId, updater);
+  }, [updateThreadMessages]);
+
+  const setThoughts = useCallback((updater) => {
+    updateThreadThoughts(useWorkspaceStore.getState().activeThreadId, updater);
+  }, [updateThreadThoughts]);
+
+  const setSdkConversationId = useCallback((id) => {
+    const tid = useWorkspaceStore.getState().activeThreadId;
+    if (tid) updateThreadState(tid, { sdkConversationId: id });
+  }, [updateThreadState]);
+
+  const setActiveCheckpoint = useCallback((data) => {
+    const tid = useWorkspaceStore.getState().activeThreadId;
+    if (tid) updateThreadState(tid, { checkpointData: data });
+  }, [updateThreadState]);
 
   const stopStream = useCallback(() => {
     if (eventSourceRef.current) {
@@ -120,14 +165,19 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     }
     setIsRunning(false);
 
-    // Ensure running assistant messages are marked complete
-    setMessages((prev) =>
-      prev.map((msg) =>
-        msg.status?.type === 'in_progress' ? { ...msg, status: { type: 'complete' } } : msg
-      )
-    );
-  }, []);
+    // Ensure running assistant messages are marked complete in the streaming thread
+    const targetTid = activeStreamThreadIdRef.current || useWorkspaceStore.getState().activeThreadId;
+    if (targetTid) {
+      updateThreadMessages(targetTid, (prev) =>
+        prev.map((msg) =>
+          msg.status?.type === 'in_progress' ? { ...msg, status: { type: 'complete' } } : msg
+        )
+      );
+    }
+    activeStreamThreadIdRef.current = null;
+  }, [updateThreadMessages]);
 
+  // Clean up only when workspaceId changes or component unmounts (NOT on activeThreadId switch)
   useEffect(() => {
     return () => {
       stopStream();
@@ -136,7 +186,9 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
   const saveChatHistory = useCallback(
     async (msgsToSave) => {
+      const currentTid = useWorkspaceStore.getState().activeThreadId;
       if (!workspaceId || !msgsToSave || msgsToSave.length === 0) return;
+      if (currentTid !== 'default') return; // Backend does not support non-default threads yet
 
       const formattedMessages = msgsToSave.map((msg) => ({
         role: msg.role,
@@ -159,13 +211,18 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     [workspaceId, apiBase, sdkConversationId]
   );
 
+  // Initial load of default chat history from backend (guard against overwriting in-memory thread changes)
   useEffect(() => {
     if (!workspaceId) return;
+    if (activeThreadId !== 'default') return;
+
+    const defaultThread = useWorkspaceStore.getState().threads.find(t => t.id === 'default');
+    if (defaultThread && defaultThread.messages && defaultThread.messages.length > 0 && defaultThread.messages[0] !== WELCOME_MESSAGE) {
+      // History already loaded into state, preserve it
+      return;
+    }
 
     let isMounted = true;
-    setThoughts([]);
-    setActiveCheckpoint(null);
-
     fetch(`${apiBase}/workspace/${workspaceId}/chat`)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
@@ -174,7 +231,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       .then((data) => {
         if (!isMounted) return;
         if (data.sdk_conversation_id) {
-          setSdkConversationId(data.sdk_conversation_id);
+          updateThreadState('default', { sdkConversationId: data.sdk_conversation_id });
         }
         if (data.messages && Array.isArray(data.messages) && data.messages.length > 0) {
           const hydrated = data.messages.map((item, idx) => ({
@@ -194,9 +251,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                   steps: []
                 }
           }));
-          setMessages(hydrated);
-        } else {
-          setMessages([WELCOME_MESSAGE]);
+          updateThreadState('default', { messages: hydrated });
         }
       })
       .catch((err) => {
@@ -206,20 +261,24 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     return () => {
       isMounted = false;
     };
-  }, [workspaceId, apiBase]);
+  }, [workspaceId, apiBase, activeThreadId, updateThreadState]);
 
   const connectStream = useCallback(
-    (streamUrlOverride = null) => {
+    (streamUrlOverride = null, targetThreadIdOverride = null) => {
       if (!workspaceId) return;
 
+      const streamThreadId = targetThreadIdOverride || useWorkspaceStore.getState().activeThreadId;
       stopStream();
       setIsRunning(true);
-      setActiveCheckpoint(null);
+      activeStreamThreadIdRef.current = streamThreadId;
+      if (streamThreadId) {
+        updateThreadState(streamThreadId, { checkpointData: null });
+      }
 
       const streamUrl = streamUrlOverride || `${apiBase}/workspace/${workspaceId}/deep_analysis/stream`;
       const assistantMsgId = `assistant-${Date.now()}`;
 
-      setMessages((prev) => [
+      updateThreadMessages(streamThreadId, (prev) => [
         ...prev,
         {
           id: assistantMsgId,
@@ -248,7 +307,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       let currentThoughts = [];
 
       const updateAssistantMessage = (newText, newThoughts = currentThoughts, isComplete = false) => {
-        setMessages((prev) => {
+        updateThreadMessages(streamThreadId, (prev) => {
           return prev.map((msg) => {
             if (msg.id !== assistantMsgId) return msg;
 
@@ -287,7 +346,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           const thoughtStep = data.thoughts || data.raciocinio || data.message || (typeof data === 'string' ? data : JSON.stringify(data));
 
           currentThoughts = [...currentThoughts, thoughtStep];
-          setThoughts((prev) => [...prev, thoughtStep]);
+          updateThreadThoughts(streamThreadId, (prev) => [...prev, thoughtStep]);
 
           updateAssistantMessage(accumulatedText, currentThoughts);
         } catch (err) {
@@ -326,7 +385,9 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       const handleCheckpoint = (event) => {
         try {
           const data = JSON.parse(event.data);
-          setActiveCheckpoint(data);
+          if (streamThreadId) {
+            updateThreadState(streamThreadId, { checkpointData: data });
+          }
 
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('maestro:checkpoint', { detail: data }));
@@ -410,7 +471,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       es.addEventListener('erro', (event) => {
         try {
           const data = JSON.parse(event.data);
-          accumulatedText += `\n\n❌ **Erro**: ${data.mensagem || data.erro || 'Falha na execução.'}`;
+          accumulatedText += `\n\n❌ **Erro na Análise**:\n${data.mensagem || 'Falha desconhecida.'}`;
           updateAssistantMessage(accumulatedText, currentThoughts, true);
         } catch (err) {
           console.error('Erro ao processar evento SSE erro:', err);
@@ -420,11 +481,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       });
 
       es.onerror = (err) => {
-        console.warn('Conexão SSE encerrada:', err);
+        console.warn('Conexão SSE de análise encerrada ou com erro:', err);
         stopStream();
       };
     },
-    [workspaceId, apiBase, stopStream]
+    [workspaceId, apiBase, stopStream, updateThreadMessages, updateThreadThoughts, updateThreadState]
   );
 
   const resumeCheckpoint = useCallback(
@@ -454,12 +515,13 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         setIsRunning(false);
       }
     },
-    [workspaceId, apiBase, connectStream]
+    [workspaceId, apiBase, connectStream, setActiveCheckpoint]
   );
 
   const onNewMessage = useCallback(
     async (userContent) => {
       const text = extractUserText(userContent);
+      const streamThreadId = useWorkspaceStore.getState().activeThreadId;
       if (!text || !workspaceId) return;
 
       const userMsg = {
@@ -470,8 +532,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         metadata: { custom: {} }
       };
 
-      const updatedWithUser = [...messages, userMsg];
-      setMessages(updatedWithUser);
+      updateThreadMessages(streamThreadId, (prev) => [...prev, userMsg]);
 
       if (isDeepAnalysisIntent(text)) {
         try {
@@ -484,13 +545,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           console.warn('Aviso: endpoint /iniciar:', err);
         }
 
-        connectStream();
+        connectStream(null, streamThreadId);
       } else {
         setIsRunning(true);
+        activeStreamThreadIdRef.current = streamThreadId;
         const assistantMsgId = `assistant-${Date.now()}`;
 
         // Add placeholder assistant message
-        setMessages((prev) => [
+        updateThreadMessages(streamThreadId, (prev) => [
           ...prev,
           {
             id: assistantMsgId,
@@ -550,7 +612,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
                   if (eventType === 'message' && data.delta) {
                     accumulatedText += data.content;
-                    setMessages((prev) =>
+                    updateThreadMessages(streamThreadId, (prev) =>
                       prev.map((msg) =>
                         msg.id === assistantMsgId
                           ? { ...msg, content: [{ type: 'text', text: accumulatedText }] }
@@ -559,7 +621,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                     );
                   } else if (eventType === 'message' && data.complete) {
                     // Final complete message
-                    setMessages((prev) =>
+                    updateThreadMessages(streamThreadId, (prev) =>
                       prev.map((msg) =>
                         msg.id === assistantMsgId
                           ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
@@ -568,7 +630,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                     );
                   } else if (eventType === 'pipeline_step') {
                     // Update annotation with pipeline step info
-                    setMessages((prev) =>
+                    updateThreadMessages(streamThreadId, (prev) =>
                       prev.map((msg) => {
                         if (msg.id !== assistantMsgId) return msg;
                         return {
@@ -585,7 +647,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                     );
                   } else if (eventType === 'error') {
                     accumulatedText += `\n\nErro: ${data.mensagem || 'Falha na execução.'}`;
-                    setMessages((prev) =>
+                    updateThreadMessages(streamThreadId, (prev) =>
                       prev.map((msg) =>
                         msg.id === assistantMsgId
                           ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
@@ -603,8 +665,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           }
         } catch (err) {
           console.error('Erro no chat stream:', err);
-          // Fallback: show error message
-          setMessages((prev) =>
+          updateThreadMessages(streamThreadId, (prev) =>
             prev.map((msg) =>
               msg.id === assistantMsgId
                 ? { ...msg, content: [{ type: 'text', text: `Erro: ${err.message}` }], status: { type: 'complete' } }
@@ -614,15 +675,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         } finally {
           setIsRunning(false);
           // Save chat history after stream completes
-          const finalMessages = messages.concat([
-            userMsg,
-            { id: assistantMsgId, role: 'assistant', content: [{ type: 'text', text: accumulatedText || 'Resposta processada.' }] }
-          ]);
+          const finalMessages = useWorkspaceStore.getState().threads.find(t => t.id === streamThreadId)?.messages || [];
           saveChatHistory(finalMessages);
         }
       }
     },
-    [workspaceId, messages, apiBase, connectStream, saveChatHistory]
+    [workspaceId, apiBase, connectStream, saveChatHistory, updateThreadMessages]
   );
 
   const runtime = useExternalStoreRuntime({
@@ -637,6 +695,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     thoughts,
     activeCheckpoint,
     sdkConversationId,
+    setMessages,
+    setThoughts,
+    setSdkConversationId,
+    setActiveCheckpoint,
     isRunning,
     onNewMessage,
     connectStream,

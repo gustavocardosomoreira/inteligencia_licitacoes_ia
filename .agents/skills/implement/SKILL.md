@@ -10,8 +10,8 @@ Use /tdd where possible, at pre-agreed seams.
 
 Run typechecking regularly, single test files regularly, and the full test suite once at the end.
 
-Once implementation is done and tests pass, you MUST spawn a Strict QA & Spec Auditor subagent using `invoke_subagent`. Prompt this subagent to relentlessly audit your work against the spec and check for ANY shortcuts or incomplete features. Interactively fix any flaws it points out. DO NOT PROCEED until this auditor subagent gives 100% unconditional approval.
+Before triggering `/code-review`, you MUST spawn a Strict QA and Spec Auditor subagent using `invoke_subagent` (e.g., using a larger model if needed). Give it the full spec/issue requirements and instruct it to relentlessly audit your work for shortcuts, incomplete features, missing interactive states, layout shifts, or deviations from the spec. Address and fix all flaws reported by the auditor. Do not stop until the auditor is fully satisfied.
 
-After receiving the QA Auditor's approval, use /code-review to perform the final standards and architecture review, and interactively fix any mistakes it points out until it approves.
+Once the auditor is satisfied, use `/code-review` to review the work, and interactively fix any mistakes it points out until it approves.
 
 Commit your work to the current branch.

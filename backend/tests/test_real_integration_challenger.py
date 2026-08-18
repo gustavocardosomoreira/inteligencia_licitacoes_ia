@@ -72,7 +72,7 @@ def test_real_router_all_fail(mock_completion, temp_db):
     with pytest.raises(Exception, match="Err 2"):
         router.invoke([HumanMessage(content="Hello")])
 
-@pytest.mark.anyio
+@pytest.mark.asyncio
 @patch("litellm.acompletion")
 async def test_real_router_async_happy_path(mock_acompletion):
     mock_response = MockModelResponse("Async Response", "openai/gpt-4o")

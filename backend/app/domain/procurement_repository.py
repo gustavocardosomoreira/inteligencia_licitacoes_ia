@@ -101,9 +101,9 @@ class PNCPProcurementRepository:
             key = pncp_cand.numero_controle_pncp
 
             metadata_dict = {
-                "itens": pncp_cand.itens or [],
-                "unidade_orgao": pncp_cand.unidade_orgao,
-                "modalidade_nome": pncp_cand.modalidade_nome
+                "itens": [i.model_dump() if hasattr(i, "model_dump") else i for i in (pncp_cand.itens or [])],
+                "unidade_orgao": getattr(pncp_cand, "unidade_orgao", getattr(pncp_cand, "unidade_nome", None)),
+                "modalidade_nome": getattr(pncp_cand, "modalidade_nome", None)
             }
             metadata_str = json.dumps(metadata_dict, ensure_ascii=False)
 
@@ -119,13 +119,11 @@ class PNCPProcurementRepository:
                     title=pncp_cand.title,
                     description=pncp_cand.description,
                     orgao_nome=pncp_cand.orgao_nome,
-                    municipio=pncp_cand.municipio,
                     uf=pncp_cand.uf,
-                    valor_estimado=pncp_cand.valor_estimado,
-                    valor_homologado=getattr(pncp_cand, 'valor_homologado', None),
+                    valor_estimado=getattr(pncp_cand, 'valorTotalEstimado', getattr(pncp_cand, 'valor_estimado', None)),
+                    valor_homologado=getattr(pncp_cand, 'valorTotalHomologado', getattr(pncp_cand, 'valor_homologado', None)),
                     sigiloso=getattr(pncp_cand, 'sigiloso', False),
-                    data_publicacao=pncp_cand.data_publicacao,
-                    modalidade_nome=pncp_cand.modalidade_nome,
+                    data_publicacao=getattr(pncp_cand, 'data_publicacao_pncp', getattr(pncp_cand, 'data_publicacao', None)),
                     es_rank=seq_rank,
                     semantic_similarity=None,
                     blended_rank=float(seq_rank),

@@ -3,6 +3,26 @@ import { PNCPQueueEngine } from '../services/pncpQueueEngine';
 
 const API_BASE = 'http://localhost:8000/api';
 
+/**
+ * Helper to trigger browser download of a generated blob.
+ */
+function triggerBlobDownload(blob, filename) {
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
+
+/**
+ * useWorkspaceStore
+ * Zustand store managing the global workspace state.
+ * Implements Multi-Thread state, Candidate evaluation, and PNCP Queue Engine.
+ * Resolves Issue #80 (Multi-Thread Workspace Architecture).
+ */
 export const useWorkspaceStore = create((set, get) => ({
   currentWorkspace: null,
   candidates: [],
@@ -11,6 +31,10 @@ export const useWorkspaceStore = create((set, get) => ({
   activeTab: 'home',
   workspacesHistory: [],
   evaluatingCandidateIds: [],
+
+  // Multi-Thread State
+  threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null }],
+  activeThreadId: 'default',
 
   isLoadingWorkspace: false,
   isLoadingCandidates: false,
@@ -90,9 +114,34 @@ export const useWorkspaceStore = create((set, get) => ({
       candidates: [],
       activeTab: 'home',
       selectedCandidateDetail: null,
-      isPreviewOpen: false
+      isPreviewOpen: false,
+      threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'default',
     });
   },
+
+  // Thread Actions
+  createThread: (title) => set(state => {
+    const newThread = { id: `thread-${Date.now()}`, title: title || 'Nova Conversa', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null };
+    return { threads: [...state.threads, newThread], activeThreadId: newThread.id };
+  }),
+  switchThread: (threadId) => set({ activeThreadId: threadId }),
+  deleteThread: (threadId) => set(state => {
+    const newThreads = state.threads.filter(t => t.id !== threadId);
+    if (newThreads.length === 0) {
+      newThreads.push({ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null });
+    }
+    return {
+      threads: newThreads,
+      activeThreadId: state.activeThreadId === threadId ? newThreads[0].id : state.activeThreadId
+    };
+  }),
+  renameThread: (threadId, newTitle) => set(state => ({
+    threads: state.threads.map(t => t.id === threadId ? { ...t, title: newTitle } : t)
+  })),
+  updateThreadState: (threadId, updates) => set(state => ({
+    threads: state.threads.map(t => t.id === threadId ? { ...t, ...updates } : t)
+  })),
 
   fetchWorkspacesHistory: async () => {
     try {
@@ -419,14 +468,7 @@ export const useWorkspaceStore = create((set, get) => ({
       const res = await fetch(`${API_BASE}/workspace/${ws.id}/download-all-files`);
       if (res.ok) {
         const blob = await res.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `workspace_${ws.id.slice(0, 8)}_arquivos.zip`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.URL.revokeObjectURL(url);
+        triggerBlobDownload(blob, `workspace_${ws.id.slice(0, 8)}_arquivos.zip`);
       } else {
         alert("Nenhum arquivo encontrado para baixar ou erro ao gerar pacote ZIP.");
       }
@@ -451,14 +493,7 @@ export const useWorkspaceStore = create((set, get) => ({
       const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}/download-files`);
       if (res.ok) {
         const blob = await res.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `contratacao_${candidateId}_arquivos.zip`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.URL.revokeObjectURL(url);
+        triggerBlobDownload(blob, `contratacao_${candidateId}_arquivos.zip`);
       } else {
         alert("Nenhum arquivo encontrado para esta contratação ou erro ao gerar pacote ZIP.");
       }
@@ -504,17 +539,20 @@ export const useWorkspaceStore = create((set, get) => ({
       set({ activeEventSource: es });
 
       es.addEventListener('iniciando', (e) => {
+        if (get().activeEventSource !== es) return;
         const payload = JSON.parse(e.data);
         set({ analysisStatus: 'iniciando', analysisMessage: payload.mensagem });
       });
 
       es.addEventListener('varredura', (e) => {
+        if (get().activeEventSource !== es) return;
         const payload = JSON.parse(e.data);
         set({ analysisStatus: 'varredura', analysisMessage: payload.mensagem });
         get().loadCandidates(ws.id);
       });
 
       es.addEventListener('checkpoint', (e) => {
+        if (get().activeEventSource !== es) return;
         const payload = JSON.parse(e.data);
         set({
           analysisStatus: 'checkpoint',
@@ -524,6 +562,7 @@ export const useWorkspaceStore = create((set, get) => ({
       });
 
       es.addEventListener('analisando', (e) => {
+        if (get().activeEventSource !== es) return;
         const payload = JSON.parse(e.data);
         set({
           analysisStatus: 'analisando',
@@ -533,6 +572,7 @@ export const useWorkspaceStore = create((set, get) => ({
       });
 
       es.addEventListener('candidato', (e) => {
+        if (get().activeEventSource !== es) return;
         const payload = JSON.parse(e.data);
         set(state => ({
           analysisProgress: payload.progresso,
@@ -549,6 +589,7 @@ export const useWorkspaceStore = create((set, get) => ({
       });
 
       es.addEventListener('concluido', (e) => {
+        if (get().activeEventSource !== es) return;
         const payload = JSON.parse(e.data);
         set({
           analysisStatus: 'concluido',
@@ -560,6 +601,7 @@ export const useWorkspaceStore = create((set, get) => ({
       });
 
       es.addEventListener('erro', (e) => {
+        if (get().activeEventSource !== es) return;
         const payload = JSON.parse(e.data);
         set({
           analysisStatus: 'erro',
@@ -570,6 +612,7 @@ export const useWorkspaceStore = create((set, get) => ({
       });
 
       es.onerror = (err) => {
+        if (get().activeEventSource !== es) return;
         console.error('SSE Error:', err);
         set({ activeEventSource: null });
         es.close();

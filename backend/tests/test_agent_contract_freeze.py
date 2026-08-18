@@ -15,7 +15,7 @@ def test_agent_event_type_members():
     """
     expected_members = {
         'THOUGHT', 'TOOL_CALL', 'TOOL_RESULT',
-        'CHECKPOINT', 'MESSAGE', 'ARTIFACT', 'ERROR'
+        'CHECKPOINT', 'MESSAGE', 'ARTIFACT', 'ERROR', 'PIPELINE_STEP'
     }
     actual_members = set(AgentEventType.__members__.keys())
     

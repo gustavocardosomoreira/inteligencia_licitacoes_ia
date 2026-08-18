@@ -2,8 +2,12 @@ import os
 import json
 import uuid
 import numpy as np
+import logging
 from typing import List, Dict, Any, Optional, Union
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
+
 
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.hitl import HitlCheckpointInterrupt
@@ -29,8 +33,8 @@ def create_domain_tools(
     Fulfills the canonical D2 specification.
     """
     llm = router_llm or RouterLLM()
-    ingestion_svc = IngestionService()
     pncp_client = PNCPClient()
+    ingestion_svc = IngestionService(db_session=db, pncp_client=pncp_client)
     file_enrichment_svc = FileEnrichmentService(pncp_client=pncp_client, db=db)
 
     def solicitar_decisao_usuario(
@@ -118,45 +122,6 @@ def create_domain_tools(
             "analise_profunda_json": cand.analise_profunda_json
         }
 
-    def extrair_especificacoes(
-        alvo: Union[str, int, List[int]],
-        arquivo: Optional[Union[str, int]] = None
-    ) -> Dict[str, Any]:
-        """
-        Extrai especificações técnicas e tabela de preços ipsis litteris.
-        alvo="tr" extrai o Termo de Referência do workspace.
-        alvo=candidate_id (ou lista) extrai dos PDFs do candidato.
-        """
-        if alvo == "tr":
-            ws = db.query(Workspace).filter_by(id=workspace_id).first()
-            if not ws:
-                return {"erro": f"Workspace {workspace_id} não encontrado."}
-            criterios = json.loads(ws.criterios_json) if ws.criterios_json else {}
-            return {
-                "alvo": "tr",
-                "objeto": criterios.get("objeto", ws.descricao_necessidade),
-                "especificacoes": [criterios.get("criterio_completo", ws.descricao_necessidade)]
-            }
-
-        cand_id = alvo[0] if isinstance(alvo, list) else int(alvo)
-        cand = db.query(WorkspaceCandidate).filter_by(id=cand_id, workspace_id=workspace_id).first()
-        if not cand:
-            return {"erro": f"Candidato {cand_id} não encontrado."}
-
-        return {
-            "alvo": cand_id,
-            "orgao_nome": cand.orgao_nome,
-            "especificacoes": [f"Especificação técnica extraída de {cand.title or 'Edital'}"],
-            "itens_precificados": [
-                {
-                    "descricao_item": cand.title or "Item Principal",
-                    "quantidade": 1.0,
-                    "unidade": "UN",
-                    "valor_unitario": cand.valor_estimado,
-                    "valor_total": cand.valor_estimado
-                }
-            ] if cand.valor_estimado else []
-        }
 
     # CompositeFileId from pncp_enums handles prefix→source_type mapping
 
@@ -224,7 +189,7 @@ def create_domain_tools(
         cand_id = candidate_id[0] if isinstance(candidate_id, list) else int(candidate_id)
         cand = db.query(WorkspaceCandidate).filter_by(id=cand_id, workspace_id=workspace_id).first()
         if not cand:
-            return {"erro": f"Candidato {cand_id} não encontrado."}
+            return {"status": "erro", "erro": f"Candidato {cand_id} não encontrado."}
 
         # Parse composite file ID
         source_type = "contratacao"
@@ -233,9 +198,9 @@ def create_domain_tools(
             try:
                 source_type, file_id = _parse_composite_file_id(arquivo)
             except ValueError as e:
-                return {"erro": str(e)}
+                return {"status": "erro", "erro": str(e)}
             if file_id is None:
-                return {"erro": f"Arquivo '{arquivo}' não encontrado ou formato inválido."}
+                return {"status": "erro", "erro": f"Arquivo '{arquivo}' não encontrado ou formato inválido."}
             if source_type is None:
                 source_type = "contratacao"
         else:
@@ -247,6 +212,15 @@ def create_domain_tools(
             }
             # Try contratacao first
             raw_cache = getattr(cand, "arquivos_json", None)
+            if not raw_cache:
+                try:
+                    arquivos = pncp_client.listar_arquivos(cand.numero_controle_pncp, source_type="contratacao")
+                    if arquivos:
+                        cand.arquivos_json = json.dumps(arquivos, ensure_ascii=False)
+                        db.commit()
+                        raw_cache = cand.arquivos_json
+                except Exception as e:
+                    logger.warning(f"Lazy enrichment falhou para fallback contratacao: {e}")
             if raw_cache:
                 try:
                     files = json.loads(raw_cache) if isinstance(raw_cache, str) else raw_cache
@@ -257,7 +231,7 @@ def create_domain_tools(
                     pass
 
             if file_id is None:
-                return {"erro": f"Nenhum arquivo disponível para candidato {cand_id}. Use obter_detalhes_candidato para listar arquivos."}
+                return {"status": "erro", "erro": f"Nenhum arquivo disponível para candidato {cand_id}. Use obter_detalhes_candidato para listar arquivos."}
 
         # Lazy enrichment: fetch cache if empty
         cache_attr = {
@@ -291,13 +265,14 @@ def create_domain_tools(
                 source_type=source_type
             )
         except Exception as e:
-            return {"erro": f"Erro ao baixar arquivo {file_id} ({source_type}): {e}"}
+            return {"status": "erro", "erro": f"Erro ao baixar arquivo {file_id} ({source_type}): {e}"}
 
         if not file_path or not os.path.exists(file_path):
-            return {"erro": f"Arquivo {file_id} não pôde ser baixado para candidato {cand_id}."}
+            return {"status": "erro", "erro": f"Arquivo {file_id} não pôde ser baixado para candidato {cand_id}."}
 
-        # Extract text
-        extraction = extrair_texto_pdf(file_path)
+        # Extract text using universal extraction (handles PDFs and ZIPs)
+        from app.services.pdf_extraction import extrair_de_arquivo
+        extraction = extrair_de_arquivo(file_path)
         texto = extraction.get("texto", "")
         paginas = extraction.get("paginas_processadas", 0)
         ocr = extraction.get("ocr_aplicado", False)
@@ -369,12 +344,14 @@ def create_domain_tools(
                 "candidate_id": bundle.candidate_id,
                 "estrategia_utilizada": "none",
                 "erro": bundle.verificacao_reason,
-                "status": "falha_extracao",
+                "status": "unreadable_document",
             }
 
         if estrategia == "auto":
-            estrategia = "full_context"
-            # Futuro: auto seleciona "rag" para docs grandes quando RAG estiver disponível
+            if bundle.paginas_processadas <= 20:
+                estrategia = "full_context"
+            else:
+                estrategia = "rag"
 
         if estrategia == "rag":
             return {
@@ -435,33 +412,6 @@ def create_domain_tools(
                 "status": "falha_llm",
             }
 
-    def comparar_itens(candidate_id: int) -> Dict[str, Any]:
-        """
-        Compara as especificações extraídas do candidato contra o Termo de Referência do workspace.
-        Retorna o grau de compatibilidade (0.0 a 1.0), detalhamento e recomendação (MATCH_AUTO_APROVADO, REQUER_HITL, DISCARD).
-        """
-        cand = db.query(WorkspaceCandidate).filter_by(id=candidate_id, workspace_id=workspace_id).first()
-        if not cand:
-            return {"erro": f"Candidato {candidate_id} não encontrado."}
-
-        # Simulação/Cálculo de compatibilidade baseado nos dados
-        score = cand.semantic_similarity or 0.85
-        if score >= 0.80:
-            recomendacao = "MATCH_AUTO_APROVADO"
-        elif score >= 0.50:
-            recomendacao = "REQUER_HITL"
-        else:
-            recomendacao = "DISCARD"
-
-        return {
-            "candidate_id": candidate_id,
-            "grau_compatibilidade": float(score),
-            "recomendacao": recomendacao,
-            "raciocinio_comparacao": {
-                "escopo": "MATCH" if score >= 0.80 else "PARCIAL",
-                "detalhes": "Especificações atendem ao Termo de Referência."
-            }
-        }
 
     def salvar_analise(
         candidate_id: int,
@@ -607,93 +557,172 @@ def create_domain_tools(
                 for db_cand in novos_db
             ]
         }
-
-    def extrair_dados_documento(
+    def extrair_tabela_de_precos(
         candidate_id: int,
         arquivo: Optional[Union[str, int]] = None,
-        tipo_dados: str = "todos"
+        criterios_atuais: Optional[Dict[str, Any]] = None,
+        contexto_maestro: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Extrai dados estruturados de um documento de licitação (edital, ata, contrato).
-        Use quando precisar identificar preços, especificações técnicas, prazos, ou outros
-        dados-chave de um arquivo.
-
-        Args:
-            candidate_id: ID do candidato no workspace
-            arquivo: ID do arquivo (inteiro legado ou composite 'source__id'). Opcional.
-            tipo_dados: Tipo de dados a extrair ('precos', 'especificacoes', 'prazos', 'todos')
+        Extrai itens e preços de um documento de licitação usando estruturação avançada
+        e verificação rigorosa contra alucinação.
         """
-        # Build extraction prompt based on tipo_dados
-        prompts = {
-            "precos": "Extraia TODOS os preços, valores unitários, valores globais, tabela de preços, e informações de orçamento do documento. Retorne em formato estruturado.",
-            "especificacoes": "Extraia TODAS as especificações técnicas, requisitos mínimos, configurações obrigatórias, certificações exigidas, e padrões técnicos do documento. Retorne em formato estruturado.",
-            "prazos": "Extraia TODOS os prazos do documento: prazo de garantia, prazo de entrega, prazo de vigência, prazos de pagamento, datas importantes. Retorne em formato estruturado.",
-            "todos": "Extraia TODOS os dados estruturados do documento, organizados em categorias: PREÇOS (valores, tabelas), ESPECIFICAÇÕES (requisitos técnicos), PRAZOS (garantia, entrega, vigência), HABILITAÇÃO (documentos exigidos), e OBRIGAÇÕES (SLAs, penalidades). Retorne em formato JSON estruturado."
-        }
-        pergunta = prompts.get(tipo_dados, prompts["todos"])
+        from app.domain.verification import _verificar_evidencia, ItemExtraido
+        
+        # Handle sigiloso candidates gracefully by attempting ler_documento first
+        cand = db.query(WorkspaceCandidate).filter_by(id=candidate_id, workspace_id=workspace_id).first()
 
-        # Call ler_documento with full_context strategy
-        resultado = ler_documento(
-            pergunta=pergunta,
+        # 1. Obter texto via ler_documento
+        resultado_leitura = ler_documento(
             candidate_id=candidate_id,
+            pergunta="Ler documento para extração de preços",
             arquivo=arquivo,
             estrategia="full_context"
         )
-
-        if resultado.get("status") == "erro":
-            return resultado
-
-        # Parse the LLM response into structured categories
-        texto_resposta = resultado.get("resposta", "")
-        bundle = resultado.get("bundle", {})
-
+        
+        if resultado_leitura.get("status") == "erro":
+            return resultado_leitura
+            
+        texto_pdf = resultado_leitura.get("texto", "")
+        if not texto_pdf:
+            return {"status": "erro", "erro": "Documento não possui texto extraível."}
+            
+        # 2. Extração via LLM com schema enforcing
+        prompt = (
+            "Extraia a tabela de preços do documento abaixo. Para cada item, forneça a descrição exata, "
+            "quantidade, unidade, valor_unitario, valor_total, modo_adjudicacao (Por Item ou Por Lote) e "
+            "uma evidence_quote com a citação exata do documento que comprova os valores.\n"
+            "As citações DEVEM ser mapeadas em formato Markdown referenciando a página ou caminho, ex: `[Page X]` ou `[pdf_path]`.\n"
+            "ATENÇÃO: If no price found, state 'no price found' — do not guess.\n"
+            "ATENÇÃO: If a price is ambiguous or partially stated, mark as 'uncertain' and cite exact text.\n\n"
+            "Documento:\n" + texto_pdf[:15000] # Limite prudencial
+        )
+        
+        from pydantic import BaseModel
+        class ItensList(BaseModel):
+            resumo_contextual: str
+            itens: List[ItemExtraido]
+            
+        max_attempts = 2
+        itens_finais = []
+        todos_falharam = True
+        
+        for attempt in range(max_attempts):
+            itens_extraidos = []
+            try:
+                # Enforce schema using with_structured_output
+                llm_with_tools = llm.with_structured_output(ItensList)
+                resultado = llm_with_tools.invoke([
+                    {"role": "system", "content": "Você é um assistente especializado em extração de preços de editais. Siga estritamente o schema solicitado."},
+                    {"role": "user", "content": prompt}
+                ])
+                itens_extraidos = [i.model_dump() for i in resultado.itens]
+            except Exception as e:
+                logger.warning(f"Falha no with_structured_output: {e}. Fazendo fallback para raw JSON.")
+                # Tentativa via LLM com parse fallback
+                resposta = llm.chat([
+                    {"role": "system", "content": "Você é um assistente especializado em extração de preços de editais. Retorne um JSON estrito com uma lista 'itens' contendo: descricao, quantidade, unidade, valor_unitario, valor_total, modo_adjudicacao, e evidence_quote."},
+                    {"role": "user", "content": prompt}
+                ])
+                
+                texto_resp = resposta.get("content", resposta) if isinstance(resposta, dict) else str(resposta)
+                
+                try:
+                    if "```json" in texto_resp:
+                        texto_resp = texto_resp.split("```json")[1].split("```")[0].strip()
+                    elif "```" in texto_resp:
+                        texto_resp = texto_resp.split("```")[1].split("```")[0].strip()
+                    
+                    parsed_json = json.loads(texto_resp)
+                    itens_extraidos = parsed_json.get("itens", [])
+                    
+                    # Enforce schema on fallback
+                    itens_validados = ItensList(itens=itens_extraidos)
+                    itens_extraidos = [i.model_dump() for i in itens_validados.itens]
+                except Exception as ex:
+                    logger.warning(f"Falha ao parsear JSON fallback da extração: {ex}")
+                    if attempt == max_attempts - 1:
+                        return {"status": "erro", "erro": "Falha na extração estruturada pelo LLM"}
+                    continue
+                
+            # 3. Verificação de Evidências
+            quotes = [i.get("evidence_quote", "") for i in itens_extraidos]
+            verificacoes = _verificar_evidencia(quotes, texto_pdf)
+            
+            itens_finais = []
+            algum_passou = False
+            
+            for i, item_raw in enumerate(itens_extraidos):
+                verificacao = verificacoes[i] if i < len(verificacoes) else None
+                is_verified = verificacao.verified if verificacao else False
+                pagina = verificacao.pagina if verificacao else None
+                
+                if is_verified:
+                    algum_passou = True
+                    
+                item_obj = ItemExtraido(
+                    descricao=item_raw.get("descricao", ""),
+                    quantidade=float(item_raw.get("quantidade", 1.0) or 1.0),
+                    unidade=item_raw.get("unidade", "UN"),
+                    valor_unitario=float(item_raw.get("valor_unitario", 0.0) or 0.0),
+                    valor_total=float(item_raw.get("valor_total", 0.0) or 0.0),
+                    modo_adjudicacao=item_raw.get("modo_adjudicacao", "Por Item"),
+                    evidence_quote=item_raw.get("evidence_quote", ""),
+                    verificado=is_verified,
+                    pagina=pagina,
+                    pdf_path=resultado_leitura.get("file_path")
+                )
+                itens_finais.append(item_obj.model_dump())
+            
+            # Se a verificação falhar, tenta novamente com prompt mais estrito
+            if not algum_passou and itens_finais and attempt < max_attempts - 1:
+                logger.info("Evidências falharam. Tentando extração com prompt estrito.")
+                prompt += "\n\nATENÇÃO: A extração anterior falhou pois as evidence_quotes inventaram texto. Copie as aspas exatas (ipsis litteris) do documento."
+                continue
+            else:
+                todos_falharam = not algum_passou
+                break
+            
+        # 4. Salvar resultados no banco (extracoes_json)
+        candidate = db.query(WorkspaceCandidate).filter_by(id=candidate_id).first()
+        if candidate:
+            try:
+                existentes = json.loads(candidate.extracoes_json) if candidate.extracoes_json else []
+                if not isinstance(existentes, list):
+                    existentes = [existentes]
+            except Exception:
+                existentes = []
+                
+            nova_extracao = {
+                "arquivo": arquivo,
+                "resumo_contextual": resultado.resumo_contextual if "resultado" in locals() and hasattr(resultado, "resumo_contextual") else f"Encontrados {len(itens_finais)} itens no documento.",
+                "itens": itens_finais,
+                "todos_verificados": not todos_falharam
+            }
+            existentes.append(nova_extracao)
+            candidate.extracoes_json = json.dumps(existentes, ensure_ascii=False)
+            db.commit()
+            
         return {
             "status": "sucesso",
             "candidate_id": candidate_id,
-            "tipo_dados": tipo_dados,
-            "dados_extraidos": texto_resposta,
-            "fonte": {
-                "arquivo": bundle.get("file_id"),
-                "source_type": bundle.get("source_type"),
-                "paginas": bundle.get("paginas"),
-                "metodo": bundle.get("metodo_extracao"),
-            },
-            "confianca": resultado.get("confianca", 0.0),
+            "itens": itens_finais,
+            "resumo_contextual": f"Extração concluída. {len(itens_finais)} itens encontrados.",
+            "todos_verificados": not todos_falharam
         }
 
     def comparar_candidato(
         candidate_id: int,
-        criterios: Optional[Dict[str, Any]] = None
+        criterios_atuais: Optional[Union[Dict[str, Any], List[Dict[str, Any]], str]] = None,
+        contexto_maestro: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Compara os dados extraídos de um candidato com os requisitos do usuário.
-        Retorna um score de compatibilidade e análise detalhada.
-
-        Args:
-            candidate_id: ID do candidato no workspace
-            criterios: Critérios de comparação. Se omitido, usa os critérios do workspace.
-                Pode conter: especificacoes (list), orcamento_max (number),
-                prazo_minimo_garantia (int months)
+        Retorna um score de compatibilidade e a lista usable_item_filter.
         """
-        # Get candidate details
-        candidate = db.query(WorkspaceCandidate).filter_by(
-            id=candidate_id, workspace_id=workspace_id
-        ).first()
-        if not candidate:
-            return {"erro": f"Candidato {candidate_id} não encontrado", "status": "erro"}
-
-        # Get workspace criteria if not provided
-        if not criterios:
-            ws = db.query(Workspace).filter_by(id=workspace_id).first()
-            if ws and ws.criterios_json:
-                try:
-                    criterios = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json
-                except (json.JSONDecodeError, TypeError):
-                    criterios = {}
-            else:
-                criterios = {}
-
-        # Read from cache first (extracoes_json)
+        import json
+        
+        # 1. Read from cache first (extracoes_json)
         candidate = db.query(WorkspaceCandidate).filter_by(
             id=candidate_id, workspace_id=workspace_id
         ).first()
@@ -704,7 +733,6 @@ def create_domain_tools(
         if candidate.extracoes_json:
             try:
                 extracoes = json.loads(candidate.extracoes_json) if isinstance(candidate.extracoes_json, str) else candidate.extracoes_json
-                # Aggregate all cached extractions
                 if isinstance(extracoes, list):
                     dados_extraidos = "\n".join(str(item) for item in extracoes)
                 elif isinstance(extracoes, dict):
@@ -714,81 +742,139 @@ def create_domain_tools(
             except (json.JSONDecodeError, TypeError):
                 dados_extraidos = ""
 
-        # Only extract if cache is empty
-        if not dados_extraidos:
-            extracao = extrair_dados_documento(candidate_id=candidate_id, tipo_dados="todos")
-            if extracao.get("status") == "erro":
-                return {
-                    "status": "parcial",
-                    "candidate_id": candidate_id,
-                    "erro_extracao": extracao.get("erro"),
-                    "score": 0,
-                    "justificativa": "Não foi possível extrair dados do candidato."
-                }
-            dados_extraidos = extracao.get("dados_extraidos", "")
+        # 2. Strict cache check
+        if not dados_extraidos or len(dados_extraidos.strip()) < 10:
+            return {
+                "status": "erro",
+                "erro": "Nenhuma extração encontrada. O orquestrador deve chamar extrair_tabela_de_precos primeiro."
+            }
 
-        # Build comparison prompt
-        especificacoes_req = criterios.get("especificacoes", [])
-        orcamento_max = criterios.get("orcamento_max")
-        prazo_minimo = criterios.get("prazo_minimo_garantia")
+        # 3. Get workspace criteria if not provided
+        criterios = criterios_atuais
+        if not criterios:
+            ws = db.query(Workspace).filter_by(id=workspace_id).first()
+            if ws and ws.criterios_json:
+                try:
+                    criterios = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json
+                except (json.JSONDecodeError, TypeError):
+                    criterios = {}
+            else:
+                criterios = {}
 
-        prompt_parts = ["Compare os dados extraídos do candidato com os requisitos abaixo.\n"]
-        prompt_parts.append("## DADOS EXTRAÍDOS DO CANDIDATO")
-        prompt_parts.append(dados_extraidos[:8000])  # Truncate for LLM context
-        prompt_parts.append("\n## REQUISITOS")
-        if especificacoes_req:
-            prompt_parts.append(f"Especificações obrigatórias: {especificacoes_req}")
-        if orcamento_max:
-            prompt_parts.append(f"Orçamento máximo: R$ {orcamento_max:,.2f}")
-        if prazo_minimo:
-            prompt_parts.append(f"Prazo mínimo de garantia: {prazo_minimo} meses")
-        prompt_parts.append("\nRetorne um JSON com: score (0-100), especificacoes_atendidas, especificacoes_nao_atendidas, preco_compativel (bool), prazo_compativel (bool), justificativa (texto detalhado).")
+        # 4. Build comparison prompt
+        is_transient = criterios_atuais is not None
+        dirigido_flag = criterios.get("dirigido", False) if isinstance(criterios, dict) else False
+        
+        tipo_objeto = criterios.get("tipo_objeto", "Bem") if isinstance(criterios, dict) else "Bem"
+        
+        prompt_parts = [
+            "Você é um avaliador de licitações avaliando a similaridade de um candidato com a especificação original.",
+        ]
+        if tipo_objeto == "Serviço":
+            prompt_parts.append("AVALIE ITEM A ITEM rigorosamente (Chain of Thought) focando em escopo e SLAs.")
+        elif tipo_objeto == "Contratação Integrada":
+            prompt_parts.append("AVALIE O CONJUNTO COMO UM TODO (Chain of Thought) para Contratação Integrada, focando no resultado global.")
+        else:
+            prompt_parts.append("AVALIE ITEM A ITEM (Chain of Thought) antes de dar o score final.")
+
+        prompt_parts.append("ATENÇÃO: NÃO homogeneize estruturas de preço automaticamente. Se as unidades ou embalagens diferirem (Ex: Locação Mensal vs Aquisição Definitiva), atribua um score de similaridade menor e documente a discrepância.")
+        
+        
+        if dirigido_flag:
+            prompt_parts.append("AVISO: Esta é uma licitação 'dirigida'. Não penalize o candidato por baixa disponibilidade ou exclusividade de fornecimento.")
+            
+        if contexto_maestro:
+            prompt_parts.append(f"Contexto do Maestro: {contexto_maestro}\n")
+            
+        prompt_parts.append("## EXTRAÇÕES DO CANDIDATO")
+        prompt_parts.append(dados_extraidos[:15000])  # Truncate for LLM context
+        
+        prompt_parts.append("\n## ESPECIFICAÇÃO / CRITÉRIOS ALVO")
+        if isinstance(criterios, dict):
+            prompt_parts.append(json.dumps(criterios, indent=2, ensure_ascii=False))
+        else:
+            prompt_parts.append(str(criterios))
+            
+        prompt_parts.append("\nRetorne um JSON OBRIGATÓRIO com o seguinte formato:")
+        prompt_parts.append('{"analise_item_a_item": "...", "score": 0 a 100, "usable_item_filter": ["Item 1 -> VALID", "Item 2 -> INVALID"], "justificativa": "..."}')
 
         prompt = "\n".join(prompt_parts)
 
-        try:
-            resposta = llm.chat([{"role": "user", "content": prompt}])
-            import json as _json
-            # Try to parse JSON from response
-            texto = resposta.get("content", resposta) if isinstance(resposta, dict) else str(resposta)
-            # Extract JSON from response
-            if "```json" in texto:
-                texto = texto.split("```json")[1].split("```")[0].strip()
-            elif "```" in texto:
-                texto = texto.split("```")[1].split("```")[0].strip()
+        parsed = None
+        for attempt in range(2):
+            try:
+                resposta = llm.chat([{"role": "user", "content": prompt}])
+                texto = resposta.get("content", resposta) if isinstance(resposta, dict) else str(resposta)
+                
+                if "```json" in texto:
+                    texto = texto.split("```json")[1].split("```")[0].strip()
+                elif "```" in texto:
+                    texto = texto.split("```")[1].split("```")[0].strip()
 
-            parsed = _json.loads(texto) if texto.strip().startswith("{") else {"justificativa": texto, "score": 50}
-        except Exception as e:
-            logger.warning(f"Erro ao parsear resposta de comparar_candidato: {e}")
-            parsed = {"justificativa": str(dados_extraidos)[:500], "score": 50}
+                parsed = json.loads(texto)
+                break
+            except Exception as e:
+                logger.warning(f"Erro ao parsear resposta de comparar_candidato (tentativa {attempt+1}): {e}")
+                if attempt == 1:
+                    return {
+                        "status": "erro",
+                        "erro": "Erro no parser do LLM.",
+                        "candidate_id": candidate_id
+                    }
 
-        # Normalize score
         score = min(100, max(0, parsed.get("score", 50)))
+        
+        # 5. Save to analisar_profunda_json (ONLY if not a transient cross-examination)
+        if not is_transient:
+            try:
+                candidate.analise_profunda_json = json.dumps(parsed, ensure_ascii=False)
+                candidate.analise_profunda_status = "analyzed"
+                db.commit()
+            except Exception:
+                pass
 
         return {
             "status": "sucesso",
             "candidate_id": candidate_id,
             "candidate_title": candidate.title,
             "score": score,
-            "especificacoes_atendidas": parsed.get("especificacoes_atendidas", []),
-            "especificacoes_nao_atendidas": parsed.get("especificacoes_nao_atendidas", []),
-            "preco_compativel": parsed.get("preco_compativel", None),
-            "prazo_compativel": parsed.get("prazo_compativel", None),
+            "auto_approval_candidate": score >= 80,
+            "usable_item_filter": parsed.get("usable_item_filter", []),
             "justificativa": parsed.get("justificativa", ""),
-            "criterios_utilizados": criterios,
+            "analise_cot": parsed.get("analise_item_a_item", "")
         }
+
+    def comparar_multiplos_candidatos(
+        candidate_ids: List[int],
+        criterios_atuais: Optional[Union[Dict[str, Any], List[Dict[str, Any]], str]] = None
+    ) -> Dict[str, Any]:
+        from app.services.cross_examiner import CrossExaminerSubagent
+        if len(candidate_ids) != 2:
+            return {"status": "erro", "erro": "comparar_multiplos_candidatos suporta apenas exatamente 2 candidatos no momento."}
+        criterios = criterios_atuais or {}
+        if not criterios_atuais:
+            ws = db.query(Workspace).filter_by(id=workspace_id).first()
+            if ws and ws.criterios_json:
+                try:
+                    criterios = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json
+                except Exception:
+                    pass
+        try:
+            subagent = CrossExaminerSubagent(workspace_id=workspace_id, db_session=db)
+            return subagent.comparar_pares(candidate_ids[0], candidate_ids[1], criterios)
+        except Exception as e:
+            return {"status": "erro", "erro": f"Erro na comparação de candidatos: {e}"}
 
     return [
         solicitar_decisao_usuario,
         listar_candidatos,
         obter_detalhes_candidato,
-        extrair_especificacoes,
         ler_documento,
-        comparar_itens,
         salvar_analise,
         destacar_candidato,
         gerar_relatorio_art23,
         buscar_pncp,
-        extrair_dados_documento,
-        comparar_candidato
+        extrair_tabela_de_precos,
+        comparar_candidato,
+        comparar_multiplos_candidatos
     ]

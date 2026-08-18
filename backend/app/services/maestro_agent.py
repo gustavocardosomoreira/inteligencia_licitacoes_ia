@@ -2,7 +2,7 @@ import os
 import json
 import logging
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional, AsyncGenerator
+from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
 from sqlalchemy.orm import Session
 
 from google.antigravity import Agent, LocalAgentConfig, CapabilitiesConfig

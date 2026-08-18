@@ -390,6 +390,8 @@ export function ConfigPage() {
             </div>
           </form>
         </div>
+      )}
+
       {/* Preferências do Agente Maestro & Chat */}
       <div className="codex-card" style={{ marginBottom: '24px', padding: '20px 24px', backgroundColor: 'var(--color-surface)', borderLeft: '4px solid #0284c7' }}>
         <h3 style={{ fontSize: '15px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px' }}>

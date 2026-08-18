@@ -17,6 +17,22 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.tools import create_domain_tools
 
+@pytest.fixture(autouse=True)
+def mock_pdf_extraction_and_llm():
+    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext, patch("app.domain.tools.RouterLLM") as mock_llm:
+        mock_ext.return_value = {"texto": "A" * 100, "paginas_processadas": 1, "ocr_aplicado": False, "metodo": "fake"}
+        mock_llm.return_value.invoke.return_value = type("AIMessage", (), {"content": "Fake LLM response"})()
+        yield
+
+
+@pytest.fixture(autouse=True)
+def mock_pdf_extraction_and_llm():
+    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext, patch("app.domain.tools.RouterLLM") as mock_llm:
+        mock_ext.return_value = {"texto": "A" * 100, "paginas_processadas": 1, "ocr_aplicado": False, "metodo": "fake"}
+        mock_llm.return_value.invoke.return_value = type("AIMessage", (), {"content": "Fake LLM response"})()
+        yield
+
+
 
 @pytest.fixture
 def db_session():
@@ -69,7 +85,7 @@ class TestLerDocumentoSourceRouting:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -82,8 +98,7 @@ class TestLerDocumentoSourceRouting:
             mock_client.baixar_arquivo.assert_called_once_with(
                 "80881915000192-1-000044/2026",
                 101,
-                source_type="ata",
-            )
+                source_type="ata", url_direta=None)
             assert "resposta" in result
 
     def test_contrato_file_routes_with_source_type_contrato(self, db_session):
@@ -100,7 +115,7 @@ class TestLerDocumentoSourceRouting:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -113,8 +128,7 @@ class TestLerDocumentoSourceRouting:
             mock_client.baixar_arquivo.assert_called_once_with(
                 "80881915000192-1-000044/2026",
                 202,
-                source_type="contrato",
-            )
+                source_type="contrato", url_direta=None)
             assert "resposta" in result
 
     def test_contratacao_file_routes_with_source_type_contratacao(self, db_session):
@@ -131,7 +145,7 @@ class TestLerDocumentoSourceRouting:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -144,8 +158,7 @@ class TestLerDocumentoSourceRouting:
             mock_client.baixar_arquivo.assert_called_once_with(
                 "80881915000192-1-000044/2026",
                 303,
-                source_type="contratacao",
-            )
+                source_type="contratacao", url_direta=None)
             assert "resposta" in result
 
 
@@ -171,7 +184,7 @@ class TestLerDocumentoCachePriority:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             tools["ler_documento"](
@@ -184,8 +197,7 @@ class TestLerDocumentoCachePriority:
             mock_client.baixar_arquivo.assert_called_once_with(
                 "80881915000192-1-000044/2026",
                 999,
-                source_type="contratacao",
-            )
+                source_type="contratacao", url_direta=None)
 
 
 # ── Error handling ──────────────────────────────────────────────────────
@@ -220,8 +232,12 @@ class TestLerDocumentoErrors:
         db_session.add(ws)
         db_session.commit()
 
-        tools = _get_tools(db_session, "ws-1")
-        result = tools["ler_documento"](
+        with patch("app.domain.tools.PNCPClient") as MockPNCP:
+            mock_client = MockPNCP.return_value
+            mock_client.listar_arquivos.return_value = [{"id": 10, "titulo": "fake.pdf"}]
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
+            tools = _get_tools(db_session, "ws-1")
+            result = tools["ler_documento"](
             candidate_id=999,
             pergunta="Teste",
         )
@@ -275,7 +291,7 @@ class TestLerDocumentoCompositeIDRouting:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -288,8 +304,7 @@ class TestLerDocumentoCompositeIDRouting:
             mock_client.baixar_arquivo.assert_called_once_with(
                 "80881915000192-1-000044/2026",
                 101,
-                source_type="ata",
-            )
+                source_type="ata", url_direta=None)
             assert "resposta" in result
 
     def test_composite_compra_routes_correctly(self, db_session):
@@ -305,7 +320,7 @@ class TestLerDocumentoCompositeIDRouting:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -318,8 +333,7 @@ class TestLerDocumentoCompositeIDRouting:
             mock_client.baixar_arquivo.assert_called_once_with(
                 "80881915000192-1-000044/2026",
                 303,
-                source_type="contratacao",
-            )
+                source_type="contratacao", url_direta=None)
 
     def test_composite_contrato_routes_correctly(self, db_session):
         """arquivo='contrato__202' -> source_type='contrato', pncp_id=202."""
@@ -334,7 +348,7 @@ class TestLerDocumentoCompositeIDRouting:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -347,8 +361,7 @@ class TestLerDocumentoCompositeIDRouting:
             mock_client.baixar_arquivo.assert_called_once_with(
                 "80881915000192-1-000044/2026",
                 202,
-                source_type="contrato",
-            )
+                source_type="contrato", url_direta=None)
 
     def test_no_cache_scan_needed_with_composite_id(self, db_session):
         """Composite ID 'ata__1' should route to ata even if compra also has id=1."""
@@ -365,7 +378,7 @@ class TestLerDocumentoCompositeIDRouting:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             tools["ler_documento"](
@@ -379,8 +392,7 @@ class TestLerDocumentoCompositeIDRouting:
             mock_client.baixar_arquivo.assert_called_once_with(
                 "80881915000192-1-000044/2026",
                 1,
-                source_type="ata",
-            )
+                source_type="ata", url_direta=None)
 
     def test_invalid_prefix_returns_error(self, db_session):
         """arquivo='bogus__1' -> error dict (unknown source prefix)."""
@@ -390,8 +402,12 @@ class TestLerDocumentoCompositeIDRouting:
 
         cand = _make_candidate(db_session, "ws-1")
 
-        tools = _get_tools(db_session, "ws-1")
-        result = tools["ler_documento"](
+        with patch("app.domain.tools.PNCPClient") as MockPNCP:
+            mock_client = MockPNCP.return_value
+            mock_client.listar_arquivos.return_value = [{"id": 10, "titulo": "fake.pdf"}]
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
+            tools = _get_tools(db_session, "ws-1")
+            result = tools["ler_documento"](
             candidate_id=cand.id,
             pergunta="Teste",
             arquivo="bogus__1",
@@ -417,7 +433,7 @@ class TestCompositeIdLegacyFallback:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -441,7 +457,7 @@ class TestCompositeIdLegacyFallback:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -467,7 +483,7 @@ class TestCompositeIdLegacyFallback:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
 
@@ -505,7 +521,7 @@ class TestLerDocumentoFallbackStrategies:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -531,7 +547,7 @@ class TestLerDocumentoFallbackStrategies:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake"
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
 
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -552,8 +568,12 @@ class TestLerDocumentoFallbackStrategies:
 
         cand = _make_candidate(db_session, "ws-1")
 
-        tools = _get_tools(db_session, "ws-1")
-        result = tools["ler_documento"](
+        with patch("app.domain.tools.PNCPClient") as MockPNCP:
+            mock_client = MockPNCP.return_value
+            mock_client.listar_arquivos.return_value = [{"id": 10, "titulo": "fake.pdf"}]
+            mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
+            tools = _get_tools(db_session, "ws-1")
+            result = tools["ler_documento"](
             candidate_id=cand.id,
             pergunta="Qual o objeto da licitacao?",
             estrategia="full_context",

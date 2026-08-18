@@ -302,3 +302,118 @@ async def deep_mode_stream(
         ),
         media_type="text/event-stream"
     )
+
+
+@router.post("/{workspace_id}/candidato/{candidate_id}/analisar")
+async def start_single_candidate_analysis(
+    workspace_id: str,
+    candidate_id: int,
+    db: Session = Depends(get_db)
+):
+    """
+    Inicia uma análise profunda para um único candidato (deep mode SSE streaming).
+    Usado quando o usuário clica em "Iniciar Análise Profunda" num candidato específico.
+    """
+    ws = db.query(Workspace).filter_by(id=workspace_id).first()
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+        
+    return EventSourceResponse(
+        _deep_mode_event_generator(workspace_id, candidate_id, db),
+        media_type="text/event-stream",
+        ping=15,
+    )
+
+async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: Session):
+    """Gera eventos SSE para análise de um único candidato, incluindo checkpoints e thoughts."""
+    from app.services.maestro_agent import MaestroAgentService
+    from app.domain.agent_contract import AgentInputContext
+    
+    ws = db.query(Workspace).filter_by(id=workspace_id).first()
+    criterios = json.loads(ws.criterios_json) if ws.criterios_json else {}
+    
+    context = AgentInputContext(
+        workspace_id=workspace_id,
+        workspace_type=ws.modo_operacao or "pesquisa_precos",
+        descricao_necessidade=ws.descricao_necessidade,
+        criterios=criterios,
+        maestro_instructions=ws.maestro_instructions or "",
+        user_message=f"Realize a análise profunda do candidato {candidate_id}.",
+        chat_history=[]
+    )
+    
+    agent = MaestroAgentService()
+    
+    # Notifica frontend que o subagente iniciou
+    subagent_id = f"deep_analyzer_{candidate_id}"
+    yield {"event": "thought", "data": json.dumps({"tipo": "thought", "mensagem": f"[{subagent_id}] Inicializando análise profunda...", "subagent_id": subagent_id})}
+    
+    try:
+        async for agent_event in agent.stream_run(context, db):
+            # Extract dynamic subagent_id if present
+            current_subagent_id = getattr(agent_event, "run_id", subagent_id) or subagent_id
+            
+            # Inject subagent_id into payload
+            payload = agent_event.model_dump()
+            if "payload" not in payload:
+                payload["payload"] = {}
+            payload["payload"]["subagent_id"] = current_subagent_id
+            
+            if agent_event.event_type == "tool_call" and agent_event.tool_name == "solicitar_decisao_usuario":
+                # Emite evento checkpoint
+                yield {
+                    "event": "checkpoint",
+                    "data": json.dumps({
+                        "tipo": "checkpoint",
+                        "checkpoint_id": "checkpoint_" + str(candidate_id),
+                        "mensagem": agent_event.tool_args.get("pergunta", "Decisão necessária"),
+                        "opcoes": agent_event.tool_args.get("opcoes", []),
+                        "subagent_id": current_subagent_id
+                    })
+                }
+            elif agent_event.event_type == "tool_result" and agent_event.tool_name == "extrair_tabela_de_precos":
+                # Emit standard tool result first
+                yield {
+                    "event": agent_event.event_type,
+                    "data": json.dumps(payload)
+                }
+                
+                # Intercept and emit maestro:item_extraido for each item
+                tool_data = agent_event.payload or {}
+                items = tool_data.get("itens", [])
+                for idx, item in enumerate(items):
+                    yield {
+                        "event": "maestro:item_extraido",
+                        "data": json.dumps({
+                            "subagent_id": current_subagent_id,
+                            "candidate_id": candidate_id,
+                            "item_index": idx,
+                            "item_data": item
+                        })
+                    }
+            else:
+                yield {
+                    "event": agent_event.event_type,
+                    "data": json.dumps(payload)
+                }
+    except Exception as e:
+        logger.exception(f"Exception during subagent execution for candidate {candidate_id}: {e}")
+        error_msg = f"Erro de execução do agente: {e}"
+        # Emit thought error
+        yield {
+            "event": "thought",
+            "data": json.dumps({
+                "tipo": "thought",
+                "mensagem": f"[{subagent_id}] ❌ Falha crítica: {error_msg}",
+                "subagent_id": subagent_id
+            })
+        }
+        # Emit tool_result error fallback
+        yield {
+            "event": "tool_result",
+            "data": json.dumps({
+                "tool_name": "unknown",
+                "error": error_msg,
+                "payload": {"status": "erro", "erro": error_msg, "subagent_id": subagent_id}
+            })
+        }

@@ -119,8 +119,8 @@ class IngestionService:
     5. download_e_armazenar_arquivo (Download binário e armazenamento no filesystem local)
     """
 
-    def __init__(self, db_session: Optional[Session] = None):
-        self.pncp_client = PNCPClient()
+    def __init__(self, db_session: Optional[Session] = None, pncp_client: Optional[PNCPClient] = None):
+        self.pncp_client = pncp_client or PNCPClient()
         self.db = db_session
         self.CACHE_TTL_MESES = 3
 
@@ -398,7 +398,20 @@ class IngestionService:
         folder_path = os.path.join(STORAGE_DIR, safe_pncp)
         os.makedirs(folder_path, exist_ok=True)
 
-        safe_nome = re.sub(r'[^a-zA-Z0-9_.-]', '_', nome_arquivo) if nome_arquivo else f"doc_{id_documento}.pdf"
+        # Detect true extension
+        try:
+            from app.services.pdf_extraction import detectar_formato_by_bytes
+            formato = detectar_formato_by_bytes(conteudo_binario)
+            ext = f".{formato}" if formato != 'desconhecido' else ".pdf"
+        except ImportError:
+            ext = ".pdf"
+
+        safe_nome_base = re.sub(r'[^a-zA-Z0-9_.-]', '_', nome_arquivo) if nome_arquivo else f"doc_{id_documento}"
+        if not safe_nome_base.lower().endswith(ext):
+            safe_nome = f"{safe_nome_base}{ext}"
+        else:
+            safe_nome = safe_nome_base
+
         file_path = os.path.join(folder_path, f"{id_documento}_{safe_nome}")
 
         # 4. Escreve arquivo no disco

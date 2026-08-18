@@ -40,6 +40,14 @@ def mock_ingestion():
             uf="SP"
         )
     ]
+    mock_meta = MagicMock()
+    mock_meta.model_dump.return_value = {"objeto": "Aquisição de Água"}
+    mock_meta.itens = []
+    mock_meta.valorTotalEstimado = 50000.0
+    mock_meta.valorTotalHomologado = None
+    mock_meta.sigiloso = False
+    mock.buscar_metadados_com_cache.return_value = mock_meta
+    mock.obter_metadados_completos.return_value = {"objeto": "Aquisição de Água"}
     return mock
 
 @pytest.fixture

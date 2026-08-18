@@ -515,7 +515,7 @@ class WorkspaceService:
         downloaded_count = 0
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
             for cand_idx, cand in enumerate(candidates):
-                detail = self.get_candidate_detail(db, workspace_id, cand.id)
+                detail = self.get_candidate_detail(db, workspace_id, cand.id, fetch_files=True)
                 arquivos = detail.get("arquivos", []) if detail else []
                 if not arquivos:
                     continue
@@ -568,7 +568,7 @@ class WorkspaceService:
         import time
         import zipfile
 
-        detail = self.get_candidate_detail(db, workspace_id, candidate_id)
+        detail = self.get_candidate_detail(db, workspace_id, candidate_id, fetch_files=True)
         if not detail or not detail.get("candidate"):
             return None
 
@@ -683,6 +683,7 @@ class WorkspaceService:
                     cand.triagem_justificativa = triagem.analysis
                     cand.triagem_avaliado_em = datetime.utcnow()
 
+                    from app.services.embedding_service import compute_blended_score
                     score = compute_blended_score(
                         es_rank=cand.es_rank or 999,
                         total_count=max(ws.total_candidates or 100, 1),
@@ -712,6 +713,7 @@ class WorkspaceService:
                     cand.triagem_avaliado_em = datetime.utcnow()
 
                     # Re-calculate blended rank score with triagem_resultado modifier (DISCARD candidates pushed to bottom)
+                    from app.services.embedding_service import compute_blended_score
                     score = compute_blended_score(
                         es_rank=cand.es_rank or 999,
                         total_count=max(ws.total_candidates or 100, 1),

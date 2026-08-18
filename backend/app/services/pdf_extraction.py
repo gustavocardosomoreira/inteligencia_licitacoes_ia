@@ -33,6 +33,19 @@ def detectar_formato(filepath: str) -> str:
         logger.warning(f"Erro ao detectar formato de {filepath}: {e}")
     return 'desconhecido'
 
+def detectar_formato_by_bytes(data: bytes) -> str:
+    """Detect format from raw bytes."""
+    header = data[:8]
+    if header.startswith(_MAGIC_PDF):
+        return 'pdf'
+    if header.startswith(_MAGIC_ZIP):
+        return 'zip'
+    if header.startswith(_MAGIC_RAR):
+        return 'rar'
+    if header.startswith(_MAGIC_7Z):
+        return '7z'
+    return 'desconhecido'
+
 
 def extrair_de_arquivo(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
     """
@@ -58,32 +71,50 @@ def extrair_de_arquivo(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
 
 def extrair_de_zip(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
     """
-    Extrai texto de todos os PDFs dentro de um arquivo ZIP.
-    Concatena o texto de todos os PDFs encontrados.
+    Extrai texto de PDFs dentro de um arquivo ZIP.
+    Implementa limites de segurança (max depth 2, max 20 files).
     """
+    return _extrair_zip_recursivo(filepath, current_depth=1, max_depth=2, max_files=20, max_pages=max_pages, files_processed=0)
+
+def _extrair_zip_recursivo(filepath: str, current_depth: int, max_depth: int, max_files: int, max_pages: int, files_processed: int) -> Dict[str, Any]:
     if not os.path.exists(filepath):
-        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_arquivo_nao_encontrado"}
+        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_arquivo_nao_encontrado", "arquivos_extraidos": []}
 
     textos: List[str] = []
+    arquivos_extraidos: List[Dict[str, Any]] = []
     total_paginas = 0
     ocr_usado = False
-    arquivos_processados = 0
 
     try:
         with zipfile.ZipFile(filepath, 'r') as zf:
             for entry in zf.infolist():
+                if files_processed >= max_files:
+                    logger.warning(f"Limite de {max_files} arquivos atingido no ZIP {filepath}.")
+                    break
+                
                 if entry.is_dir():
                     continue
-                # Check if entry is a PDF by magic bytes
+
                 try:
                     with zf.open(entry) as f:
-                        header = f.read(4)
+                        header = f.read(8)
                         f.seek(0)
-                        if not header.startswith(_MAGIC_PDF):
-                            continue
-                        # Extract to temp file
+                        
                         import tempfile
-                        with tempfile.NamedTemporaryFile(suffix='.pdf', delete=False) as tmp:
+                        fmt = "desconhecido"
+                        if header.startswith(_MAGIC_PDF):
+                            fmt = "pdf"
+                        elif header.startswith(_MAGIC_ZIP):
+                            fmt = "zip"
+                        elif header.startswith(_MAGIC_RAR):
+                            fmt = "rar"
+                        elif header.startswith(_MAGIC_7Z):
+                            fmt = "7z"
+                            
+                        if fmt == "desconhecido":
+                            continue
+
+                        with tempfile.NamedTemporaryFile(suffix=f'.{fmt}', delete=False) as tmp:
                             tmp.write(f.read())
                             tmp_path = tmp.name
                 except Exception as e:
@@ -91,13 +122,40 @@ def extrair_de_zip(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
                     continue
 
                 try:
-                    result = extrair_texto_pdf(tmp_path, max_pages=max_pages)
-                    if result.get("texto"):
-                        textos.append(f"--- {entry.filename} ---\n{result['texto']}")
-                        total_paginas += result.get("paginas_processadas", 0)
-                        if result.get("ocr_aplicado"):
-                            ocr_usado = True
-                        arquivos_processados += 1
+                    nome_sanitizado = os.path.basename(entry.filename)
+                    if not nome_sanitizado:
+                        nome_sanitizado = entry.filename.replace("/", "_")
+                        
+                    if fmt == "pdf":
+                        result = extrair_texto_pdf(tmp_path, max_pages=max_pages)
+                        if result.get("texto"):
+                            textos.append(f"--- {nome_sanitizado} ---\n{result['texto']}")
+                            total_paginas += result.get("paginas_processadas", 0)
+                            if result.get("ocr_aplicado"):
+                                ocr_usado = True
+                            files_processed += 1
+                            arquivos_extraidos.append({
+                                "nome_arquivo": nome_sanitizado,
+                                "source_type": fmt,
+                                "texto": result["texto"],
+                                "paginas_processadas": result.get("paginas_processadas", 0)
+                            })
+                    elif fmt == "zip" and current_depth < max_depth:
+                        sub_result = _extrair_zip_recursivo(
+                            tmp_path, 
+                            current_depth=current_depth + 1, 
+                            max_depth=max_depth, 
+                            max_files=max_files, 
+                            max_pages=max_pages,
+                            files_processed=files_processed
+                        )
+                        if sub_result.get("texto"):
+                            textos.append(sub_result["texto"])
+                            total_paginas += sub_result.get("paginas_processadas", 0)
+                            if sub_result.get("ocr_aplicado"):
+                                ocr_usado = True
+                            files_processed += len(sub_result.get("arquivos_extraidos", []))
+                            arquivos_extraidos.extend(sub_result.get("arquivos_extraidos", []))
                 finally:
                     try:
                         os.unlink(tmp_path)
@@ -105,10 +163,10 @@ def extrair_de_zip(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
                         pass
     except zipfile.BadZipFile:
         logger.error(f"Arquivo ZIP corrompido: {filepath}")
-        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_zip_corrompido"}
+        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_zip_corrompido", "arquivos_extraidos": []}
     except Exception as e:
         logger.error(f"Erro ao processar ZIP {filepath}: {e}")
-        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_zip"}
+        return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_zip", "arquivos_extraidos": []}
 
     texto_compilado = "\n\n".join(textos).strip()
     return {
@@ -116,7 +174,8 @@ def extrair_de_zip(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
         "paginas_processadas": total_paginas,
         "ocr_aplicado": ocr_usado,
         "metodo": "zip_pdf_extraction",
-        "arquivos_no_zip": arquivos_processados,
+        "arquivos_no_zip": len(arquivos_extraidos),
+        "arquivos_extraidos": arquivos_extraidos
     }
 
 

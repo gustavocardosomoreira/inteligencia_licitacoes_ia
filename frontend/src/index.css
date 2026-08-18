@@ -466,6 +466,7 @@ body {
 .maestro-chat-transition {
   animation: pill-to-chat 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   transform-origin: bottom right;
+  will-change: transform, opacity;
 }
 
 @keyframes pill-to-chat {

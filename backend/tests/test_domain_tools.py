@@ -101,31 +101,6 @@ def test_obter_detalhes_candidato(db_session):
     assert "source" in doc_4
     assert "source" in doc_16
 
-def test_extrair_especificacoes_alvo_tr(db_session):
-    criterios = {"objeto": "Servidores Dell PowerEdge", "criterio_completo": "Proc. 16 cores, 64GB RAM"}
-    ws = Workspace(id="ws-1", descricao_necessidade="Servidores", criterios_json=json.dumps(criterios))
-    db_session.add(ws)
-    db_session.commit()
-
-    tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-1")}
-    res = tools["extrair_especificacoes"](alvo="tr")
-
-    assert res["alvo"] == "tr"
-    assert "especificacoes" in res
-    assert len(res["especificacoes"]) > 0
-
-def test_extrair_especificacoes_alvo_candidate(db_session):
-    ws = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")
-    cand = WorkspaceCandidate(workspace_id="ws-1", numero_controle_pncp="111", title="Servidor HP")
-    db_session.add_all([ws, cand])
-    db_session.commit()
-
-    tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-1")}
-    res = tools["extrair_especificacoes"](alvo=cand.id)
-
-    assert res["alvo"] == cand.id
-    assert "especificacoes" in res
-    assert "itens_precificados" in res
 
 def test_ler_documento_with_strategy(db_session):
     ws = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")
@@ -152,27 +127,6 @@ def test_ler_documento_with_strategy(db_session):
         assert res["candidate_id"] == cand.id
         assert "resposta" in res or "texto" in res
 
-def test_comparar_itens_by_candidate_id(db_session):
-    criterios = {"objeto": "Servidores", "criterio_completo": "Proc 16 cores, 64GB RAM"}
-    ws = Workspace(id="ws-1", descricao_necessidade="Servidores", criterios_json=json.dumps(criterios))
-    cand = WorkspaceCandidate(
-        workspace_id="ws-1",
-        numero_controle_pncp="111",
-        analise_profunda_json=json.dumps({
-            "especificacoes_tecnicas": ["Processador 16 cores", "32GB RAM"],
-            "valores_encontrados": True
-        })
-    )
-    db_session.add_all([ws, cand])
-    db_session.commit()
-
-    tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-1")}
-    result = tools["comparar_itens"](candidate_id=cand.id)
-
-    assert "grau_compatibilidade" in result
-    assert isinstance(result["grau_compatibilidade"], float)
-    assert "recomendacao" in result
-    assert result["recomendacao"] in ["MATCH_AUTO_APROVADO", "REQUER_HITL", "DISCARD"]
 
 def test_salvar_analise_persists_to_db(db_session):
     ws = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")
