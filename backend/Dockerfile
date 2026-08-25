@@ -13,10 +13,13 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application code
-COPY . .
+RUN addgroup --system app && adduser --system --ingroup app app
+COPY --chown=app:app . .
+
+USER app
 
 # Railway injects $PORT at runtime
-EXPOSE ${PORT:-8000}
+EXPOSE 8000
 
-# Run migrations then start the server
-CMD alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}
+# Migrations run via preDeployCommand in railway.toml
+CMD uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}

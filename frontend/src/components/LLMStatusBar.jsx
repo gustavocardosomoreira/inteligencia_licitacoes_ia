@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Activity, Power, ShieldAlert, Cpu } from 'lucide-react';
-
-const API_BASE = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
+import { API_BASE } from '../config/api';
 
 export function LLMStatusBar() {
   const [providers, setProviders] = useState([]);

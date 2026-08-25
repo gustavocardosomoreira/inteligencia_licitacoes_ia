@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { Settings, Plus, Trash2, ArrowUp, ArrowDown, Edit2, CheckCircle2, XCircle, ShieldAlert, Cpu, ExternalLink, Activity, Power, DollarSign, Layers, GripVertical, Sparkles, Eye, EyeOff, PanelRight } from 'lucide-react';
-
-const API_BASE = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
+import { API_BASE } from '../config/api';
 
 export function ConfigPage() {
   const showThinking = useWorkspaceStore((state) => state.showThinking);

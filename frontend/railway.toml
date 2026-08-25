@@ -1,13 +1,12 @@
 [build]
-builder = "dockerfile"
+builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
 
 [deploy]
-startCommand = "nginx -g 'daemon off;'"
 healthcheckPath = "/"
 healthcheckTimeout = 30
-restartPolicyType = "on_failure"
+restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 3
 
-# Auto-sleep: scale to 0 replicas when idle to stay within Hobby plan
-minReplicas = 0
+# NOTE: Auto-sleep (minReplicas=0) must be set via Railway dashboard
+# Service → Settings → Autoscaling → Min replicas = 0

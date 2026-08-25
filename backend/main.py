@@ -1,15 +1,16 @@
 import os
 import logging
-import subprocess
-import sys
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.endpoints import router as api_router
 from app.api.workspace_endpoints import router as workspace_router
 from app.api.analysis_stream import router as analysis_stream_router
-from app.db.session import inicializar_banco
+from app.db.session import engine, inicializar_banco
 from app.core.config import settings
 from app.services.scheduler import scheduler
 
@@ -36,26 +37,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Inicializa Alembic migrations e tabelas na inicialização do servidor
+# Initialize application data and background services. Schema migrations are
+# handled once per deploy by Railway's preDeployCommand.
 @app.on_event("startup")
 def startup_event():
-    # Run Alembic migrations before creating tables or starting the scheduler
-    try:
-        alembic_dir = os.path.join(os.path.dirname(__file__), "alembic")
-        if os.path.isdir(alembic_dir):
-            subprocess.run(
-                [sys.executable, "-m", "alembic", "upgrade", "head"],
-                cwd=os.path.dirname(__file__),
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            logger.info("Alembic migrations applied successfully.")
-    except subprocess.CalledProcessError as e:
-        logger.error("Alembic migration failed: %s\n%s", e.stderr, e.stdout)
-    except Exception as e:
-        logger.error("Could not run Alembic migrations: %s", e)
-
     inicializar_banco()
     scheduler.start()
 
@@ -72,11 +57,17 @@ def read_root():
 @app.get("/health")
 def health_check():
     """Health check endpoint for Railway liveness/readiness probes."""
-    return {
-        "status": "ok",
-        "version": app.version,
-        "database": "postgresql",
-    }
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        logger.exception("Database readiness check failed")
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unavailable", "version": app.version, "database": "unavailable"},
+        )
+
+    return {"status": "ok", "version": app.version, "database": "ready"}
 
 @app.on_event("shutdown")
 def shutdown_event():

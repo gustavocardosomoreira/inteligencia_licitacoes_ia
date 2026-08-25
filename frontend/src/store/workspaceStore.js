@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import { PNCPQueueEngine } from '../services/pncpQueueEngine';
-
-const API_BASE = 'http://localhost:8000/api';
+import { API_BASE } from '../config/api';
 
 /**
  * Helper to trigger browser download of a generated blob.

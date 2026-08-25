@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { Sparkles, Send, Loader2, Bot } from 'lucide-react';
+import { API_BASE } from '../config/api';
 
 export function AgentTaskInput() {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
@@ -20,7 +21,6 @@ export function AgentTaskInput() {
     setAgentResult(null);
 
     try {
-      const API_BASE = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
       const res = await fetch(`${API_BASE}/workspace/${currentWorkspace.id}/agent-task`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

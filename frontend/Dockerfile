@@ -8,9 +8,9 @@ RUN npm ci
 
 COPY . .
 
-# VITE_API_BASE_URL defaults to /api (relative path proxied by Nginx)
-ARG VITE_API_BASE_URL=/api
-ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
+# VITE_API_URL defaults to /api (relative path proxied by Nginx)
+ARG VITE_API_URL=/api
+ENV VITE_API_URL=$VITE_API_URL
 
 RUN npm run build
 
@@ -31,7 +31,12 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 
 # Create entrypoint that templates nginx.conf and starts Nginx
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN chmod +x /entrypoint.sh \
+    && chown -R nginx:nginx /etc/nginx/conf.d /var/cache/nginx /usr/share/nginx/html \
+    && touch /var/run/nginx.pid \
+    && chown nginx:nginx /var/run/nginx.pid
+
+USER nginx
 
 EXPOSE 8080
 

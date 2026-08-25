@@ -1,8 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useExternalStoreRuntime } from '@assistant-ui/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
-
-const API_BASE = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
+import { API_BASE } from '../config/api';
 
 const WELCOME_MESSAGE = {
   id: 'welcome',
