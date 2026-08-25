@@ -88,6 +88,72 @@ async def test_real_router_async_happy_path(mock_acompletion):
     mock_acompletion.assert_called_once()
 
 
+@pytest.mark.asyncio
+@patch("litellm.acompletion")
+async def test_router_yields_native_provider_deltas(mock_acompletion):
+    class Chunk:
+        def __init__(self, content):
+            self.choices = [MagicMock(delta=MagicMock(content=content))]
+
+    async def provider_stream():
+        yield Chunk("Olá")
+        yield Chunk(" mundo")
+
+    mock_acompletion.return_value = provider_stream()
+    router = RouterLLM(models_config=[{"model": "openai/gpt-4o", "api_key": "test-key"}])
+
+    tokens = [token async for token in router.astream_tokens([HumanMessage(content="Diga olá")])]
+
+    assert tokens == ["Olá", " mundo"]
+    assert mock_acompletion.call_args.kwargs["stream"] is True
+
+
+@pytest.mark.asyncio
+@patch("litellm.acompletion")
+async def test_router_falls_back_only_before_a_visible_delta(mock_acompletion):
+    class Chunk:
+        def __init__(self, content):
+            self.choices = [MagicMock(delta=MagicMock(content=content))]
+
+    async def fallback_stream():
+        yield Chunk("Resposta do fallback")
+
+    primary_failure = APIError(status_code=500, message="Primary failed", llm_provider="openai", model="gpt-4o")
+    mock_acompletion.side_effect = [primary_failure, fallback_stream()]
+    router = RouterLLM(models_config=[
+        {"model": "openai/gpt-4o", "api_key": "test-key"},
+        {"model": "openai/gpt-4o-mini", "api_key": "test-key"},
+    ])
+
+    tokens = [token async for token in router.astream_tokens([HumanMessage(content="Oi")])]
+
+    assert tokens == ["Resposta do fallback"]
+    assert mock_acompletion.call_count == 2
+
+
+@pytest.mark.asyncio
+@patch("litellm.acompletion")
+async def test_router_does_not_mix_provider_output_after_a_visible_delta(mock_acompletion):
+    class Chunk:
+        def __init__(self, content):
+            self.choices = [MagicMock(delta=MagicMock(content=content))]
+
+    async def partial_stream():
+        yield Chunk("Parcial")
+        raise APIError(status_code=500, message="Stream interrupted", llm_provider="openai", model="gpt-4o")
+
+    mock_acompletion.return_value = partial_stream()
+    router = RouterLLM(models_config=[
+        {"model": "openai/gpt-4o", "api_key": "test-key"},
+        {"model": "openai/gpt-4o-mini", "api_key": "test-key"},
+    ])
+
+    with pytest.raises(APIError, match="Stream interrupted"):
+        _ = [token async for token in router.astream_tokens([HumanMessage(content="Oi")])]
+
+    assert mock_acompletion.call_count == 1
+
+
 # ----------------- HITL WORKFLOW INTEGRATION TESTS -----------------
 
 def test_real_workflow_rejection_loop():

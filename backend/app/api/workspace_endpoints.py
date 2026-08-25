@@ -1,6 +1,5 @@
 import logging
 import json
-import asyncio
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -347,28 +346,21 @@ async def workspace_chat_stream(
 
         try:
             llm = RouterLLM()
-            res = llm.invoke([HumanMessage(content=prompt)])
-            response_text = res.content
+            async for chunk in llm.astream_tokens([HumanMessage(content=prompt)]):
+                yield {
+                    "event": "message",
+                    "data": json.dumps({"content": chunk, "delta": True}, ensure_ascii=False)
+                }
 
             yield {
                 "event": "pipeline_step",
                 "data": json.dumps({"step": "llm_inference", "status": "complete"}, ensure_ascii=False)
             }
 
-            # Stream the response text in chunks for token-by-token display
-            chunk_size = 20
-            for i in range(0, len(response_text), chunk_size):
-                chunk = response_text[i:i + chunk_size]
-                yield {
-                    "event": "message",
-                    "data": json.dumps({"content": chunk, "delta": True}, ensure_ascii=False)
-                }
-                await asyncio.sleep(0.02)
-
             # Final complete message
             yield {
                 "event": "message",
-                "data": json.dumps({"content": response_text, "delta": False, "complete": True}, ensure_ascii=False)
+                "data": json.dumps({"content": "", "delta": False, "complete": True}, ensure_ascii=False)
             }
 
         except Exception as e:

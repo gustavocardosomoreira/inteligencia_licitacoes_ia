@@ -4,7 +4,7 @@ import threading
 import asyncio
 import random
 from datetime import datetime, timedelta
-from typing import Any, List, Dict, Optional, Tuple
+from typing import Any, AsyncIterator, List, Dict, Optional, Tuple
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, AIMessage
 from langchain_core.outputs import ChatResult, ChatGeneration
@@ -683,3 +683,145 @@ class RouterLLM(BaseChatModel):
         if last_exception:
             raise last_exception
         raise RuntimeError("All async models failed and no exception was caught or all were skipped.")
+
+    async def astream_tokens(self, messages: List[BaseMessage]) -> AsyncIterator[str]:
+        """Forward textual LiteLLM deltas without buffering a full response."""
+        import litellm
+        import litellm.exceptions
+
+        litellm.telemetry = False
+        litellm.drop_params = True
+        litellm_messages = convert_to_litellm_messages(messages)
+        last_exception = None
+        fallback_exceptions = (
+            litellm.exceptions.APIError,
+            litellm.exceptions.BadRequestError,
+            litellm.exceptions.AuthenticationError,
+            litellm.exceptions.RateLimitError,
+            litellm.exceptions.Timeout,
+            litellm.exceptions.ServiceUnavailableError,
+            litellm.exceptions.APIConnectionError,
+        )
+        retryable_exceptions = (
+            litellm.exceptions.RateLimitError,
+            litellm.exceptions.ServiceUnavailableError,
+        )
+
+        for idx, config in enumerate(self._get_active_configs()):
+            provider_model = config.get("model")
+            if not provider_model:
+                continue
+
+            log_id = self._create_log_entry(provider_model, idx + 1)
+            cb_allowed, _, _ = circuit_breaker.should_allow_request(provider_model)
+            if not cb_allowed:
+                self._update_log_entry(log_id, status="skipped_circuit_breaker")
+                continue
+            if config.get("input_token_limit") and self._estimate_tokens(messages) > config["input_token_limit"]:
+                self._update_log_entry(log_id, status="skipped", error="Excede limite de tokens de entrada")
+                continue
+            is_limited, rate_limit_reason, _ = check_model_rate_limit(provider_model)
+            if is_limited:
+                self._update_log_entry(log_id, status="skipped_rate_limit", error=rate_limit_reason)
+                continue
+
+            model_params = config.copy()
+            model_params.pop("model", None)
+            model_params.pop("input_token_limit", None)
+            model_params.pop("output_token_limit", None)
+            model_params.pop("retries", None)
+            max_retries = model_params.pop("max_retries", 3)
+            base_backoff = model_params.pop("base_backoff_seconds", 1.0)
+            timeout = model_params.pop("timeout", 30)
+            litellm_model = "xai/" + provider_model[5:] if provider_model.lower().startswith("grok/") else provider_model
+            started_at = time.time()
+            has_emitted_visible_delta = False
+            stream_lock = ASYNC_OLLAMA_LOCK if "ollama" in litellm_model.lower() else None
+            prompt_tokens = completion_tokens = None
+
+            try:
+                for retry in range(max_retries + 1):
+                    try:
+                        if stream_lock:
+                            await stream_lock.acquire()
+                        try:
+                            stream = await litellm.acompletion(
+                                model=litellm_model,
+                                messages=litellm_messages,
+                                stream=True,
+                                timeout=timeout,
+                                **model_params,
+                            )
+                            async for chunk in stream:
+                                usage = getattr(chunk, "usage", None)
+                                if usage is None and isinstance(chunk, dict):
+                                    usage = chunk.get("usage")
+                                if usage:
+                                    if isinstance(usage, dict):
+                                        prompt_tokens = usage.get("prompt_tokens")
+                                        completion_tokens = usage.get("completion_tokens")
+                                    else:
+                                        prompt_tokens = getattr(usage, "prompt_tokens", None)
+                                        completion_tokens = getattr(usage, "completion_tokens", None)
+
+                                choices = getattr(chunk, "choices", None)
+                                if choices is None and isinstance(chunk, dict):
+                                    choices = chunk.get("choices", [])
+                                if not choices:
+                                    continue
+
+                                choice = choices[0]
+                                delta = getattr(choice, "delta", None)
+                                if delta is None and isinstance(choice, dict):
+                                    delta = choice.get("delta", {})
+                                content = getattr(delta, "content", None)
+                                if content is None and isinstance(delta, dict):
+                                    content = delta.get("content")
+                                if content:
+                                    has_emitted_visible_delta = True
+                                    yield content
+                            break
+                        finally:
+                            if stream_lock and stream_lock.locked():
+                                stream_lock.release()
+                    except retryable_exceptions:
+                        if has_emitted_visible_delta or retry == max_retries:
+                            raise
+                        delay = base_backoff * (2 ** retry) + random.uniform(0.0, 0.5)
+                        await asyncio.sleep(delay)
+
+                circuit_breaker.record_success(provider_model)
+                self._update_log_entry(
+                    log_id,
+                    status="success",
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    latency=time.time() - started_at,
+                )
+                return
+            except fallback_exceptions as exc:
+                last_exception = exc
+                circuit_breaker.record_failure(provider_model)
+                self._update_log_entry(
+                    log_id,
+                    status="failed",
+                    error=f"{type(exc).__name__}: {exc}",
+                    latency=time.time() - started_at,
+                )
+                if has_emitted_visible_delta or self.no_fallback or self.forced_model:
+                    raise
+            except Exception as exc:
+                last_exception = exc
+                circuit_breaker.record_failure(provider_model)
+                self._update_log_entry(
+                    log_id,
+                    status="failed",
+                    error=f"{type(exc).__name__}: {exc}",
+                    latency=time.time() - started_at,
+                )
+                if has_emitted_visible_delta or self.no_fallback or self.forced_model:
+                    raise
+
+        if last_exception:
+            raise last_exception
+        raise RuntimeError("All models failed before producing a stream.")

@@ -1,3 +1,5 @@
+import asyncio
+import json
 import pytest
 from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
@@ -7,6 +9,7 @@ from app.db.session import get_db, Base
 from app.api.workspace_endpoints import get_workspace_service
 from app.domain.models import ContratacaoPNCP
 from app.services.workspace_service import WorkspaceService
+from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 
 from sqlalchemy.pool import StaticPool
 
@@ -268,5 +271,77 @@ def test_post_workspace_chat_metadata_query(client):
         data = chat_res.json()
         assert "response" in data
         assert "candidatos" in data["response"]
+
+
+def test_workspace_chat_stream_forwards_native_provider_deltas(client):
+    create_res = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    })
+    workspace_id = create_res.json()["id"]
+
+    class StreamingRouter:
+        def invoke(self, _messages):
+            raise AssertionError("The streaming route must not buffer with invoke().")
+
+        async def astream_tokens(self, _messages):
+            yield "Olá"
+            yield " mundo"
+
+    with patch("app.llm.router.RouterLLM", return_value=StreamingRouter()):
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={"message": "Diga olá"},
+        )
+
+    assert response.status_code == 200
+    assert '"content": "Olá", "delta": true' in response.text
+    assert '"content": " mundo", "delta": true' in response.text
+    assert '"content": "Olá mundo", "delta": false' not in response.text
+
+
+@pytest.mark.asyncio
+async def test_workspace_chat_stream_emits_a_delta_before_completion():
+    first_delta_ready = asyncio.Event()
+    allow_completion = asyncio.Event()
+    workspace = MagicMock(descricao_necessidade="Aquisição de Camisetas")
+    service = MagicMock()
+    service.get_workspace.return_value = workspace
+    service.get_workspace_stats.return_value = {}
+
+    class StreamingRouter:
+        async def astream_tokens(self, _messages):
+            first_delta_ready.set()
+            yield "Olá"
+            await allow_completion.wait()
+            yield " mundo"
+
+    def frame_text(frame):
+        if isinstance(frame, dict):
+            return frame["data"]
+        return frame.decode() if isinstance(frame, bytes) else frame
+
+    with patch("app.llm.router.RouterLLM", return_value=StreamingRouter()):
+        response = await workspace_chat_stream(
+            "workspace-id",
+            WorkspaceChatRequest(message="Diga olá"),
+            db=MagicMock(),
+            service=service,
+        )
+        iterator = response.body_iterator
+        frames = []
+        while '"content": "Olá"' not in "".join(frames):
+            frames.append(frame_text(await anext(iterator)))
+
+        assert first_delta_ready.is_set()
+        assert not any(json.loads(frame).get("complete") for frame in frames)
+
+        allow_completion.set()
+        async for frame in iterator:
+            frames.append(frame_text(frame))
+
+    assert '"content": " mundo", "delta": true' in "".join(frames)
+    assert '"complete": true' in "".join(frames)
 
 
