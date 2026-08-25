@@ -12,9 +12,9 @@ import CitationBadge from './CitationBadge';
  * - Tool call context
  */
 export default function ThoughtBubble({ thought, onCitationClick }) {
-  if (!thought) return null;
-
-  const { text, timestamp, subagent_id, tool_name, error } = thought;
+  // Hooks must be called before the empty-state return, otherwise a later
+  // thought for this component changes the hook order.
+  const { text, timestamp, subagent_id, tool_name, error } = thought || {};
 
   const relativeTime = useMemo(() => {
     if (!timestamp) return '';
@@ -37,6 +37,8 @@ export default function ThoughtBubble({ thought, onCitationClick }) {
     }
     return matches;
   }, [text]);
+
+  if (!thought) return null;
 
   // Basic markdown rendering (no dependency)
   const renderMarkdown = (content) => {

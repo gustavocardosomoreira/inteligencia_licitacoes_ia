@@ -42,7 +42,11 @@ def test_xiaomi_mimo_routing_execution():
         "usage": {"prompt_tokens": 10, "completion_tokens": 5}
     }.get(key, default)
     
-    with patch("litellm.completion", return_value=mock_response) as mock_litellm:
+    with (
+        patch("litellm.completion", return_value=mock_response) as mock_litellm,
+        patch("app.llm.router.circuit_breaker.should_allow_request", return_value=(True, "closed", None)),
+        patch("app.llm.router.check_model_rate_limit", return_value=(False, None, None)),
+    ):
         router = RouterLLM(models_config=config)
         with patch.object(router, "_get_active_configs", return_value=config):
             res = router.invoke("Olá Xiaomi")
