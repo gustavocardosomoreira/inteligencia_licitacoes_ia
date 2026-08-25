@@ -269,7 +269,8 @@ workflow.add_edge("node_finalizar", END)
 # Production uses PostgreSQL; tests use MemorySaver (set by conftest.py).
 if DATABASE_URL.startswith("postgresql"):
     from langgraph.checkpoint.postgres import PostgresSaver
-    memory = PostgresSaver.from_conn_string(DATABASE_URL)
+    _pg_saver_cm = PostgresSaver.from_conn_string(DATABASE_URL)
+    memory = _pg_saver_cm.__enter__()
     memory.setup()
 else:
     # Test seam: MemorySaver for in-memory test databases
