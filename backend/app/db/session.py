@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker, Session
 from app.db.models import Base
 import app.db.workspace_models  # noqa: F401 — register models with Base
 from app.core.config import settings
+from app.db.database_url import sqlalchemy_database_url
 
 logger = logging.getLogger(__name__)
 
@@ -29,20 +30,25 @@ if not DATABASE_URL:
         "postgresql://user:pass@host:5432/dbname"
     )
 
+# Keep DATABASE_URL in Railway/Psycopg format for non-SQLAlchemy consumers
+# (notably LangGraph's PostgresSaver). Only SQLAlchemy receives its explicit
+# Psycopg 3 dialect URL.
+SQLALCHEMY_DATABASE_URL = sqlalchemy_database_url(DATABASE_URL)
+
 # Test seam: SQLite in-memory databases need StaticPool and check_same_thread.
 # Production always uses PostgreSQL with connection pooling.
 # This branching is the ONLY place SQLite is referenced — no business logic
 # branches on the database driver.
-if DATABASE_URL.startswith("sqlite"):
+if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
     from sqlalchemy.pool import StaticPool
     engine = create_engine(
-        DATABASE_URL,
+        SQLALCHEMY_DATABASE_URL,
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
 else:
     engine = create_engine(
-        DATABASE_URL,
+        SQLALCHEMY_DATABASE_URL,
         pool_size=5,
         max_overflow=10,
         pool_pre_ping=True,

@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 class BaseDeConhecimento:
     """
@@ -10,9 +11,8 @@ class BaseDeConhecimento:
         if os.path.isabs(diretorio_base):
             self.diretorio_base = diretorio_base
         else:
-            self.diretorio_base = os.path.abspath(
-                os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", diretorio_base)
-            )
+            backend_root = Path(__file__).resolve().parents[3]
+            self.diretorio_base = str(backend_root / diretorio_base)
         
         # Garante que o diretório exista
         if not os.path.exists(self.diretorio_base):

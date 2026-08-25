@@ -12,8 +12,13 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Create the runtime user and the only application-owned writable directories.
+RUN addgroup --system app \
+    && adduser --system --ingroup app app \
+    && mkdir -p /app/data/knowledge_base /app/storage/downloads \
+    && chown -R app:app /app/data /app/storage
+
 # Copy application code
-RUN addgroup --system app && adduser --system --ingroup app app
 COPY --chown=app:app . .
 
 USER app

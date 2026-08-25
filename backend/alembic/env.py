@@ -11,6 +11,7 @@ from alembic import context
 
 # Import settings to get DATABASE_URL
 from app.core.config import settings
+from app.db.database_url import sqlalchemy_database_url
 
 # Import Base and all models so Alembic can detect them
 from app.db.models import Base
@@ -23,7 +24,9 @@ config = context.config
 
 # Override sqlalchemy.url from settings
 if settings.DATABASE_URL:
-    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+    config.set_main_option(
+        "sqlalchemy.url", sqlalchemy_database_url(settings.DATABASE_URL)
+    )
 
 # Interpret the config file for Python logging.
 if config.config_file_name is not None:

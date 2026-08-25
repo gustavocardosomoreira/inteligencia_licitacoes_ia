@@ -1,0 +1,3 @@
+interface:
+  display_name: "Delegate to AGY"
+  short_description: "Delegate bounded general or UI work to AGY headless"
