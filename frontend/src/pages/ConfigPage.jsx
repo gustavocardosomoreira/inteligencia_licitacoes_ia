@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { Settings, Plus, Trash2, ArrowUp, ArrowDown, Edit2, CheckCircle2, XCircle, ShieldAlert, Cpu, ExternalLink, Activity, Power, DollarSign, Layers, GripVertical, Sparkles, Eye, EyeOff, PanelRight } from 'lucide-react';
 import { API_BASE } from '../config/api';
+import { readJson, responseErrorMessage } from '../services/httpResponse';
 
 export function ConfigPage() {
   const showThinking = useWorkspaceStore((state) => state.showThinking);
@@ -49,14 +50,17 @@ export function ConfigPage() {
       ]);
 
       if (provRes.ok) {
-        const data = await provRes.json();
+        const data = await readJson(provRes, 'Lista de provedores');
         setProviders(data);
       } else {
-        throw new Error('Falha ao carregar provedores de LLM.');
+        throw new Error(await responseErrorMessage(
+          provRes,
+          'Falha ao carregar provedores de LLM',
+        ));
       }
 
       if (statusRes.ok) {
-        const sData = await statusRes.json();
+        const sData = await readJson(statusRes, 'Status dos provedores');
         setStatusData(sData.providers || []);
       }
     } catch (err) {
@@ -177,8 +181,11 @@ export function ConfigPage() {
         setShowForm(false);
         fetchData();
       } else {
-        const errData = await res.json();
-        alert(`Erro ao salvar: ${errData.detail || 'Falha na requisição'}`);
+        const message = await responseErrorMessage(
+          res,
+          'Falha ao salvar o provedor de LLM',
+        );
+        alert(`Erro ao salvar: ${message}`);
       }
     } catch (err) {
       alert(`Erro: ${err.message}`);

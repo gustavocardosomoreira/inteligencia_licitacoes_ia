@@ -55,6 +55,35 @@ py run_local.py
 
 O script irá validar automaticamente se o ambiente virtual e a pasta `node_modules` estão presentes e iniciará os servidores em paralelo com saída integrada no terminal. Pressione `Ctrl+C` a qualquer momento para encerrar ambos.
 
+Se `DATABASE_URL` não estiver definida, o orquestrador local usa automaticamente
+`data/local.db` (SQLite). Uma `DATABASE_URL` explícita continua tendo precedência.
+
+## Railway
+
+O deploy usa dois serviços e um PostgreSQL no mesmo projeto:
+
+- **Backend:** adicione um serviço PostgreSQL e defina
+  `DATABASE_URL=${{Postgres.DATABASE_URL}}` (ajuste `Postgres` para o nome real
+  do serviço). Defina também `OPENROUTER_API_KEY` quando usar modelos cujo nome
+  começa com `openrouter/`.
+- **Frontend:** defina
+  `BACKEND_URL=${{backend.RAILWAY_PRIVATE_DOMAIN}}` e
+  `BACKEND_PORT=${{backend.PORT}}` (ajuste `backend` para o nome real do
+  serviço). Mantenha `VITE_API_URL=/api` ou deixe o valor padrão.
+
+Após o deploy, estes três endereços devem responder antes de configurar um
+modelo pela interface:
+
+```text
+https://<dominio-backend>/health
+https://<dominio-backend>/api/config/llm
+https://<dominio-frontend>/api/config/llm
+```
+
+O primeiro deve retornar `database: "ready"`; os outros dois devem retornar
+JSON. HTML, `502` ou `503` no último endereço indica configuração do proxy ou
+indisponibilidade do backend, não um erro da chave OpenRouter.
+
 ---
 
 ## 🧪 Rodando os Testes (Desenvolvimento)

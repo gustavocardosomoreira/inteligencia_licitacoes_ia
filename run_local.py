@@ -9,6 +9,7 @@ import ctypes
 import signal
 import threading
 import subprocess
+from pathlib import Path
 
 # Cores ANSI
 GREEN = "\033[92m"
@@ -17,6 +18,23 @@ CYAN = "\033[96m"
 RED = "\033[91m"
 RESET = "\033[0m"
 BOLD = "\033[1m"
+
+
+def build_backend_environment(root_dir, environ=None):
+    """Build the backend environment, with a zero-config local database.
+
+    Production remains PostgreSQL-only: this fallback is scoped to the local
+    orchestrator and never runs in the Railway container.
+    """
+    environment = dict(os.environ if environ is None else environ)
+    if environment.get("DATABASE_URL"):
+        return environment
+
+    data_dir = Path(root_dir) / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    database_path = (data_dir / "local.db").resolve().as_posix()
+    environment["DATABASE_URL"] = f"sqlite:///{database_path}"
+    return environment
 
 def enable_ansi_support():
     """Habilita o suporte a cores ANSI no console do Windows se necessário."""
@@ -123,6 +141,14 @@ def main():
     processes = []
     threads = []
 
+    backend_env = build_backend_environment(root_dir)
+    if not os.environ.get("DATABASE_URL"):
+        log(
+            "Orchestrator",
+            "DATABASE_URL não definido; usando data/local.db para desenvolvimento local.",
+            YELLOW,
+        )
+
     # 4. Iniciar Backend
     backend_cmd = [venv_python, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(backend_port), "--reload"]
     log("Orchestrator", f"Iniciando FastAPI Backend em http://127.0.0.1:{backend_port}...", GREEN)
@@ -130,6 +156,7 @@ def main():
         backend_proc = subprocess.Popen(
             backend_cmd,
             cwd=backend_dir,
+            env=backend_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
