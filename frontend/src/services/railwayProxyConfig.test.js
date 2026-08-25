@@ -12,9 +12,16 @@ describe('Railway frontend proxy contract', () => {
       new URL('../../../backend/Dockerfile', import.meta.url),
     );
     const backendDockerfile = readFileSync(backendDockerfilePath, 'utf8');
+    const nginxTemplatePath = fileURLToPath(
+      new URL('../../nginx.conf.template', import.meta.url),
+    );
+    const nginxTemplate = readFileSync(nginxTemplatePath, 'utf8');
 
     expect(entrypoint).toContain('BACKEND_PORT="${BACKEND_PORT:-8080}"');
+    expect(entrypoint).toContain('DNS_RESOLVER="$(awk');
     expect(backendDockerfile).toContain('EXPOSE 8080');
     expect(backendDockerfile).toContain('--port ${PORT:-8080}');
+    expect(nginxTemplate).toContain('resolver ${DNS_RESOLVER} valid=10s ipv6=on;');
+    expect(nginxTemplate).toContain('proxy_pass http://$backend_upstream;');
   });
 });

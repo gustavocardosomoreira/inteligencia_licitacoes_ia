@@ -8,6 +8,12 @@ http {
     default_type application/octet-stream;
     access_log /dev/stdout;
 
+    # Resolve Railway private DNS at runtime. Static proxy_pass hostnames are
+    # resolved only during Nginx startup and retain obsolete backend IPs after
+    # a replacement deployment.
+    resolver ${DNS_RESOLVER} valid=10s ipv6=on;
+    resolver_timeout 5s;
+
     # Every runtime-writable path lives under /tmp so the image works with
     # both its declared nginx user and Railway-assigned non-root UIDs.
     client_body_temp_path /tmp/client_temp;
@@ -34,9 +40,11 @@ http {
     gzip_min_length 256;
 
     # API reverse proxy — forwards /api/* to the backend service
-    # ${BACKEND_URL} and ${BACKEND_PORT} are substituted at container startup via envsubst
+    # ${BACKEND_URL}, ${BACKEND_PORT}, and ${DNS_RESOLVER} are substituted at
+    # container startup. The variable proxy target triggers runtime DNS lookups.
     location /api/ {
-        proxy_pass http://${BACKEND_URL}:${BACKEND_PORT};
+        set $backend_upstream "${BACKEND_URL}:${BACKEND_PORT}";
+        proxy_pass http://$backend_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
