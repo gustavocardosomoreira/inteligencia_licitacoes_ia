@@ -2,7 +2,9 @@
 set -e
 
 : "${BACKEND_URL:?BACKEND_URL must be set}"
-BACKEND_PORT="${BACKEND_PORT:-8000}"
+# Railway web services use 8080 by default. BACKEND_PORT remains overridable
+# for deployments that explicitly configure a different backend PORT.
+BACKEND_PORT="${BACKEND_PORT:-8080}"
 export BACKEND_PORT
 
 # Generate the complete Nginx config under /tmp. Railway may run containers

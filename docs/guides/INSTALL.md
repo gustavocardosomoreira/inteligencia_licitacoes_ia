@@ -67,9 +67,10 @@ O deploy usa dois serviços e um PostgreSQL no mesmo projeto:
   do serviço). Defina também `OPENROUTER_API_KEY` quando usar modelos cujo nome
   começa com `openrouter/`.
 - **Frontend:** defina
-  `BACKEND_URL=${{backend.RAILWAY_PRIVATE_DOMAIN}}` e
-  `BACKEND_PORT=${{backend.PORT}}` (ajuste `backend` para o nome real do
-  serviço). Mantenha `VITE_API_URL=/api` ou deixe o valor padrão.
+  `BACKEND_URL=${{backend.RAILWAY_PRIVATE_DOMAIN}}` (ajuste `backend` para o
+  nome real do serviço). O proxy usa a porta Railway padrão `8080`; defina
+  `BACKEND_PORT` somente se o backend usar uma porta explícita diferente.
+  Mantenha `VITE_API_URL=/api` ou deixe o valor padrão.
 
 Após o deploy, estes três endereços devem responder antes de configurar um
 modelo pela interface:

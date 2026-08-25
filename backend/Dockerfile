@@ -24,7 +24,7 @@ COPY --chown=app:app . .
 USER app
 
 # Railway injects $PORT at runtime
-EXPOSE 8000
+EXPOSE 8080
 
 # Migrations run via preDeployCommand in railway.toml
-CMD uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}
+CMD uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}
