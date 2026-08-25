@@ -298,7 +298,7 @@ def test_workspace_chat_stream_forwards_native_provider_deltas(client):
     assert response.status_code == 200
     assert '"content": "Olá", "delta": true' in response.text
     assert '"content": " mundo", "delta": true' in response.text
-    assert '"content": "Olá mundo", "delta": false' not in response.text
+    assert '"content": "Olá mundo", "delta": false, "complete": true' in response.text
 
 
 @pytest.mark.asyncio
@@ -343,5 +343,33 @@ async def test_workspace_chat_stream_emits_a_delta_before_completion():
 
     assert '"content": " mundo", "delta": true' in "".join(frames)
     assert '"complete": true' in "".join(frames)
+
+
+@pytest.mark.asyncio
+async def test_workspace_chat_stream_reports_an_empty_provider_response():
+    workspace = MagicMock(descricao_necessidade="Aquisição de Camisetas")
+    service = MagicMock()
+    service.get_workspace.return_value = workspace
+    service.get_workspace_stats.return_value = {}
+
+    class EmptyStreamingRouter:
+        async def astream_tokens(self, _messages):
+            if False:
+                yield "unreachable"
+
+    with patch("app.llm.router.RouterLLM", return_value=EmptyStreamingRouter()):
+        response = await workspace_chat_stream(
+            "workspace-id",
+            WorkspaceChatRequest(message="Oi"),
+            db=MagicMock(),
+            service=service,
+        )
+        events = [event async for event in response.body_iterator]
+
+    assert any(event["event"] == "error" for event in events)
+    assert not any(
+        event["event"] == "message" and json.loads(event["data"]).get("complete")
+        for event in events
+    )
 
 

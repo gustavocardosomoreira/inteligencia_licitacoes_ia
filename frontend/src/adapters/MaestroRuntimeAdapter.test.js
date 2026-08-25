@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createSSEEventParser, useMaestroRuntimeAdapter, isDeepAnalysisIntent, extractUserText } from './MaestroRuntimeAdapter';
+import { createSSEEventParser, useMaestroRuntimeAdapter, isDeepAnalysisIntent, extractUserText, resolveCompletedChatText } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
 
 describe('extractUserText - content serialization (regression: [object Object] bug)', () => {
@@ -69,6 +69,16 @@ describe('Maestro chat SSE parsing', () => {
 
     expect(events).toHaveLength(1);
     expect(events[0].eventData).toContain('Resposta');
+  });
+});
+
+describe('resolveCompletedChatText', () => {
+  it('uses the final SSE content when no incremental delta reached the client', () => {
+    expect(resolveCompletedChatText('', 'Resposta final do provedor')).toBe('Resposta final do provedor');
+  });
+
+  it('keeps the incrementally rendered response when it is available', () => {
+    expect(resolveCompletedChatText('Resposta incremental', 'Resposta completa')).toBe('Resposta incremental');
   });
 });
 

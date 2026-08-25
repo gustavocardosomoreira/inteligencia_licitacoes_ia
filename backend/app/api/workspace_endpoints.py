@@ -346,11 +346,18 @@ async def workspace_chat_stream(
 
         try:
             llm = RouterLLM()
+            emitted_text = False
+            completed_text = ""
             async for chunk in llm.astream_tokens([HumanMessage(content=prompt)]):
+                emitted_text = True
+                completed_text += chunk
                 yield {
                     "event": "message",
                     "data": json.dumps({"content": chunk, "delta": True}, ensure_ascii=False)
                 }
+
+            if not emitted_text:
+                raise RuntimeError("O provedor concluiu a resposta sem conteúdo textual.")
 
             yield {
                 "event": "pipeline_step",
@@ -360,7 +367,7 @@ async def workspace_chat_stream(
             # Final complete message
             yield {
                 "event": "message",
-                "data": json.dumps({"content": "", "delta": False, "complete": True}, ensure_ascii=False)
+                "data": json.dumps({"content": completed_text, "delta": False, "complete": True}, ensure_ascii=False)
             }
 
         except Exception as e:

@@ -113,6 +113,10 @@ export function createSSEEventParser(onEvent) {
   };
 }
 
+export function resolveCompletedChatText(accumulatedText, completedContent) {
+  return accumulatedText || (typeof completedContent === 'string' ? completedContent : '');
+}
+
 /**
  * Helper to emit client tool call DOM events for local UI interactions.
  */
@@ -637,10 +641,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                 );
               } else if (eventType === 'message' && data.complete) {
                 // Final complete message
+                const finalText = resolveCompletedChatText(accumulatedText, data.content);
                 updateThreadMessages(streamThreadId, (prev) =>
                   prev.map((msg) =>
                     msg.id === assistantMsgId
-                      ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
+                      ? { ...msg, content: [{ type: 'text', text: finalText }], status: { type: 'complete' } }
                       : msg
                   )
                 );
