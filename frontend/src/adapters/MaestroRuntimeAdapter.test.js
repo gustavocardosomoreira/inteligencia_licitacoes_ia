@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useMaestroRuntimeAdapter, isDeepAnalysisIntent, extractUserText } from './MaestroRuntimeAdapter';
+import { createSSEEventParser, useMaestroRuntimeAdapter, isDeepAnalysisIntent, extractUserText } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
 
 describe('extractUserText - content serialization (regression: [object Object] bug)', () => {
@@ -42,6 +42,33 @@ describe('isDeepAnalysisIntent - prompt intent detection', () => {
   it('should return false for general conversational questions', () => {
     expect(isDeepAnalysisIntent('Quantos candidatos temos?')).toBe(false);
     expect(isDeepAnalysisIntent('Qual a média de preços?')).toBe(false);
+  });
+});
+
+describe('Maestro chat SSE parsing', () => {
+  it('emits an event framed with the CRLF line endings used by EventSourceResponse', () => {
+    const events = [];
+    const parser = createSSEEventParser((event) => events.push(event));
+
+    parser.push('event: message\r\ndata: {"content":"Resposta do Maestro","delta":true}\r\n\r\n');
+
+    expect(events).toEqual([
+      {
+        eventType: 'message',
+        eventData: '{"content":"Resposta do Maestro","delta":true}',
+      },
+    ]);
+  });
+
+  it('keeps an event intact when its fields arrive in separate stream chunks', () => {
+    const events = [];
+    const parser = createSSEEventParser((event) => events.push(event));
+
+    parser.push('event: message\r\ndata: {"content":"Resposta');
+    parser.push('","delta":true}\r\n\r\n');
+
+    expect(events).toHaveLength(1);
+    expect(events[0].eventData).toContain('Resposta');
   });
 });
 

@@ -79,6 +79,41 @@ export function isDeepAnalysisIntent(userText) {
 }
 
 /**
+ * Incrementally parse SSE frames from a fetch ReadableStream.
+ * EventSourceResponse uses CRLF, and arbitrary stream chunks can split an
+ * event between its `event:`, `data:`, and terminating blank lines.
+ */
+export function createSSEEventParser(onEvent) {
+  let buffer = '';
+  let eventType = 'message';
+  let eventData = '';
+
+  const processLine = (rawLine) => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+
+    if (line.startsWith('event:')) {
+      eventType = line.slice(6).trim() || 'message';
+    } else if (line.startsWith('data:')) {
+      const data = line.slice(5).trim();
+      eventData = eventData ? `${eventData}\n${data}` : data;
+    } else if (line === '' && eventData) {
+      onEvent({ eventType, eventData });
+      eventType = 'message';
+      eventData = '';
+    }
+  };
+
+  return {
+    push(chunk) {
+      buffer += chunk;
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      lines.forEach(processLine);
+    },
+  };
+}
+
+/**
  * Helper to emit client tool call DOM events for local UI interactions.
  */
 function emitClientToolCall(toolName, args, workspaceId) {
@@ -587,80 +622,65 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
-          let buffer = '';
+          const sseParser = createSSEEventParser(({ eventType, eventData }) => {
+            try {
+              const data = JSON.parse(eventData);
+
+              if (eventType === 'message' && data.delta) {
+                accumulatedText += data.content;
+                updateThreadMessages(streamThreadId, (prev) =>
+                  prev.map((msg) =>
+                    msg.id === assistantMsgId
+                      ? { ...msg, content: [{ type: 'text', text: accumulatedText }] }
+                      : msg
+                  )
+                );
+              } else if (eventType === 'message' && data.complete) {
+                // Final complete message
+                updateThreadMessages(streamThreadId, (prev) =>
+                  prev.map((msg) =>
+                    msg.id === assistantMsgId
+                      ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
+                      : msg
+                  )
+                );
+              } else if (eventType === 'pipeline_step') {
+                // Update annotation with pipeline step info
+                updateThreadMessages(streamThreadId, (prev) =>
+                  prev.map((msg) => {
+                    if (msg.id !== assistantMsgId) return msg;
+                    return {
+                      ...msg,
+                      metadata: {
+                        ...(msg.metadata || {}),
+                        unstable_annotations: [
+                          ...((msg.metadata || {}).unstable_annotations || []),
+                          { type: 'pipeline_step', step: data.step, status: data.status }
+                        ]
+                      }
+                    };
+                  })
+                );
+              } else if (eventType === 'error') {
+                accumulatedText += `\n\nErro: ${data.mensagem || 'Falha na execução.'}`;
+                updateThreadMessages(streamThreadId, (prev) =>
+                  prev.map((msg) =>
+                    msg.id === assistantMsgId
+                      ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
+                      : msg
+                  )
+                );
+              }
+            } catch (parseErr) {
+              console.debug('SSE parse skip:', parseErr);
+            }
+          });
 
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
 
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
-
-            let eventType = 'message';
-            let eventData = '';
-
-            for (const line of lines) {
-              if (line.startsWith('event:')) {
-                eventType = line.slice(6).trim();
-              } else if (line.startsWith('data:')) {
-                eventData = line.slice(5).trim();
-              } else if (line === '' && eventData) {
-                try {
-                  const data = JSON.parse(eventData);
-
-                  if (eventType === 'message' && data.delta) {
-                    accumulatedText += data.content;
-                    updateThreadMessages(streamThreadId, (prev) =>
-                      prev.map((msg) =>
-                        msg.id === assistantMsgId
-                          ? { ...msg, content: [{ type: 'text', text: accumulatedText }] }
-                          : msg
-                      )
-                    );
-                  } else if (eventType === 'message' && data.complete) {
-                    // Final complete message
-                    updateThreadMessages(streamThreadId, (prev) =>
-                      prev.map((msg) =>
-                        msg.id === assistantMsgId
-                          ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
-                          : msg
-                      )
-                    );
-                  } else if (eventType === 'pipeline_step') {
-                    // Update annotation with pipeline step info
-                    updateThreadMessages(streamThreadId, (prev) =>
-                      prev.map((msg) => {
-                        if (msg.id !== assistantMsgId) return msg;
-                        return {
-                          ...msg,
-                          metadata: {
-                            ...(msg.metadata || {}),
-                            unstable_annotations: [
-                              ...((msg.metadata || {}).unstable_annotations || []),
-                              { type: 'pipeline_step', step: data.step, status: data.status }
-                            ]
-                          }
-                        };
-                      })
-                    );
-                  } else if (eventType === 'error') {
-                    accumulatedText += `\n\nErro: ${data.mensagem || 'Falha na execução.'}`;
-                    updateThreadMessages(streamThreadId, (prev) =>
-                      prev.map((msg) =>
-                        msg.id === assistantMsgId
-                          ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
-                          : msg
-                      )
-                    );
-                  }
-                } catch (parseErr) {
-                  console.debug('SSE parse skip:', parseErr);
-                }
-                eventType = 'message';
-                eventData = '';
-              }
-            }
+            sseParser.push(decoder.decode(value, { stream: true }));
           }
         } catch (err) {
           console.error('Erro no chat stream:', err);
