@@ -301,6 +301,30 @@ def test_workspace_chat_stream_forwards_native_provider_deltas(client):
     assert '"content": "Olá mundo", "delta": false, "complete": true' in response.text
 
 
+def test_workspace_chat_stream_forwards_reasoning_without_making_it_a_message(client):
+    create_res = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    })
+    workspace_id = create_res.json()["id"]
+
+    class StreamingRouter:
+        async def astream_events(self, _messages):
+            yield {"type": "reasoning", "content": "Comparando os critérios."}
+            yield {"type": "text", "content": "Encontrei opções."}
+
+    with patch("app.llm.router.RouterLLM", return_value=StreamingRouter()):
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={"message": "Pesquise camisetas"},
+        )
+
+    assert 'event: thought' in response.text
+    assert '"content": "Comparando os critérios."' in response.text
+    assert '"content": "Encontrei opções.", "delta": true' in response.text
+
+
 @pytest.mark.asyncio
 async def test_workspace_chat_stream_emits_a_delta_before_completion():
     first_delta_ready = asyncio.Event()

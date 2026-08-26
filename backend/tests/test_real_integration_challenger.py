@@ -110,6 +110,33 @@ async def test_router_yields_native_provider_deltas(mock_acompletion):
 
 @pytest.mark.asyncio
 @patch("litellm.acompletion")
+async def test_router_exposes_supported_reasoning_deltas_as_typed_events(mock_acompletion):
+    class Chunk:
+        def __init__(self, reasoning_content=None, content=None):
+            self.choices = [MagicMock(delta=MagicMock(
+                reasoning_content=reasoning_content,
+                reasoning=None,
+                thinking=None,
+                content=content,
+            ))]
+
+    async def provider_stream():
+        yield Chunk(reasoning_content="Verificando requisitos. ")
+        yield Chunk(content="Resposta visível.")
+
+    mock_acompletion.return_value = provider_stream()
+    router = RouterLLM(models_config=[{"model": "openai/gpt-4o", "api_key": "test-key"}])
+
+    events = [event async for event in router.astream_events([HumanMessage(content="Diga olá")])]
+
+    assert events == [
+        {"type": "reasoning", "content": "Verificando requisitos. "},
+        {"type": "text", "content": "Resposta visível."},
+    ]
+
+
+@pytest.mark.asyncio
+@patch("litellm.acompletion")
 async def test_router_falls_back_only_before_a_visible_delta(mock_acompletion):
     class Chunk:
         def __init__(self, content):

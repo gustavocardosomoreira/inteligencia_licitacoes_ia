@@ -608,6 +608,22 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         ]);
 
         let accumulatedText = '';
+        let accumulatedReasoning = '';
+
+        const updateRegularAssistantMessage = (isComplete = false) => {
+          const content = [];
+          if (accumulatedReasoning) {
+            content.push({ type: 'reasoning', reasoning: accumulatedReasoning });
+          }
+          content.push({ type: 'text', text: accumulatedText });
+          updateThreadMessages(streamThreadId, (prev) =>
+            prev.map((msg) =>
+              msg.id === assistantMsgId
+                ? { ...msg, content, status: { type: isComplete ? 'complete' : 'in_progress' } }
+                : msg
+            )
+          );
+        };
 
         // Use streaming endpoint with ReadableStream
         try {
@@ -632,23 +648,19 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
               if (eventType === 'message' && data.delta) {
                 accumulatedText += data.content;
-                updateThreadMessages(streamThreadId, (prev) =>
-                  prev.map((msg) =>
-                    msg.id === assistantMsgId
-                      ? { ...msg, content: [{ type: 'text', text: accumulatedText }] }
-                      : msg
-                  )
-                );
+                updateRegularAssistantMessage();
+              } else if (eventType === 'thought' && typeof data.content === 'string' && data.content.trim()) {
+                accumulatedReasoning += data.content;
+                updateThreadThoughts(streamThreadId, (prev) => [
+                  ...prev,
+                  { id: `reasoning-${Date.now()}-${prev.length}`, text: data.content, timestamp: Date.now() }
+                ]);
+                updateRegularAssistantMessage();
               } else if (eventType === 'message' && data.complete) {
                 // Final complete message
                 const finalText = resolveCompletedChatText(accumulatedText, data.content);
-                updateThreadMessages(streamThreadId, (prev) =>
-                  prev.map((msg) =>
-                    msg.id === assistantMsgId
-                      ? { ...msg, content: [{ type: 'text', text: finalText }], status: { type: 'complete' } }
-                      : msg
-                  )
-                );
+                accumulatedText = finalText;
+                updateRegularAssistantMessage(true);
               } else if (eventType === 'pipeline_step') {
                 // Update annotation with pipeline step info
                 updateThreadMessages(streamThreadId, (prev) =>
@@ -704,7 +716,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       }
     },
-    [workspaceId, apiBase, connectStream, saveChatHistory, updateThreadMessages]
+    [workspaceId, apiBase, connectStream, saveChatHistory, updateThreadMessages, updateThreadThoughts]
   );
 
   const runtime = useExternalStoreRuntime({

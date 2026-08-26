@@ -348,13 +348,31 @@ async def workspace_chat_stream(
             llm = RouterLLM()
             emitted_text = False
             completed_text = ""
-            async for chunk in llm.astream_tokens([HumanMessage(content=prompt)]):
-                emitted_text = True
-                completed_text += chunk
-                yield {
-                    "event": "message",
-                    "data": json.dumps({"content": chunk, "delta": True}, ensure_ascii=False)
-                }
+            # RouterLLM exposes typed stream events. Keep the token-only fallback
+            # while mocks and third-party routers migrate to that contract.
+            if hasattr(llm, "astream_events"):
+                async for stream_event in llm.astream_events([HumanMessage(content=prompt)]):
+                    if stream_event["type"] == "reasoning":
+                        yield {
+                            "event": "thought",
+                            "data": json.dumps({"content": stream_event["content"]}, ensure_ascii=False),
+                        }
+                    elif stream_event["type"] == "text":
+                        chunk = stream_event["content"]
+                        emitted_text = True
+                        completed_text += chunk
+                        yield {
+                            "event": "message",
+                            "data": json.dumps({"content": chunk, "delta": True}, ensure_ascii=False)
+                        }
+            else:
+                async for chunk in llm.astream_tokens([HumanMessage(content=prompt)]):
+                    emitted_text = True
+                    completed_text += chunk
+                    yield {
+                        "event": "message",
+                        "data": json.dumps({"content": chunk, "delta": True}, ensure_ascii=False)
+                    }
 
             if not emitted_text:
                 raise RuntimeError("O provedor concluiu a resposta sem conteúdo textual.")

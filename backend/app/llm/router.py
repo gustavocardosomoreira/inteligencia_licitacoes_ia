@@ -39,6 +39,24 @@ def convert_to_litellm_messages(messages: List[BaseMessage]) -> List[Dict[str, A
     return litellm_messages
 
 
+def extract_reasoning_deltas(delta: Any) -> List[str]:
+    """Return provider reasoning deltas from the common LiteLLM response shapes.
+
+    Providers use different names for the same optional stream channel.  Only
+    non-empty strings are exposed, so provider metadata and structured/private
+    payloads never become user-facing SSE events.
+    """
+    if isinstance(delta, dict):
+        values = (delta.get("reasoning_content"), delta.get("reasoning"), delta.get("thinking"))
+    else:
+        values = (
+            getattr(delta, "reasoning_content", None),
+            getattr(delta, "reasoning", None),
+            getattr(delta, "thinking", None),
+        )
+    return [value for value in values if isinstance(value, str) and value.strip()]
+
+
 def get_rate_limit_config(model_name: str) -> Dict[str, int]:
     """
     Retorna a configuração de rate limit (RPM/RPD) para um dado modelo.
@@ -684,8 +702,8 @@ class RouterLLM(BaseChatModel):
             raise last_exception
         raise RuntimeError("All async models failed and no exception was caught or all were skipped.")
 
-    async def astream_tokens(self, messages: List[BaseMessage]) -> AsyncIterator[str]:
-        """Forward textual LiteLLM deltas without buffering a full response."""
+    async def astream_events(self, messages: List[BaseMessage]) -> AsyncIterator[Dict[str, str]]:
+        """Forward safe visible-text and reasoning deltas without buffering."""
         import litellm
         import litellm.exceptions
 
@@ -735,7 +753,7 @@ class RouterLLM(BaseChatModel):
             timeout = model_params.pop("timeout", 30)
             litellm_model = "xai/" + provider_model[5:] if provider_model.lower().startswith("grok/") else provider_model
             started_at = time.time()
-            has_emitted_visible_delta = False
+            has_emitted_output = False
             stream_lock = ASYNC_OLLAMA_LOCK if "ollama" in litellm_model.lower() else None
             prompt_tokens = completion_tokens = None
 
@@ -774,18 +792,21 @@ class RouterLLM(BaseChatModel):
                                 delta = getattr(choice, "delta", None)
                                 if delta is None and isinstance(choice, dict):
                                     delta = choice.get("delta", {})
+                                for reasoning in extract_reasoning_deltas(delta):
+                                    has_emitted_output = True
+                                    yield {"type": "reasoning", "content": reasoning}
                                 content = getattr(delta, "content", None)
                                 if content is None and isinstance(delta, dict):
                                     content = delta.get("content")
                                 if content:
-                                    has_emitted_visible_delta = True
-                                    yield content
+                                    has_emitted_output = True
+                                    yield {"type": "text", "content": content}
                             break
                         finally:
                             if stream_lock and stream_lock.locked():
                                 stream_lock.release()
                     except retryable_exceptions:
-                        if has_emitted_visible_delta or retry == max_retries:
+                        if has_emitted_output or retry == max_retries:
                             raise
                         delay = base_backoff * (2 ** retry) + random.uniform(0.0, 0.5)
                         await asyncio.sleep(delay)
@@ -808,7 +829,7 @@ class RouterLLM(BaseChatModel):
                     error=f"{type(exc).__name__}: {exc}",
                     latency=time.time() - started_at,
                 )
-                if has_emitted_visible_delta or self.no_fallback or self.forced_model:
+                if has_emitted_output or self.no_fallback or self.forced_model:
                     raise
             except Exception as exc:
                 last_exception = exc
@@ -819,9 +840,15 @@ class RouterLLM(BaseChatModel):
                     error=f"{type(exc).__name__}: {exc}",
                     latency=time.time() - started_at,
                 )
-                if has_emitted_visible_delta or self.no_fallback or self.forced_model:
+                if has_emitted_output or self.no_fallback or self.forced_model:
                     raise
 
         if last_exception:
             raise last_exception
         raise RuntimeError("All models failed before producing a stream.")
+
+    async def astream_tokens(self, messages: List[BaseMessage]) -> AsyncIterator[str]:
+        """Backward-compatible visible-text-only view of :meth:`astream_events`."""
+        async for event in self.astream_events(messages):
+            if event["type"] == "text":
+                yield event["content"]
