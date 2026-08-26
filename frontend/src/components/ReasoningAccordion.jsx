@@ -1,5 +1,11 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import ThoughtBubble from './ThoughtBubble';
+import { Brain, ChevronDown, ChevronRight, LoaderCircle } from 'lucide-react';
+
+function formatElapsed(milliseconds) {
+  const seconds = Math.max(1, Math.round(milliseconds / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
 
 /**
  * ReasoningAccordion — Collapsible accordion for agent Chain-of-Thought.
@@ -15,13 +21,17 @@ export default function ReasoningAccordion({
   thoughts = [],
   subagentId = null,
   defaultExpanded = false,
+  isStreaming = false,
   onCitationClick,
   onInspectSubagent
 }) {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
   const [lastSeenCount, setLastSeenCount] = useState(0);
+  const [now, setNow] = useState(Date.now());
   const contentRef = useRef(null);
   const prevThoughtCountRef = useRef(thoughts.length);
+  const wasStreamingRef = useRef(isStreaming);
+  const completedAtRef = useRef(null);
 
   // Filter thoughts for this subagent (or main agent if null)
   const filteredThoughts = useMemo(() => {
@@ -55,24 +65,47 @@ export default function ReasoningAccordion({
     prevThoughtCountRef.current = filteredThoughts.length;
   }, [filteredThoughts.length]);
 
+  // Thoughts are live progress, not a permanently expanded transcript. Keep
+  // the pill collapsed until the user opens it, then close it on completion.
+  useEffect(() => {
+    if (isStreaming && filteredThoughts.length > 0) {
+      completedAtRef.current = null;
+    }
+    if (wasStreamingRef.current && !isStreaming) {
+      completedAtRef.current = Date.now();
+      setIsExpanded(false);
+    }
+    wasStreamingRef.current = isStreaming;
+  }, [isStreaming, filteredThoughts.length]);
+
+  useEffect(() => {
+    if (!isStreaming) return undefined;
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [isStreaming]);
+
   if (filteredThoughts.length === 0) return null;
 
+  const firstThoughtAt = new Date(filteredThoughts[0].timestamp || Date.now()).getTime();
+  const elapsed = formatElapsed((isStreaming ? now : (completedAtRef.current || now)) - firstThoughtAt);
+  const statusLabel = isStreaming
+    ? `Pensando · ${filteredThoughts.length} passo${filteredThoughts.length === 1 ? '' : 's'}`
+    : `Trabalhou por ${elapsed}`;
+
   return (
-    <div className="reasoning-accordion">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+    <section className="reasoning-accordion" aria-label={subagentId ? `Raciocínio do subagente ${subagentId}` : 'Raciocínio do agente'}>
+      <div className="reasoning-accordion__header">
         <button
           className="reasoning-accordion__trigger"
           onClick={() => setIsExpanded(!isExpanded)}
           aria-expanded={isExpanded}
-          style={{ flex: 1 }}
         >
-          <span className="reasoning-accordion__icon">
-            {isExpanded ? '▼' : '▶'}
-          </span>
+          {isExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          {isStreaming ? <LoaderCircle size={13} className="reasoning-accordion__spinner" aria-hidden="true" /> : <Brain size={13} aria-hidden="true" />}
           <span className="reasoning-accordion__label">
-            {subagentId ? `Subagente ${subagentId} (${filteredThoughts.length} pensamentos)` : `Raciocínio do agente (${filteredThoughts.length} pensamentos)`}
+            {subagentId ? `Subagente ${subagentId} · ` : ''}{statusLabel}
           </span>
-          {unreadCount > 0 && (
+          {!isStreaming && unreadCount > 0 && (
             <span className="reasoning-accordion__badge">{unreadCount}</span>
           )}
         </button>
@@ -123,14 +156,14 @@ export default function ReasoningAccordion({
           ))}
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
 /**
  * GroupedReasoning — Renders all subagent groups + main agent thoughts.
  */
-export function GroupedReasoning({ thoughts = [], onCitationClick, onInspectSubagent }) {
+export function GroupedReasoning({ thoughts = [], isStreaming = false, onCitationClick, onInspectSubagent }) {
   const subagentIds = useMemo(() => {
     const ids = new Set();
     thoughts.forEach((t) => {
@@ -147,6 +180,7 @@ export function GroupedReasoning({ thoughts = [], onCitationClick, onInspectSuba
       <ReasoningAccordion
         thoughts={thoughts}
         subagentId={null}
+        isStreaming={isStreaming}
         onCitationClick={onCitationClick}
         onInspectSubagent={onInspectSubagent}
       />
@@ -157,6 +191,7 @@ export function GroupedReasoning({ thoughts = [], onCitationClick, onInspectSuba
           key={id}
           thoughts={thoughts}
           subagentId={id}
+          isStreaming={isStreaming}
           onCitationClick={onCitationClick}
           onInspectSubagent={onInspectSubagent}
         />

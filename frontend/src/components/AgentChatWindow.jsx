@@ -1023,6 +1023,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                   ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }
                   : t
               )}
+              isStreaming={isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
               onInspectSubagent={setInspectingSubagent}
             />
           )}
