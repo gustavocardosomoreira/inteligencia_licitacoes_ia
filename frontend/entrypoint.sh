@@ -12,6 +12,11 @@ export BACKEND_PORT
 # use the container DNS resolver for short-lived runtime lookups instead.
 DNS_RESOLVER="$(awk '/^nameserver[[:space:]]+/ { print $2; exit }' /etc/resolv.conf)"
 : "${DNS_RESOLVER:?No DNS resolver found in /etc/resolv.conf}"
+# Nginx requires brackets around an IPv6 resolver address; without them it
+# parses the final IPv6 segment as a port and aborts during startup.
+case "$DNS_RESOLVER" in
+  *:*) DNS_RESOLVER="[$DNS_RESOLVER]" ;;
+esac
 export DNS_RESOLVER
 
 # Generate the complete Nginx config under /tmp. Railway may run containers
