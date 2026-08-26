@@ -131,6 +131,25 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > `AgentInputContext` + `AgentEventType`. Do not add agent-specific fields to
 > these boundary types. See [ADR-001](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-001-agent-platform-boundary.md).
 
+> **`domain:maestroOrchestrator`** — The single main agent for every workspace
+> turn. It owns the conversation, tool loop, checkpoints, and subagent lifecycle;
+> deep document analysis is a subagent trajectory rather than a separate top-level mode.
+> The Maestro uses the configured primary orchestration model. Subagents default to the
+> lightest model that satisfies their capability needs and escalate only when
+> task requirements or a failed attempt justify it.
+> _Avoid_: direct workspace-chat orchestration by `RouterLLM`, separate deep-mode orchestrator.
+
+> **`domain:turnActivity`** — The normalized, safe, ordered timeline associated
+> with one assistant turn. It may contain displayable reasoning summaries, tool
+> status, progress, subagent attribution, timestamps, and errors, but never raw
+> tool payloads, secrets, provider metadata, or reconstructed hidden reasoning.
+> _Avoid_: raw Chain-of-Thought, provider event dump, global thoughts list.
+
+> **`domain:agentConversation`** — The canonical AGY SDK orchestration session,
+> identified by `conversation_id`. Its compactable step/message history supplies
+> future model context. It is distinct from `domain:turnActivity`, which is a
+> durable UI/audit projection and is never fed back into the model context.
+
 ---
 
 ## Workspace & Prompt Modularity
