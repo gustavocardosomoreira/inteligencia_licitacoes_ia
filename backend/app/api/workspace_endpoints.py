@@ -46,6 +46,7 @@ class WorkspaceChatSchema(BaseModel):
     candidate_id: Optional[int] = None
     role: str
     content: str
+    reasoning: Optional[str] = None
     created_at: Optional[datetime] = None
 
     class Config:

@@ -1,6 +1,15 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createSSEEventParser, useMaestroRuntimeAdapter, isDeepAnalysisIntent, extractUserText, resolveCompletedChatText } from './MaestroRuntimeAdapter';
+import {
+  createSSEEventParser,
+  useMaestroRuntimeAdapter,
+  isDeepAnalysisIntent,
+  extractUserText,
+  resolveCompletedChatText,
+  serializeWorkspaceChatMessage,
+  hydrateWorkspaceChatMessage,
+  hydrateWorkspaceChatHistory,
+} from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
 
 describe('extractUserText - content serialization (regression: [object Object] bug)', () => {
@@ -29,6 +38,50 @@ describe('extractUserText - content serialization (regression: [object Object] b
   it('should handle null/undefined', () => {
     expect(extractUserText(null)).toBe('');
     expect(extractUserText(undefined)).toBe('');
+  });
+});
+
+describe('workspace chat persistence', () => {
+  it('serializes assistant reasoning separately from visible text', () => {
+    expect(serializeWorkspaceChatMessage({
+      role: 'assistant',
+      content: [
+        { type: 'reasoning', reasoning: 'Comparei os critérios.' },
+        { type: 'text', text: 'Encontrei três opções.' },
+      ],
+    })).toEqual({
+      role: 'assistant',
+      content: 'Encontrei três opções.',
+      reasoning: 'Comparei os critérios.',
+    });
+  });
+
+  it('hydrates persisted reasoning while remaining compatible with legacy messages', () => {
+    expect(hydrateWorkspaceChatMessage({
+      id: 7,
+      role: 'assistant',
+      content: 'Encontrei três opções.',
+      reasoning: 'Comparei os critérios.',
+    }, 0)).toMatchObject({
+      id: '7',
+      content: [
+        { type: 'reasoning', reasoning: 'Comparei os critérios.' },
+        { type: 'text', text: 'Encontrei três opções.' },
+      ],
+    });
+
+    expect(hydrateWorkspaceChatMessage({
+      id: 8,
+      role: 'assistant',
+      content: 'Registro antigo.',
+    }, 1).content).toEqual([{ type: 'text', text: 'Registro antigo.' }]);
+
+    expect(hydrateWorkspaceChatHistory([
+      { id: 7, role: 'assistant', content: 'Nova.', reasoning: 'Raciocínio salvo.' },
+      { id: 8, role: 'assistant', content: 'Antiga.' },
+    ]).thoughts).toEqual([
+      { id: 'persisted-reasoning-7', text: 'Raciocínio salvo.' },
+    ]);
   });
 });
 

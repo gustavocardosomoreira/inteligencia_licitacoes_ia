@@ -49,6 +49,69 @@ export function extractUserText(userContent) {
   return String(userContent).trim();
 }
 
+export function extractReasoningText(content) {
+  if (!Array.isArray(content)) return null;
+
+  const reasoning = content
+    .filter((part) => part?.type === 'reasoning' && typeof part.reasoning === 'string')
+    .map((part) => part.reasoning)
+    .join('\n')
+    .trim();
+
+  return reasoning || null;
+}
+
+export function serializeWorkspaceChatMessage(message) {
+  return {
+    role: message.role,
+    content: extractUserText(message.content),
+    reasoning: message.role === 'assistant' ? extractReasoningText(message.content) : null,
+  };
+}
+
+export function hydrateWorkspaceChatMessage(item, index) {
+  const textParts = typeof item.content === 'string'
+    ? [{ type: 'text', text: item.content }]
+    : (Array.isArray(item.content)
+        ? item.content
+        : [{ type: 'text', text: String(item.content || '') }]);
+  const reasoning = typeof item.reasoning === 'string' ? item.reasoning.trim() : '';
+  const content = item.role === 'assistant' && reasoning
+    ? [{ type: 'reasoning', reasoning }, ...textParts]
+    : textParts;
+
+  return {
+    id: String(item.id || `msg-${index}-${Date.now()}`),
+    role: item.role,
+    status: { type: 'complete' },
+    content,
+    metadata: item.role === 'user'
+      ? { custom: {} }
+      : {
+          unstable_state: null,
+          unstable_annotations: [],
+          unstable_data: [],
+          custom: {},
+          steps: [],
+        },
+  };
+}
+
+export function hydrateWorkspaceChatHistory(items) {
+  const messages = items.map(hydrateWorkspaceChatMessage);
+  const thoughts = items.flatMap((item, index) => {
+    const reasoning = typeof item.reasoning === 'string' ? item.reasoning.trim() : '';
+    if (item.role !== 'assistant' || !reasoning) return [];
+
+    return [{
+      id: `persisted-reasoning-${item.id || index}`,
+      text: reasoning,
+    }];
+  });
+
+  return { messages, thoughts };
+}
+
 /**
  * Helper to determine if a message prompt requests deep document scanning vs conversational Q&A.
  */
@@ -228,10 +291,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       if (!workspaceId || !msgsToSave || msgsToSave.length === 0) return;
       if (currentTid !== 'default') return; // Backend does not support non-default threads yet
 
-      const formattedMessages = msgsToSave.map((msg) => ({
-        role: msg.role,
-        content: extractUserText(msg.content)
-      }));
+      const formattedMessages = msgsToSave.map(serializeWorkspaceChatMessage);
 
       try {
         await fetch(`${apiBase}/workspace/${workspaceId}/chat`, {
@@ -272,24 +332,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           updateThreadState('default', { sdkConversationId: data.sdk_conversation_id });
         }
         if (data.messages && Array.isArray(data.messages) && data.messages.length > 0) {
-          const hydrated = data.messages.map((item, idx) => ({
-            id: String(item.id || `msg-${idx}-${Date.now()}`),
-            role: item.role,
-            status: { type: 'complete' },
-            content: typeof item.content === 'string'
-              ? [{ type: 'text', text: item.content }]
-              : (Array.isArray(item.content) ? item.content : [{ type: 'text', text: String(item.content || '') }]),
-            metadata: item.role === 'user'
-              ? { custom: {} }
-              : {
-                  unstable_state: null,
-                  unstable_annotations: [],
-                  unstable_data: [],
-                  custom: {},
-                  steps: []
-                }
-          }));
-          updateThreadState('default', { messages: hydrated });
+          const hydrated = hydrateWorkspaceChatHistory(data.messages);
+          updateThreadState('default', hydrated);
         }
       })
       .catch((err) => {

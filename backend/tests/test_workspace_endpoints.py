@@ -202,7 +202,11 @@ def test_get_and_put_workspace_chat_endpoints(client):
         "sdk_conversation_id": "conv-test-uuid-123",
         "messages": [
             {"role": "user", "content": "Olá, qual a necessidade?"},
-            {"role": "assistant", "content": "A necessidade é Água mineral."}
+            {
+                "role": "assistant",
+                "content": "A necessidade é Água mineral.",
+                "reasoning": "Comparei a pergunta com o contexto do workspace.",
+            }
         ]
     }
     put_res = client.put(f"/api/workspace/{ws_id}/chat", json=put_payload)
@@ -220,6 +224,8 @@ def test_get_and_put_workspace_chat_endpoints(client):
     assert chat_data2["messages"][0]["role"] == "user"
     assert chat_data2["messages"][0]["content"] == "Olá, qual a necessidade?"
     assert chat_data2["messages"][1]["role"] == "assistant"
+    assert chat_data2["messages"][1]["reasoning"] == "Comparei a pergunta com o contexto do workspace."
+    assert chat_data2["messages"][0]["reasoning"] is None
 
     # 5. PUT replace chat history
     put_payload_replace = {

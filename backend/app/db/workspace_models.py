@@ -92,6 +92,7 @@ class WorkspaceChat(Base):
     candidate_id = Column(Integer, ForeignKey("workspace_candidates.id"), nullable=True)
     role = Column(String, nullable=False)               # "user", "assistant", "system"
     content = Column(Text, nullable=False)
+    reasoning = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
     workspace = relationship("Workspace", back_populates="chats")
