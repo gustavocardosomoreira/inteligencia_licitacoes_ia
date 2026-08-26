@@ -110,6 +110,25 @@ async def test_router_yields_native_provider_deltas(mock_acompletion):
 
 @pytest.mark.asyncio
 @patch("litellm.acompletion")
+async def test_router_raw_stream_preserves_provider_chunks(mock_acompletion):
+    class Chunk:
+        def __init__(self):
+            self.choices = [{"delta": {"tool_calls": [{"index": 0, "id": "call-1"}]}, "finish_reason": "tool_calls"}]
+
+    async def provider_stream():
+        yield Chunk()
+
+    mock_acompletion.return_value = provider_stream()
+    router = RouterLLM(models_config=[{"model": "openai/gpt-4o", "api_key": "test-key"}])
+
+    chunks = [chunk async for chunk in router.astream_raw([HumanMessage(content="Diga olá")])]
+
+    assert len(chunks) == 1
+    assert chunks[0].choices[0]["delta"]["tool_calls"][0]["id"] == "call-1"
+
+
+@pytest.mark.asyncio
+@patch("litellm.acompletion")
 async def test_router_exposes_supported_reasoning_deltas_as_typed_events(mock_acompletion):
     class Chunk:
         def __init__(self, reasoning_content=None, content=None):

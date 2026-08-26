@@ -25,4 +25,4 @@ openpyxl
 reportlab
 pytest
 pytest-asyncio
-google-antigravity
+google-antigravity==0.1.8

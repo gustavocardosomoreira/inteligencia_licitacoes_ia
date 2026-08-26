@@ -654,11 +654,36 @@ class RouterLLM(BaseChatModel):
                         latency=latency
                     )
 
+                    provider_message = response.choices[0].message
+                    tool_calls = getattr(provider_message, "tool_calls", None)
+                    if not isinstance(tool_calls, list):
+                        tool_calls = []
+                    reasoning_content = next(
+                        (
+                            value
+                            for value in (
+                                getattr(provider_message, "reasoning_content", None),
+                                getattr(provider_message, "reasoning", None),
+                                getattr(provider_message, "thinking", None),
+                            )
+                            if isinstance(value, str) and value
+                        ),
+                        None,
+                    )
+                    finish_reason = getattr(response.choices[0], "finish_reason", None)
+                    if not isinstance(finish_reason, str):
+                        finish_reason = None
                     ai_message = AIMessage(
                         content=content,
+                        tool_calls=tool_calls,
                         additional_kwargs={
                             "model_used": model_used,
-                            "response_metadata": dict(response)
+                            "reasoning_content": reasoning_content,
+                            "response_metadata": {
+                                **dict(response),
+                                "finish_reason": finish_reason,
+                                "usage": usage,
+                            },
                         }
                     )
                     return ChatResult(generations=[ChatGeneration(message=ai_message)])
@@ -701,6 +726,128 @@ class RouterLLM(BaseChatModel):
         if last_exception:
             raise last_exception
         raise RuntimeError("All async models failed and no exception was caught or all were skipped.")
+
+    async def astream_raw(self, messages: List[BaseMessage], **kwargs: Any) -> AsyncIterator[Any]:
+        """Yield untouched provider chunks while retaining RouterLLM fallback policy.
+
+        This is an infrastructure seam for protocol adapters (for example the
+        loopback OpenAI bridge).  User-facing callers should generally consume
+        :meth:`astream_events`, which intentionally exposes only safe text and
+        reasoning fields.
+        """
+        import litellm
+        import litellm.exceptions
+
+        litellm.telemetry = False
+        litellm.drop_params = True
+        litellm_messages = convert_to_litellm_messages(messages)
+        last_exception = None
+        fallback_exceptions = (
+            litellm.exceptions.APIError,
+            litellm.exceptions.BadRequestError,
+            litellm.exceptions.AuthenticationError,
+            litellm.exceptions.RateLimitError,
+            litellm.exceptions.Timeout,
+            litellm.exceptions.ServiceUnavailableError,
+            litellm.exceptions.APIConnectionError,
+        )
+        retryable_exceptions = (
+            litellm.exceptions.RateLimitError,
+            litellm.exceptions.ServiceUnavailableError,
+        )
+
+        for idx, config in enumerate(self._get_active_configs()):
+            provider_model = config.get("model")
+            if not provider_model:
+                continue
+            log_id = self._create_log_entry(provider_model, idx + 1)
+            cb_allowed, _, _ = circuit_breaker.should_allow_request(provider_model)
+            if not cb_allowed:
+                self._update_log_entry(log_id, status="skipped_circuit_breaker")
+                continue
+            if config.get("input_token_limit") and self._estimate_tokens(messages) > config["input_token_limit"]:
+                self._update_log_entry(log_id, status="skipped", error="Excede limite de tokens de entrada")
+                continue
+            is_limited, rate_limit_reason, _ = check_model_rate_limit(provider_model)
+            if is_limited:
+                self._update_log_entry(log_id, status="skipped_rate_limit", error=rate_limit_reason)
+                continue
+
+            model_params = config.copy()
+            model_params.pop("model", None)
+            model_params.pop("input_token_limit", None)
+            model_params.pop("output_token_limit", None)
+            model_params.pop("retries", None)
+            max_retries = model_params.pop("max_retries", 3)
+            base_backoff = model_params.pop("base_backoff_seconds", 1.0)
+            timeout = model_params.pop("timeout", 30)
+            model_params.update(kwargs)
+            litellm_model = "xai/" + provider_model[5:] if provider_model.lower().startswith("grok/") else provider_model
+            started_at = time.time()
+            emitted_output = False
+            stream_lock = ASYNC_OLLAMA_LOCK if "ollama" in litellm_model.lower() else None
+
+            try:
+                for retry in range(max_retries + 1):
+                    try:
+                        if stream_lock:
+                            await stream_lock.acquire()
+                        try:
+                            stream = await litellm.acompletion(
+                                model=litellm_model,
+                                messages=litellm_messages,
+                                stream=True,
+                                timeout=timeout,
+                                **model_params,
+                            )
+                            async for chunk in stream:
+                                choices = getattr(chunk, "choices", None)
+                                if choices is None and isinstance(chunk, dict):
+                                    choices = chunk.get("choices", [])
+                                if choices:
+                                    choice = choices[0]
+                                    delta = getattr(choice, "delta", None)
+                                    if delta is None and isinstance(choice, dict):
+                                        delta = choice.get("delta", {})
+                                    if extract_reasoning_deltas(delta):
+                                        emitted_output = True
+                                    content = getattr(delta, "content", None)
+                                    if content is None and isinstance(delta, dict):
+                                        content = delta.get("content")
+                                    if content:
+                                        emitted_output = True
+                                    if getattr(delta, "tool_calls", None) or (isinstance(delta, dict) and delta.get("tool_calls")):
+                                        emitted_output = True
+                                yield chunk
+                            break
+                        finally:
+                            if stream_lock and stream_lock.locked():
+                                stream_lock.release()
+                    except retryable_exceptions:
+                        if emitted_output or retry == max_retries:
+                            raise
+                        delay = base_backoff * (2 ** retry) + random.uniform(0.0, 0.5)
+                        await asyncio.sleep(delay)
+
+                circuit_breaker.record_success(provider_model)
+                self._update_log_entry(log_id, status="success", latency=time.time() - started_at)
+                return
+            except fallback_exceptions as exc:
+                last_exception = exc
+                circuit_breaker.record_failure(provider_model)
+                self._update_log_entry(log_id, status="failed", error=f"{type(exc).__name__}: {exc}", latency=time.time() - started_at)
+                if emitted_output or self.no_fallback or self.forced_model:
+                    raise
+            except Exception as exc:
+                last_exception = exc
+                circuit_breaker.record_failure(provider_model)
+                self._update_log_entry(log_id, status="failed", error=f"{type(exc).__name__}: {exc}", latency=time.time() - started_at)
+                if emitted_output or self.no_fallback or self.forced_model:
+                    raise
+
+        if last_exception:
+            raise last_exception
+        raise RuntimeError("All models failed before producing a stream.")
 
     async def astream_events(self, messages: List[BaseMessage]) -> AsyncIterator[Dict[str, str]]:
         """Forward safe visible-text and reasoning deltas without buffering."""
