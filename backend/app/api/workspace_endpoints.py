@@ -251,8 +251,29 @@ def run_agent_task(
         events.append(event)
     return {"events": events}
 
-@router.post("/{workspace_id}/chat", summary="Chat com o LLM sobre o workspace ou edital específico")
-def workspace_chat(
+def _workspace_agent_context(ws, message: str, candidate_id: Optional[int] = None):
+    from app.domain.agent_contract import AgentInputContext
+
+    try:
+        criterios = json.loads(ws.criterios_json) if ws.criterios_json else {}
+    except (TypeError, json.JSONDecodeError):
+        criterios = {}
+    return AgentInputContext(
+        workspace_id=ws.id,
+        workspace_type=ws.modo_operacao or "pesquisa_precos",
+        descricao_necessidade=ws.descricao_necessidade,
+        criterios=criterios,
+        maestro_instructions=ws.maestro_instructions or "",
+        user_message=(
+            f"{message}\n\nFoque no candidato selecionado: {candidate_id}."
+            if candidate_id is not None else message
+        ),
+        session_id=ws.sdk_conversation_id,
+    )
+
+
+@router.post("/{workspace_id}/chat", summary="Chat com o agente do workspace")
+async def workspace_chat(
     workspace_id: str,
     req: WorkspaceChatRequest,
     db: Session = Depends(get_db),
@@ -262,32 +283,18 @@ def workspace_chat(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
 
-    from app.llm.router import RouterLLM
-    from langchain_core.messages import HumanMessage
-    
-    stats = service.get_workspace_stats(db, workspace_id)
-    stats_summary = {
-        "total_candidatos": stats.get("total_candidates", 0),
-        "total_avaliados": stats.get("total_avaliados", 0),
-        "total_pendentes": stats.get("total_pendentes", 0),
-        "total_matches": stats.get("total_matches", 0),
-        "contagem_triagem": stats.get("triagem_counts", {}),
-        "contagem_sinalizacoes_usuario": stats.get("user_flag_counts", {})
-    }
-    context_str = f"Workspace: {ws.descricao_necessidade}\nMétricas Globais do Workspace: {json.dumps(stats_summary, ensure_ascii=False)}"
-    if req.candidate_id:
-        detail = service.get_candidate_detail(db, workspace_id, req.candidate_id)
-        if detail and detail.get("candidate"):
-            c = detail["candidate"]
-            context_str += f"\nEdital #{c['numero_controle_pncp']}: {c['title']} - {c['description']}"
-            if detail.get("metadata"):
-                context_str += f"\nMetadados e Itens: {json.dumps(detail['metadata'], ensure_ascii=False)[:1000]}"
+    from app.domain.agent_contract import AgentEventType
+    from app.services.maestro_agent import MaestroAgentService
 
-    prompt = f"Contexto: {context_str}\n\nPergunta do usuário: {req.message}"
-    llm = RouterLLM()
-    res = llm.invoke([HumanMessage(content=prompt)])
-
-    return {"response": res.content}
+    text = []
+    async for event in MaestroAgentService().stream_run(
+        _workspace_agent_context(ws, req.message, req.candidate_id), db=db
+    ):
+        if event.event_type is AgentEventType.ERROR:
+            raise HTTPException(status_code=502, detail=event.payload.get("mensagem", "Falha do agente"))
+        if event.event_type is AgentEventType.MESSAGE:
+            text.append(event.payload.get("text", ""))
+    return {"response": "".join(text)}
 
 @router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
 async def workspace_chat_stream(
@@ -305,96 +312,13 @@ async def workspace_chat_stream(
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
 
     async def chat_event_generator() -> AsyncGenerator[dict, None]:
-        from app.llm.router import RouterLLM
-        from langchain_core.messages import HumanMessage
+        from app.services.maestro_agent import MaestroAgentService
 
-        stats = service.get_workspace_stats(db, workspace_id)
-        stats_summary = {
-            "total_candidatos": stats.get("total_candidates", 0),
-            "total_avaliados": stats.get("total_avaliados", 0),
-            "total_pendentes": stats.get("total_pendentes", 0),
-            "total_matches": stats.get("total_matches", 0),
-            "contagem_triagem": stats.get("triagem_counts", {}),
-            "contagem_sinalizacoes_usuario": stats.get("user_flag_counts", {})
-        }
-        context_str = f"Workspace: {ws.descricao_necessidade}\nMétricas Globais do Workspace: {json.dumps(stats_summary, ensure_ascii=False)}"
-        if req.candidate_id:
-            detail = service.get_candidate_detail(db, workspace_id, req.candidate_id)
-            if detail and detail.get("candidate"):
-                c = detail["candidate"]
-                context_str += f"\nEdital #{c['numero_controle_pncp']}: {c['title']} - {c['description']}"
-                if detail.get("metadata"):
-                    context_str += f"\nMetadados e Itens: {json.dumps(detail['metadata'], ensure_ascii=False)[:1000]}"
-
-        # Emit pipeline step: preparing context
-        yield {
-            "event": "pipeline_step",
-            "data": json.dumps({"step": "preparing_context", "status": "running"}, ensure_ascii=False)
-        }
-
-        prompt = f"Contexto: {context_str}\n\nPergunta do usuário: {req.message}"
-
-        yield {
-            "event": "pipeline_step",
-            "data": json.dumps({"step": "preparing_context", "status": "complete"}, ensure_ascii=False)
-        }
-
-        # Emit pipeline step: LLM inference
-        yield {
-            "event": "pipeline_step",
-            "data": json.dumps({"step": "llm_inference", "status": "running"}, ensure_ascii=False)
-        }
-
-        try:
-            llm = RouterLLM()
-            emitted_text = False
-            completed_text = ""
-            # RouterLLM exposes typed stream events. Keep the token-only fallback
-            # while mocks and third-party routers migrate to that contract.
-            if hasattr(llm, "astream_events"):
-                async for stream_event in llm.astream_events([HumanMessage(content=prompt)]):
-                    if stream_event["type"] == "reasoning":
-                        yield {
-                            "event": "thought",
-                            "data": json.dumps({"content": stream_event["content"]}, ensure_ascii=False),
-                        }
-                    elif stream_event["type"] == "text":
-                        chunk = stream_event["content"]
-                        emitted_text = True
-                        completed_text += chunk
-                        yield {
-                            "event": "message",
-                            "data": json.dumps({"content": chunk, "delta": True}, ensure_ascii=False)
-                        }
-            else:
-                async for chunk in llm.astream_tokens([HumanMessage(content=prompt)]):
-                    emitted_text = True
-                    completed_text += chunk
-                    yield {
-                        "event": "message",
-                        "data": json.dumps({"content": chunk, "delta": True}, ensure_ascii=False)
-                    }
-
-            if not emitted_text:
-                raise RuntimeError("O provedor concluiu a resposta sem conteúdo textual.")
-
-            yield {
-                "event": "pipeline_step",
-                "data": json.dumps({"step": "llm_inference", "status": "complete"}, ensure_ascii=False)
-            }
-
-            # Final complete message
-            yield {
-                "event": "message",
-                "data": json.dumps({"content": completed_text, "delta": False, "complete": True}, ensure_ascii=False)
-            }
-
-        except Exception as e:
-            logger.exception(f"Erro no chat streaming do workspace {workspace_id}: {e}")
-            yield {
-                "event": "error",
-                "data": json.dumps({"mensagem": str(e)}, ensure_ascii=False)
-            }
+        async for event in MaestroAgentService().stream_run(
+            _workspace_agent_context(ws, req.message, req.candidate_id), db=db
+        ):
+            yield {"event": event.event_type.value,
+                   "data": json.dumps(event.payload, ensure_ascii=False)}
 
     return EventSourceResponse(chat_event_generator(), media_type="text/event-stream")
 

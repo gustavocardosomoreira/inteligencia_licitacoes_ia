@@ -8,7 +8,8 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.agent_contract import AgentInputContext, AgentEventType
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
-from app.services.maestro_agent import MaestroAgentService
+from app.services.maestro_agent import MaestroAgentService, WorkspaceAgentRuntime
+from google.antigravity import types as agy_types
 
 
 @pytest.fixture
@@ -69,18 +70,18 @@ async def test_stream_run_catches_hitl_interrupt(db_session):
 
     service = MaestroAgentService()
 
-    # Moca a chamada do chat do SDK para disparar um HitlCheckpointInterrupt
-    async def mock_chat(*args, **kwargs):
-        raise HitlCheckpointInterrupt(
-            pergunta="Aprovar contratação parcial?",
-            opcoes=["sim", "não"],
-            checkpoint_id="cp_test_99",
-            conversation_history=[{"role": "user", "content": "Executar pesquisa"}],
-            pending_tool_call_id="call_tool_1"
-        )
-        yield  # make it an async generator
+    class InterruptingRuntime:
+        async def stream_run(self, *_args, **_kwargs):
+            raise HitlCheckpointInterrupt(
+                pergunta="Aprovar contratação parcial?",
+                opcoes=["sim", "não"],
+                checkpoint_id="cp_test_99",
+                conversation_history=[{"role": "user", "content": "Executar pesquisa"}],
+                pending_tool_call_id="call_tool_1"
+            )
+            yield  # make it an async generator
 
-    service.agent_harness.chat = mock_chat
+    service.runtime = InterruptingRuntime()
 
     events = []
     async for event in service.stream_run(context, db=db_session):
@@ -125,3 +126,81 @@ def test_build_resume_history(db_session):
     # Confirma que o hitl_state_json no banco foi limpo
     db_ws = db_session.query(Workspace).filter_by(id=ws.id).first()
     assert db_ws.hitl_state_json is None
+
+
+@pytest.mark.asyncio
+async def test_workspace_runtime_maps_chunks_without_raw_tool_args():
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+
+    class Response:
+        async def cancel(self): pass
+        @property
+        def chunks(self):
+            async def stream():
+                yield agy_types.Thought(step_index=0, text="internal")
+                yield agy_types.Text(step_index=0, text="answer")
+                yield agy_types.ToolCall(name="lookup", id="call-1", args={"secret": "omit"})
+                yield agy_types.ToolResult(name="lookup", id="call-1", result={"ok": True})
+            return stream()
+
+    class FakeAgent:
+        conversation_id = "c" * 32
+        def __init__(self, config): self.config = config
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def chat(self, prompt): return Response()
+
+    context = AgentInputContext(
+        workspace_id="runtime-test", workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto", criterios={}, maestro_instructions="",
+        user_message="pesquisar", metadata={"system_prompt": "system"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+    events = [event async for event in runtime.stream_run(context)]
+    assert [event.event_type for event in events] == [
+        AgentEventType.THOUGHT, AgentEventType.MESSAGE,
+        AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT,
+    ]
+    assert "args" not in events[2].payload
+    assert events[2].payload["call_id"] == "call-1"
+
+
+@pytest.mark.asyncio
+async def test_workspace_runtime_persists_conversation_after_stream(db_session):
+    ws = Workspace(id="runtime-persist", descricao_necessidade="objeto", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+
+    class Bridge:
+        model = "router-maestro"; base_url = "http://127.0.0.1:1234/v1"
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+    class Response:
+        @property
+        def chunks(self):
+            async def stream():
+                yield agy_types.Text(step_index=0, text="ok")
+            return stream()
+    class FakeAgent:
+        conversation_id = "d" * 32
+        def __init__(self, config): self.config = config
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def chat(self, prompt): return Response()
+
+    context = AgentInputContext(
+        workspace_id=ws.id, workspace_type="pesquisa_precos", descricao_necessidade="objeto",
+        criterios={}, maestro_instructions="", user_message="oi",
+        metadata={"system_prompt": "prompt"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+    _ = [event async for event in runtime.stream_run(context, db=db_session)]
+    assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id == "d" * 32

@@ -1,19 +1,106 @@
 import os
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
 from sqlalchemy.orm import Session
 
-from google.antigravity import Agent, LocalAgentConfig, CapabilitiesConfig
+from google.antigravity import Agent, LocalOpenAIAgentConfig, CapabilitiesConfig
+from google.antigravity import types as agy_types
 
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext, AgentProtocol
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.domain.tools import create_domain_tools
 from app.llm.router import RouterLLM
+from app.llm.router_bridge import RouterLLMBridge
 
 logger = logging.getLogger(__name__)
+
+
+class WorkspaceAgentRuntime:
+    """AGY-backed runtime for one workspace turn.
+
+    AGY owns the conversation and tool loop.  ``RouterLLMBridge`` is only the
+    process-private OpenAI transport used by AGY to reach ``RouterLLM``.
+    """
+
+    def __init__(self, llm: RouterLLM, *, bridge_factory=RouterLLMBridge,
+                 agent_factory=Agent):
+        self.llm = llm
+        self._bridge_factory = bridge_factory
+        self._agent_factory = agent_factory
+
+    @staticmethod
+    def _event_for(chunk: Any) -> AgentEvent:
+        if isinstance(chunk, agy_types.Thought):
+            return AgentEvent(AgentEventType.THOUGHT, {"text": chunk.text})
+        if isinstance(chunk, agy_types.Text):
+            return AgentEvent(AgentEventType.MESSAGE, {"text": chunk.text})
+        if isinstance(chunk, agy_types.ToolCall):
+            # Arguments are intentionally omitted: they can contain secrets or
+            # provider-specific payloads and are not part of our public contract.
+            return AgentEvent(AgentEventType.TOOL_CALL, {
+                "tool_name": str(chunk.name), "call_id": chunk.id,
+            })
+        if isinstance(chunk, agy_types.ToolResult):
+            payload = {"tool_name": str(chunk.name), "call_id": chunk.id}
+            if chunk.error:
+                payload["status"] = "error"
+            else:
+                payload["status"] = "completed"
+            return AgentEvent(AgentEventType.TOOL_RESULT, payload)
+        return AgentEvent(AgentEventType.MESSAGE, {"text": str(chunk)})
+
+    async def stream_run(self, context: AgentInputContext, db: Optional[Session] = None,
+                         conversation_id: Optional[str] = None) -> AsyncGenerator[AgentEvent, None]:
+        tools = context.tools
+        if not tools and db is not None:
+            tools = create_domain_tools(db=db, workspace_id=context.workspace_id)
+        saved_id = conversation_id or context.session_id
+        # AGY validates IDs (minimum 32 chars); malformed legacy values cannot
+        # be used as a resume token and should result in a fresh session.
+        if saved_id and len(saved_id) < 32:
+            saved_id = None
+        bridge = self._bridge_factory(router=self.llm, model="router-maestro")
+        response = None
+        try:
+            with bridge:
+                config = LocalOpenAIAgentConfig(
+                    model=bridge.model,
+                    base_url=bridge.base_url,
+                    system_instructions=context.metadata.get("system_prompt", ""),
+                    capabilities=CapabilitiesConfig(
+                        enabled_tools=[], compaction_threshold=50000
+                    ),
+                    tools=tools,
+                    conversation_id=saved_id,
+                )
+                async with self._agent_factory(config) as agent:
+                    response = await agent.chat(context.user_message)
+                    async for chunk in response.chunks:
+                        yield self._event_for(chunk)
+                    # The SDK assigns/updates the canonical ID while the turn
+                    # is consumed, so persist only after the stream drains.
+                    active_id = getattr(agent, "conversation_id", None)
+                    if active_id and db is not None:
+                        db_ws = db.query(Workspace).filter_by(id=context.workspace_id).first()
+                        if db_ws:
+                            db_ws.sdk_conversation_id = active_id
+                            db.commit()
+        except asyncio.CancelledError:
+            if response is not None:
+                try:
+                    await response.cancel()
+                except Exception:
+                    logger.debug("Unable to cancel AGY response cleanly", exc_info=True)
+            raise
+        except HitlCheckpointInterrupt:
+            raise
+        except Exception as exc:
+            logger.exception("Erro na execução do runtime AGY: %s", exc)
+            yield AgentEvent(AgentEventType.ERROR, {"mensagem": str(exc)})
 
 
 def _load_skill_prompt(skill_name: str) -> str:
@@ -69,11 +156,7 @@ class MaestroAgentService:
 
     def __init__(self, llm: Optional[RouterLLM] = None):
         self.llm = llm or get_router_for_tier("maestro")
-        self.agent_harness = Agent(
-            config=LocalAgentConfig(
-                capabilities=CapabilitiesConfig(compaction_threshold=50000)
-            )
-        )
+        self.runtime = WorkspaceAgentRuntime(self.llm)
 
     def get_sdk_conversation_id(self, db: Session, workspace_id: str) -> Optional[str]:
         ws = db.query(Workspace).filter_by(id=workspace_id).first()
@@ -125,24 +208,17 @@ class MaestroAgentService:
             if context.user_message:
                 history.append({"role": "user", "content": context.user_message})
 
-            # Stream run do SDK Antigravity
             try:
-                async for sdk_event in self.agent_harness.chat(
-                    messages=history,
-                    system=system_prompt,
-                    tools=domain_tools,
+                runtime_context = context
+                runtime_context.metadata = dict(context.metadata)
+                runtime_context.metadata["system_prompt"] = system_prompt
+                runtime_context.tools = domain_tools
+                async for event in self.runtime.stream_run(
+                    runtime_context,
+                    db=session,
+                    conversation_id=self.get_sdk_conversation_id(session, context.workspace_id),
                 ):
-                    event_type = getattr(sdk_event, "type", None) or "message"
-                    payload = getattr(sdk_event, "payload", {}) or {}
-
-                    if event_type == "thought":
-                        yield AgentEvent(event_type=AgentEventType.THOUGHT, payload=payload)
-                    elif event_type == "tool_call":
-                        yield AgentEvent(event_type=AgentEventType.TOOL_CALL, payload=payload)
-                    elif event_type == "tool_result":
-                        yield AgentEvent(event_type=AgentEventType.TOOL_RESULT, payload=payload)
-                    else:
-                        yield AgentEvent(event_type=AgentEventType.MESSAGE, payload=payload)
+                    yield event
 
             except HitlCheckpointInterrupt as hitl:
                 # Trata a interrupção HITL: salva o HitlState no banco e emite o evento CHECKPOINT
