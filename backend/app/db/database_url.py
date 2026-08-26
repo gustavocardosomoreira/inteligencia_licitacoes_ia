@@ -14,3 +14,18 @@ def sqlalchemy_database_url(url: str) -> str:
     if url.startswith("postgresql://"):
         return url.replace("postgresql://", "postgresql+psycopg://", 1)
     return url
+
+
+def postgres_checkpoint_database_url(url: str) -> str | None:
+    """Return a libpq PostgreSQL URL for LangGraph's PostgresSaver.
+
+    Railway may provide either the historical ``postgres://`` form or the
+    canonical ``postgresql://`` form.  PostgresSaver uses libpq URLs, so it
+    must receive the latter and must never fall back to an in-memory
+    checkpointer in production merely because the alias was used.
+    """
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql://", 1)
+    if url.startswith("postgresql://"):
+        return url
+    return None

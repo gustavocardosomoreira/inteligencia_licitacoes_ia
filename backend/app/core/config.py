@@ -6,7 +6,7 @@ class Settings(BaseSettings):
     """
     Configurações globais do sistema carregadas a partir de variáveis de ambiente (.env)
     """
-    # Conexão com o banco de dados (ex: sqlite:////data/sqlite.db em produção/Railway)
+    # PostgreSQL connection URL in Railway production (SQLite is test-only).
     DATABASE_URL: Optional[str] = None
     
     # Origens de CORS permitidas (separadas por vírgula)

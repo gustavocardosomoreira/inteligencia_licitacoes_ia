@@ -1,3 +1,4 @@
+import logging
 import os
 from typing import TypedDict, List, Dict, Any, Optional, Set
 from langgraph.graph import StateGraph, END
@@ -8,6 +9,10 @@ from app.llm.factory import obter_llm
 from app.services.triage import TriageService
 from app.services.ingestion import IngestionService
 from app.db.session import SessionLocal, DATABASE_URL
+from app.db.database_url import postgres_checkpoint_database_url
+
+
+logger = logging.getLogger(__name__)
 
 def update_workflow_progress(
     thread_id: Optional[str],
@@ -267,14 +272,17 @@ workflow.add_edge("node_finalizar", END)
 
 # Initialize checkpointer for LangGraph workflow state persistence.
 # Production uses PostgreSQL; tests use MemorySaver (set by conftest.py).
-if DATABASE_URL.startswith("postgresql"):
+postgres_url = postgres_checkpoint_database_url(DATABASE_URL)
+if postgres_url:
     from langgraph.checkpoint.postgres import PostgresSaver
-    _pg_saver_cm = PostgresSaver.from_conn_string(DATABASE_URL)
+    logger.info("Configuring HITL checkpointer with PostgreSQL")
+    _pg_saver_cm = PostgresSaver.from_conn_string(postgres_url)
     memory = _pg_saver_cm.__enter__()
     memory.setup()
 else:
     # Test seam: MemorySaver for in-memory test databases
     from langgraph.checkpoint.memory import MemorySaver
+    logger.info("Configuring HITL checkpointer with in-memory storage")
     memory = MemorySaver()
 
 workflow_app = workflow.compile(
