@@ -615,8 +615,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const adapter = useMaestroRuntimeAdapter({ workspaceId: currentWorkspace?.id });
   const { runtime, messages, thoughts, isRunning, onNewMessage } = adapter;
 
-  const [inputTask, setInputTask] = useState('');
   const [isMinimized, setIsMinimized] = useState(true);
+  const draftRef = useRef('');
   const [layoutMode, setLayoutMode] = useState(displayMode || defaultChatLayout || 'floating');
   const [isMobile, setIsMobile] = useState(typeof window !== 'undefined' ? window.innerWidth < 768 : false);
   const [inspectingSubagent, setInspectingSubagent] = useState(null);
@@ -702,12 +702,9 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
   if (!currentWorkspace || !isOpen) return null;
 
-  const handleSendMessage = async (e) => {
-    e.preventDefault();
-    if (!inputTask.trim() || isRunning || analysisStatus === 'analisando') return;
-
-    const userText = inputTask.trim();
-    setInputTask('');
+  const handleSendMessage = async (submittedText) => {
+    const userText = typeof submittedText === 'string' ? submittedText.trim() : '';
+    if (!userText || isRunning || analysisStatus === 'analisando') return;
 
     if (analysisStatus === 'checkpoint') {
       respondCheckpoint({
@@ -1060,11 +1057,10 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
         {/* Input Composer */}
         <ChatComposer
-          inputTask={inputTask}
-          setInputTask={setInputTask}
           handleSendMessage={handleSendMessage}
           isRunning={isRunning}
           analysisStatus={analysisStatus}
+          draftRef={draftRef}
         />
       </div>
     </AssistantRuntimeProvider>

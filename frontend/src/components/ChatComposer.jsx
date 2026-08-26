@@ -14,15 +14,19 @@ const SKILLS = [
  * Implements an accessible input field with an autocomplete popover for '@candidato' and '/skills'.
  * Resolves Issue #78 (@Contratação Tags & /Skill Slash Commands).
  *
- * @param {string} inputTask - Current text input
- * @param {Function} setInputTask - Setter for inputTask
- * @param {Function} handleSendMessage - Callback to send message
+ * @param {Function} handleSendMessage - Callback receiving submitted text
+ * @param {Object} [draftRef] - Optional ref used to retain the draft while the shell is minimized
  * @param {boolean} isRunning - If the agent is currently streaming a response
  * @param {string} analysisStatus - Current deep analysis status
  */
-export default function ChatComposer({ inputTask, setInputTask, handleSendMessage, isRunning, analysisStatus }) {
+export default function ChatComposer({ handleSendMessage, isRunning, analysisStatus, draftRef }) {
   const candidates = useWorkspaceStore(state => state.candidates) || [];
-  
+
+  const [draft, setDraftState] = useState(() => draftRef?.current || '');
+  const setDraft = (nextDraft) => {
+    setDraftState(nextDraft);
+    if (draftRef) draftRef.current = nextDraft;
+  };
   const [showPopover, setShowPopover] = useState(false);
   const [popoverType, setPopoverType] = useState(null); // 'candidates' or 'skills'
   const [filterText, setFilterText] = useState('');
@@ -33,8 +37,8 @@ export default function ChatComposer({ inputTask, setInputTask, handleSendMessag
 
   useEffect(() => {
     // Heuristic: Check for @ or / near the end of the input
-    const matchCommand = inputTask.match(/(?:^|\s)(\/[^\s]*)$/);
-    const matchTag = inputTask.match(/(?:^|\s)(@[^\s]*)$/);
+    const matchCommand = draft.match(/(?:^|\s)(\/[^\s]*)$/);
+    const matchTag = draft.match(/(?:^|\s)(@[^\s]*)$/);
 
     if (matchCommand) {
       setPopoverType('skills');
@@ -49,7 +53,7 @@ export default function ChatComposer({ inputTask, setInputTask, handleSendMessag
     } else {
       setShowPopover(false);
     }
-  }, [inputTask]);
+  }, [draft]);
 
   const filteredItems = useMemo(() => {
     if (!popoverType) return [];
@@ -81,11 +85,11 @@ export default function ChatComposer({ inputTask, setInputTask, handleSendMessag
     const textToInsert = popoverType === 'skills' ? item.command : `@candidato:${item.id} `;
     
     if (popoverType === 'skills') {
-      const replaced = inputTask.replace(/(?:^|\s)(\/[^\s]*)$/, ` ${textToInsert} `);
-      setInputTask(replaced.trimStart());
+      const replaced = draft.replace(/(?:^|\s)(\/[^\s]*)$/, ` ${textToInsert} `);
+      setDraft(replaced.trimStart());
     } else {
-      const replaced = inputTask.replace(/(?:^|\s)(@[^\s]*)$/, ` ${textToInsert} `);
-      setInputTask(replaced.trimStart());
+      const replaced = draft.replace(/(?:^|\s)(@[^\s]*)$/, ` ${textToInsert} `);
+      setDraft(replaced.trimStart());
     }
     
     setShowPopover(false);
@@ -95,6 +99,15 @@ export default function ChatComposer({ inputTask, setInputTask, handleSendMessag
   const activeDescendantId = showPopover && filteredItems[selectedIndex] 
     ? `autocomplete-opt-${popoverType}-${filteredItems[selectedIndex].id}` 
     : undefined;
+
+  const handleSubmit = (event) => {
+    event.preventDefault();
+    const submittedText = draft.trim();
+    if (!submittedText || isRunning || analysisStatus === 'analisando') return;
+
+    handleSendMessage(submittedText);
+    setDraft('');
+  };
 
   return (
     <div style={{ position: 'relative' }}>
@@ -154,7 +167,7 @@ export default function ChatComposer({ inputTask, setInputTask, handleSendMessag
       )}
 
       <form
-        onSubmit={handleSendMessage}
+        onSubmit={handleSubmit}
         style={{
           display: 'flex',
           gap: '8px',
@@ -172,8 +185,8 @@ export default function ChatComposer({ inputTask, setInputTask, handleSendMessag
           aria-expanded={showPopover}
           aria-controls="autocomplete-listbox"
           aria-activedescendant={activeDescendantId}
-          value={inputTask}
-          onChange={(e) => setInputTask(e.target.value)}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
           onKeyDown={handleKeyDown}
           onFocus={() => setIsFocused(true)}
           onBlur={() => setIsFocused(false)}
@@ -194,7 +207,7 @@ export default function ChatComposer({ inputTask, setInputTask, handleSendMessag
         />
         <button
           type="submit"
-          disabled={!inputTask.trim() || isRunning || analysisStatus === 'analisando'}
+          disabled={!draft.trim() || isRunning || analysisStatus === 'analisando'}
           className="codex-pill-btn interactive-btn"
           style={{ padding: '7px 14px', fontSize: '12px', backgroundColor: '#0284c7', color: '#ffffff', border: 'none' }}
         >
