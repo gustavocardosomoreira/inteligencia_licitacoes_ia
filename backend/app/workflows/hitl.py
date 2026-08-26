@@ -12,7 +12,9 @@ from app.db.session import SessionLocal, DATABASE_URL
 from app.db.database_url import postgres_checkpoint_database_url
 
 
-logger = logging.getLogger(__name__)
+# Uvicorn's logger is configured at INFO in Railway, unlike the application
+# root logger, so this makes the selected checkpointer visible in deploy logs.
+logger = logging.getLogger("uvicorn.error")
 
 def update_workflow_progress(
     thread_id: Optional[str],
