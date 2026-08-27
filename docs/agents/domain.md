@@ -8,11 +8,12 @@ This document defines the ubiquitous domain language, architectural decisions (A
 
 ### 1. Pesquisa de Mercado (Art. 23 da Lei 14.133/2021)
 - **Pesquisa de Mercado**: Processo legalmente normatizado para estipular o valor estimado de uma contratação pública. Exige um rol de amostras de preços de contratações similares.
-- **Quórum Legal**: Mínimo recomendado de **3 amostras de preços válidas** para compor a estatística do relatório (média, mediana, P25, P75).
-- **Termo de Referência (TR) / Objeto**: O documento de especificação da necessidade pública inserido pelo usuário.
+- **Meta de Coleta**: Objetivo ideal de **5 observações de preço diretamente válidas e de fontes distintas**, preservando espaço para exclusões justificadas.
+- **Amostra Mínima Utilizável**: **3 observações diretamente válidas**. Com 3 ou 4, o relatório explicita a limitação; não se trata de afirmar um quórum legal universal.
+- **Referencial da Pesquisa**: Entendimento confirmado e revisionado da necessidade, sintetizado de texto livre, TR, conjunto de documentos de planejamento e esclarecimentos do usuário.
 
 ### 2. Candidatos e Ordem de Busca PNCP
-- **Ordem Natural de Relevância PNCP**: Os candidatos mantêm estritamente a ordem de busca por relevância retornada pelo PNCP (sem reordenação/pre-filtragem). Resultados do termo primário (`objeto`) aparecem primeiro, seguidos pelos resultados dos sinônimos técnicos, mantendo a deduplicação ativa (`numero_controle_pncp`).
+- **Ordem Natural de Relevância PNCP**: Ordem-base retornada pelo PNCP após deduplicação. A agenda de trabalho pode priorizar intenção explícita, prioridade do usuário e triagem sem reescrever a origem/rank natural do candidato.
 - **Score de Similaridade (Análise Profunda)**: Pontuação de 0.0 a 1.0 calculada na análise profunda dos editais/documentos:
   - **MATCH 100% (score = 1.0)**: Especificação idêntica em objeto e escopo.
   - **Alta Similaridade ($\ge 80\%$)**: Especificação altamente compatível, tratada com a mesma equivalência do MATCH 100%.
@@ -20,12 +21,12 @@ This document defines the ubiquitous domain language, architectural decisions (A
   - **Incompatível / Discard ($< 50\%$)**: Objeto com divergências graves de escopo.
 
 ### 3. Mecanismos Agênticos e Interface
-- **Harness Agêntico (`google.antigravity` SDK)**: O orquestrador nativo que gerencia o loop de raciocínio (`thoughts`), acionamento de ferramentas (`tool_calls`), compactação de contexto (50k tokens) e ID de sessão (`sdk_conversation_id`).
+- **Harness Agêntico (`google.antigravity` SDK)**: O orquestrador nativo que gerencia conversa, ferramentas, compactação, interações suportadas e trajetórias filhas. A aplicação projeta apenas atividade segura e nunca persiste raciocínio oculto.
 - **RouterLLM**: Camada de infraestrutura que executa chamadas reais aos modelos, dividida em tiers:
-  - `maestro`: Modelo Pro (Gemini Pro) para planejamento e orquestração.
-  - `worker`: Modelo Flash (Gemini Flash) para tarefas paralelas e micro-skills.
-- **Auto-aprovação Silenciosa**: Candidatos com $\text{score} \ge 0.8$ são incluídos automaticamente na amostragem **sem incomodar o usuário no HITL**. A tabela de especificações é salva no card.
-- **HITL Agêntico (`solicitar_decisao_usuario`)**: Ferramenta chamada autonomamente pelo Agente Maestro para pausar o fluxo e solicitar direcionamento do usuário quando há dúvidas em itens parciais ($<80\%$) ou quando a amostragem não atinge 3 preços.
+  - `maestro`: Modelo primário configurado para planejamento, síntese e orquestração; pode ser um modelo Flash capaz.
+  - `worker`: Modelo leve compatível com a tarefa para investigação, extração, implementação e testes, com escalonamento somente quando necessário.
+- **Validade Direta**: Uma observação com evidência verificável e comparabilidade $\ge 80\%$ pode integrar automaticamente o conjunto elegível. Um candidato, isoladamente, não equivale a uma observação de preço válida.
+- **HITL Agêntico (`solicitar_decisao_usuario`)**: Ferramenta chamada quando resta uma decisão material após análise agregada ou quando a busca expandida razoável se esgota abaixo da amostra mínima. O usuário sempre pode pedir busca adicional.
 - **Client Tool Calls**: Chamadas a ferramentas cliente (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) emitidas pelo agente via SSE em formato **Fire-and-Forget** (unidirecionais, sem travar o raciocínio da IA).
 - **CandidateRankingEngine**: Módulo puro de domínio em `backend/app/domain/ranking.py` encarregado de preservar a ordem natural de relevância do PNCP (termo principal primeiro, seguido dos sinônimos técnicos com deduplicação).
 
@@ -41,7 +42,7 @@ This document defines the ubiquitous domain language, architectural decisions (A
 - **Subagentes**: Agentes LLM autônomos que iteram entre micro-skills. Recebem `candidate_id`, `pergunta`, e `contexto` — NÃO recebem `pdf_text` bruto.
 
 ### 6. Critérios e Similaridade
-- **`criterios_atuais`**: Dicionário de critérios ativo que pode ser refinado pelo HITL ao longo do ciclo de avaliação.
+- **`criterios_atuais`**: Projeção de compatibilidade dos critérios normalizados da revisão ativa do Referencial da Pesquisa; não é um estado mutável independente.
 - **`similaridadeScore`**: Pontuação de 0 a 100 calculada por `comparar_candidato`. ≥80% = auto-aprovação. 50-79% = HITL. <50% = incompatível.
 - **Dirigido**: Flag que indica se uma especificação do TR parece direcionada a um fornecedor específico. Detectado por LLM durante a análise.
 
@@ -64,6 +65,10 @@ This document defines the ubiquitous domain language, architectural decisions (A
 | ADR-006 | Subagent Architecture for Deep Analysis | ACCEPTED |
 | ADR-007 | HITL Aggregation Strategy & Pattern Reporting | ACCEPTED |
 | ADR-008 | ler_documento Strategy Dispatch | ACCEPTED |
+| ADR-009 | AGY Orchestration; RouterLLM Inference | ACCEPTED |
+| ADR-010 | Revisioned Workspace Research Referential | ACCEPTED |
+| ADR-011 | Workspace Directory + Focus Packet Context | ACCEPTED |
+| ADR-012 | Auditable Price Evidence & Directional Objectives | ACCEPTED |
 
 See `docs/adr/` for full decision records.
 

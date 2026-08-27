@@ -4,8 +4,8 @@
 O **Inteligência de Licitações IA** é uma plataforma híbrida projetada para automatizar, acelerar e estruturar o processo de **Pesquisa de Mercado (Art. 23 da Lei 14.133/2021)** e **Benchmarking de Estudos Técnicos Preliminares (ETP)** a partir do Portal Nacional de Contratações Públicas (PNCP) e Atas de Registro de Preços.
 
 ### 1. Harness Agêntico Native (`google-antigravity` SDK) & Roteamento (`RouterLLM`)
-- **SDK Native `google.antigravity`**: O backend (`MaestroAgentService`) utiliza o SDK nativo como *harness agêntico* de alto nível para gerenciar o raciocínio (`thoughts`), acionamento de ferramentas (`tool_calls`), compactação de contexto automática (`compaction_threshold` de 50.000 tokens) e identificadores de sessão (`sdk_conversation_id`).
-- **LLM Router (`RouterLLM`)**: Todas as chamadas reais aos modelos passam pelo `RouterLLM`, preservando o sistema de tiers (`maestro` para Gemini Pro e `worker` para Gemini Flash), circuit breaker, limitação de taxa, backoff exponencial e telemetria auditável (`LLMCallLog`).
+- **SDK Native `google.antigravity`**: O backend utiliza o SDK nativo como *harness agêntico* de alto nível para gerenciar conversa, ferramentas, compactação, interações suportadas e trajetórias filhas. Somente atividade segura e normalizada é projetada para a aplicação.
+- **LLM Router (`RouterLLM`)**: Todas as chamadas reais aos modelos passam pelo `RouterLLM`, preservando tiers por papel (`maestro` para planejamento/orquestração e `worker` para tarefas leves), fallback, circuit breaker e telemetria. O modelo primário pode ser Flash-class; workers usam o modelo mais leve que satisfaça a tarefa.
 
 ### 2. Interface Híbrida Agêntica (`assistant-ui` & Redesign Ideia 4)
 - **Engine `@assistant-ui/react` (Modo Completo)**: O frontend utiliza a biblioteca `@assistant-ui/react` em Modo Completo (`<Thread>`, `<Composer>`, `<AssistantRuntimeProvider>`) estilizada com CSS customizado (Glassmorphism), oferecendo scroll automático sem overflow, suporte a tabelas Markdown e passos de raciocínio colapsáveis (`<Reasoning>`).
@@ -20,11 +20,13 @@ O **Inteligência de Licitações IA** é uma plataforma híbrida projetada para
 - **Modelo de Dados**: O modelo `Workspace` armazena o `sdk_conversation_id` para retomar sessões do SDK. As mensagens são sincronizadas na tabela `workspace_chats` através dos endpoints REST `GET/PUT /api/workspaces/{workspace_id}/chat`.
 
 ### 4. Regras de Domínio, Quórum Art. 23 e HITL Agêntico
-- **Preservação de Ordem de Relevância PNCP**: Reordenação e pré-filtragem completamente removidas. A lista de contratações preserva estritamente a ordem de busca por relevância do PNCP (resultados do termo principal primeiro, seguidos dos sinônimos técnicos, com deduplicação por número de controle).
-- **Análise Profunda & Auto-Aprovação**: O agente analisa candidatos sequencialmente. Candidatos com pontuação de similaridade $\ge 0.8$ (80%, incluindo pontuação 1.0 "MATCH 100%") são **auto-aprovados silenciosamente** para compor o quórum de 3 preços do Art. 23. A tabela de especificações extraída é gravada diretamente no card e exibida no accordion.
-- **HITL Agêntico Autônomo**: Quando o Maestro encontra similaridade parcial ($0.50 \le \text{score} < 0.80$) ou quando a lista de candidatos se esgota sem atingir o quórum de 3 preços, ele invoca a ferramenta `solicitar_decisao_usuario(motivo, opcoes)`, pausando a execução e gerando botões de decisão contextuais no modal/chat inline.
+- **Preservação do Rank Natural PNCP**: A origem e a posição natural retornadas pelo PNCP são preservadas após deduplicação. A agenda de trabalho pode priorizar intenção explícita, prioridade do usuário e triagem recall-first sem reescrever esse rank de origem ou descartar candidatos irreversivelmente.
+- **Análise Profunda & Evidência Válida**: O agente compara itens contra a revisão ativa do Referencial da Pesquisa. Observações com evidência verificável e similaridade $\ge 0.8$ podem integrar o conjunto elegível; um candidato não equivale automaticamente a um preço válido.
+- **Meta 5 / Mínimo 3**: A aquisição busca idealmente 5 observações diretamente válidas de fontes distintas. Com 3 ou 4, pode gerar relatório com limitação explícita; abaixo de 3, expande a busca de forma limitada e solicita direção quando as rotas razoáveis se esgotam.
+- **Homologado Primeiro**: A política organizacional prefere preços homologados e estende a busca antes de complementar com preços estimados oficialmente publicados, sempre preservando e divulgando a base de cada observação.
+- **Objetivo Direcional Auditável**: Objetivos centrais, superiores, inferiores ou em faixa podem orientar busca e metodologia, mas nunca alteram validade nem ocultam evidência contrária.
 - **Client Tool Calls (Unidirecionais / Fire-and-Forget)**: Ações emitidas pela IA para interagir com a tela (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) são enviadas via SSE e executadas pelo cliente sem bloquear o raciocínio do agente.
-- **Análise Sob Demanda**: Botão individual em cada card de candidato (`🔬 Análise`) permitindo forçar a análise profunda isolada daquela contratação.
+- **Análise Sob Demanda**: O botão individual (`🔬 Análise`) cria a mesma intenção visível e auditável que uma instrução equivalente no chat, priorizando a contratação sem criar um orquestrador separado.
 
 ### 5. Engine Primária de Documentos (NotebookLM) & Fallback Local
 - **Google NotebookLM (`NotebookLMDeepAnalysisTool`)**: Engine primária para leitura e extração de editais massivos em PDF/ZIP/7z. A UI exibe o status de execução da ferramenta enquanto a chamada RPC em lote é executada no Google.

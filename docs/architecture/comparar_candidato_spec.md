@@ -2,7 +2,7 @@
 
 ## Summary
 
-Compare a candidate's extracted document data against the user's requirements (specs, budget, deadlines). This tool is a micro-skill that consumes the output of `extrair_dados_documento` and scores the candidate.
+Compare a candidate's cached extracted data against the active Research Referential revision. The result is a structured, item-level comparability assessment; desired price direction or budget fit never changes evidence validity.
 
 ## Tool Schema
 
@@ -17,24 +17,9 @@ Compare a candidate's extracted document data against the user's requirements (s
         "type": "integer",
         "description": "ID do candidato no workspace"
       },
-      "criterios": {
-        "type": "object",
-        "description": "Critérios de comparação. Se omitido, usa os critérios do workspace.",
-        "properties": {
-          "especificacoes": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Lista de especificações técnicas obrigatórias"
-          },
-          "orcamento_max": {
-            "type": "number",
-            "description": "Orçamento máximo aceitável"
-          },
-          "prazo_minimo_garantia": {
-            "type": "integer",
-            "description": "Prazo mínimo de garantia em meses"
-          }
-        }
+      "referential_revision": {
+        "type": "integer",
+        "description": "Revisão confirmada; se omitida, usa a revisão ativa do workspace."
       }
     },
     "required": ["candidate_id"]
@@ -45,40 +30,25 @@ Compare a candidate's extracted document data against the user's requirements (s
 ## Behavior
 
 1. Calls `extrair_dados_documento(candidate_id)` to get structured data from the candidate's documents.
-2. Merges explicit `criterios` with workspace-level criteria (`criterios_json`).
-3. Computes a compatibility analysis:
-   - **Spec match**: checks each required spec against extracted specs
-   - **Price fit**: compares extracted prices against budget
-   - **Deadline compliance**: checks guarantee/delivery dates
-4. Returns a structured comparison result with score and justification.
+2. Loads the immutable normalized criteria projected from the requested/active referential revision.
+3. Compares items and relevant dimensions separately, including scope, specifications, unit/period, quantity structure, delivery/warranty, and unresolved discrepancies.
+4. Returns dimension scores, evidence references, a structured rationale, overall comparability score, and usable-item list.
+5. Records the referential revision and source hashes so the result can become stale without being overwritten.
 
-## Scoring Logic
+## Scoring Rules
 
-```python
-score = 0.0
-# Spec matching (0-60 points)
-matched_specs = len(required_specs & extracted_specs)
-score += (matched_specs / len(required_specs)) * 60
-
-# Price fit (0-25 points)
-if extracted_price <= budget:
-    score += 25
-elif extracted_price <= budget * 1.1:  # 10% tolerance
-    score += 15
-
-# Deadline compliance (0-15 points)
-if guarantee_months >= required_months:
-    score += 15
-elif guarantee_months >= required_months * 0.8:
-    score += 8
-```
+- `>=80`: directly comparable when evidence and price-basis requirements also pass.
+- `50-79`: partial/analogous; expose the resolvable and non-resolvable mismatches.
+- `<50`: incompatible under this referential revision, while preserving the result for later revision/review.
+- Price magnitude or a desired upper/lower result is not a comparability dimension.
+- A future arithmetic normalization does not overwrite this score; it creates an auditable before/after derived assessment.
 
 ## Implementation Notes
 
 - Consumes `extrair_dados_documento` output — no duplicate extraction.
-- The scoring logic is deterministic (no LLM call for scoring itself).
-- LLM is used only for generating the justification text.
-- Future: will support weighted criteria per workspace.
+- Persist a structured comparison rationale and evidence, never private Chain-of-Thought.
+- Reuse cached extraction when file hashes remain current.
+- Investigation weights may influence benchmark depth, but not the factual evidence state.
 
 ## Dependencies
 
@@ -89,8 +59,10 @@ elif guarantee_months >= required_months * 0.8:
 
 - [ ] Returns a score between 0-100
 - [ ] Returns detailed justification referencing specific document data
-- [ ] Uses workspace criteria when explicit criteria not provided
+- [ ] Uses the active workspace referential revision when one is not explicitly selected
 - [ ] Supports partial data (graceful degradation when some fields missing)
+- [ ] Records dimension scores, evidence references, referential revision, and source hashes
+- [ ] Keeps directional price objectives out of validity scoring
 
 ## Related Issues
 

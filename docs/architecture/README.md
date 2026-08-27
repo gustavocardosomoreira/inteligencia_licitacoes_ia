@@ -15,19 +15,20 @@ flowchart TB
     end
 
     subgraph SDKAgent ["Phase 2: Agentic Deep Analysis (google.antigravity SDK)"]
-        D --> I["🎯 Maestro Agent (google.antigravity SDK)<br/>stream_run() + SQLiteSession"]
+        D --> DIR["Complete compact Workspace Directory"]
+        DIR --> I["🎯 Maestro Agent (AGY SDK)<br/>revisioned research referential"]
         I -->|Factual Extraction| EX["extrair_especificacoes(alvo, arquivo)"]
         I -->|Qualitative Q&A| LD["ler_documento(candidate_id, pergunta, estrategia)"]
-        I -->|CoT Component Grade| CP["comparar_itens(candidate_id)"]
+        I -->|Structured Comparison| CP["comparar_candidato(candidate_id)"]
         I -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
     end
 
     subgraph Evaluation ["Phase 3: Quorum Evaluation & HITL Protocol"]
         CP --> EVAL{"Score Evaluation & Quorum Check"}
-        EVAL -->|Valid Prices >= 5| RPT["gerar_relatorio_art23()"]
-        EVAL -->|Exhaustion / Spec Doubts| HITL["solicitar_decisao_usuario()<br/>HitlCheckpointInterrupt"]
+        EVAL -->|Target 5 / minimum 3 with limitation| RPT["Freeze sample and report"]
+        EVAL -->|Exhaustion / material doubt| HITL["solicitar_decisao_usuario()"]
         
-        SV --> SSE["📡 Streaming Generic AgentEvents<br/>(thought, tool_call, tool_result, checkpoint, message, artifact)"]
+        SV --> SSE["📡 Safe normalized AgentEvents"]
         HITL --> SSE
     end
 ```
@@ -38,8 +39,9 @@ flowchart TB
 
 ### 1. Canonical Technical Architecture References
 - **[system_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/system_architecture.md)**: End-to-end system execution pipeline flowchart, `google.antigravity` SDK 3-layer architecture breakdown, RouterLLM / LiteLLM multi-provider configuration, `AgentProtocol` seam, and machine-readable skill registry.
-- **[domain_and_hitl_protocol.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/domain_and_hitl_protocol.md)**: Domain Tool Catalog (`tools.py`), dual-payload JSON schema for `salvar_analise`, Art. 23 legal market research protocol (5 valid prices quorum, P25/P75 percentiles), and Stateless Suspension HITL sequence diagram (`HitlCheckpointInterrupt` + `POST /resume`).
+- **[domain_and_hitl_protocol.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/domain_and_hitl_protocol.md)**: Domain Tool Catalog, current persistence payload, item-level evidence rules (target 5 / minimum 3 with limitation), homologated-first policy, and supported AGY interaction/cancellation protocol.
 - **[frontend_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/frontend_architecture.md)**: Full ASCII Frontend/Backend architecture diagram, `@assistant-ui/react` runtime integration (`MaestroRuntimeAdapter.js`), Client Tool DOM events (`destacar_candidato`, `salvar_analise`, `filtrar_lista`), responsibility matrix, and PNCP Design System style tokens (`Raleway` font, navy `#003366`, slate `#f8fafc`).
+- **[maestro_workspace_intelligence.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/maestro_workspace_intelligence.md)**: Canonical Maestro workspace-awareness, revisioned referential, directory-plus-focus context, UI intent, candidate-state, price-evidence, benchmark-planning, file-manifest, and memory rules.
 
 ### 2. Baseline Architecture
 - **[legacy_workflow.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/legacy_workflow.md)**: Reference baseline document mapping the original procedural pipeline logic.

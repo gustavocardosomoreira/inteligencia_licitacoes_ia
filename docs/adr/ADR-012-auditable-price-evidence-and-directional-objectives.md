@@ -1,0 +1,5 @@
+# ADR-012: Price evidence validity is independent from the desired estimate
+
+`status`: `ACCEPTED`
+
+Pesquisa de Preços targets five directly comparable, evidence-grounded price observations from distinct sources and may proceed with an explicit limitation at a minimum of three. The organizational default prefers homologated prices and extends the search before supplementing with clearly identified officially published estimated prices. A neutral, upper-oriented, lower-oriented, bounded, or exploratory user objective may guide searching and the reported methodology, but never changes comparability, suppresses contrary valid evidence, or turns a target into the answer. Future arithmetic normalization is represented as a separately auditable derived observation with immutable inputs, formula, assumptions, policy scope, and approval; it never overwrites or silently counts as direct evidence. This separation deliberately trades a simpler candidate-level price field for reproducibility, resistance to selection bias, and team-specific ETP/Pesquisa de Preços policy.

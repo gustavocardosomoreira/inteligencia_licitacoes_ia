@@ -1,9 +1,13 @@
 # System Architecture & SDK Integration
 
-`date`: `2026-08-05`
+`date`: `2026-08-26`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 > **Canonical Technical Reference** detailing the `google.antigravity` SDK 3-Layer architecture, multi-provider model routing, `AgentProtocol` seam, and end-to-end system execution pipeline for **Inteligência de Licitações IA**.
+
+Workspace intelligence, context assembly, research-referential, evidence, candidate-state,
+and UI-intent rules are canonicalized in
+[maestro_workspace_intelligence.md](./maestro_workspace_intelligence.md).
 
 ---
 
@@ -15,25 +19,28 @@ flowchart TB
         A["User Search Query / TR Input"] --> B["Quad-Query Expansion Engine"]
         B --> C["PNCP API & Atas RP Ingestion"]
         C --> D["Candidate Pool Ingestion"]
-        D --> G["Batch SLM Pre-Filtering (Gemini Flash)<br/>Reorders list: MATCH / PARTIAL / DISCARD"]
+        D --> G["Recall-first semantic triage<br/>advises ordering; does not irreversibly discard"]
     end
 
     subgraph SDKAgent ["Phase 2: Agentic Deep Analysis (google.antigravity SDK)"]
-        G --> H["Document Processing (.pdf, .zip, .7z)"]
-        H --> I["🎯 Maestro Agent (google.antigravity SDK)<br/>stream_run() + SQLiteSession"]
+        G --> DIR["Complete compact Workspace Directory"]
+        DIR --> I["🎯 Maestro Agent (AGY SDK)<br/>durable conversation + revisioned referential"]
+        I --> FP["Focus Packet on @ reference, UI priority,<br/>or autonomous candidate choice"]
+        FP --> H["Bounded document/archive processing"]
         I -->|Structured Extraction| EX["extrair_tabela_de_precos(alvo, arquivo)"]
         I -->|Quick Document Q&A| LD["perguntar_ao_documento(candidate_id, pergunta, arquivo)"]
         I -->|Multi-file Deep Analysis| SA["iniciar_analise_profunda_subagente(candidate_id)"]
-        I -->|CoT Component Grade| CP["comparar_candidato(candidate_id)"]
+        I -->|Structured Comparison| CP["comparar_candidato(candidate_id)"]
         I -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
     end
 
     subgraph Evaluation ["Phase 3: Quorum Evaluation & HITL Protocol"]
         CP --> EVAL{"Score Evaluation & Quorum Check"}
-        EVAL -->|Valid Prices >= 5| RPT["gerar_relatorio_art23()"]
-        EVAL -->|Exhaustion / Spec Doubts| HITL["solicitar_decisao_usuario()<br/>HitlCheckpointInterrupt"]
+        EVAL -->|Target 5 direct observations| RPT["Freeze evidence sample and report"]
+        EVAL -->|3-4 observations| RPTL["Report with explicit limitation"]
+        EVAL -->|Below 3 after bounded expansion / material doubt| HITL["solicitar_decisao_usuario()"]
         
-        SV --> SSE["📡 Streaming Generic AgentEvents<br/>(thought, tool_call, tool_result, checkpoint, message, artifact)"]
+        SV --> SSE["📡 Safe normalized AgentEvents<br/>(no raw payloads or hidden reasoning)"]
         HITL --> SSE
     end
 ```
@@ -45,7 +52,7 @@ flowchart TB
 | Layer | Component | Function in Project Architecture |
 |:---|:---|:---|
 | **Layer 1** | `Agent` + `LocalOpenAIAgentConfig` | Top-level declaration of agent capabilities, system instructions, skill directories (`skills_paths`), MCP server manifests (`mcp_servers`), subagents, and Model Endpoints. |
-| **Layer 2** | `Conversation` (`agent.chat()`) | Interactive execution loop managing CoT thinking traces (`response.thoughts`), strongly typed tool calls (`response.tool_calls`), tool execution approval loops, auto-compaction (50,000 tokens threshold), and session history. |
+| **Layer 2** | `Conversation` (`agent.chat()`) | Interactive execution loop managing provider-exposed safe reasoning summaries, strongly typed tool calls, supported interaction loops, compaction, and session history. Hidden Chain-of-Thought is neither requested nor persisted. |
 | **Layer 3** | `LocalOpenAIConnectionStrategy` | Low-level transport layer routing standard OpenAI-compatible completions & SSE streams between `google.antigravity` and an external LiteLLM Proxy / `RouterLLM`. |
 
 ---
@@ -85,7 +92,7 @@ async with Agent(config=config) as agent:
 
 ### Key Advantages:
 1. **Zero Vendor Lock-In**: Use Gemini, Claude, OpenAI, DeepSeek, or Grok dynamically via `RouterLLM`.
-2. **Full Agentic Loop**: CoT reasoning, tool calls, tool returns, re-thinking, and subagent delegation are handled natively by SDK Layer 2.
+2. **Full Agentic Loop**: Tool calls, tool returns, supported interaction states, safe provider reasoning summaries, and subagent delegation are handled natively by SDK Layer 2.
 3. **Pristine `@assistant-ui/react` Compatibility**: SDK event iterators map 1-to-1 with `@assistant-ui/react` stream requirements (`thought`, `tool_call`, `tool_result`, `checkpoint`, `message`, `artifact`, `error`).
 
 ---

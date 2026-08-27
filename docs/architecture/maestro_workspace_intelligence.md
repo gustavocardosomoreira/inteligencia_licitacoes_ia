@@ -1,0 +1,186 @@
+# Maestro Workspace Intelligence and Research Flow
+
+`date`: `2026-08-26`
+`status`: `ACTIVE CANONICAL REFERENCE`
+
+This document defines how Maestro understands a workspace, collaborates with the user, selects candidate contratações, delegates document work, and produces auditable research. It complements the AGY runtime architecture: AGY owns the conversation and agent lifecycle, while application-owned research state remains durable outside chat history.
+
+## 1. Core model
+
+Maestro is the conversational orchestrator for one workspace. The application must give it enough structured awareness to act intelligently without injecting every item, file, extraction, and document into every turn.
+
+The workspace has four distinct kinds of durable state:
+
+1. **Workspace directory and statistics** — compact awareness of all discovered candidates.
+2. **Research referential** — the confirmed, revisioned shared understanding of the research need and intent.
+3. **Candidate evidence and research ledger** — structured findings, citations, decisions, freshness, and cross-candidate progress.
+4. **Experiential memory** — reusable patterns and organizational preferences, kept separate from case-specific decisions.
+
+AGY conversation history and safe turn activity are separate records. Conversation compaction must not delete workspace research state, and UI activity must never be replayed as model context.
+
+## 2. Context assembly: directory plus detail on demand
+
+Every Maestro turn receives a compact **Workspace Directory** containing the same decision-useful card-level information the user can see: candidate identifier, PNCP identity, object summary, organization, modality, dates, estimated and homologated values when present, triage signals, user disposition, analysis lifecycle, evidence counts, file counts and sizes, and freshness markers. Candidates have stable identifiers that can be referenced with `@`.
+
+The directory is not an empty index. It gives Maestro broad situational awareness and enough information to choose where to look next. Full item lists, file contents, raw extraction payloads, and document text are not included for all candidates.
+
+A **Focus Packet** is assembled when the user references a candidate, the UI selects or prioritizes one, or Maestro autonomously chooses one. It contains:
+
+- complete useful candidate metadata;
+- item lists and cached structured extractions;
+- file manifest and archive-member manifest;
+- prior analyses, evidence, user decisions, and freshness;
+- the active research-referential revision;
+- relevant workspace memory and cross-candidate findings.
+
+Heavy document reading happens inside focused tool calls or child trajectories. The parent Maestro receives compact structured findings and citations, not raw document text.
+
+### Capacity evidence
+
+A simulation over the local 200-candidate workspace measured approximately:
+
+| Representation | Approximate tokens |
+| --- | ---: |
+| Complete card-level directory | 36,561 |
+| Directory plus first 3 compact items per candidate | 66,240 |
+| Directory plus first 10 compact items per candidate | 109,603 |
+| Raw full ORM-shaped candidate JSON | 1,150,598 |
+| Sequential full cached items across all candidates | 890,645 |
+
+Even with a one-million-token model, raw eager hydration consumes most of the window before conversation, tool results, research synthesis, or compaction overhead. The directory-plus-focus strategy therefore remains the default for Flash-class and larger models.
+
+## 3. Research referential lifecycle
+
+The **Research Referential** is workspace-owned. A conversation may propose changes, but deleting a conversation must not delete the referential or research results.
+
+Inputs may be:
+
+- free-text description;
+- a Termo de Referência;
+- a full planning-document set;
+- combinations of those sources and later user clarification.
+
+Maestro synthesizes the sources into normalized requirements, item structure, units, quantities, constraints, acceptable equivalences, investigation concerns, unresolved questions, operational mode, and price-research objective where applicable. It then asks the user to confirm the initial version.
+
+The lifecycle is:
+
+```text
+draft -> confirmed/active -> superseded
+```
+
+Each confirmed version is immutable. Maestro may accumulate hypotheses while working, but a material change to the authoritative referential is presented as a concise diff and confirmed by the user. Minor clarifications that do not change candidate eligibility or evidence interpretation may be recorded without interruption.
+
+Every triage result, comparison, deep analysis, price observation, benchmark finding, and report records the referential revision and relevant source-file hashes. A new revision marks affected results stale; it does not erase them. Reanalysis creates a new revision and preserves the prior result.
+
+## 4. Candidate states and scheduling
+
+The system must not overload one flag with several meanings. It keeps these dimensions separate:
+
+1. **Quick viability filter** — cheap metadata signal.
+2. **Semantic triage** — recall-first machine assessment and rationale.
+3. **User disposition** — neutral, prioritized, or reversibly excluded, with reason and timestamp.
+4. **Analysis lifecycle** — not started, queued, running, awaiting input, completed, failed, cancelled, or stale.
+5. **Evidence/report eligibility** — determined from evidence and the active referential, not from a UI flag.
+
+Machine triage advises scheduling and never becomes an irreversible gate. A user exclusion remains visible, is omitted from the automatic queue and default report sample, and can be explicitly reintroduced. User decisions never erase machine assessment; conflicts remain explainable.
+
+Scheduling priority is:
+
+```text
+explicit current intent > user priority > semantic triage > natural PNCP rank
+```
+
+When work is already running, Maestro finishes the current safe candidate step before moving a newly prioritized candidate to the front. Selecting the already-running candidate joins or focuses that run. Reanalysis creates a revision rather than overwriting the completed result.
+
+The application distinguishes the complete directory, transient focus queue, user research cohort, eligible evidence set, and frozen report sample. A report records its exact sample so later discoveries or referential revisions cannot silently change it.
+
+## 5. UI and agent interaction
+
+Reasoning actions in the UI are visible Maestro turns. A button such as **Deep analysis** sends the same user-visible instruction as chat plus a structured intent envelope containing workspace, intent, target candidates, options, idempotency key, and ephemeral client context.
+
+Chat and buttons that express the same intent share one auditable run record and deduplicate retries. UI selection, filtering, and direct actions may supply ephemeral context to the next turn, but an explicit `@candidate-id` reference is durable and authoritative.
+
+Deterministic UI actions do not call Maestro: open/close a drawer, filter, sort, scroll, resize, follow a link, download a known artifact, edit a form field, or change a simple user disposition.
+
+Safe activity may show progress, tool status, child attribution, evidence counts, and outcomes. It must not expose raw tool arguments/results, provider payloads, secrets, signatures, or hidden chain-of-thought.
+
+## 6. File and archive awareness
+
+The Focus Packet file manifest includes, when available:
+
+- name, type, source, original size, compressed size, expanded size, page count, hash, and cache state;
+- archive members with their paths, sizes, detected types, page counts, and hashes;
+- nested-archive and extraction status.
+
+Archive inspection is lazy on candidate focus, not eager across the directory. It enforces bounded nesting, member-count and byte quotas, temporary-directory containment, and rejection of traversal paths, symlinks, device files, and encrypted archives unless a later policy explicitly supports them.
+
+## 7. Price-research evidence protocol
+
+### 7.1 Evidence identity and validity
+
+A **Price Observation** is an item- or lot-level price tied to a distinct source, candidate contratação, document or authoritative PNCP field, item description, unit, quantity, date, price basis, citation, and active referential revision.
+
+One candidate does not automatically equal one price observation. An observation is directly valid when:
+
+- its source evidence is explicit and verifiable;
+- it is sufficiently comparable under the structured item-by-item analysis;
+- its score is at least the configured threshold, currently 80%;
+- its unit and price basis are understood;
+- it is eligible under the active workspace policy.
+
+The comparison persists a structured rationale and dimension scores. It does not depend on exposing private model chain-of-thought.
+
+### 7.2 Collection target and minimum sample
+
+- **Collection target:** 5 directly valid observations from distinct sources.
+- **Minimum usable sample:** 3 directly valid observations.
+- Five is the ideal acquisition target and provides room for later justified exclusions.
+- With three or four, Maestro may proceed with an explicit limitation.
+- Below three, Maestro continues bounded search expansion and eventually requests direction if reasonable routes are exhausted.
+- The user may always request additional searching after Maestro stops.
+
+These are research-workflow rules, not a claim that a universal legal quorum exists for every case.
+
+### 7.3 Price basis policy
+
+The organizational default is to prefer **homologated prices**. Maestro extends the search for directly comparable homologated evidence before supplementing with officially published estimated prices.
+
+Homologated and estimated observations remain distinguishable. Statistics expose their separate counts and distributions, and any consolidated result discloses the composition and fallback methodology. “Estimated” means an estimated value published by the source, never a value invented by the model.
+
+Homologation records and documents may be primary price evidence and must not be categorically discarded as bureaucratic noise.
+
+### 7.4 Directional research objective
+
+Conversational planning may establish a neutral/central, upper-oriented, lower-oriented, bounded-range, or exploratory price-research objective. This objective may affect search priority, sample-selection methodology, and the statistic emphasized. It never changes evidence validity or silently hides contrary valid evidence.
+
+When the user is exploring whether a defensible estimate falls below an external threshold, Maestro produces the evidence-grounded estimate independently, shows sensitivity and alternatives, preserves contrary evidence, and warns when the desired result would require questionable exclusions or assumptions. External thresholds are versioned inputs, not hard-coded conclusions.
+
+### 7.5 Future normalization
+
+Current strict behavior does not calculate or homogenize source prices. The data model should nevertheless preserve room for an optional policy-scoped **Normalization Proposal** and **Derived Comparable Observation**.
+
+Examples include converting an exact annual licence scope to a monthly value or combining non-overlapping items that exactly reconstruct the reference scope. The original evidence remains immutable. Any derived observation records formula, inputs, units, assumptions, before/after dimension scores, policy scope, approval, and provenance. It is never silently counted as direct evidence. Pesquisa de Preços may keep derived observations supplementary while an ETP workflow may explicitly permit them.
+
+## 8. Benchmark planning
+
+Benchmarking is one conversational workflow, not separate UI modes. Through planning, Maestro determines whether the referential calls for comprehensive coverage or greater depth on selected concerns. The user may begin with a concern such as whether technical-qualification requirements are unusually strict; this is stored as an investigation concern or hypothesis, not as a conclusion.
+
+Benchmark evidence is evaluated per relevant dimension as supported, contradicted, insufficient, or not applicable. Evidence strength is separate from concern importance. Benchmark completion depends on adequate multidimensional coverage of the confirmed referential and must not inherit the price-research sample rule merely because price is one possible dimension.
+
+## 9. Completion and invariants
+
+An analysis is complete only when its structured findings, citations, referential revision, source hashes, and outcome are durably persisted. A final text message alone is not completion.
+
+The following invariants apply:
+
+- Maestro can see the compact full workspace and can autonomously focus candidates.
+- Raw files and large item payloads remain external until needed.
+- Conversation deletion never deletes workspace research state.
+- Activity is observable but never becomes model replay context.
+- User disposition, machine triage, analysis lifecycle, and report eligibility remain separate.
+- Evidence provenance is never overwritten by a derived value or directional objective.
+- Reports are reproducible from a frozen sample and versioned referential.
+
+## 10. Known implementation gaps
+
+The current implementation predates this design. In particular, it recreates AGY runtime state per request, does not inject the complete Workspace Directory, stores criteria as one mutable JSON blob, conflates triage and user disposition, reports mainly estimated candidate-level values, does not enforce evidence eligibility consistently, and lacks a durable price-observation model. Runtime skill prompts still contain older three-versus-five, expansion-approval, document-priority, and no-normalization assumptions. Implementation tickets must close these gaps incrementally rather than treating the current persistence shapes as the domain model.

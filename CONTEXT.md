@@ -46,12 +46,14 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > **`domain:documentPriority`** — Classification of PNCP attached documents by reading
 > strategy. This is a conceptual guideline for the LLM agent rather than a hardcoded backend filter.
 > 
-> - `SHORT_PDF` — Atas de Registro de Preço, Contratos, Termos Aditivos
+> - `SHORT_PDF` — Atas de Registro de Preço, Contratos, Termos Aditivos e
+>   documentos de homologação relevantes para preço
 >   (5–10 pages, prices/specs, fast scan).
 > - `FULL_PDF` — Editais, Termos de Referência, Projetos Básicos, ETPs
 >   (50–200 pages, full read required).
-> - `SKIP` — Homologações, Apostilamentos, Outros
->   (bureaucratic noise, no value for market research).
+> - `SKIP` — documentos administrativos sem evidência útil para o referencial ativo.
+>   Homologações nunca são descartadas apenas pelo tipo, pois podem ser fonte primária
+>   de preço homologado.
 > 
 > *Note: Legacy agent tags ([RECOMENDADO_LEITURA]) and FiltragemArquivosService were removed in Issue #55 per ADR-001. The agent now orchestrates priority natively using `tipo_documento_nome`.*
 
@@ -150,6 +152,16 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > future model context. It is distinct from `domain:turnActivity`, which is a
 > durable UI/audit projection and is never fed back into the model context.
 
+> **`domain:workspaceDirectory`** — Compact, decision-useful representation of every
+> candidate and workspace-level statistics supplied to Maestro on each turn. It is rich
+> enough to support autonomous selection but excludes eager raw files and full item payloads.
+> _Avoid_: empty candidate index, full workspace dump.
+
+> **`domain:focusPacket`** — Complete useful metadata, items, file/archive manifest,
+> evidence, analyses, freshness, and relevant memory assembled for a referenced,
+> prioritized, or autonomously selected candidate.
+> _Avoid_: permanent prompt expansion, raw-document replay.
+
 ---
 
 ## Workspace & Prompt Modularity
@@ -166,6 +178,28 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > evaluation learnings). The tool searches PNCP, deduplicates against existing
 > candidates by `numero_controle_pncp`, and ingests new results into the workspace.
 > See [ADR-004](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-004-buscar-pncp-side-effects.md).
+
+> **`domain:researchReferential`** — Workspace-owned, user-confirmed understanding of
+> the research need synthesized from free text, TR, planning documents, and later
+> clarification. It contains requirements, intent, concerns, assumptions, and open questions.
+> _Avoid_: contratação de referência, mutable criteria blob, conversation-owned prompt.
+
+> **`domain:referentialRevision`** — Immutable confirmed version of the Research
+> Referential. Research outputs cite the revision that produced them; a material successor
+> makes affected outputs stale rather than erasing them.
+
+> **`domain:investigationConcern`** — Question or aspect that deserves extra benchmark
+> attention, such as whether technical qualification is overly restrictive. It affects
+> depth and emphasis but is neither an eligibility rule nor a conclusion.
+
+> **`domain:candidateDisposition`** — Reversible user decision to leave neutral,
+> prioritize, or exclude a candidate, recorded separately from machine triage, analysis
+> lifecycle, and evidence eligibility.
+> _Avoid_: applicable/unapplicable as a combined machine and user flag.
+
+> **`domain:researchCohort`** — User-curated set of candidates intended for joint work.
+> It is distinct from the complete directory, temporary execution queue, eligible evidence
+> set, and immutable sample attached to a report.
 
 ---
 
@@ -189,8 +223,9 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > See [ADR-006](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-006-subagent-architecture.md).
 
 > **`domain:compararCandidato`** — Domain tool that compares cached candidate extractions
-> against `criterios_atuais`. Evaluates items one-by-one via Chain-of-Thought (CoT) before
-> generating a numeric compatibility score (0-100) and a `usable_item_filter` list.
+> against the active Research Referential. Produces an item-by-item structured comparison
+> rationale, dimension scores, a numeric compatibility score (0-100), and a usable-item list.
+> _Avoid_: exposed or persisted private Chain-of-Thought.
 
 > **`domain:evidenceQuote`** — Verbatim quote extracted from the source PDF. Proven via
 > programmatic verification against `pdf_text`.
@@ -200,8 +235,8 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > (`token_set_ratio >= 85%` or `partial_ratio >= 85%`). Captures `pagina`, `pdf_path`,
 > `context_area`, and `motivo_falha`.
 
-> **`domain:criteriosAtuais`** — Dynamic criteria representing the orchestrator's evolved
-> understanding of requirements (relaxed warranties, adjusted thresholds). Passed to comparison tools.
+> **`domain:criteriosAtuais`** — Compatibility name for the normalized comparison criteria
+> projected from the active Research Referential revision. It is not independently mutable.
 
 > **`domain:dirigido`** — A spec describing a single brand/model without naming it. Handled
 > as a flag, not a skip signal — search proceeds and hit-rate is learned.
@@ -217,3 +252,55 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > **`domain:objectClassification`** — Classification of contratações by type: Bem Simples,
 > Serviço, Serviço DEMO (independent items — compare item-by-item), Contratação Integrada,
 > Serviço de Engenharia complexo (integrated whole), Obra/Serviço simples (SINAPI/EMOP — skip).
+
+---
+
+## Price Research Evidence
+
+> **`domain:priceObservation`** — Evidence-grounded item- or lot-level price with source,
+> candidate, description, unit, quantity, date, price basis, citation, and referential revision.
+> One candidate may contribute zero, one, or several observations.
+> _Avoid_: treating a candidate-level total as automatically usable evidence.
+
+> **`domain:directComparableObservation`** — Price Observation whose explicit evidence
+> and structured comparison meet the active threshold, currently 80%, without arithmetic
+> transformation. It is the preferred evidence for the primary sample.
+
+> **`domain:priceBasis`** — Provenance category of a Price Observation. The organizational
+> default prefers `homologated`; `estimated` means an estimated value officially published
+> by the source and never a model-generated estimate.
+
+> **`domain:priceEvidencePolicy`** — Organizational or workspace policy governing evidence
+> preference and supplementation. The default extends the search for homologated evidence
+> before using clearly separated and disclosed published estimated observations.
+
+> **`domain:collectionTarget`** — Ideal acquisition target of five directly valid Price
+> Observations from distinct sources, providing room for justified later exclusions.
+> _Avoid_: legal quorum, guaranteed final sample size.
+
+> **`domain:minimumUsableSample`** — Three directly valid Price Observations. Research may
+> proceed with an explicit limitation at three or four; below three, Maestro continues
+> bounded expansion and eventually requests direction.
+
+> **`domain:priceResearchObjective`** — Confirmed neutral, upper-oriented, lower-oriented,
+> bounded, or exploratory purpose that guides search and methodology without changing
+> evidence validity or hiding contrary evidence.
+
+> **`domain:normalizationProposal`** — Future, policy-scoped, reproducible arithmetic
+> transformation proposed to resolve a specific comparability mismatch while preserving
+> the original observation, formula, assumptions, and before/after scores.
+
+> **`domain:derivedComparableObservation`** — Result of an approved Normalization Proposal.
+> It remains visibly derived and cannot silently replace or count as direct evidence.
+
+---
+
+## Benchmark Research
+
+> **`domain:benchmarkReferential`** — The Research Referential as applied to benchmarking.
+> Conversational planning may produce comprehensive coverage or emphasize selected
+> Investigation Concerns without creating separate UI modes.
+
+> **`domain:benchmarkEvidenceState`** — Per-dimension finding state: supported,
+> contradicted, insufficient evidence, or not applicable. Evidence strength remains
+> separate from the importance assigned to that dimension.

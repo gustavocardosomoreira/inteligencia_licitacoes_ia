@@ -12,13 +12,13 @@ Instead of building heavy infrastructure to parse, chunk, embed, and semanticall
 
 ## 2. The Mechanics
 
-1. **Pre-filtering (SLM Ranking):** The initial search against the PNCP API uses regex and SLMs (Gemini Flash) to reorder and rank candidates (`MATCH`, `PARTIAL`, `DISCARD`).
+1. **Recall-first semantic triage:** The initial search uses metadata and lightweight models to advise scheduling without irreversibly removing candidates.
 2. **Notebook Creation & Ingestion:** For a specific Research task, our backend (`NotebookLMService` / `NotebookLMDeepAnalysisTool`) uploads candidate PDFs to a Google Notebook.
 3. **Agentic Orchestration (SDK `google.antigravity`):** O `MaestroAgentService` processa candidatos **sequencialmente**.
 4. **Primary Tool Execution (`NotebookLMDeepAnalysisTool`):** O Maestro aciona o NotebookLM para extrair especificações técnicas e tabela de preços. A UI exibe um indicador visual de execução enquanto o RPC síncrono é processado no Google.
 5. **Fallback Transparente (`LocalDeepAnalysisTool`):** Se a API do NotebookLM falhar, expirar ou atingir limite de cota, o sistema faz fallback transparente para a extração local via PyPDF + subagentes locais Gemini Flash via `RouterLLM`.
-6. **Auto-Aprovação Silenciosa:** Se a pontuação de similaridade extraída for $\ge 0.80$ (incluindo $1.0$ / MATCH idêntico), o candidato é **auto-aprovado silenciosamente**. A tabela de itens é gravada no card do candidato (accordion).
-7. **HITL Agêntico Tool:** Se a similaridade for parcial ($< 80\%$) ou se faltarem candidatos para o quórum de 3 preços do Art. 23, o Maestro chama a ferramenta `solicitar_decisao_usuario(motivo, opcoes)`, exibindo o modal de decisão na UI.
+6. **Validade de Observação:** Evidência item/lote verificável com comparabilidade $\ge 0.80$ pode integrar automaticamente o conjunto elegível; o candidato isolado não é o quórum.
+7. **Meta e HITL:** Maestro busca idealmente 5 observações diretas de fontes distintas, pode prosseguir com limitação explícita a partir de 3 e chama `solicitar_decisao_usuario` após busca expandida razoável ou diante de decisão material.
 
 ---
 

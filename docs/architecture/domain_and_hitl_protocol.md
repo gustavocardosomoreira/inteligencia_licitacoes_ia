@@ -1,6 +1,6 @@
 # Domain Tools Catalog, Art. 23 & HITL Protocol
 
-`date`: `2026-08-05`
+`date`: `2026-08-26`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 > **Canonical Technical Reference** detailing the Domain Tool Catalog (`tools.py`), dual-payload JSON schemas, Art. 23 market research protocol, and the Stateless Suspension HITL Protocol for **Inteligência de Licitações IA**.
@@ -9,10 +9,10 @@
 
 ## 1. Domain Tool Catalog (`tools.py`)
 
-The platform exposes 10 canonical domain tools created via `create_domain_tools(db: Session, workspace_id: str) -> list[Callable]`:
+The platform exposes the following canonical domain tools created via `create_domain_tools(db: Session, workspace_id: str) -> list[Callable]`:
 
 1. `extrair_tabela_de_precos(alvo: str | int, arquivo: str | int = None) -> dict`: Extracts itemized specs and pricing tables from reference TR or candidate PDF with `_verificar_evidencia` gating.
-2. `comparar_candidato(candidate_id: int, criterios_atuais: dict = None) -> dict`: Compares candidate extractions against TR specs using item-by-item Chain-of-Thought (CoT), returning a 0-100 score and `usable_item_filter`.
+2. `comparar_candidato(candidate_id: int, criterios_atuais: dict = None) -> dict`: Compares candidate extractions against the active referential using a structured item-by-item rationale, returning a 0-100 score and `usable_item_filter`; private Chain-of-Thought is neither required nor persisted.
 3. `perguntar_ao_documento(candidate_id: int, pergunta: str, arquivo: str | int) -> dict`: Quick, single-file Q&A returning a concise `resumo_contextual`.
 4. `iniciar_analise_profunda_subagente(candidate_id: int) -> dict`: Spawns dedicated subagent for multi-file deep analysis with real-time SSE streaming.
 5. `salvar_aprendizado(insight: str, categoria: str) -> dict`: Saves cross-cutting market patterns to workspace DB memory.
@@ -64,51 +64,66 @@ All extraction results delivered via `salvar_analise` conform to the dual-payloa
 
 ---
 
-## 3. Art. 23 (Lei 14.133/2021) Market Research Protocol
+## 3. Price Research Evidence Protocol
 
-1. **Auto-Aprovação Silenciosa ($\ge 80\%$ / MATCH 100%)**:
-   - Contratações avaliadas com similaridade $\ge 80\%$ são auto-aprovadas e salvas via `salvar_analise`.
-2. **Quórum Legal de 5 Preços Válidos**:
-   - O agente busca autonomamente acumular **5 candidatos válidos com preço** ($\text{score} \ge 80\%$) para calcular Estatísticas de Mercado (Média, Mediana, Percentil 25 e Percentil 75).
-3. **Segurança de Auditoria & Não-Alucinação**:
-   - Se documentos não contêm valores explícitos (ex: anexo V omisso no PNCP), o agente define `valores_encontrados: false` e `status: "parcial_sem_preco"`.
-   - Candidatos sem preço são **automaticamente excluídos** dos cálculos estatísticos para proteger a integridade da auditoria conforme jurisprudência do TCU (Acórdão nº 1.875/2021-Plenário).
+The complete active flow is defined in [maestro_workspace_intelligence.md](./maestro_workspace_intelligence.md). The following rules are invariants for Pesquisa de Preços:
+
+1. **Validity is observation-level, not candidate-level**:
+   - One contratação may produce zero, one, or several item/lot Price Observations.
+   - A directly valid observation has explicit verified evidence and structured comparability score $\ge 80\%$ under the active referential revision.
+   - Similarity, price existence, source distinctness, and report eligibility are checked separately.
+2. **Target five; minimum three**:
+   - Maestro targets **5 directly valid observations from distinct sources** to preserve room for justified exclusions.
+   - A final sample of 3 or 4 may be used with an explicit limitation. Five is an acquisition target, not a universal legal-quorum claim.
+   - Below 3, Maestro continues bounded search expansion and eventually requests direction after reasonable routes are exhausted. The user may always request more searching.
+3. **Homologated-first evidence policy**:
+   - Maestro extends the search for comparable homologated prices before supplementing with officially published estimated prices.
+   - Homologated and estimated bases remain separate and auditable; any combined methodology discloses its composition.
+   - Homologation documents and records are potential primary evidence and are never skipped solely by type.
+4. **Directional intent cannot change validity**:
+   - Neutral, upper-oriented, lower-oriented, bounded, and exploratory objectives may guide searching and methodology.
+   - They never alter the comparison score, suppress contrary valid evidence, or turn a desired threshold into the answer.
+5. **Audit safety and no hallucination**:
+   - If source material contains no explicit price, the observation is absent; a model must not invent one.
+   - Current behavior does not divide, average, aggregate, or otherwise homogenize prices. A future normalization capability must create a separately auditable derived observation and preserve the source value.
 
 ---
 
-## 4. Stateless Suspension HITL Protocol
+## 4. Supported Interaction and Turn-Control Protocol
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant UI as Frontend (@assistant-ui/react)
-    participant API as FastAPI (/deep_analysis)
-    participant Agent as Maestro Agent Loop
-    participant DB as SQLite DB
+    participant API as Workspace API
+    participant Agent as AGY Maestro Runtime
+    participant DB as Durable Application State
 
-    UI->>API: POST /iniciar (ou mensagem no Chat)
-    API->>Agent: stream_run(context)
-    Agent->>Agent: Executa ferramentas (extrair_especificacoes, comparar_itens)
+    UI->>API: Visible chat or structured UI intent
+    API->>Agent: stream_run(context + directory + optional focus packet)
+    Agent->>Agent: Execute tools and child trajectories
     
-    opt Dúvida Recorrente ou Escassez de Candidatos
+    opt Material uncertainty or exhausted bounded search
         Agent->>Agent: Chama solicitar_decisao_usuario(pergunta, opcoes)
-        Agent-->>API: Dispara HitlCheckpointInterrupt(pergunta, opcoes)
-        API->>DB: Serializa HitlState em hitl_state_json
-        API-->>UI: Transmite AgentEvent(CHECKPOINT) via SSE stream
-        API-->>API: Encerra requisição HTTP limpa (Stateless Suspension)
+        Agent-->>API: Emits supported generic checkpoint
+        API->>DB: Persists safe awaiting-input state
+        API-->>UI: Streams AgentEvent(CHECKPOINT)
     end
 
     Note over UI, DB: Usuário escolhe opção ou digita instrução no chat
-    UI->>API: POST /deep_analysis/resume {checkpoint_id, resposta}
-    API->>DB: Carrega HitlState & histórico
-    API->>Agent: Injeta mensagem 'Tool Return' na memória e chama stream_run()
-    Agent->>Agent: Maestro acorda e continua loop autonomamente
+    UI->>API: User answer in the same conversation
+    API->>DB: Loads conversation and supported interaction state
+    API->>Agent: Resumes the supported live interaction
+    Agent->>Agent: Maestro continues autonomously
     Agent-->>UI: Transmite AgentEvent(MESSAGE / ARTIFACT / CONCLUIDO)
 ```
 
-1. **Suspensão por Exceção**:
-   - A chamada a `solicitar_decisao_usuario` dispara `HitlCheckpointInterrupt`.
-   - `MaestroAgentService` serializa o estado `HitlState` na coluna `hitl_state_json` do workspace e encerra a conexão HTTP.
-2. **Retomada via Injeção de Tool Return**:
-   - O usuário envia sua resposta via `POST /api/workspace/{id}/deep_analysis/resume`.
-   - O backend carrega o histórico, apêndice a mensagem `Tool Return` referente à chamada `solicitar_decisao_usuario`, e retoma `agent.chat()`.
+1. **Supported lifecycle only**:
+   - Application callers see generic checkpoint and outcome types, never AGY-specific interaction payloads.
+   - The runtime may resume only through mechanisms verified in the installed AGY SDK.
+2. **No fabricated stateless resume**:
+   - A process restart must not silently convert an unsupported suspended interaction into a fresh conversation.
+   - Unsupported restart recovery fails visibly and preserves the user's durable research state.
+3. **Safe-boundary cancellation and priority**:
+   - Cancellation settles the current runtime lifecycle and persists a stopped outcome.
+   - Candidate reprioritization takes effect after the current safe candidate step; it is not a destructive interruption of evidence persistence.
