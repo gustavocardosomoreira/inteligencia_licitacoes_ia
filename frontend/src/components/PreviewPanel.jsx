@@ -6,6 +6,7 @@ import { X, ExternalLink, FileText, Download, MessageSquare, CheckCircle2, Alert
 export function PreviewPanel() {
   const isPreviewOpen = useWorkspaceStore((state) => state.isPreviewOpen);
   const isFetchingDetail = useWorkspaceStore((state) => state.isFetchingDetail);
+  const isFetchingFiles = useWorkspaceStore((state) => state.isFetchingFiles);
   const selectedCandidateDetail = useWorkspaceStore((state) => state.selectedCandidateDetail);
   const closeCandidateDetail = useWorkspaceStore((state) => state.closeCandidateDetail);
   const downloadCandidateFilesZip = useWorkspaceStore((state) => state.downloadCandidateFilesZip);
@@ -179,7 +180,11 @@ export function PreviewPanel() {
                   </button>
                 )}
               </div>
-              {arquivos.length === 0 ? (
+              {isFetchingFiles ? (
+                <p style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>
+                  Carregando anexos do PNCP...
+                </p>
+              ) : arquivos.length === 0 ? (
                 <p style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>Nenhum anexo listado no PNCP.</p>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>

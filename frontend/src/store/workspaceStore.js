@@ -39,6 +39,7 @@ export const useWorkspaceStore = create((set, get) => ({
   isLoadingCandidates: false,
   isEvaluatingBatch: false,
   isFetchingDetail: false,
+  isFetchingFiles: false,
   error: null,
 
   // Deep Analysis SSE State
@@ -439,19 +440,33 @@ export const useWorkspaceStore = create((set, get) => ({
     const ws = get().currentWorkspace;
     if (!ws) return;
 
-    // Trigger instant on-demand fetch (bypasses rate limiter queue timer)
-    get().pncpQueueEngine.fetchOnDemand(candidateId);
-
-    set({ isFetchingDetail: true, isPreviewOpen: true });
+    set({ isFetchingDetail: true, isFetchingFiles: false, isPreviewOpen: true });
     try {
-      const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}?fetch_files=true`);
-      if (res.ok) {
-        const detail = await res.json();
-        set({ selectedCandidateDetail: detail, isFetchingDetail: false });
+      const detailResponse = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}`);
+      if (!detailResponse.ok) {
+        throw new Error(`Erro ao buscar detalhes: ${detailResponse.statusText}`);
       }
+      const detail = await detailResponse.json();
+      set(state => ({
+        selectedCandidateDetail: detail,
+        isFetchingDetail: false,
+        isFetchingFiles: true,
+        candidates: state.candidates.map(candidate =>
+          candidate.id === candidateId ? { ...candidate, ...detail.candidate } : candidate
+        )
+      }));
+
+      const filesResponse = await fetch(
+        `${API_BASE}/workspace/${ws.id}/candidate/${candidateId}?fetch_files=true`
+      );
+      if (!filesResponse.ok) {
+        throw new Error(`Erro ao buscar anexos: ${filesResponse.statusText}`);
+      }
+      const withFiles = await filesResponse.json();
+      set({ selectedCandidateDetail: withFiles, isFetchingFiles: false });
     } catch (err) {
       console.error("Error fetching candidate detail:", err);
-      set({ isFetchingDetail: false });
+      set({ isFetchingDetail: false, isFetchingFiles: false });
     }
   },
 
