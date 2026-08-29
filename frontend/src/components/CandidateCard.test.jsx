@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, it, expect } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { CandidateCard } from './CandidateCard';
+import { useWorkspaceStore } from '../store/workspaceStore';
 
 const dummyCandidateA = {
   id: 1,
@@ -45,6 +46,10 @@ const dummyCandidateC = {
 };
 
 describe('CandidateCard Component - Scope Isolation TDD', () => {
+  beforeEach(() => {
+    useWorkspaceStore.setState({ expandedCandidateId: null });
+  });
+
   it('should render Candidate A items when card is clicked', () => {
     const { unmount } = render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
     const cardContainer = screen.getByTestId('single-card-container');
@@ -73,5 +78,22 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
     expect(screen.getByText(/Nenhum item cadastrado ou em processo de carregamento/i)).toBeDefined();
     unmount();
+  });
+
+  it('collapses the previously expanded card when another card opens', () => {
+    render(
+      <>
+        <CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />
+        <CandidateCard candidate={dummyCandidateB} isHighlighted={false} variant="B" />
+      </>
+    );
+
+    const [cardA, cardB] = screen.getAllByTestId('single-card-container');
+    fireEvent.click(cardA);
+    expect(screen.getByText(/Camiseta Algodão/i)).toBeDefined();
+
+    fireEvent.click(cardB);
+    expect(screen.getByText(/Notebook High-End 16GB RAM/i)).toBeDefined();
+    expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
   });
 });

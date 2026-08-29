@@ -431,12 +431,15 @@ class WorkspaceService:
             try:
                 meta_obj = self.get_ingestion_service(db).buscar_metadados_com_cache(cand.numero_controle_pncp)
                 if meta_obj:
-                    cand.metadata_json = json.dumps(meta_obj.model_dump(), ensure_ascii=False)
+                    metadata_payload = meta_obj.model_dump()
+                    cand.metadata_json = json.dumps(metadata_payload, ensure_ascii=False)
                     cand.metadata_fetched_at = datetime.utcnow()
                     
                     # Update valor_estimado, valor_homologado and sigiloso if missing on candidate
                     val = meta_obj.valorTotalEstimado
                     val_hom = getattr(meta_obj, "valorTotalHomologado", None)
+                    if val_hom is None:
+                        val_hom = metadata_payload.get("valorTotalHomologado")
                     is_sig = getattr(meta_obj, "sigiloso", False)
 
                     if not val and meta_obj.itens:

@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
@@ -45,3 +46,39 @@ def test_candidate_detail_fetches_files_through_shared_cache_and_records_freshne
     ingestion.listar_arquivos.assert_not_called()
     db_session.refresh(candidate)
     assert candidate.arquivos_fetched_at is not None
+
+
+def test_candidate_detail_projects_homologated_value_from_serialized_metadata(
+    db_session,
+):
+    workspace = Workspace(id="workspace-values", descricao_necessidade="objeto", criterios_json="{}")
+    candidate = WorkspaceCandidate(
+        workspace_id=workspace.id,
+        numero_controle_pncp="43052497000102-1-000095/2024",
+        title="Edital",
+        valor_estimado=None,
+        valor_homologado=None,
+    )
+    db_session.add_all([workspace, candidate])
+    db_session.commit()
+
+    metadata = SimpleNamespace(
+        itens=[],
+        valorTotalEstimado=None,
+        valorTotalHomologado=None,
+        sigiloso=False,
+        model_dump=lambda: {
+            "valorTotalEstimado": None,
+            "valorTotalHomologado": 8798.0,
+            "sigiloso": False,
+            "itens": [],
+        },
+    )
+    ingestion = MagicMock()
+    ingestion.buscar_metadados_com_cache.return_value = metadata
+    service = WorkspaceService(ingestion_service=ingestion)
+
+    detail = service.get_candidate_detail(db_session, workspace.id, candidate.id)
+
+    assert detail["metadata"]["valorTotalHomologado"] == 8798.0
+    assert detail["candidate"]["valor_homologado"] == 8798.0

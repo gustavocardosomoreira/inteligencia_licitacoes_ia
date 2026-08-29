@@ -16,10 +16,11 @@ function formatDateOnly(isoString) {
 }
 
 export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' }) {
-  const [isCardExpanded, setIsCardExpanded] = useState(false);
   const [isDeepAnalysisExpanded, setIsDeepAnalysisExpanded] = useState(false);
 
   const openCandidateDetail = useWorkspaceStore((state) => state.openCandidateDetail);
+  const expandedCandidateId = useWorkspaceStore((state) => state.expandedCandidateId);
+  const toggleCandidateExpansion = useWorkspaceStore((state) => state.toggleCandidateExpansion);
   const startDeepAnalysis = useWorkspaceStore((state) => state.startDeepAnalysis);
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const isBeingEvaluated = useWorkspaceStore((state) => (state.evaluatingCandidateIds || []).includes(candidate.id));
@@ -87,6 +88,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
   const objeto = candidate.description || 'Sem descrição do objeto cadastrada.';
 
   const hasBottomLayer = !analiseParsed;
+  const isCardExpanded = expandedCandidateId === candidate.id;
 
   return (
     <div
@@ -94,7 +96,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
       data-candidate-id={candidate.id}
       data-testid="single-card-container"
       onClick={() => {
-        setIsCardExpanded(!isCardExpanded);
+        toggleCandidateExpansion(candidate.id);
         if (!candidate.metadata_json) {
           useWorkspaceStore.getState().pncpQueueEngine.fetchOnDemand(candidate.id);
         }

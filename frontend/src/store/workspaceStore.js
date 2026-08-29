@@ -17,6 +17,24 @@ function triggerBlobDownload(blob, filename) {
 }
 
 /**
+ * Keep the card summary consistent with the full PNCP metadata while the
+ * backend persists the normalized candidate projection.
+ */
+function hydrateCandidateFromDetail(candidate, detail) {
+  const detailedCandidate = detail.candidate || {};
+  const metadata = detailedCandidate.metadata_json || detail.metadata || candidate.metadata_json;
+
+  return {
+    ...candidate,
+    ...detailedCandidate,
+    metadata_json: metadata,
+    valor_estimado: detailedCandidate.valor_estimado ?? detail.metadata?.valorTotalEstimado ?? candidate.valor_estimado,
+    valor_homologado: detailedCandidate.valor_homologado ?? detail.metadata?.valorTotalHomologado ?? candidate.valor_homologado,
+    sigiloso: detailedCandidate.sigiloso ?? detail.metadata?.sigiloso ?? candidate.sigiloso,
+  };
+}
+
+/**
  * useWorkspaceStore
  * Zustand store managing the global workspace state.
  * Implements Multi-Thread state, Candidate evaluation, and PNCP Queue Engine.
@@ -41,6 +59,7 @@ export const useWorkspaceStore = create((set, get) => ({
   isFetchingDetail: false,
   isFetchingFiles: false,
   detailRequestId: 0,
+  expandedCandidateId: null,
   error: null,
 
   // Deep Analysis SSE State
@@ -62,13 +81,7 @@ export const useWorkspaceStore = create((set, get) => ({
           if (detailData && detailData.candidate) {
             set(state => ({
               candidates: state.candidates.map(c => 
-                c.id === candidateId ? {
-                  ...c,
-                  metadata_json: detailData.candidate.metadata_json || detailData.metadata,
-                  valor_estimado: detailData.candidate.valor_estimado ?? c.valor_estimado,
-                  valor_homologado: detailData.candidate.valor_homologado ?? c.valor_homologado,
-                  sigiloso: detailData.candidate.sigiloso ?? c.sigiloso
-                } : c
+                c.id === candidateId ? hydrateCandidateFromDetail(c, detailData) : c
               )
             }));
             return true;
@@ -102,6 +115,9 @@ export const useWorkspaceStore = create((set, get) => ({
   reportPreviewData: null,
 
   setReportModalOpen: (open) => set({ isReportModalOpen: open }),
+  toggleCandidateExpansion: (candidateId) => set(state => ({
+    expandedCandidateId: state.expandedCandidateId === candidateId ? null : candidateId,
+  })),
   setActiveTab: (tab) => {
     if (tab === 'home') {
       get().pncpQueueEngine.reset();
@@ -116,6 +132,7 @@ export const useWorkspaceStore = create((set, get) => ({
       activeTab: 'home',
       selectedCandidateDetail: null,
       isPreviewOpen: false,
+      expandedCandidateId: null,
       threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null }],
       activeThreadId: 'default',
     });
@@ -456,11 +473,7 @@ export const useWorkspaceStore = create((set, get) => ({
         isFetchingFiles: true,
         candidates: state.candidates.map(candidate =>
           candidate.id === candidateId
-            ? {
-                ...candidate,
-                ...detail.candidate,
-                metadata_json: detail.candidate.metadata_json || detail.metadata,
-              }
+            ? hydrateCandidateFromDetail(candidate, detail)
             : candidate
         )
       }));
