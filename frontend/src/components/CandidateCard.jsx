@@ -93,7 +93,12 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
       id={`candidate-card-${candidate.id}`}
       data-candidate-id={candidate.id}
       data-testid="single-card-container"
-      onClick={() => setIsCardExpanded(!isCardExpanded)}
+      onClick={() => {
+        setIsCardExpanded(!isCardExpanded);
+        if (!candidate.metadata_json) {
+          useWorkspaceStore.getState().pncpQueueEngine.fetchOnDemand(candidate.id);
+        }
+      }}
       className={`pncp-row ${isHighlighted ? 'ring-2 ring-emerald-400' : ''}`}
       style={{
         position: 'relative',
