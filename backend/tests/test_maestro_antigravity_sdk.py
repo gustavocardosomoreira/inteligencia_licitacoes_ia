@@ -166,9 +166,11 @@ async def test_workspace_runtime_maps_chunks_without_raw_tool_args():
     assert [event.event_type for event in events] == [
         AgentEventType.THOUGHT, AgentEventType.MESSAGE,
         AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT,
+        AgentEventType.PIPELINE_STEP,
     ]
     assert "args" not in events[2].payload
     assert events[2].payload["call_id"] == "call-1"
+    assert events[-1].payload == {"step": "agent_run", "status": "completed"}
 
 
 @pytest.mark.asyncio
@@ -204,3 +206,78 @@ async def test_workspace_runtime_persists_conversation_after_stream(db_session):
     )
     _ = [event async for event in runtime.stream_run(context, db=db_session)]
     assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id == "d" * 32
+
+
+@pytest.mark.asyncio
+async def test_workspace_runtime_emits_completed_outcome_after_a_drained_turn():
+    class Bridge:
+        model = "router-maestro"; base_url = "http://127.0.0.1:1234/v1"
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+
+    class Response:
+        @property
+        def chunks(self):
+            async def stream():
+                yield agy_types.Text(step_index=0, text="resposta")
+            return stream()
+
+    class FakeAgent:
+        def __init__(self, config): self.config = config
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def chat(self, _prompt): return Response()
+
+    context = AgentInputContext(
+        workspace_id="runtime-complete", workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto", criterios={}, maestro_instructions="",
+        user_message="oi", metadata={"system_prompt": "prompt"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+
+    events = [event async for event in runtime.stream_run(context)]
+
+    assert events[-1].event_type is AgentEventType.PIPELINE_STEP
+    assert events[-1].payload == {"step": "agent_run", "status": "completed"}
+
+
+@pytest.mark.asyncio
+async def test_workspace_runtime_cancels_the_active_agy_response():
+    class Bridge:
+        model = "router-maestro"; base_url = "http://127.0.0.1:1234/v1"
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+
+    class Response:
+        cancel = AsyncMock()
+
+        @property
+        def chunks(self):
+            async def stream():
+                raise asyncio.CancelledError
+                yield  # pragma: no cover - keeps this an async generator
+            return stream()
+
+    response = Response()
+
+    class FakeAgent:
+        def __init__(self, config): self.config = config
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def chat(self, _prompt): return response
+
+    context = AgentInputContext(
+        workspace_id="runtime-cancel", workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto", criterios={}, maestro_instructions="",
+        user_message="oi", metadata={"system_prompt": "prompt"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await anext(runtime.stream_run(context))
+
+    response.cancel.assert_awaited_once()

@@ -454,9 +454,12 @@ class WorkspaceService:
         # Fetch files only if explicitly requested (e.g. opening file drawer)
         if fetch_files and not cand.arquivos_json:
             try:
-                arquivos = self.get_ingestion_service(db).listar_arquivos(cand.numero_controle_pncp)
-                if arquivos:
-                    cand.arquivos_json = json.dumps([a.model_dump() for a in arquivos], ensure_ascii=False)
+                arquivos = self.get_ingestion_service(db).buscar_arquivos_com_cache(
+                    cand.numero_controle_pncp
+                )
+                if arquivos is not None:
+                    cand.arquivos_json = json.dumps(arquivos, ensure_ascii=False)
+                    cand.arquivos_fetched_at = datetime.utcnow()
             except Exception as e:
                 logger.error(f"Error fetching files for {cand.numero_controle_pncp}: {e}")
 

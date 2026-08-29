@@ -4,8 +4,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace
-from app.services.maestro_agent import MaestroAgentService
-from google.antigravity import Agent
+from app.services.maestro_agent import MaestroAgentService, WorkspaceAgentRuntime
 
 @pytest.fixture
 def db_session():
@@ -29,10 +28,9 @@ def test_workspace_sdk_conversation_id_field(db_session):
     assert retrieved is not None
     assert retrieved.sdk_conversation_id == "conv-123456-abc"
 
-def test_maestro_agent_sdk_harness_init():
+def test_maestro_agent_initializes_the_agy_runtime():
     service = MaestroAgentService()
-    assert hasattr(service, "agent_harness")
-    assert isinstance(service.agent_harness, Agent)
+    assert isinstance(service.runtime, WorkspaceAgentRuntime)
 
 def test_maestro_agent_sdk_conversation_id_helpers(db_session):
     ws = Workspace(

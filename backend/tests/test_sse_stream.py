@@ -134,20 +134,15 @@ def test_maestro_agent_yields_raciocinio_and_tool_call():
 
     async def run():
         events = []
-        with patch.object(agent, "agent_harness") as mock_harness:
-            class FakeEvent:
-                def __init__(self, t, p):
-                    self.type = t
-                    self.payload = p
-                    
-            async def fake_chat(*args, **kwargs):
-                yield FakeEvent("thought", {"thoughts": "hello"})
-                yield FakeEvent("tool_call", {"tool_name": "extrair_precos"})
-                
-            mock_harness.chat = fake_chat
-            
-            async for event in agent.stream_run(context, db=MagicMock()):
-                events.append(event)
+        class Runtime:
+            async def stream_run(self, *_args, **_kwargs):
+                from app.domain.agent_contract import AgentEvent, AgentEventType
+                yield AgentEvent(AgentEventType.THOUGHT, {"text": "hello"})
+                yield AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": "extrair_precos"})
+
+        agent.runtime = Runtime()
+        async for event in agent.stream_run(context, db=MagicMock()):
+            events.append(event)
         return events
 
     events = asyncio.run(run())

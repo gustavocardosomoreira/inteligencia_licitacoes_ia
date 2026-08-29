@@ -89,6 +89,10 @@ class WorkspaceAgentRuntime:
                         if db_ws:
                             db_ws.sdk_conversation_id = active_id
                             db.commit()
+                    yield AgentEvent(
+                        AgentEventType.PIPELINE_STEP,
+                        {"step": "agent_run", "status": "completed"},
+                    )
         except asyncio.CancelledError:
             if response is not None:
                 try:
