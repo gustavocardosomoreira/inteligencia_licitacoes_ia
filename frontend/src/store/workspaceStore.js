@@ -40,6 +40,7 @@ export const useWorkspaceStore = create((set, get) => ({
   isEvaluatingBatch: false,
   isFetchingDetail: false,
   isFetchingFiles: false,
+  detailRequestId: 0,
   error: null,
 
   // Deep Analysis SSE State
@@ -440,13 +441,15 @@ export const useWorkspaceStore = create((set, get) => ({
     const ws = get().currentWorkspace;
     if (!ws) return;
 
-    set({ isFetchingDetail: true, isFetchingFiles: false, isPreviewOpen: true });
+    const requestId = get().detailRequestId + 1;
+    set({ detailRequestId: requestId, isFetchingDetail: true, isFetchingFiles: false, isPreviewOpen: true });
     try {
       const detailResponse = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}`);
       if (!detailResponse.ok) {
         throw new Error(`Erro ao buscar detalhes: ${detailResponse.statusText}`);
       }
       const detail = await detailResponse.json();
+      if (get().detailRequestId !== requestId) return;
       set(state => ({
         selectedCandidateDetail: detail,
         isFetchingDetail: false,
@@ -469,6 +472,7 @@ export const useWorkspaceStore = create((set, get) => ({
         throw new Error(`Erro ao buscar anexos: ${filesResponse.statusText}`);
       }
       const withFiles = await filesResponse.json();
+      if (get().detailRequestId !== requestId) return;
       set({ selectedCandidateDetail: withFiles, isFetchingFiles: false });
     } catch (err) {
       console.error("Error fetching candidate detail:", err);
@@ -476,7 +480,12 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  closeCandidateDetail: () => set({ isPreviewOpen: false, selectedCandidateDetail: null }),
+  closeCandidateDetail: () => set(state => ({
+    detailRequestId: state.detailRequestId + 1,
+    isPreviewOpen: false,
+    selectedCandidateDetail: null,
+    isFetchingFiles: false,
+  })),
 
   isDownloadingZip: false,
   downloadAllFilesZip: async () => {

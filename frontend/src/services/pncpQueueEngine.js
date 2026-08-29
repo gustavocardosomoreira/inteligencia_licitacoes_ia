@@ -13,6 +13,7 @@ export class PNCPQueueEngine {
     this.queue = [];
     this.fetchedSet = new Set();
     this.retryMap = new Map();
+    this.inFlight = new Map();
     this.processedCount = 0;
     this.timerId = null;
     this.isProcessing = false;
@@ -39,7 +40,7 @@ export class PNCPQueueEngine {
     this.queue = this.queue.filter((id) => id !== candidateId);
 
     try {
-      const res = await this.fetchFn(candidateId);
+      const res = await this._fetchCandidate(candidateId);
       if (res !== false) {
         this.fetchedSet.add(candidateId);
         this.retryMap.delete(candidateId);
@@ -47,6 +48,16 @@ export class PNCPQueueEngine {
     } catch (e) {
       console.error(`Erro ao buscar on-demand para candidato ${candidateId}:`, e);
     }
+  }
+
+  _fetchCandidate(candidateId) {
+    if (this.inFlight.has(candidateId)) return this.inFlight.get(candidateId);
+
+    const request = Promise.resolve(this.fetchFn(candidateId)).finally(() => {
+      this.inFlight.delete(candidateId);
+    });
+    this.inFlight.set(candidateId, request);
+    return request;
   }
 
   _getRetryDelay(attempts) {
@@ -74,7 +85,7 @@ export class PNCPQueueEngine {
 
     let success = false;
     try {
-      const res = await this.fetchFn(nextId);
+      const res = await this._fetchCandidate(nextId);
       success = res !== false;
     } catch (e) {
       console.error(`Erro ao pré-buscar candidato ${nextId}:`, e);
@@ -123,6 +134,7 @@ export class PNCPQueueEngine {
     this.queue = [];
     this.fetchedSet.clear();
     this.retryMap.clear();
+    this.inFlight.clear();
     this.processedCount = 0;
     this.isProcessing = false;
   }
