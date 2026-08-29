@@ -452,7 +452,13 @@ export const useWorkspaceStore = create((set, get) => ({
         isFetchingDetail: false,
         isFetchingFiles: true,
         candidates: state.candidates.map(candidate =>
-          candidate.id === candidateId ? { ...candidate, ...detail.candidate } : candidate
+          candidate.id === candidateId
+            ? {
+                ...candidate,
+                ...detail.candidate,
+                metadata_json: detail.candidate.metadata_json || detail.metadata,
+              }
+            : candidate
         )
       }));
 
