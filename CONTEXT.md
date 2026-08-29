@@ -258,9 +258,18 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 ## Price Research Evidence
 
 > **`domain:priceObservation`** — Evidence-grounded item- or lot-level price with source,
-> candidate, description, unit, quantity, date, price basis, citation, and referential revision.
-> One candidate may contribute zero, one, or several observations.
+> candidate, description, unit, quantity, date, price basis, citation, and verification state.
+> It is saved independently of its comparability to any Research Referential; one candidate
+> may contribute zero, one, or several observations.
 > _Avoid_: treating a candidate-level total as automatically usable evidence.
+
+> **`domain:comparabilityAssessment`** — Revision-specific evaluation that relates a Price
+> Observation to a Research Referential and records structured rationale, dimension scores,
+> overall score, and mismatches. It can change without re-extracting or overwriting the observation.
+
+> **`domain:partialComparableObservation`** — Price Observation assessed between 50% and
+> 79% against the active referential. It remains visible in the final report with its
+> mismatches but is excluded from primary statistics unless explicitly promoted with rationale.
 
 > **`domain:directComparableObservation`** — Price Observation whose explicit evidence
 > and structured comparison meet the active threshold, currently 80%, without arithmetic

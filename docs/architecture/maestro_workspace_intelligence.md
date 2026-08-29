@@ -118,9 +118,11 @@ Archive inspection is lazy on candidate focus, not eager across the directory. I
 
 ### 7.1 Evidence identity and validity
 
-A **Price Observation** is an item- or lot-level price tied to a distinct source, candidate contratação, document or authoritative PNCP field, item description, unit, quantity, date, price basis, citation, and active referential revision.
+A **Price Observation** is an item- or lot-level factual price tied to a distinct source, candidate contratação, document or authoritative PNCP field, item description, unit, quantity, date, price basis, citation, and verification state. Every grounded observation found is persisted, regardless of its current similarity score or report eligibility.
 
-One candidate does not automatically equal one price observation. An observation is directly valid when:
+Comparability is a separate **Comparability Assessment** between an observation and a specific Research Referential revision. This separation allows the same immutable observation to be reassessed after the referential evolves without re-extraction or loss of prior interpretation.
+
+One candidate does not automatically equal one price observation. An observation is directly valid for a referential when:
 
 - its source evidence is explicit and verifiable;
 - it is sufficiently comparable under the structured item-by-item analysis;
@@ -129,6 +131,15 @@ One candidate does not automatically equal one price observation. An observation
 - it is eligible under the active workspace policy.
 
 The comparison persists a structured rationale and dimension scores. It does not depend on exposing private model chain-of-thought.
+
+Report visibility and statistical inclusion are also separate:
+
+- observations assessed at 80% or above form the directly comparable primary sample;
+- observations assessed from 50% through 79% remain in the final report as partial but useful evidence, with score and unresolved mismatches, while staying outside primary statistics by default;
+- observations below 50% remain durably available in workspace intelligence and audit history, but are omitted from the normal final report unless requested;
+- explicit user promotion of a partial observation records the actor, rationale, referential revision, and statistical effect.
+
+The persistence rule is broader than output eligibility: all grounded reusable findings are retained, while speculative prose, repeated logs, raw tool payloads, and hidden reasoning are not treated as domain intelligence.
 
 ### 7.2 Collection target and minimum sample
 
