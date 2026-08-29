@@ -94,6 +94,8 @@ When work is already running, Maestro finishes the current safe candidate step b
 
 The application distinguishes the complete directory, transient focus queue, user research cohort, eligible evidence set, and frozen report sample. A report records its exact sample so later discoveries or referential revisions cannot silently change it.
 
+CATMAT/CATSER is available through **Catalog-Assisted Discovery**, a positive-only item-level lane shared by Pesquisa de Preços and Benchmarking. Catalog matches may add or prioritize candidates before the same semantic triage; missing, generic, conflicting, or different codes never exclude a candidate, and equal codes never establish comparability. An exact-code UI lens is reversible and does not narrow Maestro's authoritative directory awareness. See [catalog_assisted_discovery.md](./catalog_assisted_discovery.md) and ADR-013.
+
 ## 5. UI and agent interaction
 
 Reasoning actions in the UI are visible Maestro turns. A button such as **Deep analysis** sends the same user-visible instruction as chat plus a structured intent envelope containing workspace, intent, target candidates, options, idempotency key, and ephemeral client context.

@@ -21,10 +21,19 @@ Read completely before drawing conclusions:
 
 Then inventory and read all supported files under:
 
-- `data/private/ai_research_history/raw/gemini/`
+- `data/private/ai_research_history/raw/gemini-memory-leads/` (optional, non-authoritative)
 - `data/private/ai_research_history/raw/provider-exports/`
 
+The provider-export folder may contain multiple `.zip`/`.tgz` parts, extracted trees, JSON, HTML, media metadata, uploads, and other formats. Do not assume a stable filename, one `conversations.json`, JSONL, or a documented internal schema. Inventory the actual structure before parsing.
+
 Treat imported assistant answers as potentially wrong. User statements and corrections are evidence of user intent; assistant suggestions become decisions only when the user clearly accepted them.
+
+Google Takeout must be treated as two potentially separate evidence groups:
+
+- **Gemini**: saved Gem definitions/configuration and related data;
+- **My Activity / Gemini Apps**: retained chats, activity, generated media, and uploads.
+
+Report clearly when either group is absent. A Gem definition is user-authored assistant configuration or an aspiration, not proof that the user followed that workflow in practice. A chat that used a Gem and the Gem's saved definition are related but distinct records.
 
 ## Objective
 
@@ -51,6 +60,8 @@ Do not edit canonical docs, code, prompts, or GitHub issues. Write only the deri
 8. “All useful intelligence is useful” means retaining grounded structured findings and hypotheses with provenance—not raw logs or speculative prose.
 9. Do not force a universal benchmark checklist when the history shows concern-led planning; also preserve evidence that a comprehensive benchmark is sometimes desired.
 10. Do not treat desired high/low/bounded prices as permission to change evidence validity or hide contrary observations.
+11. Preserve the evidence kind for every claim: user chat turn, assistant chat turn, Gem definition/instruction, uploaded context, activity metadata, or optional Gemini-memory lead.
+12. Treat optional Gemini-memory output as discovery leads only; resolve conflicts in favor of source Takeout records and record unresolved discrepancies.
 
 ## Required outputs
 
@@ -80,6 +91,14 @@ List contradictions between sources, changes over time, ambiguous terms, missing
 
 List every input file inspected, parse status, covered period/provider when known, unreadable/truncated sections, duplicate detection, and major gaps. Include counts by record type, mode, scope, and confidence.
 
+### `takeout-schema-map.md`
+
+Inventory every archive part and extracted tree: source selection when inferable, path, extension, byte size, parse status, observed schemas/fields, identifiers, timestamp formats, attachment relationships, duplicates, and missing selections. Describe what was actually found without claiming Google guarantees that layout.
+
+### `gems-catalog.jsonl`
+
+One Gem per line with: source path/identifier, name, purpose, summarized user-authored instructions, attached knowledge-file references, relevant procurement/benchmark patterns, conflicts with observed chat practice, sensitivity, and confidence. Do not copy secrets or long instructions verbatim. Do not promote a Gem instruction into organizational policy without corroborating user behavior or confirmation.
+
 ## Quality gate
 
 Before finishing:
@@ -88,5 +107,7 @@ Before finishing:
 - verify no case-specific decision was mislabeled as organization policy;
 - verify assistant-only suggestions are not described as user facts;
 - verify evaluation scenarios are derived from the corpus rather than invented generic procurement trivia;
-- verify all six files exist and are internally consistent;
+- verify the Gemini and My Activity export selections are separately accounted for;
+- verify Gem definitions were not mistaken for conversation history or confirmed workplace practice;
+- verify all eight files exist and are internally consistent;
 - report only the file paths and a concise completion/limitations summary in chat.

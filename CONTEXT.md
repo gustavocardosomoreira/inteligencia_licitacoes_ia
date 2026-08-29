@@ -201,6 +201,15 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > It is distinct from the complete directory, temporary execution queue, eligible evidence
 > set, and immutable sample attached to a report.
 
+> **`domain:catalogAssistedDiscovery`** — Positive-only discovery lane that evaluates
+> CATMAT/CATSER signals inside Pesquisa de Preços or Benchmarking. It may add or prioritize
+> candidates but never excludes them or replaces semantic comparison.
+> _Avoid_: CATMAT mode, strict catalog filter, catalog-based validity.
+
+> **`domain:catalogSignal`** — Item-level, provenance-bearing relation between a reference
+> item and candidate code: exact, related, conflicting, generic, or missing. Only positive
+> signals affect focus priority; nonmatches are neutral.
+
 ---
 
 ## Document Intelligence & Deep Extraction

@@ -69,6 +69,7 @@ This document defines the ubiquitous domain language, architectural decisions (A
 | ADR-010 | Revisioned Workspace Research Referential | ACCEPTED |
 | ADR-011 | Workspace Directory + Focus Packet Context | ACCEPTED |
 | ADR-012 | Auditable Price Evidence & Directional Objectives | ACCEPTED |
+| ADR-013 | CATMAT/CATSER as Positive-Only Discovery Lane | ACCEPTED |
 
 See `docs/adr/` for full decision records.
 
