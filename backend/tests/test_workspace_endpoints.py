@@ -12,6 +12,7 @@ from app.services.workspace_service import WorkspaceService
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.db.workspace_models import Workspace, WorkspaceConversationLease
+from app.services.turn_activity import TurnActivityService
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.pool import StaticPool
@@ -248,6 +249,40 @@ def test_get_and_put_workspace_chat_endpoints(client):
     assert chat_data3["messages"][0]["content"] == "Mensagem nova única"
 
 
+def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Água mineral",
+        "criterios": {"objeto": "água mineral"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    activity = TurnActivityService(db_session)
+    turn_id = activity.start_turn(workspace_id, conversation_id="a" * 32)
+    activity.record_event(
+        workspace_id,
+        turn_id,
+        AgentEvent(
+            AgentEventType.TOOL_CALL,
+            {"tool_name": "buscar_pncp", "arguments": {"api_key": "secret"}},
+        ),
+    )
+    activity.finish_turn(workspace_id, turn_id)
+
+    response = client.get(f"/api/workspace/{workspace_id}/activity?turn_id={turn_id}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["turn_id"] == turn_id
+    assert payload["turns"][0]["id"] == turn_id
+    assert payload["turns"][0]["outcome_status"] == "completed"
+    assert payload["turns"][0]["started_at"] is not None
+    assert payload["turns"][0]["completed_at"] is not None
+    assert [item["sequence"] for item in payload["activity"]] == [0]
+    assert payload["activity"][0]["step_id"] == "tool:buscar_pncp"
+    assert payload["activity"][0]["metadata"] == {"tool_name": "buscar_pncp"}
+    assert "secret" not in response.text
+    assert "arguments" not in response.text
+
+
 def test_workspace_chat_not_found(client):
     fake_id = "non-existent-ws-id"
     get_res = client.get(f"/api/workspace/{fake_id}/chat")
@@ -451,6 +486,35 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
     assert '"text": "Encontrei opções."' in response.text
     assert 'event: pipeline_step' in response.text
     assert '"status": "completed"' in response.text
+
+
+def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(AgentEventType.THOUGHT, {"text": "segredo interno"})
+        yield AgentEvent(
+            AgentEventType.TOOL_CALL,
+            {"tool_name": "buscar_pncp", "call_id": "provider-signature", "arguments": {"api_key": "secret"}},
+        )
+        yield AgentEvent(AgentEventType.TOOL_RESULT, {"tool_name": "buscar_pncp", "result": {"secret": "secret"}})
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={"message": "Pesquise"},
+        )
+
+    assert response.status_code == 200
+    assert "segredo interno" not in response.text
+    assert "provider-signature" not in response.text
+    assert "api_key" not in response.text
+    assert '"event_type": "reasoning"' not in response.text
 
 
 def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_session):

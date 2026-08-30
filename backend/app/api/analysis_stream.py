@@ -12,12 +12,13 @@ from sse_starlette.sse import EventSourceResponse
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.db.workspace_models import Workspace
-from app.domain.agent_contract import AgentInputContext
+from app.db.workspace_models import Workspace, WorkspaceConversation
+from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.services.maestro_agent import MaestroAgentService
 from app.services.workspace_service import WorkspaceService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.api.workspace_endpoints import get_workspace_service
+from app.services.turn_activity import TurnActivityService, public_agent_event_payload
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,8 @@ async def _analysis_event_generator(
     workspace_id: str,
     db: Session,
     user_prompt: Optional[str] = None,
-    resume_history: Optional[list] = None
+    resume_history: Optional[list] = None,
+    turn_id: Optional[str] = None,
 ) -> AsyncGenerator[dict, None]:
     """
     Generator async que consome stream_run() do MaestroAgentService e formata eventos para SSE.
@@ -62,19 +64,45 @@ async def _analysis_event_generator(
 
     agent_service = MaestroAgentService()
 
+    activity = TurnActivityService(db) if turn_id else None
+    turn_status = "completed"
     try:
         async for agent_event in agent_service.stream_run(context, db=db):
+            activity_row = None
+            if activity is not None:
+                activity_row = activity.record_event(workspace_id, turn_id, agent_event)
+            if agent_event.event_type.value == "checkpoint":
+                turn_status = "awaiting_input"
+            elif agent_event.event_type.value == "error":
+                turn_status = "failed"
+            payload = public_agent_event_payload(agent_event)
+            if turn_id:
+                payload.update({
+                    "turn_id": turn_id,
+                    "activity_id": activity_row.id if activity_row is not None else None,
+                    "step_id": activity_row.step_id if activity_row is not None else None,
+                    "sequence": activity_row.sequence if activity_row is not None else None,
+                    "created_at": (
+                        activity_row.created_at.isoformat()
+                        if activity_row is not None and activity_row.created_at
+                        else None
+                    ),
+                })
             yield {
                 "event": agent_event.event_type.value,
-                "data": json.dumps(agent_event.payload, ensure_ascii=False)
+                "data": json.dumps(payload, ensure_ascii=False)
             }
             await asyncio.sleep(0)
     except Exception as e:
+        turn_status = "failed"
         logger.exception(f"Erro no streaming SSE do workspace {workspace_id}: {e}")
         yield {
             "event": "error",
-            "data": json.dumps({"mensagem": str(e)}, ensure_ascii=False)
+            "data": json.dumps({"mensagem": "A execução encontrou um erro."}, ensure_ascii=False)
         }
+    finally:
+        if activity is not None:
+            activity.finish_turn(workspace_id, turn_id, status=turn_status)
 
 
 # ─────────────────────────────────────────────
@@ -94,12 +122,20 @@ async def deep_analysis_stream(
     ws = service.get_workspace(db, workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    conversation = service.get_conversation(db, workspace_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
     try:
-        lease = acquire_workspace_lease(service, db, workspace_id, ws.sdk_conversation_id)
+        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    activity = TurnActivityService(db)
+    turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
     return EventSourceResponse(
-        leased_event_stream(lease, _analysis_event_generator(workspace_id, db, user_prompt=prompt)),
+        leased_event_stream(
+            lease,
+            _analysis_event_generator(workspace_id, db, user_prompt=prompt, turn_id=turn_id),
+        ),
         media_type="text/event-stream"
     )
 
@@ -138,8 +174,11 @@ async def resume_analise(
     ws = service.get_workspace(db, workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    conversation = service.get_conversation(db, workspace_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
     try:
-        lease = acquire_workspace_lease(service, db, workspace_id, ws.sdk_conversation_id)
+        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     try:
@@ -155,8 +194,13 @@ async def resume_analise(
         await lease.close()
         raise
 
+    activity = TurnActivityService(db)
+    turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
     return EventSourceResponse(
-        leased_event_stream(lease, _analysis_event_generator(workspace_id, db, resume_history=history)),
+        leased_event_stream(
+            lease,
+            _analysis_event_generator(workspace_id, db, resume_history=history, turn_id=turn_id),
+        ),
         media_type="text/event-stream"
     )
 
@@ -168,11 +212,12 @@ class DeepModeRequest(BaseModel):
     criterios: Optional[dict] = None
 
 
-async def _deep_mode_event_generator(
+async def _deep_mode_batch_event_generator(
     workspace_id: str,
     candidate_ids: List[int],
     db: Session,
     criterios: Optional[dict] = None,
+    turn_id: Optional[str] = None,
 ) -> AsyncGenerator[dict, None]:
     """
     Generator async for deep mode multi-candidate evaluation.
@@ -188,9 +233,20 @@ async def _deep_mode_event_generator(
         criterios = json.loads(ws.criterios_json) if ws.criterios_json else {}
 
     agent_service = MaestroAgentService()
+    activity = TurnActivityService(db) if turn_id else None
+    turn_status = "completed"
 
     try:
         # Step 1: Notify start
+        if activity is not None:
+            activity.record_event(
+                workspace_id,
+                turn_id,
+                AgentEvent(
+                    AgentEventType.PIPELINE_STEP,
+                    {"step": "deep_mode", "status": "started", "step_id": "deep_mode"},
+                ),
+            )
         yield {
             "event": "deep_mode_start",
             "data": json.dumps({
@@ -210,6 +266,15 @@ async def _deep_mode_event_generator(
 
         avaliacoes = []
         for i, cid in enumerate(candidate_ids, 1):
+            if activity is not None:
+                activity.record_event(
+                    workspace_id,
+                    turn_id,
+                    AgentEvent(
+                        AgentEventType.PIPELINE_STEP,
+                        {"step": f"candidate:{cid}", "status": "evaluating", "step_id": f"candidate:{cid}"},
+                    ),
+                )
             yield {
                 "event": "candidate_evaluating",
                 "data": json.dumps({
@@ -255,7 +320,7 @@ async def _deep_mode_event_generator(
                         "event": "candidate_error",
                         "data": json.dumps({
                             "candidate_id": cid,
-                            "erro": str(e),
+                            "erro": "A execução encontrou um erro.",
                         }, ensure_ascii=False)
                     }
                     await asyncio.sleep(0)
@@ -295,11 +360,15 @@ async def _deep_mode_event_generator(
         await asyncio.sleep(0)
 
     except Exception as e:
+        turn_status = "failed"
         logger.exception(f"Erro no deep mode SSE do workspace {workspace_id}: {e}")
         yield {
             "event": "error",
-            "data": json.dumps({"mensagem": str(e)}, ensure_ascii=False)
+            "data": json.dumps({"mensagem": "A execução encontrou um erro."}, ensure_ascii=False)
         }
+    finally:
+        if activity is not None:
+            activity.finish_turn(workspace_id, turn_id, status=turn_status)
 
 
 @router.post(
@@ -316,12 +385,24 @@ async def deep_mode_stream(
     if len(req.candidate_ids) > 15:
         raise HTTPException(status_code=400, detail="Máximo de 15 candidatos por avaliação")
 
+    ws = db.query(Workspace).filter_by(id=workspace_id).first()
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    conversation = db.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc()).first()
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    activity = TurnActivityService(db)
+    turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
+
     return EventSourceResponse(
-        _deep_mode_event_generator(
+        _deep_mode_batch_event_generator(
             workspace_id=workspace_id,
             candidate_ids=req.candidate_ids,
             db=db,
             criterios=req.criterios,
+            turn_id=turn_id,
         ),
         media_type="text/event-stream"
     )
@@ -341,18 +422,67 @@ async def start_single_candidate_analysis(
     ws = service.get_workspace(db, workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
-        
+    conversation = service.get_conversation(db, workspace_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
     try:
-        lease = acquire_workspace_lease(service, db, workspace_id, ws.sdk_conversation_id)
+        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    activity = TurnActivityService(db)
+    turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
     return EventSourceResponse(
-        leased_event_stream(lease, _deep_mode_event_generator(workspace_id, candidate_id, db)),
+        leased_event_stream(lease, _deep_mode_event_generator(workspace_id, candidate_id, db, turn_id=turn_id)),
         media_type="text/event-stream",
         ping=15,
     )
 
-async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: Session):
+def _safe_subagent_identifier(value: object, fallback: str) -> str:
+    value = value if isinstance(value, str) else fallback
+    value = value.strip()
+    if not value or len(value) > 120 or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-" for char in value):
+        return fallback
+    return value
+
+
+def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
+    """Turn legacy SDK event objects into the platform's safe event boundary."""
+    raw_type = getattr(event, "event_type", AgentEventType.MESSAGE)
+    try:
+        event_type = raw_type if isinstance(raw_type, AgentEventType) else AgentEventType(raw_type)
+    except (TypeError, ValueError):
+        event_type = AgentEventType.MESSAGE
+
+    raw_payload = getattr(event, "payload", {})
+    payload = raw_payload if isinstance(raw_payload, dict) else {}
+    safe_payload: dict[str, object] = {}
+    tool_name = getattr(event, "tool_name", None) or payload.get("tool_name") or payload.get("name")
+    if isinstance(tool_name, str):
+        safe_payload["tool_name"] = tool_name
+    if event_type is AgentEventType.TOOL_RESULT:
+        status = getattr(event, "status", None) or payload.get("status")
+        if isinstance(status, str):
+            safe_payload["status"] = status
+        if getattr(event, "error", None) or payload.get("error"):
+            safe_payload["error"] = True
+    elif event_type is AgentEventType.CHECKPOINT:
+        args = getattr(event, "tool_args", None)
+        args = args if isinstance(args, dict) else payload
+        safe_payload = {"pergunta": args.get("pergunta") or args.get("mensagem"), "opcoes": args.get("opcoes")}
+    elif event_type is AgentEventType.MESSAGE:
+        text = payload.get("text") or payload.get("content")
+        if isinstance(text, str):
+            safe_payload["text"] = text
+    elif event_type is AgentEventType.PIPELINE_STEP:
+        for key in ("step", "status", "current", "total", "completed", "count"):
+            if key in payload:
+                safe_payload[key] = payload[key]
+
+    timestamp = getattr(event, "timestamp", None)
+    return AgentEvent(event_type, safe_payload, timestamp=timestamp) if timestamp else AgentEvent(event_type, safe_payload), _safe_subagent_identifier(getattr(event, "run_id", None), "deep-analyzer")
+
+
+async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: Session, turn_id: Optional[str] = None):
     """Gera eventos SSE para análise de um único candidato, incluindo checkpoints e thoughts."""
     from app.services.maestro_agent import MaestroAgentService
     from app.domain.agent_contract import AgentInputContext
@@ -371,77 +501,70 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
     )
     
     agent = MaestroAgentService()
+    activity = TurnActivityService(db) if turn_id else None
+    turn_status = "completed"
     
     # Notifica frontend que o subagente iniciou
     subagent_id = f"deep_analyzer_{candidate_id}"
-    yield {"event": "thought", "data": json.dumps({"tipo": "thought", "mensagem": f"[{subagent_id}] Inicializando análise profunda...", "subagent_id": subagent_id})}
+    initial_event = AgentEvent(AgentEventType.THOUGHT, {})
+    if activity is not None:
+        activity.record_event(workspace_id, turn_id, initial_event, subagent_id=subagent_id)
+    yield {"event": "thought", "data": json.dumps({"summary": "O agente atualizou o raciocínio.", "subagent_id": subagent_id})}
     
     try:
-        async for agent_event in agent.stream_run(context, db):
-            # Extract dynamic subagent_id if present
-            current_subagent_id = getattr(agent_event, "run_id", subagent_id) or subagent_id
-            
-            # Inject subagent_id into payload
-            payload = agent_event.model_dump()
-            if "payload" not in payload:
-                payload["payload"] = {}
-            payload["payload"]["subagent_id"] = current_subagent_id
-            
-            if agent_event.event_type == "tool_call" and agent_event.tool_name == "solicitar_decisao_usuario":
+        async for raw_agent_event in agent.stream_run(context, db):
+            safe_event, current_subagent_id = _coerce_legacy_agent_event(raw_agent_event)
+            current_subagent_id = _safe_subagent_identifier(current_subagent_id, subagent_id)
+            if activity is not None:
+                activity.record_event(workspace_id, turn_id, safe_event, subagent_id=current_subagent_id)
+
+            tool_name = safe_event.payload.get("tool_name")
+            if safe_event.event_type is AgentEventType.TOOL_CALL and tool_name == "solicitar_decisao_usuario":
                 # Emite evento checkpoint
                 yield {
                     "event": "checkpoint",
-                    "data": json.dumps({
-                        "tipo": "checkpoint",
-                        "checkpoint_id": "checkpoint_" + str(candidate_id),
-                        "mensagem": agent_event.tool_args.get("pergunta", "Decisão necessária"),
-                        "opcoes": agent_event.tool_args.get("opcoes", []),
-                        "subagent_id": current_subagent_id
-                    })
+                    "data": json.dumps({**public_agent_event_payload(AgentEvent(AgentEventType.CHECKPOINT, safe_event.payload)), "checkpoint_id": "checkpoint_" + str(candidate_id), "subagent_id": current_subagent_id})
                 }
-            elif agent_event.event_type == "tool_result" and agent_event.tool_name == "extrair_tabela_de_precos":
+            elif safe_event.event_type is AgentEventType.TOOL_RESULT and tool_name == "extrair_tabela_de_precos":
                 # Emit standard tool result first
                 yield {
-                    "event": agent_event.event_type,
-                    "data": json.dumps(payload)
+                    "event": safe_event.event_type.value,
+                    "data": json.dumps({**public_agent_event_payload(safe_event), "subagent_id": current_subagent_id})
                 }
-                
-                # Intercept and emit maestro:item_extraido for each item
-                tool_data = agent_event.payload or {}
-                items = tool_data.get("itens", [])
-                for idx, item in enumerate(items):
+                # Item contents are tool results; expose only an ordinal marker.
+                for idx in range(int(getattr(raw_agent_event, "item_count", 0) or 0)):
                     yield {
                         "event": "maestro:item_extraido",
                         "data": json.dumps({
                             "subagent_id": current_subagent_id,
-                            "candidate_id": candidate_id,
                             "item_index": idx,
-                            "item_data": item
                         })
                     }
             else:
                 yield {
-                    "event": agent_event.event_type,
-                    "data": json.dumps(payload)
+                    "event": safe_event.event_type.value,
+                    "data": json.dumps({**public_agent_event_payload(safe_event), "subagent_id": current_subagent_id})
                 }
     except Exception as e:
         logger.exception(f"Exception during subagent execution for candidate {candidate_id}: {e}")
-        error_msg = f"Erro de execução do agente: {e}"
-        # Emit thought error
+        turn_status = "failed"
+        safe_error = AgentEvent(AgentEventType.ERROR, {})
+        if activity is not None:
+            activity.record_event(workspace_id, turn_id, safe_error, subagent_id=subagent_id)
         yield {
             "event": "thought",
             "data": json.dumps({
-                "tipo": "thought",
-                "mensagem": f"[{subagent_id}] ❌ Falha crítica: {error_msg}",
-                "subagent_id": subagent_id
+                "summary": "A execução encontrou um erro.",
+                "subagent_id": subagent_id,
             })
         }
-        # Emit tool_result error fallback
         yield {
-            "event": "tool_result",
+            "event": "error",
             "data": json.dumps({
-                "tool_name": "unknown",
-                "error": error_msg,
-                "payload": {"status": "erro", "erro": error_msg, "subagent_id": subagent_id}
+                "mensagem": "A execução encontrou um erro.",
+                "subagent_id": subagent_id,
             })
         }
+    finally:
+        if activity is not None:
+            activity.finish_turn(workspace_id, turn_id, status=turn_status)

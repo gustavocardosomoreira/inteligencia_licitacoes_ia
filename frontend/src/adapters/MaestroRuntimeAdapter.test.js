@@ -12,6 +12,7 @@ import {
   serializeWorkspaceChatMessage,
   hydrateWorkspaceChatMessage,
   hydrateWorkspaceChatHistory,
+  hydrateWorkspaceTurnActivity,
   completeWorkspaceChatSnapshot,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
@@ -46,6 +47,43 @@ describe('extractUserText - content serialization (regression: [object Object] b
 });
 
 describe('workspace chat persistence', () => {
+  it('hydrates only safe per-turn activity and never exposes tool payloads', () => {
+    const hydrated = hydrateWorkspaceTurnActivity([
+      {
+        id: 1,
+        turn_id: 'turn-1',
+        sequence: 0,
+        event_type: 'tool',
+        status: 'started',
+        summary: 'Executando buscar_pncp.',
+        metadata: { tool_name: 'buscar_pncp', arguments: { api_key: 'secret' } },
+        created_at: '2026-08-30T10:00:00Z',
+      },
+      {
+        id: 2,
+        turn_id: 'turn-1',
+        sequence: 1,
+        event_type: 'reasoning',
+        status: 'progress',
+        summary: 'O agente atualizou o raciocínio.',
+        metadata: {},
+        created_at: '2026-08-30T10:00:01Z',
+      },
+    ]);
+
+    expect(hydrated.activity).toHaveLength(2);
+    expect(hydrated.activity[0]).not.toHaveProperty('metadata.arguments');
+    expect(hydrated.thoughts).toEqual([
+      {
+        id: 'activity-2',
+        text: 'O agente atualizou o raciocínio.',
+        timestamp: '2026-08-30T10:00:01Z',
+        subagent_id: undefined,
+      },
+    ]);
+    expect(JSON.stringify(hydrated)).not.toContain('secret');
+  });
+
   it('completes a stale stream snapshot before persisting after a backend restart', () => {
     const userMessage = {
       id: 'user-1', role: 'user', content: [{ type: 'text', text: 'Qual foi a primeira mensagem?' }],

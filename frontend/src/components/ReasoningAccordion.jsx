@@ -163,22 +163,45 @@ export default function ReasoningAccordion({
 /**
  * GroupedReasoning — Renders all subagent groups + main agent thoughts.
  */
-export function GroupedReasoning({ thoughts = [], isStreaming = false, onCitationClick, onInspectSubagent }) {
+export function GroupedReasoning({
+  thoughts = [],
+  activity,
+  showReasoning = true,
+  isStreaming = false,
+  onCitationClick,
+  onInspectSubagent,
+}) {
+  const hasActivityProjection = Array.isArray(activity);
+  const normalizedActivity = useMemo(() => (hasActivityProjection ? activity : [])
+    .filter((item) => showReasoning || item.event_type !== 'reasoning')
+    .map((item) => ({
+      id: `activity-${item.id}`,
+      text: item.summary,
+      timestamp: item.created_at,
+      subagent_id: item.subagent_id,
+      tool_name: item.metadata?.tool_name,
+      error: item.event_type === 'error',
+    })), [activity, hasActivityProjection, showReasoning]);
+  // Activity is the source for the shared pill whenever the adapter supplies
+  // a projection (including an empty one). The omitted prop preserves the
+  // standalone component's legacy thoughts-only behavior.
+  const visibleThoughts = hasActivityProjection ? normalizedActivity : thoughts;
+
   const subagentIds = useMemo(() => {
     const ids = new Set();
-    thoughts.forEach((t) => {
+    visibleThoughts.forEach((t) => {
       if (t.subagent_id) ids.add(t.subagent_id);
     });
     return Array.from(ids);
-  }, [thoughts]);
+  }, [visibleThoughts]);
 
-  if (thoughts.length === 0) return null;
+  if (visibleThoughts.length === 0) return null;
 
   return (
     <div className="grouped-reasoning">
       {/* Main agent thoughts */}
       <ReasoningAccordion
-        thoughts={thoughts}
+        thoughts={visibleThoughts}
         subagentId={null}
         isStreaming={isStreaming}
         onCitationClick={onCitationClick}
@@ -189,7 +212,7 @@ export function GroupedReasoning({ thoughts = [], isStreaming = false, onCitatio
       {subagentIds.map((id) => (
         <ReasoningAccordion
           key={id}
-          thoughts={thoughts}
+          thoughts={visibleThoughts}
           subagentId={id}
           isStreaming={isStreaming}
           onCitationClick={onCitationClick}

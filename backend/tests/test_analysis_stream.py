@@ -50,12 +50,14 @@ async def test_deep_mode_event_generator_exception_handling():
         assert len(events) >= 2
         assert events[0]["event"] == "thought"
         
-        # Then the iterator raises exception, generator catches it and yields two error events
+        # Then the iterator raises exception, generator catches it without
+        # forwarding provider exception details to the browser.
         thought_err = events[-2]
-        tool_err = events[-1]
+        error_event = events[-1]
 
         assert thought_err["event"] == "thought"
-        assert "Fake LLM Error" in json.loads(thought_err["data"])["mensagem"]
-
-        assert tool_err["event"] == "tool_result"
-        assert "Fake LLM Error" in json.loads(tool_err["data"])["error"]
+        assert json.loads(thought_err["data"])["summary"] == "A execução encontrou um erro."
+        assert error_event["event"] == "error"
+        error_data = json.loads(error_event["data"])
+        assert error_data["mensagem"] == "A execução encontrou um erro."
+        assert "Fake LLM Error" not in json.dumps(events)

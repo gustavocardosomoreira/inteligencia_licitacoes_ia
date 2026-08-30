@@ -1148,7 +1148,7 @@ class WorkspaceService:
         # Replace existing messages
         db.query(WorkspaceChat).filter_by(
             workspace_id=workspace_id, conversation_id=conversation.id
-        ).delete(synchronize_session=False)
+        ).delete(synchronize_session="fetch")
 
         new_chats = []
         for msg in messages:

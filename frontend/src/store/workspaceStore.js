@@ -50,7 +50,7 @@ export const useWorkspaceStore = create((set, get) => ({
   evaluatingCandidateIds: [],
 
   // Multi-Thread State
-  threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null }],
+  threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], activity: [], sdkConversationId: null }],
   activeThreadId: 'default',
   conversationsLoadedForWorkspace: null,
 
@@ -134,7 +134,7 @@ export const useWorkspaceStore = create((set, get) => ({
       selectedCandidateDetail: null,
       isPreviewOpen: false,
       expandedCandidateId: null,
-      threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null }],
+      threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], activity: [], sdkConversationId: null }],
       activeThreadId: 'default',
       conversationsLoadedForWorkspace: null,
     });
@@ -154,6 +154,7 @@ export const useWorkspaceStore = create((set, get) => ({
         updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : undefined,
         messages: [],
         thoughts: [],
+        activity: [],
         sdkConversationId: conversation.sdk_conversation_id || null,
       }));
       if (threads.length > 0) {
@@ -190,6 +191,7 @@ export const useWorkspaceStore = create((set, get) => ({
         updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : undefined,
         messages: [],
         thoughts: [],
+        activity: [],
         sdkConversationId: conversation.sdk_conversation_id || null,
       };
       set(state => ({
@@ -229,6 +231,7 @@ export const useWorkspaceStore = create((set, get) => ({
             updatedAt: replacement.updated_at ? new Date(replacement.updated_at).getTime() : undefined,
             messages: [],
             thoughts: [],
+            activity: [],
             sdkConversationId: replacement.sdk_conversation_id || null,
           });
         }
@@ -310,6 +313,7 @@ export const useWorkspaceStore = create((set, get) => ({
 
       const ws = await res.json();
       set({ currentWorkspace: ws, isLoadingWorkspace: false, activeTab: 'workspace' });
+      await get().loadConversations(ws.id);
       await get().loadCandidates(ws.id);
       get().fetchWorkspacesHistory();
       return ws;
