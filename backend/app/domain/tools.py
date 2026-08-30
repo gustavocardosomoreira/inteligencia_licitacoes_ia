@@ -1,7 +1,6 @@
 import os
 import json
 import uuid
-import numpy as np
 import logging
 from typing import List, Dict, Any, Optional, Union
 from sqlalchemy.orm import Session
@@ -403,6 +402,10 @@ def create_domain_tools(
                 "metodo_extracao": bundle.metodo_extracao,
                 "arquivo_id": bundle.file_id,
                 "source_type": bundle.source_type,
+                # Keep the grounded source alongside the LLM answer.  Price
+                # extraction must consume this field, never ``resposta``.
+                "texto": texto,
+                "file_path": bundle.raw_text_path,
                 "raw_text_path": bundle.raw_text_path,
             }
         except Exception as e:
@@ -445,53 +448,66 @@ def create_domain_tools(
         """
         return {"tool_name": "destacar_candidato", "arguments": {"candidate_id": str(candidate_id)}}
 
-    def gerar_relatorio_art23() -> Dict[str, Any]:
+    def gerar_relatorio_art23(
+        referential_revision: Optional[str] = None,
+        homologated_search_exhausted: bool = False,
+        objective: str = "neutral",
+    ) -> Dict[str, Any]:
+        """Project the Art. 23 report from PriceObservations only.
+
+        Candidate cards and deep-analysis JSON remain useful workspace
+        context, but their estimated values are legacy inputs and can never
+        become report statistics through this domain tool.
         """
-        Gera o relatório estatístico de Pesquisa de Preços conforme o Art. 23 da Lei 14.133/2021
-        com base em todas as análises concluídas do workspace.
-        """
-        candidates = db.query(WorkspaceCandidate).filter(
-            WorkspaceCandidate.workspace_id == workspace_id,
-            WorkspaceCandidate.analise_profunda_status == "analyzed"
+        candidates = db.query(WorkspaceCandidate).filter_by(
+            workspace_id=workspace_id
         ).all()
+        revision = referential_revision or price_evidence_svc.latest_referential_revision(
+            db, workspace_id
+        )
+        projection = None
+        if revision:
+            projection = price_evidence_svc.report_projection(
+                db,
+                workspace_id,
+                referential_revision=revision,
+                homologated_search_exhausted=homologated_search_exhausted,
+                objective=objective,
+            )
 
-        valores = []
-        for c in candidates:
-            if c.valor_estimado:
-                valores.append(c.valor_estimado)
-            elif c.analise_profunda_json:
-                try:
-                    data = json.loads(c.analise_profunda_json)
-                    if data.get("valores_encontrados") and data.get("valor_global_estimado"):
-                        valores.append(float(data["valor_global_estimado"]))
-                except Exception:
-                    pass
-
-        if not valores:
-            return {
-                "workspace_id": workspace_id,
-                "total_analisados": len(candidates),
-                "media": 0.0,
-                "mediana": 0.0,
-                "p25": 0.0,
-                "p75": 0.0,
-                "quorum_alcançado": False
-            }
-
-        arr = np.array(valores)
-        media = float(np.mean(arr))
-        mediana = float(np.median(arr))
-        p25 = float(np.percentile(arr, 25))
-        p75 = float(np.percentile(arr, 75))
-
+        statistics_payload = (projection or {}).get("primary_statistics") or {
+            "quantidade_amostras": 0,
+            "media": 0.0,
+            "mediana": 0.0,
+            "p25": 0.0,
+            "p75": 0.0,
+        }
+        collection = (projection or {}).get("collection") or {
+            "referential_revision": revision,
+            "direct_observations": 0,
+            "distinct_sources": 0,
+            "target_direct_observations": price_evidence_svc.policy.target_direct_observations,
+            "minimum_direct_observations": price_evidence_svc.policy.minimum_direct_observations,
+            "minimum_met": False,
+            "target_met": False,
+            "limitation_required": False,
+            "below_minimum": True,
+            "legacy_candidate_values_excluded": True,
+        }
         return {
             "workspace_id": workspace_id,
-            "total_analisados": len(candidates),
-            "media": media,
-            "mediana": mediana,
-            "p25": p25,
-            "p75": p75,
-            "quorum_alcançado": len(candidates) >= 5
+            "referential_revision": revision,
+            "total_candidatos": len(candidates),
+            "total_analisados": collection.get("direct_observations", 0),
+            "media": statistics_payload.get("media", 0.0),
+            "mediana": statistics_payload.get("mediana", 0.0),
+            "p25": statistics_payload.get("p25", 0.0),
+            "p75": statistics_payload.get("p75", 0.0),
+            "quorum_alcançado": bool(collection.get("minimum_met", False)),
+            "meta_alcancada": bool(collection.get("target_met", False)),
+            "collection": collection,
+            "price_evidence": projection,
+            "legacy_candidate_values_excluded": True,
         }
 
     def _search_value(result: Any, *names: str) -> Optional[float]:

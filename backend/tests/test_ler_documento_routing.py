@@ -100,6 +100,7 @@ class TestLerDocumentoSourceRouting:
                 101,
                 source_type="ata", url_direta=None)
             assert "resposta" in result
+            assert result["texto"] == "A" * 100
 
     def test_contrato_file_routes_with_source_type_contrato(self, db_session):
         """File found in contratos_json -> source_type='contrato'."""
