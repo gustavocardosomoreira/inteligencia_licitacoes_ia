@@ -13,6 +13,8 @@ import {
   hydrateWorkspaceChatMessage,
   hydrateWorkspaceChatHistory,
   hydrateWorkspaceTurnActivity,
+  hydrateWorkspaceTurns,
+  projectLiveTurnActivity,
   completeWorkspaceChatSnapshot,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
@@ -102,6 +104,91 @@ describe('workspace chat persistence', () => {
     expect(persisted.map(serializeWorkspaceChatMessage)).toEqual([
       { role: 'user', content: 'Qual foi a primeira mensagem?', reasoning: null },
       { role: 'assistant', content: 'Você perguntou sobre a primeira mensagem.', reasoning: null },
+    ]);
+  });
+
+  it('hydrates safe parent/child trajectory attribution without private fields', () => {
+    const hydrated = hydrateWorkspaceTurnActivity([
+      {
+        id: 'activity-child',
+        turn_id: 'turn-child',
+        trajectory_id: 'child-public-1',
+        parent_turn_id: 'turn-parent',
+        trajectory_kind: 'child',
+        trajectory_label: 'Deep document analysis',
+        event_type: 'reasoning',
+        status: 'progress',
+        summary: 'O agente atualizou o raciocínio.',
+        metadata: { provider_payload: { secret: 'omit' } },
+      },
+      {
+        id: 'activity-invalid',
+        turn_id: 'turn-child',
+        trajectory_id: 'private/id',
+        parent_turn_id: 'turn-parent',
+        trajectory_kind: 'child',
+        event_type: 'reasoning',
+        status: 'progress',
+        metadata: {},
+      },
+    ]);
+
+    expect(hydrated.activity[0]).toMatchObject({
+      trajectory_id: 'child-public-1',
+      parent_turn_id: 'turn-parent',
+      trajectory_kind: 'child',
+      trajectory_label: 'Deep document analysis',
+    });
+    expect(hydrated.activity[1]).not.toHaveProperty('trajectory_id');
+    expect(hydrated.thoughts[0]).toMatchObject({
+      subagent_id: 'child-public-1',
+      trajectory_id: 'child-public-1',
+      parent_turn_id: 'turn-parent',
+    });
+    expect(JSON.stringify(hydrated)).not.toContain('secret');
+
+    expect(projectLiveTurnActivity('thought', {
+      trajectory_id: 'child-public-1',
+      summary: 'O agente atualizou o raciocínio.',
+    })).toMatchObject({ trajectory_id: 'child-public-1' });
+  });
+
+  it('hydrates child lifecycle outcomes for the related window', () => {
+    expect(hydrateWorkspaceTurns([
+      {
+        id: 'turn-child',
+        workspace_id: 'workspace',
+        conversation_id: 'conversation',
+        trajectory_id: 'child-public-1',
+        parent_turn_id: 'turn-parent',
+        trajectory_kind: 'child',
+        outcome_status: 'stopped',
+      },
+      {
+        id: 'unsafe',
+        outcome_status: 'provider-secret',
+        trajectory_kind: 'provider-private',
+      },
+    ])).toEqual([
+      {
+        id: 'turn-child',
+        workspace_id: 'workspace',
+        conversation_id: 'conversation',
+        trajectory_id: 'child-public-1',
+        parent_turn_id: 'turn-parent',
+        trajectory_kind: 'child',
+        outcome_status: 'stopped',
+        started_at: null,
+        completed_at: null,
+      },
+      {
+        id: 'unsafe',
+        workspace_id: undefined,
+        conversation_id: undefined,
+        outcome_status: 'failed',
+        started_at: null,
+        completed_at: null,
+      },
     ]);
   });
 

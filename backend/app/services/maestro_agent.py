@@ -18,6 +18,7 @@ from app.domain.tools import create_domain_tools
 from app.llm.router import RouterLLM
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
+from app.services.workspace_trajectory import normalize_sdk_trajectory_id
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,26 @@ class WorkspaceAgentRuntime:
         self._agent_factory = agent_factory
 
     @staticmethod
+    def _deep_analysis_subagent() -> agy_types.SubagentConfig:
+        """Describe the one supported child trajectory to the AGY harness.
+
+        AGY owns the child loop after ``start_subagent`` is called.  The child
+        has no subagent capability of its own, which keeps unsupported nested
+        trajectories out of the public contract.
+        """
+        return agy_types.SubagentConfig(
+            name="deep-document-analysis",
+            description="Analisa profundamente os documentos do candidato solicitado.",
+            system_instructions=(
+                "Execute a análise profunda solicitada pelo Maestro. "
+                "Retorne achados estruturados, evidências e limitações; "
+                "não inicie subagentes adicionais."
+            ),
+            capabilities=agy_types.SubagentCapabilities(enabled_tools=[]),
+            tools=[],
+        )
+
+    @staticmethod
     def _event_for(chunk: Any) -> AgentEvent:
         if isinstance(chunk, agy_types.Thought):
             return AgentEvent(AgentEventType.THOUGHT, {"text": chunk.text})
@@ -130,6 +151,63 @@ class WorkspaceAgentRuntime:
                 payload["status"] = "completed"
             return AgentEvent(AgentEventType.TOOL_RESULT, payload)
         return AgentEvent(AgentEventType.MESSAGE, {"text": str(chunk)})
+
+    @classmethod
+    def _events_for_step(cls, step: Any) -> list[AgentEvent]:
+        """Map a low-level AGY step while retaining only its public id.
+
+        ``receive_chunks`` intentionally omits trajectory attribution.  The
+        low-level stream is used when available, but private step fields are
+        reduced to the existing AgentEvent contract before leaving the
+        runtime.
+        """
+        trajectory_id = normalize_sdk_trajectory_id(getattr(step, "trajectory_id", None))
+        step_index = getattr(step, "step_index", None)
+        step_id = (
+            f"agy:{trajectory_id}:{step_index}"
+            if trajectory_id is not None and isinstance(step_index, int)
+            else None
+        )
+        step_type = getattr(step, "type", None)
+        step_type_value = getattr(step_type, "value", step_type)
+        events: list[AgentEvent] = []
+
+        def add(event: AgentEvent) -> None:
+            if trajectory_id is not None:
+                event.payload["trajectory_id"] = trajectory_id
+            if step_id is not None:
+                event.payload["step_id"] = step_id
+            events.append(event)
+
+        if step_type_value == "THINKING":
+            text = getattr(step, "thinking_delta", "") or getattr(step, "thinking", "")
+            add(AgentEvent(AgentEventType.THOUGHT, {"text": text}))
+        elif step_type_value == "TEXT_RESPONSE":
+            text = getattr(step, "content_delta", "") or getattr(step, "content", "")
+            add(AgentEvent(AgentEventType.MESSAGE, {"text": text}))
+        elif step_type_value == "TOOL_CALL":
+            tool_calls = getattr(step, "tool_calls", None) or []
+            if tool_calls:
+                for tool_call in tool_calls:
+                    event = cls._event_for(tool_call)
+                    add(event)
+            else:
+                add(AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": "ferramenta"}))
+        elif step_type_value == "FINISH":
+            add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"}))
+        elif step_type_value == "SYSTEM_MESSAGE":
+            add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "progress"}))
+        elif step_type_value == "COMPACTION":
+            add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "context", "status": "progress"}))
+        elif getattr(getattr(step, "status", None), "value", getattr(step, "status", None)) == "WAITING_FOR_USER":
+            add(AgentEvent(AgentEventType.CHECKPOINT, {"mensagem": "O agente aguarda uma decisão."}))
+        elif getattr(getattr(step, "status", None), "value", getattr(step, "status", None)) in {"ERROR", "CANCELED"}:
+            add(AgentEvent(AgentEventType.ERROR, {"mensagem": getattr(step, "error", "") or "A execução encontrou um erro."}))
+        else:
+            text = getattr(step, "content_delta", "") or getattr(step, "content", "")
+            if text:
+                add(AgentEvent(AgentEventType.MESSAGE, {"text": text}))
+        return events
 
     async def stream_run(self, context: AgentInputContext, db: Optional[Session] = None,
                          conversation_id: Optional[str] = None,
@@ -185,9 +263,12 @@ class WorkspaceAgentRuntime:
                     base_url=harness_base_url,
                     system_instructions=context.metadata.get("system_prompt", ""),
                     capabilities=CapabilitiesConfig(
-                        enabled_tools=[], compaction_threshold=50000
+                        enable_subagents=True,
+                        enabled_tools=[agy_types.BuiltinTools.START_SUBAGENT],
+                        compaction_threshold=50000,
                     ),
                     tools=tools,
+                    subagents=[self._deep_analysis_subagent()],
                     conversation_id=saved_id,
                     save_dir=storage_path,
                     session_continuation_mode=(
@@ -224,9 +305,17 @@ class WorkspaceAgentRuntime:
                         raise
                     persist_active_identity()
                     try:
-                        async for chunk in response.chunks:
-                            persist_active_identity()
-                            yield self._event_for(chunk)
+                        conversation = getattr(agent, "conversation", None)
+                        receive_steps = getattr(conversation, "receive_steps", None)
+                        if callable(receive_steps):
+                            async for step in receive_steps():
+                                persist_active_identity()
+                                for event in self._events_for_step(step):
+                                    yield event
+                        else:
+                            async for chunk in response.chunks:
+                                persist_active_identity()
+                                yield self._event_for(chunk)
                     finally:
                         persist_active_identity()
                     yield AgentEvent(

@@ -981,6 +981,13 @@ async def workspace_chat_stream(
                     "sequence": activity_row.sequence,
                     "created_at": activity_row.created_at.isoformat() if activity_row.created_at else None,
                 })
+                target_turn = activity_row.turn
+                payload.update({
+                    "trajectory_id": target_turn.trajectory_id,
+                    "parent_turn_id": target_turn.parent_turn_id,
+                    "trajectory_kind": target_turn.trajectory_kind,
+                    "trajectory_label": target_turn.trajectory_label,
+                })
                 yield {"event": event.event_type.value,
                        "data": json.dumps(payload, ensure_ascii=False)}
         except asyncio.CancelledError:

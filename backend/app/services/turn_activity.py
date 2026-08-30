@@ -18,12 +18,14 @@ from sqlalchemy.orm import Session
 
 from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceTurn, WorkspaceTurnActivity
 from app.domain.agent_contract import AgentEvent, AgentEventType
+from app.services.workspace_trajectory import WorkspaceTrajectoryService, event_sdk_trajectory_id
 
 
 _MAX_SUMMARY_LENGTH = 1_000
 _MAX_TOOL_NAME_LENGTH = 120
 _MAX_SUBAGENT_ID_LENGTH = 120
 _SAFE_IDENTIFIER = re.compile(r"^[a-zA-Z0-9_.:-]+$")
+_SAFE_TRAJECTORY_LABEL = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9 .:_-]{0,119}$")
 _SAFE_RUNTIME_ERROR_MESSAGES = frozenset({
     "Sessão AGY não encontrada.",
     "A conversa salva do agente é inválida e não pode ser retomada.",
@@ -51,6 +53,13 @@ def _safe_identifier(value: Any, *, limit: int) -> Optional[str]:
     if not value or len(value) > limit or not _SAFE_IDENTIFIER.fullmatch(value):
         return None
     return value
+
+
+def _safe_trajectory_label(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value if _SAFE_TRAJECTORY_LABEL.fullmatch(value) else None
 
 
 def _event_type(event: AgentEvent) -> AgentEventType:
@@ -146,6 +155,14 @@ def _safe_step_id(payload: dict[str, Any], fallback: str) -> str:
     return _safe_identifier(payload.get("step_id"), limit=180) or fallback
 
 
+def _with_trajectory(payload: dict[str, Any], projection: dict[str, Any]) -> dict[str, Any]:
+    """Attach only an application-safe trajectory id to a public envelope."""
+    trajectory_id = _safe_identifier(payload.get("trajectory_id"), limit=_MAX_SUBAGENT_ID_LENGTH)
+    if trajectory_id:
+        projection["trajectory_id"] = trajectory_id
+    return projection
+
+
 def project_agent_event(event: AgentEvent) -> dict[str, Any]:
     """Convert one agent event into a safe, displayable activity projection.
 
@@ -157,13 +174,13 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
     kind = _event_type(event)
 
     if kind is AgentEventType.THOUGHT:
-        return {
+        return _with_trajectory(payload, {
             "event_type": "reasoning",
-            "step_id": "reasoning",
+            "step_id": _safe_step_id(payload, "reasoning"),
             "status": "progress",
             "summary": "O agente atualizou o raciocínio.",
             "metadata": {},
-        }
+        })
 
     if kind is AgentEventType.TOOL_CALL:
         tool_name = _safe_identifier(
@@ -172,13 +189,13 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
         )
         metadata = {"tool_name": tool_name} if tool_name else {}
         label = tool_name or "ferramenta"
-        return {
+        return _with_trajectory(payload, {
             "event_type": "tool",
             "step_id": _safe_step_id(payload, f"tool:{label}"),
             "status": "started",
             "summary": f"Executando {label}.",
             "metadata": metadata,
-        }
+        })
 
     if kind is AgentEventType.TOOL_RESULT:
         tool_name = _safe_identifier(
@@ -188,25 +205,25 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
         failed = payload.get("status") in {"error", "failed", "erro", "falhou"} or bool(payload.get("error"))
         metadata = {"tool_name": tool_name} if tool_name else {}
         label = tool_name or "Ferramenta"
-        return {
+        return _with_trajectory(payload, {
             "event_type": "tool",
             "step_id": _safe_step_id(payload, f"tool:{label}"),
             "status": "failed" if failed else "completed",
             "summary": f"{label} {'falhou' if failed else 'concluída'}.",
             "metadata": metadata,
-        }
+        })
 
     if kind is AgentEventType.PIPELINE_STEP:
         metadata = _safe_progress_metadata(payload)
         step = metadata.get("step", "pipeline")
         status = metadata.get("status", "progress")
-        return {
+        return _with_trajectory(payload, {
             "event_type": "progress",
             "step_id": _safe_step_id(payload, f"pipeline:{step}"),
             "status": status,
             "summary": f"Etapa {step}: {status}.",
             "metadata": metadata,
-        }
+        })
 
     if kind is AgentEventType.CHECKPOINT:
         # The question/options are user-facing HITL content, unlike tool
@@ -215,42 +232,42 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
             payload.get("pergunta") or payload.get("mensagem"),
             fallback="O agente aguarda uma decisão.",
         )
-        return {
+        return _with_trajectory(payload, {
             "event_type": "checkpoint",
             "step_id": "checkpoint",
             "status": "awaiting_input",
             "summary": question,
             "metadata": {},
-        }
+        })
 
     if kind is AgentEventType.ERROR:
         # Runtime/provider exception strings can contain request data or
         # credentials. The UI receives the live error separately; durable
         # activity records only a stable generic outcome.
-        return {
+        return _with_trajectory(payload, {
             "event_type": "error",
             "step_id": "error",
             "status": "failed",
             "summary": "A execução encontrou um erro.",
             "metadata": {},
-        }
+        })
 
     if kind is AgentEventType.ARTIFACT:
-        return {
+        return _with_trajectory(payload, {
             "event_type": "artifact",
             "step_id": "artifact",
             "status": "available",
             "summary": "Um resultado estruturado está disponível.",
             "metadata": {},
-        }
+        })
 
-    return {
+    return _with_trajectory(payload, {
         "event_type": "message",
         "step_id": "response",
         "status": "updated",
         "summary": "Resposta atualizada.",
         "metadata": {},
-    }
+    })
 
 
 def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
@@ -260,16 +277,20 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
     available. SDK thoughts and tool boundaries are reduced to status-only
     envelopes so clients cannot accidentally render private payloads.
     """
-    payload = event.payload if isinstance(event.payload, dict) else {}
+    payload = dict(event.payload) if isinstance(event.payload, dict) else {}
+    # SDK trajectory ids are only correlation inputs. API routes replace them
+    # with the application-owned id from the persisted target turn after
+    # recording the event; never emit the SDK value from this generic helper.
+    payload.pop("trajectory_id", None)
     kind = _event_type(event)
     if kind is AgentEventType.THOUGHT:
-        return {"summary": "O agente atualizou o raciocínio."}
+        return _with_trajectory(payload, {"summary": "O agente atualizou o raciocínio."})
     if kind is AgentEventType.TOOL_CALL:
         tool_name = _safe_identifier(
             payload.get("tool_name") or payload.get("name") or payload.get("tool"),
             limit=_MAX_TOOL_NAME_LENGTH,
         )
-        return {"tool_name": tool_name, "status": "started"} if tool_name else {"status": "started"}
+        return _with_trajectory(payload, {"tool_name": tool_name, "status": "started"} if tool_name else {"status": "started"})
     if kind is AgentEventType.TOOL_RESULT:
         tool_name = _safe_identifier(
             payload.get("tool_name") or payload.get("name") or payload.get("tool"),
@@ -279,27 +300,27 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
         result = {"status": "failed" if failed else "completed"}
         if tool_name:
             result["tool_name"] = tool_name
-        return result
+        return _with_trajectory(payload, result)
     if kind is AgentEventType.PIPELINE_STEP:
-        return _safe_progress_metadata(payload)
+        return _with_trajectory(payload, _safe_progress_metadata(payload))
     if kind is AgentEventType.CHECKPOINT:
-        return {
+        return _with_trajectory(payload, {
             "pergunta": _bounded_text(
                 payload.get("pergunta") or payload.get("mensagem"),
                 fallback="O agente aguarda uma decisão.",
             ),
             "opcoes": _safe_checkpoint_options(payload.get("opcoes")),
-        }
+        })
     if kind is AgentEventType.ERROR:
-        return {"mensagem": "A execução encontrou um erro."}
+        return _with_trajectory(payload, {"mensagem": "A execução encontrou um erro."})
     if kind is AgentEventType.MESSAGE:
         text = payload.get("text")
         if not isinstance(text, str):
             text = payload.get("content")
-        return {"text": text if isinstance(text, str) else ""}
+        return _with_trajectory(payload, {"text": text if isinstance(text, str) else ""})
     if kind is AgentEventType.ARTIFACT:
-        return {"status": "available"}
-    return {}
+        return _with_trajectory(payload, {"status": "available"})
+    return _with_trajectory(payload, {})
 
 
 class TurnActivityService:
@@ -382,6 +403,8 @@ class TurnActivityService:
                 id=resolved_turn_id,
                 workspace_id=workspace_id,
                 conversation_id=self._conversation_id(workspace_id, conversation_id),
+                trajectory_id=resolved_turn_id,
+                trajectory_kind="main",
                 started_at=datetime.now(timezone.utc),
                 outcome_status="running",
             )
@@ -398,12 +421,26 @@ class TurnActivityService:
         conversation_id: Optional[str] = None,
         subagent_id: Optional[str] = None,
     ) -> WorkspaceTurnActivity:
+        target_turn_id = turn_id
+        target_subagent_id = subagent_id
+        trajectory_id = event_sdk_trajectory_id(event)
+        if trajectory_id is not None:
+            trajectory_service = WorkspaceTrajectoryService(self.db)
+            target_turn = trajectory_service.turn_for_event(
+                workspace_id,
+                turn_id,
+                event,
+                conversation_id=conversation_id,
+            )
+            target_turn_id = target_turn.id
+            if target_turn.id != turn_id:
+                target_subagent_id = target_turn.trajectory_id
         return self._append(
             workspace_id,
-            turn_id,
+            target_turn_id,
             project_agent_event(event),
             conversation_id=conversation_id,
-            subagent_id=subagent_id,
+            subagent_id=target_subagent_id,
             occurred_at=event.timestamp,
         )
 
@@ -415,7 +452,13 @@ class TurnActivityService:
         status: str = "completed",
         conversation_id: Optional[str] = None,
     ) -> Optional[WorkspaceTurn]:
-        safe_status = status if status in {"completed", "failed", "cancelled", "awaiting_input"} else "completed"
+        safe_status = status if status in {
+            "completed",
+            "failed",
+            "stopped",
+            "cancelled",
+            "awaiting_input",
+        } else "completed"
         turn = self.db.query(WorkspaceTurn).filter_by(
             id=turn_id,
             workspace_id=workspace_id,
@@ -425,6 +468,11 @@ class TurnActivityService:
             turn.outcome_status = safe_status
             turn.conversation_id = self._conversation_id(workspace_id, conversation_id) or turn.conversation_id
             self.db.commit()
+            WorkspaceTrajectoryService(self.db).finish_children(
+                workspace_id,
+                turn.id,
+                status=safe_status,
+            )
         return turn
 
     def list_activity(
@@ -484,6 +532,19 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
     status = _safe_identifier(row.status, limit=40) or "updated"
     step_id = _safe_identifier(row.step_id, limit=180) or f"{event_type}:activity"
     summary = _safe_activity_summary(event_type, status, metadata, row.summary)
+    turn = row.turn
+    trajectory_id = _safe_identifier(
+        getattr(turn, "trajectory_id", None), limit=_MAX_SUBAGENT_ID_LENGTH
+    )
+    parent_turn_id = _safe_identifier(
+        getattr(turn, "parent_turn_id", None), limit=180
+    )
+    trajectory_kind = (
+        getattr(turn, "trajectory_kind", None)
+        if getattr(turn, "trajectory_kind", None) in {"main", "child"}
+        else None
+    )
+    trajectory_label = _safe_trajectory_label(getattr(turn, "trajectory_label", None))
     return {
         "id": row.id,
         "workspace_id": row.workspace_id,
@@ -498,6 +559,10 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         "label": metadata.get("tool_name") or event_type,
         "detail": summary,
         "subagent_id": _safe_identifier(row.subagent_id, limit=_MAX_SUBAGENT_ID_LENGTH),
+        "trajectory_id": trajectory_id,
+        "parent_turn_id": parent_turn_id,
+        "trajectory_kind": trajectory_kind,
+        "trajectory_label": trajectory_label,
         "metadata": metadata,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
@@ -508,7 +573,14 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
     outcome_status = (
         turn.outcome_status
         if isinstance(turn.outcome_status, str)
-        and turn.outcome_status in {"running", "completed", "failed", "cancelled", "awaiting_input"}
+        and turn.outcome_status in {
+            "running",
+            "completed",
+            "failed",
+            "stopped",
+            "cancelled",
+            "awaiting_input",
+        }
         else "failed"
     )
     return {
@@ -518,4 +590,8 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
         "started_at": turn.started_at,
         "completed_at": turn.completed_at,
         "outcome_status": outcome_status,
+        "trajectory_id": _safe_identifier(turn.trajectory_id, limit=_MAX_SUBAGENT_ID_LENGTH),
+        "parent_turn_id": _safe_identifier(turn.parent_turn_id, limit=180),
+        "trajectory_kind": turn.trajectory_kind if turn.trajectory_kind in {"main", "child"} else None,
+        "trajectory_label": _safe_trajectory_label(turn.trajectory_label),
     }

@@ -217,6 +217,11 @@ class WorkspaceTurn(Base):
     __table_args__ = (
         Index("ix_workspace_turns_workspace_started", "workspace_id", "started_at"),
         Index("ix_workspace_turns_conversation", "workspace_id", "conversation_id"),
+        UniqueConstraint(
+            "parent_turn_id",
+            "sdk_trajectory_id",
+            name="uq_workspace_turns_parent_sdk_trajectory",
+        ),
     )
 
     id = Column(String, primary_key=True)
@@ -227,9 +232,30 @@ class WorkspaceTurn(Base):
     started_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     outcome_status = Column(String, nullable=False, default="running")
+    # A turn may be the main Maestro trajectory or one child trajectory
+    # delegated by it.  These fields are application-owned identifiers and do
+    # not expose the AGY protocol object or its private payload.
+    parent_turn_id = Column(
+        String, ForeignKey("workspace_turns.id"), nullable=True, index=True
+    )
+    trajectory_id = Column(String, nullable=True, index=True)
+    trajectory_kind = Column(String, nullable=True, default="main")
+    sdk_trajectory_id = Column(String, nullable=True)
+    trajectory_label = Column(String, nullable=True)
 
     workspace = relationship("Workspace", back_populates="turns")
     conversation = relationship("WorkspaceConversation", back_populates="turns")
+    parent = relationship(
+        "WorkspaceTurn",
+        remote_side=[id],
+        back_populates="children",
+    )
+    children = relationship(
+        "WorkspaceTurn",
+        back_populates="parent",
+        cascade="all, delete-orphan",
+        order_by="WorkspaceTurn.started_at",
+    )
     activities = relationship(
         "WorkspaceTurnActivity",
         back_populates="turn",

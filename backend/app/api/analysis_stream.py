@@ -19,6 +19,7 @@ from app.services.workspace_service import WorkspaceService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.api.workspace_endpoints import get_workspace_service
 from app.services.turn_activity import TurnActivityService, public_agent_event_payload
+from app.services.workspace_trajectory import normalize_sdk_trajectory_id
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +87,16 @@ async def _analysis_event_generator(
                 turn_status = "failed"
             payload = public_agent_event_payload(agent_event)
             if turn_id:
+                if activity_row is not None:
+                    target_turn = activity_row.turn
+                    payload.update({
+                        "trajectory_id": target_turn.trajectory_id,
+                        "parent_turn_id": target_turn.parent_turn_id,
+                        "trajectory_kind": target_turn.trajectory_kind,
+                        "trajectory_label": target_turn.trajectory_label,
+                    })
                 payload.update({
-                    "turn_id": turn_id,
+                    "turn_id": activity_row.turn_id if activity_row is not None else turn_id,
                     "activity_id": activity_row.id if activity_row is not None else None,
                     "step_id": activity_row.step_id if activity_row is not None else None,
                     "sequence": activity_row.sequence if activity_row is not None else None,
@@ -476,15 +485,7 @@ async def start_single_candidate_analysis(
         ping=15,
     )
 
-def _safe_subagent_identifier(value: object, fallback: str) -> str:
-    value = value if isinstance(value, str) else fallback
-    value = value.strip()
-    if not value or len(value) > 120 or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-" for char in value):
-        return fallback
-    return value
-
-
-def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
+def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, Optional[str]]:
     """Turn legacy SDK event objects into the platform's safe event boundary."""
     raw_type = getattr(event, "event_type", AgentEventType.MESSAGE)
     try:
@@ -495,6 +496,9 @@ def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
     raw_payload = getattr(event, "payload", {})
     payload = raw_payload if isinstance(raw_payload, dict) else {}
     safe_payload: dict[str, object] = {}
+    trajectory_id = normalize_sdk_trajectory_id(
+        getattr(event, "trajectory_id", None) or payload.get("trajectory_id")
+    )
     tool_name = getattr(event, "tool_name", None) or payload.get("tool_name") or payload.get("name")
     if isinstance(tool_name, str):
         safe_payload["tool_name"] = tool_name
@@ -517,8 +521,15 @@ def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
             if key in payload:
                 safe_payload[key] = payload[key]
 
+    if trajectory_id:
+        safe_payload["trajectory_id"] = trajectory_id
     timestamp = getattr(event, "timestamp", None)
-    return AgentEvent(event_type, safe_payload, timestamp=timestamp) if timestamp else AgentEvent(event_type, safe_payload), _safe_subagent_identifier(getattr(event, "run_id", None), "deep-analyzer")
+    agent_event = (
+        AgentEvent(event_type, safe_payload, timestamp=timestamp)
+        if timestamp
+        else AgentEvent(event_type, safe_payload)
+    )
+    return agent_event, trajectory_id
 
 
 async def _deep_mode_event_generator(
@@ -547,7 +558,11 @@ async def _deep_mode_event_generator(
         descricao_necessidade=ws.descricao_necessidade,
         criterios=criterios,
         maestro_instructions=ws.maestro_instructions or "",
-        user_message=f"Realize a análise profunda do candidato {candidate_id}.",
+        user_message=(
+            f"Como Maestro, delegue a análise profunda do candidato {candidate_id} "
+            "ao subagente deep-document-analysis usando start_subagent. "
+            "O Maestro deve apenas coordenar e apresentar o resultado seguro do filho."
+        ),
         chat_history=[],
         metadata=metadata,
     )
@@ -556,65 +571,80 @@ async def _deep_mode_event_generator(
     activity = TurnActivityService(db) if turn_id else None
     turn_status = "completed"
     
-    # Notifica frontend que o subagente iniciou
-    subagent_id = f"deep_analyzer_{candidate_id}"
+    # AGY creates the child through start_subagent. Until it exposes a public
+    # trajectory id, keep this initial parent event unattributed.
     initial_event = AgentEvent(AgentEventType.THOUGHT, {})
     if activity is not None:
-        activity.record_event(workspace_id, turn_id, initial_event, subagent_id=subagent_id)
-    yield {"event": "thought", "data": json.dumps({"summary": "O agente atualizou o raciocínio.", "subagent_id": subagent_id})}
+        activity.record_event(workspace_id, turn_id, initial_event)
+    yield {"event": "thought", "data": json.dumps({"summary": "O agente atualizou o raciocínio."})}
     
     try:
         async for raw_agent_event in agent.stream_run(context, db):
-            safe_event, current_subagent_id = _coerce_legacy_agent_event(raw_agent_event)
-            current_subagent_id = _safe_subagent_identifier(current_subagent_id, subagent_id)
+            safe_event, _ = _coerce_legacy_agent_event(raw_agent_event)
+            activity_row = None
             if activity is not None:
-                activity.record_event(workspace_id, turn_id, safe_event, subagent_id=current_subagent_id)
+                activity_row = activity.record_event(workspace_id, turn_id, safe_event)
+            public_payload = public_agent_event_payload(safe_event)
+            if activity_row is not None:
+                target_turn = activity_row.turn
+                public_payload.update({
+                    "trajectory_id": target_turn.trajectory_id,
+                    "parent_turn_id": target_turn.parent_turn_id,
+                    "trajectory_kind": target_turn.trajectory_kind,
+                    "trajectory_label": target_turn.trajectory_label,
+                })
 
             tool_name = safe_event.payload.get("tool_name")
             if safe_event.event_type is AgentEventType.TOOL_CALL and tool_name == "solicitar_decisao_usuario":
                 # Emite evento checkpoint
                 yield {
                     "event": "checkpoint",
-                    "data": json.dumps({**public_agent_event_payload(AgentEvent(AgentEventType.CHECKPOINT, safe_event.payload)), "checkpoint_id": "checkpoint_" + str(candidate_id), "subagent_id": current_subagent_id})
+                    "data": json.dumps({
+                        **public_agent_event_payload(AgentEvent(AgentEventType.CHECKPOINT, safe_event.payload)),
+                        **{
+                            key: public_payload[key]
+                            for key in ("trajectory_id", "parent_turn_id", "trajectory_kind", "trajectory_label")
+                            if public_payload.get(key) is not None
+                        },
+                        "checkpoint_id": "checkpoint_" + str(candidate_id),
+                    })
                 }
             elif safe_event.event_type is AgentEventType.TOOL_RESULT and tool_name == "extrair_tabela_de_precos":
                 # Emit standard tool result first
                 yield {
                     "event": safe_event.event_type.value,
-                    "data": json.dumps({**public_agent_event_payload(safe_event), "subagent_id": current_subagent_id})
+                    "data": json.dumps(public_payload)
                 }
                 # Item contents are tool results; expose only an ordinal marker.
                 for idx in range(int(getattr(raw_agent_event, "item_count", 0) or 0)):
                     yield {
                         "event": "maestro:item_extraido",
                         "data": json.dumps({
-                            "subagent_id": current_subagent_id,
+                            **({"trajectory_id": public_payload["trajectory_id"]} if public_payload.get("trajectory_id") else {}),
                             "item_index": idx,
                         })
                     }
             else:
                 yield {
                     "event": safe_event.event_type.value,
-                    "data": json.dumps({**public_agent_event_payload(safe_event), "subagent_id": current_subagent_id})
+                    "data": json.dumps(public_payload)
                 }
     except Exception as e:
         logger.exception(f"Exception during subagent execution for candidate {candidate_id}: {e}")
         turn_status = "failed"
         safe_error = AgentEvent(AgentEventType.ERROR, {})
         if activity is not None:
-            activity.record_event(workspace_id, turn_id, safe_error, subagent_id=subagent_id)
+            activity.record_event(workspace_id, turn_id, safe_error)
         yield {
             "event": "thought",
             "data": json.dumps({
                 "summary": "A execução encontrou um erro.",
-                "subagent_id": subagent_id,
             })
         }
         yield {
             "event": "error",
             "data": json.dumps({
                 "mensagem": "A execução encontrou um erro.",
-                "subagent_id": subagent_id,
             })
         }
     finally:

@@ -91,9 +91,12 @@ export default function ReasoningAccordion({
   const statusLabel = isStreaming
     ? `Pensando · ${filteredThoughts.length} passo${filteredThoughts.length === 1 ? '' : 's'}`
     : `Trabalhou por ${elapsed}`;
+  const trajectory = filteredThoughts.find((thought) => thought.trajectory_id) || {};
+  const displayLabel = trajectory.trajectory_label
+    || (trajectory.trajectory_id ? 'Trajetória filha' : (subagentId ? `Subagente ${subagentId}` : 'Agente'));
 
   return (
-    <section className="reasoning-accordion" aria-label={subagentId ? `Raciocínio do subagente ${subagentId}` : 'Raciocínio do agente'}>
+    <section className="reasoning-accordion" aria-label={subagentId ? `Raciocínio de ${displayLabel}` : 'Raciocínio do agente'}>
       <div className="reasoning-accordion__header">
         <button
           className="reasoning-accordion__trigger"
@@ -103,7 +106,7 @@ export default function ReasoningAccordion({
           {isExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
           {isStreaming ? <LoaderCircle size={13} className="reasoning-accordion__spinner" aria-hidden="true" /> : <Brain size={13} aria-hidden="true" />}
           <span className="reasoning-accordion__label">
-            {subagentId ? `Subagente ${subagentId} · ` : ''}{statusLabel}
+            {subagentId ? `${displayLabel} · ` : ''}{statusLabel}
           </span>
           {!isStreaming && unreadCount > 0 && (
             <span className="reasoning-accordion__badge">{unreadCount}</span>
@@ -117,9 +120,13 @@ export default function ReasoningAccordion({
               e.stopPropagation();
               onInspectSubagent({
                 subagent_id: subagentId,
-                name: `Subagente ${subagentId}`,
+                trajectory_id: trajectory.trajectory_id,
+                parent_turn_id: trajectory.parent_turn_id,
+                trajectory_kind: trajectory.trajectory_kind,
+                trajectory_label: trajectory.trajectory_label,
+                status: trajectory.status,
                 thoughts: filteredThoughts,
-                text: filteredThoughts.map((t) => t.text || JSON.stringify(t)).join('\n')
+                text: filteredThoughts.map((t) => t.text || '').filter(Boolean).join('\n')
               });
             }}
             className="interactive-chip"
@@ -178,7 +185,14 @@ export function GroupedReasoning({
       id: `activity-${item.id}`,
       text: item.summary,
       timestamp: item.created_at,
-      subagent_id: item.subagent_id,
+      subagent_id: item.trajectory_kind === 'child' || item.parent_turn_id
+        ? item.trajectory_id
+        : item.subagent_id,
+      trajectory_id: item.trajectory_id,
+      parent_turn_id: item.parent_turn_id,
+      trajectory_kind: item.trajectory_kind,
+      trajectory_label: item.trajectory_label,
+      status: item.status,
       tool_name: item.metadata?.tool_name,
       error: item.event_type === 'error',
     })), [activity, hasActivityProjection, showReasoning]);

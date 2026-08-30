@@ -488,6 +488,34 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
     assert '"status": "completed"' in response.text
 
 
+def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(
+            AgentEventType.MESSAGE,
+            {"text": "coordenação", "trajectory_id": "sdk-main"},
+        )
+        yield AgentEvent(
+            AgentEventType.MESSAGE,
+            {"text": "análise filha", "trajectory_id": "sdk-child"},
+        )
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+
+    assert response.status_code == 200
+    assert "sdk-main" not in response.text
+    assert "sdk-child" not in response.text
+    assert '"trajectory_kind": "child"' in response.text
+    assert '"parent_turn_id":' in response.text
+
+
 def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",

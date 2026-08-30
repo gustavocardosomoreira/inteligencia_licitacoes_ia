@@ -201,6 +201,44 @@ function safeActivitySummary(eventType, status, metadata, suppliedSummary) {
   return 'Resposta atualizada.';
 }
 
+const SAFE_TURN_STATUSES = new Set([
+  'running',
+  'completed',
+  'failed',
+  'stopped',
+  'cancelled',
+  'awaiting_input',
+]);
+
+/** Hydrate safe lifecycle envelopes returned alongside activity rows. */
+export function hydrateWorkspaceTurns(items) {
+  return (Array.isArray(items) ? items : [])
+    .filter((item) => item && safeActivityIdentifier(item.id, 200))
+    .map((item) => {
+      const turn = {
+        id: safeActivityIdentifier(item.id, 200),
+        workspace_id: safeActivityIdentifier(item.workspace_id, 200),
+        conversation_id: safeActivityIdentifier(item.conversation_id, 200),
+        outcome_status: SAFE_TURN_STATUSES.has(item.outcome_status)
+          ? item.outcome_status
+          : 'failed',
+        started_at: item.started_at || null,
+        completed_at: item.completed_at || null,
+      };
+      const trajectoryId = safeActivityIdentifier(item.trajectory_id);
+      const parentTurnId = safeActivityIdentifier(item.parent_turn_id, 200);
+      const trajectoryKind = safeActivityIdentifier(item.trajectory_kind, 40);
+      const trajectoryLabel = typeof item.trajectory_label === 'string'
+        ? item.trajectory_label.trim().slice(0, 120) || undefined
+        : undefined;
+      if (trajectoryId) turn.trajectory_id = trajectoryId;
+      if (parentTurnId) turn.parent_turn_id = parentTurnId;
+      if (trajectoryKind === 'main' || trajectoryKind === 'child') turn.trajectory_kind = trajectoryKind;
+      if (trajectoryLabel) turn.trajectory_label = trajectoryLabel;
+      return turn;
+    });
+}
+
 /** Hydrate the backend's allow-listed per-turn activity projection. */
 export function hydrateWorkspaceTurnActivity(items) {
   const activity = (Array.isArray(items) ? items : [])
@@ -209,7 +247,7 @@ export function hydrateWorkspaceTurnActivity(items) {
       const eventType = item.event_type;
       const status = safeActivityIdentifier(item.status, 40) || 'updated';
       const metadata = safeActivityMetadata(item.metadata);
-      return {
+      const hydratedItem = {
         id: String(item.id || `activity-${index}`),
         workspace_id: safeActivityIdentifier(item.workspace_id, 200),
         conversation_id: safeActivityIdentifier(item.conversation_id, 200),
@@ -225,6 +263,17 @@ export function hydrateWorkspaceTurnActivity(items) {
         created_at: item.created_at || null,
         updated_at: item.updated_at || item.created_at || null,
       };
+      const trajectoryId = safeActivityIdentifier(item.trajectory_id);
+      const parentTurnId = safeActivityIdentifier(item.parent_turn_id, 200);
+      const trajectoryKind = safeActivityIdentifier(item.trajectory_kind, 40);
+      const trajectoryLabel = typeof item.trajectory_label === 'string'
+        ? item.trajectory_label.trim().slice(0, 120) || undefined
+        : undefined;
+      if (trajectoryId) hydratedItem.trajectory_id = trajectoryId;
+      if (parentTurnId) hydratedItem.parent_turn_id = parentTurnId;
+      if (trajectoryKind) hydratedItem.trajectory_kind = trajectoryKind;
+      if (trajectoryLabel) hydratedItem.trajectory_label = trajectoryLabel;
+      return hydratedItem;
     });
 
   const thoughts = activity
@@ -233,7 +282,13 @@ export function hydrateWorkspaceTurnActivity(items) {
       id: `activity-${item.id}`,
       text: item.summary,
       timestamp: item.created_at,
-      subagent_id: item.subagent_id,
+      subagent_id: item.trajectory_kind === 'child' || item.parent_turn_id
+        ? item.trajectory_id
+        : item.subagent_id,
+      ...(item.trajectory_id ? { trajectory_id: item.trajectory_id } : {}),
+      ...(item.parent_turn_id ? { parent_turn_id: item.parent_turn_id } : {}),
+      ...(item.trajectory_kind ? { trajectory_kind: item.trajectory_kind } : {}),
+      ...(item.trajectory_label ? { trajectory_label: item.trajectory_label } : {}),
     }));
 
   return { activity, thoughts };
@@ -285,6 +340,10 @@ export function projectLiveTurnActivity(eventType, data = {}, index = 0) {
       count: data.count,
     },
     subagent_id: data.subagent_id,
+    ...(data.trajectory_id ? { trajectory_id: data.trajectory_id } : {}),
+    ...(data.parent_turn_id ? { parent_turn_id: data.parent_turn_id } : {}),
+    ...(data.trajectory_kind ? { trajectory_kind: data.trajectory_kind } : {}),
+    ...(data.trajectory_label ? { trajectory_label: data.trajectory_label } : {}),
     created_at: data.created_at || new Date().toISOString(),
   }]);
   return hydrated.activity[0] || null;
@@ -460,6 +519,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const messages = (activeThread?.messages?.length > 0) ? activeThread.messages : [WELCOME_MESSAGE];
   const activity = activeThread?.activity || [];
   const thoughts = activeThread?.thoughts || [];
+  const turns = activeThread?.turns || [];
   const activeCheckpoint = activeThread?.checkpointData || null;
   const sdkConversationId = activeThread?.sdkConversationId || null;
 
@@ -505,7 +565,13 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         id: `activity-${item.id}`,
         text: item.summary,
         timestamp: item.created_at,
-        subagent_id: item.subagent_id,
+        subagent_id: item.trajectory_kind === 'child' || item.parent_turn_id
+          ? item.trajectory_id
+          : item.subagent_id,
+        ...(item.trajectory_id ? { trajectory_id: item.trajectory_id } : {}),
+        ...(item.parent_turn_id ? { parent_turn_id: item.parent_turn_id } : {}),
+        ...(item.trajectory_kind ? { trajectory_kind: item.trajectory_kind } : {}),
+        ...(item.trajectory_label ? { trajectory_label: item.trajectory_label } : {}),
       }));
     updateThreadState(targetThreadId, { activity: safeActivity, thoughts: nextThoughts });
   }, [updateThreadState]);
@@ -653,7 +719,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       .then((data) => {
         if (!isMounted || !data || !Array.isArray(data.activity)) return;
         const hydrated = hydrateWorkspaceTurnActivity(data.activity);
-        updateThreadState(activeThreadId, hydrated);
+        updateThreadState(activeThreadId, {
+          ...hydrated,
+          turns: hydrateWorkspaceTurns(data.turns),
+        });
       })
       .catch((err) => {
         console.warn('Aviso ao carregar atividade do workspace:', err);
@@ -808,7 +877,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         try {
           const data = JSON.parse(event.data);
           recordLiveActivity('message', data);
-          const msgText = typeof data === 'string' ? data : (data.content || data.mensagem || JSON.stringify(data));
+          const msgText = typeof data === 'string'
+            ? data
+            : (typeof data.content === 'string'
+              ? data.content
+              : (typeof data.text === 'string' ? data.text : (data.mensagem || '')));
           accumulatedText += `\n\n${msgText}`;
           updateAssistantMessage(accumulatedText, currentThoughts);
         } catch (err) {
@@ -1114,6 +1187,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     messages,
     activity,
     thoughts,
+    turns,
     activeCheckpoint,
     sdkConversationId,
     setMessages,

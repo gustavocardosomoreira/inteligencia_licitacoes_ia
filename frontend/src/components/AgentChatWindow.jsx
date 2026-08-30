@@ -14,7 +14,7 @@ import {
   Send, Loader2, Sparkles,
   CheckCircle2, AlertCircle,
   X, Minimize2, PanelRight, Terminal, ArrowLeft,
-  HelpCircle, Code2, ListOrdered, Pencil, Trash2, Check
+  HelpCircle, ListOrdered, Pencil, Trash2, Check
 } from 'lucide-react';
 import '../styles/reasoning.css';
 
@@ -146,12 +146,22 @@ function MessageMarkdown({ content }) {
  * Subagent Inspector Modal (AGY 2.0 Sub-Chat / Rich Transcript Modal).
  */
 function SubagentInspector({ subagent, onClose }) {
-  const [viewMode, setViewMode] = useState('timeline'); // 'timeline' | 'raw'
-
   if (!subagent) return null;
 
   const thoughts = Array.isArray(subagent.thoughts) ? subagent.thoughts : [];
-  const rawText = subagent.text || JSON.stringify(subagent, null, 2);
+  const trajectoryId = subagent.trajectory_id || subagent.subagent_id || 'indisponível';
+  const displayName = subagent.trajectory_label
+    || subagent.name
+    || (subagent.trajectory_id ? 'Trajetória filha' : `Subagente ${subagent.subagent_id || 'especializado'}`);
+  const statusLabels = {
+    running: 'Em execução',
+    completed: 'Concluído',
+    failed: 'Falhou',
+    stopped: 'Interrompido',
+    cancelled: 'Cancelado',
+    awaiting_input: 'Aguardando decisão',
+  };
+  const statusLabel = statusLabels[subagent.status] || 'Status não informado';
 
   return (
     <div
@@ -177,58 +187,17 @@ function SubagentInspector({ subagent, onClose }) {
           </div>
           <div>
             <div style={{ fontSize: '12.5px', fontWeight: '700', color: '#38bdf8' }}>
-              {subagent.name || `Subagente ${subagent.subagent_id || 'Especializado'}`}
+              {displayName}
             </div>
             <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>
-              ID: <span style={{ fontFamily: 'var(--font-mono)' }}>{subagent.subagent_id || 'analyst'}</span> • Status: <span style={{ color: '#22c55e', fontWeight: '600' }}>Concluído</span>
+              ID: <span style={{ fontFamily: 'var(--font-mono)' }}>{trajectoryId}</span> • Status: <span style={{ color: '#22c55e', fontWeight: '600' }}>{statusLabel}</span>
             </div>
           </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <div style={{ display: 'flex', backgroundColor: 'rgba(255, 255, 255, 0.08)', borderRadius: '6px', padding: '2px' }}>
-            <button
-              type="button"
-              onClick={() => setViewMode('timeline')}
-              className="interactive-btn"
-              style={{
-                padding: '6px 12px',
-                minHeight: '36px',
-                fontSize: '11px',
-                fontWeight: '600',
-                border: 'none',
-                borderRadius: '4px',
-                backgroundColor: viewMode === 'timeline' ? '#0284c7' : 'transparent',
-                color: '#ffffff',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px'
-              }}
-            >
-              <ListOrdered size={12} /> Passos ({thoughts.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('raw')}
-              className="interactive-btn"
-              style={{
-                padding: '6px 12px',
-                minHeight: '36px',
-                fontSize: '11px',
-                fontWeight: '600',
-                border: 'none',
-                borderRadius: '4px',
-                backgroundColor: viewMode === 'raw' ? '#0284c7' : 'transparent',
-                color: '#ffffff',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px'
-              }}
-            >
-              <Code2 size={12} /> JSON Bruto
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#94a3b8', fontSize: '10.5px' }}>
+            <ListOrdered size={12} /> Passos ({thoughts.length})
           </div>
 
           <button onClick={onClose} className="interactive-btn" aria-label="Fechar inspetor de subagente" style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '8px', minHeight: '36px', minWidth: '36px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -239,11 +208,11 @@ function SubagentInspector({ subagent, onClose }) {
 
       {/* Content Body */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '12px 0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-        {viewMode === 'timeline' ? (
-          thoughts.length > 0 ? (
+        {thoughts.length > 0 ? (
             thoughts.map((t, idx) => {
-              const textContent = typeof t === 'string' ? t : t.text || JSON.stringify(t);
-              const toolName = t.tool_name || (t.text?.includes('ler_documento') ? 'ler_documento' : t.text?.includes('comparar') ? 'comparar_candidato' : 'raciocinio');
+              const item = typeof t === 'string' ? { text: t } : (t || {});
+              const textContent = typeof item.text === 'string' ? item.text : '';
+              const toolName = item.tool_name || (item.text?.includes('ler_documento') ? 'ler_documento' : item.text?.includes('comparar') ? 'comparar_candidato' : 'raciocinio');
 
               return (
                 <div
@@ -268,7 +237,7 @@ function SubagentInspector({ subagent, onClose }) {
                         {toolName}
                       </span>
                     </div>
-                    <span style={{ color: '#64748b' }}>Executado com sucesso</span>
+                    <span style={{ color: '#64748b' }}>{statusLabel}</span>
                   </div>
                   <div style={{ fontSize: '11.5px', color: '#e2e8f0', lineHeight: '1.45', marginTop: '2px' }}>
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{textContent}</ReactMarkdown>
@@ -278,26 +247,8 @@ function SubagentInspector({ subagent, onClose }) {
             })
           ) : (
             <div className="interactive-chip" style={{ padding: '12px', backgroundColor: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', borderLeft: '3px solid #0284c7' }}>
-              <div style={{ fontSize: '11.5px', color: '#e2e8f0' }}>{rawText}</div>
+              <div style={{ fontSize: '11.5px', color: '#e2e8f0' }}>Nenhuma atividade detalhada disponível.</div>
             </div>
-          )
-        ) : (
-          <pre
-            style={{
-              flex: 1,
-              backgroundColor: 'rgba(0, 0, 0, 0.5)',
-              padding: '12px',
-              borderRadius: '8px',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
-              color: '#38bdf8',
-              fontFamily: 'var(--font-mono)',
-              fontSize: '11px',
-              overflowX: 'auto',
-              whiteSpace: 'pre-wrap'
-            }}
-          >
-            {rawText}
-          </pre>
         )}
       </div>
 
@@ -678,7 +629,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
 
   const adapter = useMaestroRuntimeAdapter({ workspaceId: currentWorkspace?.id });
-  const { runtime, messages, activity, thoughts, isRunning, onNewMessage } = adapter;
+  const { runtime, messages, activity, thoughts, turns, isRunning, onNewMessage } = adapter;
 
   const [isMinimized, setIsMinimized] = useState(true);
   const draftRef = useRef('');
@@ -835,6 +786,31 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     }
   };
 
+  // Keep the related child window backed by the live activity projection.
+  // The descriptor stored on click is only the initial selection; subsequent
+  // SSE events replace its timeline without exposing raw SDK payloads.
+  const liveChildActivity = inspectingSubagent?.trajectory_id && Array.isArray(activity)
+    ? activity.filter((item) => item.trajectory_id === inspectingSubagent.trajectory_id
+      && item.trajectory_kind === 'child')
+    : [];
+  const inspectedTurn = inspectingSubagent?.trajectory_id && Array.isArray(turns)
+    ? turns.find((turn) => turn.trajectory_id === inspectingSubagent.trajectory_id)
+    : null;
+  const inspectedSubagent = inspectingSubagent && liveChildActivity.length > 0
+    ? {
+        ...inspectingSubagent,
+        status: inspectedTurn?.outcome_status
+          || (isRunning ? 'running' : (liveChildActivity.some((item) => item.status === 'failed') ? 'failed' : 'completed')),
+        thoughts: liveChildActivity.map((item) => ({
+          id: `activity-${item.id}`,
+          text: item.summary,
+          timestamp: item.created_at,
+          tool_name: item.metadata?.tool_name,
+          error: item.event_type === 'error',
+        })),
+      }
+    : inspectingSubagent;
+
   // ── Resting FAB: Bottom Center Icon Button (No text name, glowing ambient border) ──
   if (isMinimized) {
     return (
@@ -981,8 +957,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         )}
 
         {/* Subagent Transcript Inspector Overlay */}
-        {inspectingSubagent && (
-          <SubagentInspector subagent={inspectingSubagent} onClose={() => setInspectingSubagent(null)} />
+        {inspectedSubagent && (
+          <SubagentInspector subagent={inspectedSubagent} onClose={() => setInspectingSubagent(null)} />
         )}
 
         {/* AGY 2.0 Question Modal Dialog */}
