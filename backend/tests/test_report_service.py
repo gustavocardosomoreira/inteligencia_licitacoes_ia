@@ -12,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.services.report_service import calcular_estatisticas_art23, ReportService
+from app.services.candidate_decision_service import CandidateDecisionService
 from app.db.session import get_db
 
 test_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -160,6 +161,73 @@ def test_pdf_generation():
     pdf_bytes = service.gerar_relatorio_pdf(sample_data)
     pdf_content = pdf_bytes.getvalue()
     assert pdf_content.startswith(b"%PDF")
+
+
+def test_default_report_omits_new_user_exclusions_but_explicit_sample_can_include_them():
+    db = TestingSessionLocal()
+    try:
+        ws = Workspace(
+            descricao_necessidade="Servidores",
+            criterios_json=json.dumps({"objeto": "servidores"}),
+            status="ready",
+        )
+        db.add(ws)
+        db.flush()
+        db.add_all(
+            [
+                WorkspaceCandidate(
+                    workspace_id=ws.id,
+                    numero_controle_pncp="sample-1",
+                    title="Mantido",
+                    valor_estimado=100.0,
+                ),
+                WorkspaceCandidate(
+                    workspace_id=ws.id,
+                    numero_controle_pncp="sample-2",
+                    title="Excluído",
+                    valor_estimado=200.0,
+                ),
+            ]
+        )
+        db.commit()
+        kept, excluded = (
+            db.query(WorkspaceCandidate)
+            .filter(WorkspaceCandidate.workspace_id == ws.id)
+            .order_by(WorkspaceCandidate.id.asc())
+            .all()
+        )
+        CandidateDecisionService().set_user_disposition(
+            db,
+            ws.id,
+            excluded.id,
+            "excluded",
+            "Fora do escopo confirmado",
+            "user-1",
+            "rev-1",
+        )
+
+        report_service = ReportService()
+        default_sample = report_service.compilar_dados_candidatos(db, ws.id)
+        assert [candidate.id for candidate in default_sample["candidatos"]] == [kept.id]
+
+        explicit_sample = report_service.compilar_dados_candidatos(
+            db, ws.id, candidate_ids=[excluded.id]
+        )
+        assert [candidate.id for candidate in explicit_sample["candidatos"]] == [excluded.id]
+
+        frozen = CandidateDecisionService().freeze_report_sample(
+            db, ws.id, [kept.id], referential_revision="rev-1"
+        )
+        kept.title = "Alterado depois do congelamento"
+        kept.valor_estimado = 999.0
+        db.commit()
+        frozen_data = report_service.compilar_dados_candidatos(
+            db, ws.id, frozen_report_id=frozen.id
+        )
+        assert frozen_data["itens_tabela"][0]["title"] == "Mantido"
+        assert frozen_data["itens_tabela"][0]["valor_estimado"] == 100.0
+    finally:
+        db.close()
 
 @patch("app.services.report_service.ReportService.gerar_sintese_maestro", new_callable=AsyncMock)
 def test_report_endpoints(mock_sintese_fn):

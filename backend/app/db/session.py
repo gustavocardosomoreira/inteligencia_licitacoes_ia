@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker, Session
 
 from app.db.models import Base
 import app.db.workspace_models  # noqa: F401 — register models with Base
+import app.db.candidate_decision_models  # noqa: F401 — register decision projections with Base
 from app.core.config import settings
 from app.db.database_url import sqlalchemy_database_url
 

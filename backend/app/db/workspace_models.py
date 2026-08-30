@@ -56,6 +56,26 @@ class Workspace(Base):
         cascade="all, delete-orphan",
         order_by="WorkspaceTurn.started_at",
     )
+    decision_states = relationship(
+        "CandidateDecisionState",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+    decision_events = relationship(
+        "CandidateDecisionEvent",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+    research_cohorts = relationship(
+        "ResearchCohort",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+    frozen_reports = relationship(
+        "FrozenReport",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
 
 class WorkspaceCandidate(Base):
     __tablename__ = "workspace_candidates"
@@ -109,6 +129,21 @@ class WorkspaceCandidate(Base):
     duvidas_pendentes = Column(Text, nullable=True)         # Agent doubts/questions logged during extraction
 
     workspace = relationship("Workspace", back_populates="candidates")
+    decision_states = relationship(
+        "CandidateDecisionState",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+    )
+    decision_events = relationship(
+        "CandidateDecisionEvent",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+    )
+    cohort_memberships = relationship(
+        "ResearchCohortMember",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+    )
 
 
 class WorkspaceChat(Base):

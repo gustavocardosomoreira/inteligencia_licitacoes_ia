@@ -22,6 +22,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.orm import relationship
 
 from app.db.base import _utcnow
 from app.db.models import Base
@@ -36,8 +37,8 @@ class CandidateDecisionState(Base):
     )
 
     id = Column(Integer, primary_key=True, index=True)
-    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
-    candidate_id = Column(Integer, ForeignKey("workspace_candidates.id"), nullable=False, index=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    candidate_id = Column(Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=False, index=True)
 
     # Cheap metadata signal.  It is deliberately not a gate for semantic
     # review, cohort membership, or explicit user intent.
@@ -75,6 +76,9 @@ class CandidateDecisionState(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
 
+    workspace = relationship("Workspace", back_populates="decision_states")
+    candidate = relationship("WorkspaceCandidate", back_populates="decision_states")
+
 
 class CandidateDecisionEvent(Base):
     """Append-only audit entry for a dimension transition."""
@@ -82,8 +86,8 @@ class CandidateDecisionEvent(Base):
     __tablename__ = "candidate_decision_events"
 
     id = Column(Integer, primary_key=True, index=True)
-    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
-    candidate_id = Column(Integer, ForeignKey("workspace_candidates.id"), nullable=False, index=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    candidate_id = Column(Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=False, index=True)
     dimension = Column(String, nullable=False, index=True)
     previous_value = Column(String, nullable=True)
     new_value = Column(String, nullable=False)
@@ -92,6 +96,9 @@ class CandidateDecisionEvent(Base):
     referential_revision = Column(String, nullable=True)
     occurred_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
+    workspace = relationship("Workspace", back_populates="decision_events")
+    candidate = relationship("WorkspaceCandidate", back_populates="decision_events")
+
 
 class ResearchCohort(Base):
     """User-curated set for joint work, intentionally not an evidence gate."""
@@ -99,13 +106,21 @@ class ResearchCohort(Base):
     __tablename__ = "research_cohorts"
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
     name = Column(String(200), nullable=False)
     description = Column(Text, nullable=True)
     created_by = Column(String, nullable=True)
     referential_revision = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    workspace = relationship("Workspace", back_populates="research_cohorts")
+    members = relationship(
+        "ResearchCohortMember",
+        back_populates="cohort",
+        cascade="all, delete-orphan",
+        order_by="ResearchCohortMember.position",
+    )
 
 
 class ResearchCohortMember(Base):
@@ -118,10 +133,13 @@ class ResearchCohortMember(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     cohort_id = Column(String, ForeignKey("research_cohorts.id", ondelete="CASCADE"), nullable=False, index=True)
-    candidate_id = Column(Integer, ForeignKey("workspace_candidates.id"), nullable=False, index=True)
+    candidate_id = Column(Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=False, index=True)
     position = Column(Integer, nullable=False, default=0)
     added_by = Column(String, nullable=True)
     added_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    cohort = relationship("ResearchCohort", back_populates="members")
+    candidate = relationship("WorkspaceCandidate", back_populates="cohort_memberships")
 
 
 class FrozenReport(Base):
@@ -130,12 +148,20 @@ class FrozenReport(Base):
     __tablename__ = "frozen_reports"
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
     referential_revision = Column(String, nullable=True)
     metric = Column(String, nullable=True)
     created_by = Column(String, nullable=True)
     sample_hash = Column(String(64), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    workspace = relationship("Workspace", back_populates="frozen_reports")
+    entries = relationship(
+        "FrozenReportEntry",
+        back_populates="report",
+        cascade="all, delete-orphan",
+        order_by="FrozenReportEntry.position",
+    )
 
 
 class FrozenReportEntry(Base):
@@ -151,6 +177,8 @@ class FrozenReportEntry(Base):
     exclusion_reason = Column(Text, nullable=True)
     candidate_snapshot_json = Column(Text, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    report = relationship("FrozenReport", back_populates="entries")
 
 
 # Friendly compatibility names for callers that prefer the domain nouns.

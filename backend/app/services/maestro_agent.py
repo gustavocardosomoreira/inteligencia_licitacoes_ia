@@ -331,6 +331,22 @@ class MaestroAgentService:
         if context.maestro_instructions:
             system_parts.append(f"\n\n# INSTRUÇÕES EVOLUÍDAS (MEMÓRIA EXPERIENCIAL)\n{context.maestro_instructions}")
 
+        workspace_context = context.metadata.get("workspace_context")
+        if workspace_context is not None:
+            if hasattr(workspace_context, "to_prompt"):
+                workspace_context = workspace_context.to_prompt()
+            elif not isinstance(workspace_context, str):
+                workspace_context = json.dumps(
+                    workspace_context, ensure_ascii=False, separators=(",", ":")
+                )
+            system_parts.append(
+                "\n\n# DIRETÓRIO E FOCO DO WORKSPACE\n"
+                "Use o diretório compacto para compreender todos os candidatos. "
+                "Consulte o Focus Packet apenas para o candidato explicitamente focado; "
+                "não trate a atividade ou detalhes focados como histórico do modelo.\n"
+                f"{workspace_context}"
+            )
+
         return "\n".join(system_parts)
 
     async def stream_run(

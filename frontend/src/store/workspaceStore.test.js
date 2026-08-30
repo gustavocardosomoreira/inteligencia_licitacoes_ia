@@ -36,6 +36,43 @@ describe('workspace candidate metadata hydration', () => {
       itens: [{ descricao: 'Item hidratado' }],
     });
   });
+
+  it('hydrates independent candidate decision dimensions without replacing card data', async () => {
+    useWorkspaceStore.setState({
+      candidates: [
+        { id: 1, title: 'Mantido', triagem_resultado: 'MATCH' },
+        { id: 2, title: 'Sem projeção', triagem_resultado: null },
+      ],
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [{
+        candidate_id: 1,
+        semantic_triage: 'PARTIAL',
+        user_disposition: 'prioritized',
+        analysis_lifecycle: 'completed',
+        evidence_eligibility: 'eligible',
+      }],
+    }));
+
+    const states = await useWorkspaceStore.getState().loadCandidateDecisionStates('workspace-1');
+    const candidates = useWorkspaceStore.getState().candidates;
+    expect(states[1].semantic_triage).toBe('PARTIAL');
+    expect(candidates[0]).toMatchObject({
+      id: 1,
+      title: 'Mantido',
+      user_disposition: 'prioritized',
+      analysis_lifecycle: 'completed',
+      evidence_eligibility: 'eligible',
+    });
+    expect(candidates[1]).toMatchObject({
+      id: 2,
+      title: 'Sem projeção',
+      user_disposition: 'neutral',
+      analysis_lifecycle: 'not_started',
+      evidence_eligibility: 'unknown',
+    });
+  });
 });
 
 describe('durable workspace conversation lifecycle', () => {

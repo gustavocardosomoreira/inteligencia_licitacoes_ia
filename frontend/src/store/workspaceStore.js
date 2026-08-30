@@ -43,6 +43,7 @@ function hydrateCandidateFromDetail(candidate, detail) {
 export const useWorkspaceStore = create((set, get) => ({
   currentWorkspace: null,
   candidates: [],
+  candidateDecisionStates: {},
   selectedCandidateDetail: null,
   isPreviewOpen: false,
   activeTab: 'home',
@@ -130,6 +131,7 @@ export const useWorkspaceStore = create((set, get) => ({
     set({
       currentWorkspace: null,
       candidates: [],
+      candidateDecisionStates: {},
       activeTab: 'home',
       selectedCandidateDetail: null,
       isPreviewOpen: false,
@@ -171,6 +173,35 @@ export const useWorkspaceStore = create((set, get) => ({
       console.error('Error loading workspace conversations:', err);
       set({ error: err.message });
       return [];
+    }
+  },
+  loadCandidateDecisionStates: async (workspaceId) => {
+    if (!workspaceId) return {};
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/candidate-decisions`);
+      if (!res.ok) throw new Error(`Erro ao carregar estados dos candidatos: ${res.status}`);
+      const data = await res.json();
+      const states = (Array.isArray(data) ? data : []).reduce((result, state) => {
+        if (state?.candidate_id !== undefined && state?.candidate_id !== null) {
+          result[state.candidate_id] = state;
+        }
+        return result;
+      }, {});
+      set(current => ({
+        candidateDecisionStates: states,
+        candidates: current.candidates.map(candidate => ({
+          ...candidate,
+          decision_state: states[candidate.id] || null,
+          semantic_triage: states[candidate.id]?.semantic_triage,
+          user_disposition: states[candidate.id]?.user_disposition || 'neutral',
+          analysis_lifecycle: states[candidate.id]?.analysis_lifecycle || 'not_started',
+          evidence_eligibility: states[candidate.id]?.evidence_eligibility || 'unknown',
+        })),
+      }));
+      return states;
+    } catch (err) {
+      console.error('Error loading candidate decision states:', err);
+      return {};
     }
   },
   createThread: async (title) => {
@@ -384,6 +415,7 @@ export const useWorkspaceStore = create((set, get) => ({
       const ws = await res.json();
       set({
         currentWorkspace: ws,
+        candidateDecisionStates: {},
         isLoadingWorkspace: false,
         activeTab: 'workspace',
         threads: [],
@@ -411,6 +443,7 @@ export const useWorkspaceStore = create((set, get) => ({
             ? { ...state.currentWorkspace, total_candidates: data.length }
             : null
         }));
+        await get().loadCandidateDecisionStates(workspaceId);
 
         if (Array.isArray(data) && data.length > 0) {
           const unCachedIds = data.filter(c => !c.metadata_json || (c.valor_estimado === null && !c.sigiloso)).map(c => c.id);
@@ -443,6 +476,7 @@ export const useWorkspaceStore = create((set, get) => ({
             ? { ...state.currentWorkspace, total_candidates: data.length }
             : state.currentWorkspace
         }));
+        await get().loadCandidateDecisionStates(workspaceId);
 
         // Reset queue engine on new load to clear stale candidate IDs from previous views
         get().pncpQueueEngine.reset();

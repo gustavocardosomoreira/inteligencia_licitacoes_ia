@@ -5,6 +5,7 @@ import logging
 import math
 import statistics
 from datetime import datetime
+from types import SimpleNamespace
 from typing import List, Dict, Any, Optional
 
 from sqlalchemy.orm import Session
@@ -18,7 +19,9 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.db.candidate_decision_models import CandidateDecisionState
 from app.services.maestro_agent import MaestroAgentService, _load_skill_prompt, get_router_for_tier
+from app.services.candidate_decision_service import CandidateDecisionService
 
 logger = logging.getLogger(__name__)
 
@@ -85,24 +88,84 @@ def calcular_estatisticas_art23(valores: List[float], metrica_ref: str = "median
 
 
 class ReportService:
-    def __init__(self, maestro_service: Optional[MaestroAgentService] = None):
+    def __init__(
+        self,
+        maestro_service: Optional[MaestroAgentService] = None,
+        decision_service: Optional[CandidateDecisionService] = None,
+    ):
         self.maestro_service = maestro_service or MaestroAgentService()
+        self.decision_service = decision_service or CandidateDecisionService()
 
-    def compilar_dados_candidatos(self, db: Session, workspace_id: str, candidate_ids: Optional[List[int]] = None) -> Dict[str, Any]:
+    def compilar_dados_candidatos(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_ids: Optional[List[int]] = None,
+        frozen_report_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Busca os candidatos do workspace e compila itens e citações/evidências.
         """
+        frozen_report = None
+        if frozen_report_id:
+            frozen_report = self.decision_service.get_frozen_report(db, frozen_report_id)
+            if frozen_report["workspace_id"] != workspace_id:
+                raise ValueError("Relatório congelado não pertence ao workspace")
+            # A frozen sample is authoritative, including its original order;
+            # callers may not silently replace it with a mutable candidate list.
+            candidate_ids = frozen_report["included_candidate_ids"]
+
         query = db.query(WorkspaceCandidate).filter(WorkspaceCandidate.workspace_id == workspace_id)
         if candidate_ids:
             query = query.filter(WorkspaceCandidate.id.in_(candidate_ids))
+            candidatos = query.all()
         else:
-            # Fallback: candidatos não descartados se candidate_ids não for fornecido
-            query = query.filter(
-                (WorkspaceCandidate.user_flag == "applicable") |
-                ((WorkspaceCandidate.user_flag.is_(None)) & (WorkspaceCandidate.triagem_resultado != "DISCARD"))
-            )
-
-        candidatos = query.all()
+            # The additive decision projection owns new user dispositions.  A
+            # candidate with no projection still follows the legacy defaults,
+            # including a pending (NULL) triage result.
+            all_candidates = query.all()
+            states = {
+                state.candidate_id: state
+                for state in db.query(CandidateDecisionState)
+                .filter_by(workspace_id=workspace_id)
+                .all()
+            }
+            candidatos = []
+            for candidate in all_candidates:
+                state = states.get(candidate.id)
+                if state is not None:
+                    if state.user_disposition != "excluded":
+                        candidatos.append(candidate)
+                    continue
+                legacy_default = candidate.user_flag == "applicable" or (
+                    candidate.user_flag is None
+                    and candidate.triagem_resultado != "DISCARD"
+                )
+                if legacy_default:
+                    candidatos.append(candidate)
+        if frozen_report is not None:
+            # Build the report entirely from immutable entry snapshots. This
+            # keeps later candidate edits (or even candidate deletion) from
+            # changing an already frozen report.
+            by_id = {
+                entry["candidate_id"]: entry["candidate_snapshot"]
+                for entry in frozen_report["entries"]
+                if entry["included"]
+            }
+            candidatos = [
+                SimpleNamespace(
+                    id=candidate_id,
+                    **{
+                        **by_id[candidate_id],
+                        "analise_profunda_json": json.dumps(
+                            by_id[candidate_id].get("analysis", {}),
+                            ensure_ascii=False,
+                        ),
+                    },
+                )
+                for candidate_id in frozen_report["included_candidate_ids"]
+                if candidate_id in by_id
+            ]
 
         itens_tabela = []
         evidencias_citacoes = []
@@ -180,7 +243,8 @@ class ReportService:
             "candidatos": candidatos,
             "itens_tabela": itens_tabela,
             "evidencias_citacoes": evidencias_citacoes,
-            "valores_para_estatistica": valores_para_estatistica
+            "valores_para_estatistica": valores_para_estatistica,
+            "frozen_report": frozen_report,
         }
 
     async def gerar_sintese_maestro(
@@ -274,7 +338,8 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         workspace_id: str,
         candidate_ids: Optional[List[int]] = None,
         metrica_ref: str = "mediana",
-        observacoes_usuario: Optional[str] = None
+        observacoes_usuario: Optional[str] = None,
+        frozen_report_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Compila todos os dados, realiza os cálculos determinísticos e obtém a análise do Maestro LLM.
@@ -283,7 +348,9 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         if not ws:
             raise ValueError(f"Workspace {workspace_id} não encontrado.")
 
-        dados_compilados = self.compilar_dados_candidatos(db, workspace_id, candidate_ids)
+        dados_compilados = self.compilar_dados_candidatos(
+            db, workspace_id, candidate_ids, frozen_report_id=frozen_report_id
+        )
         estatisticas = calcular_estatisticas_art23(dados_compilados["valores_para_estatistica"], metrica_ref)
 
         sintese_llm = await self.gerar_sintese_maestro(
@@ -304,8 +371,17 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             "boas_praticas_alertas": sintese_llm["boas_praticas_alertas"],
             "itens_tabela": dados_compilados["itens_tabela"],
             "evidencias_citacoes": dados_compilados["evidencias_citacoes"],
-            "observacoes_usuario": observacoes_usuario or ""
+            "observacoes_usuario": observacoes_usuario or "",
         }
+        if dados_compilados.get("frozen_report"):
+            relatorio_payload["frozen_report"] = {
+                "report_id": dados_compilados["frozen_report"]["report_id"],
+                "sample_hash": dados_compilados["frozen_report"]["sample_hash"],
+                "referential_revision": dados_compilados["frozen_report"]["referential_revision"],
+                "candidate_ids": dados_compilados["frozen_report"]["candidate_ids"],
+                "included_candidate_ids": dados_compilados["frozen_report"]["included_candidate_ids"],
+                "entries": dados_compilados["frozen_report"]["entries"],
+            }
 
         return relatorio_payload
 

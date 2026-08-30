@@ -861,6 +861,13 @@ class CandidateDecisionService:
     # ------------------------------------------------------------------
     @staticmethod
     def _candidate_payload(candidate: WorkspaceCandidate, state: Optional[CandidateDecisionState] = None) -> dict[str, Any]:
+        analysis: Any = {}
+        if candidate.analise_profunda_json:
+            try:
+                decoded_analysis = json.loads(candidate.analise_profunda_json)
+                analysis = decoded_analysis if isinstance(decoded_analysis, dict) else {}
+            except (TypeError, json.JSONDecodeError):
+                analysis = {}
         payload = {
             "candidate_id": candidate.id,
             "numero_controle_pncp": candidate.numero_controle_pncp,
@@ -872,6 +879,10 @@ class CandidateDecisionService:
             "tipo_documento": candidate.tipo_documento,
             "valor_estimado": candidate.valor_estimado,
             "valor_homologado": candidate.valor_homologado,
+            "semantic_similarity": candidate.semantic_similarity,
+            "triagem_resultado": candidate.triagem_resultado,
+            "triagem_justificativa": candidate.triagem_justificativa,
+            "analysis": analysis,
             "es_rank": candidate.es_rank,
         }
         if state is not None:

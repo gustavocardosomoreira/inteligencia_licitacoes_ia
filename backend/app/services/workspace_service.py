@@ -3,7 +3,7 @@ import logging
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Sequence
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,7 @@ from app.db.workspace_models import (
     WorkspaceConversation,
     WorkspaceConversationLease,
 )
+from app.db.candidate_decision_models import CandidateDecisionState
 from app.domain.models import ContratacaoPNCP, CriteriosBusca
 from app.services.ingestion import IngestionService
 from app.services.quick_discard import avaliar_descarte_rapido
@@ -22,6 +23,10 @@ from app.llm.router import RouterLLM
 from app.domain.ranking import CandidateRankingEngine, RankingCandidateInput
 from app.services.embeddings import HelBERTAEmbeddingProvider
 from app.domain.procurement_repository import PNCPProcurementRepository
+from app.services.candidate_decision_service import CandidateDecisionService
+from app.services.archive_manifest import ArchiveManifestInspector, ArchiveMemberRejected
+from app.services.focus_packet import FocusPacketService
+from app.services.workspace_context import WorkspaceContextAssembler, WorkspaceTurnContext
 
 logger = logging.getLogger(__name__)
 
@@ -29,11 +34,244 @@ class WorkspaceService:
     CONVERSATION_TITLE_MAX_LENGTH = 120
     DEFAULT_CONVERSATION_TITLE = "Conversa Principal"
 
-    def __init__(self, ingestion_service: Optional[IngestionService] = None, triage_service: Optional[TriageService] = None):
+    def __init__(
+        self,
+        ingestion_service: Optional[IngestionService] = None,
+        triage_service: Optional[TriageService] = None,
+        decision_service: Optional[CandidateDecisionService] = None,
+        context_assembler: Optional[WorkspaceContextAssembler] = None,
+    ):
         self._ingestion_service = ingestion_service
         self._triage_service = triage_service
+        self._decision_service = decision_service or CandidateDecisionService()
+        self._archive_inspector = ArchiveManifestInspector()
+        self._context_assembler = context_assembler or WorkspaceContextAssembler(
+            focus_service=FocusPacketService(
+                archive_manifest_loader=self._load_archive_manifests
+            )
+        )
         self._embedding_provider = None
         self._ranking_engine = None
+
+    @property
+    def decision_service(self) -> CandidateDecisionService:
+        """Application-owned candidate decisions, cohorts and report samples."""
+        return self._decision_service
+
+    @property
+    def context_assembler(self) -> WorkspaceContextAssembler:
+        return self._context_assembler
+
+    def _load_archive_manifests(
+        self, _candidate_id: str, loaded: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Inspect cached archive files only when a Focus Packet is requested."""
+        manifests = []
+        for item in loaded.get("files", []) or ():
+            if not isinstance(item, dict):
+                continue
+            source = (
+                item.get("path")
+                or item.get("local_path")
+                or item.get("caminho_disco")
+                or item.get("caminho_local")
+            )
+            if not source:
+                continue
+            suffix = Path(str(source)).suffix.lower()
+            if suffix not in {".zip", ".7z", ".rar"}:
+                continue
+            try:
+                manifest = self._archive_inspector.inspect(
+                    source, name=item.get("name") or item.get("filename")
+                )
+            except (ArchiveMemberRejected, OSError, ValueError) as exc:
+                logger.warning("Unable to inspect cached archive %s: %s", source, exc)
+                continue
+            manifests.append(manifest.to_dict())
+        if not manifests:
+            return {}
+        if len(manifests) == 1:
+            return manifests[0]
+        return {"archives": manifests}
+
+    def build_workspace_turn_context(
+        self,
+        db: Session,
+        workspace_id: str,
+        *,
+        at_reference: Optional[str] = None,
+        selected_candidate_id: Optional[int] = None,
+        autonomous_candidate_id: Optional[int] = None,
+    ) -> WorkspaceTurnContext:
+        """Build the compact directory and optional lazy Focus Packet for Maestro.
+
+        Candidate-card fields are projected from scalar ORM columns only.  The
+        detail loader is passed to ``WorkspaceContextAssembler`` and therefore
+        runs only when one of the three focus routes is explicitly requested.
+        """
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace is None:
+            raise ValueError(f"Workspace {workspace_id} não encontrado")
+
+        candidates = (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id)
+            .order_by(WorkspaceCandidate.es_rank.asc(), WorkspaceCandidate.id.asc())
+            .all()
+        )
+        states = {
+            state.candidate_id: state
+            for state in self._decision_service.list_states(db, workspace_id)
+        }
+        directory_records = [
+            self._directory_record(candidate, states.get(candidate.id))
+            for candidate in candidates
+        ]
+        statistics = self._directory_statistics(candidates, states.values())
+
+        def detail_loader(candidate_id: str) -> Dict[str, Any]:
+            try:
+                numeric_id = int(candidate_id)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"candidate reference is not a persisted candidate: {candidate_id}") from exc
+            detail = self.get_candidate_detail(
+                db, workspace_id, numeric_id, fetch_files=False
+            )
+            if detail is None:
+                raise KeyError(f"candidate reference not found: {candidate_id}")
+            candidate = (
+                db.query(WorkspaceCandidate)
+                .filter_by(id=numeric_id, workspace_id=workspace_id)
+                .first()
+            )
+            metadata = detail.get("metadata")
+            metadata = metadata if isinstance(metadata, dict) else {}
+            items = metadata.get("itens", metadata.get("items", []))
+            files = detail.get("arquivos", detail.get("files", []))
+            loaded: Dict[str, Any] = {
+                "candidate": detail.get("candidate", {}),
+                "metadata": metadata,
+                "items": items if isinstance(items, list) else [],
+                "files": files if isinstance(files, list) else [],
+                "freshness": {
+                    "metadata": candidate.metadata_fetched_at if candidate else None,
+                    "files": candidate.arquivos_fetched_at if candidate else None,
+                },
+            }
+            state = states.get(numeric_id)
+            if state is not None:
+                loaded["active_referential_revision"] = state.current_referential_revision
+                loaded["decision_state"] = self._decision_service.state_payload(state)
+            if candidate is not None and candidate.analise_profunda_json:
+                try:
+                    analysis = json.loads(candidate.analise_profunda_json)
+                except (TypeError, json.JSONDecodeError):
+                    analysis = {}
+                loaded["analyses"] = [analysis] if isinstance(analysis, dict) else analysis
+            return loaded
+
+        return self._context_assembler.build_turn_context(
+            directory_records,
+            statistics,
+            detail_loader=detail_loader,
+            at_reference=at_reference,
+            selected_candidate_id=(
+                str(selected_candidate_id)
+                if selected_candidate_id is not None
+                else None
+            ),
+            autonomous_candidate_id=(
+                str(autonomous_candidate_id)
+                if autonomous_candidate_id is not None
+                else None
+            ),
+        )
+
+    @staticmethod
+    def _directory_record(
+        candidate: WorkspaceCandidate,
+        state: Optional[CandidateDecisionState],
+    ) -> Dict[str, Any]:
+        """Map only card-level scalar fields into the directory projection."""
+        legacy_disposition = {
+            "applicable": "prioritized",
+            "prioritized": "prioritized",
+            "unapplicable": "excluded",
+            "excluded": "excluded",
+        }.get((candidate.user_flag or "").strip().lower(), "neutral")
+        legacy_analysis_status = {
+            "pending": "not_started",
+            "scanning": "running",
+            "analyzed": "completed",
+        }.get(
+            (candidate.analise_profunda_status or "").strip().lower(),
+            candidate.analise_profunda_status or "not_started",
+        )
+        return {
+            "id": candidate.id,
+            "numero_controle_pncp": candidate.numero_controle_pncp,
+            "title": candidate.title,
+            "description": candidate.description,
+            "orgao_nome": candidate.orgao_nome,
+            "uf": candidate.uf,
+            "modality": candidate.tipo_documento,
+            "data_publicacao": candidate.data_publicacao,
+            "data_encerramento_proposta": candidate.data_encerramento_proposta,
+            "valor_estimado": candidate.valor_estimado,
+            "valor_homologado": candidate.valor_homologado,
+            "situacao": candidate.situacao,
+            "triagem_resultado": (
+                state.semantic_triage if state and state.semantic_triage != "unknown"
+                else candidate.triagem_resultado or "PENDENTE"
+            ),
+            "evidence_status": state.evidence_eligibility if state else "unknown",
+            "user_disposition": state.user_disposition if state else legacy_disposition,
+            "analysis_status": (
+                state.analysis_lifecycle
+                if state
+                else legacy_analysis_status
+            ),
+            # These are optional scalar projections for repositories that
+            # persist counts separately. Never derive them by deserializing
+            # candidate JSON during the all-candidate directory build.
+            "evidence_count": getattr(candidate, "evidence_count", None),
+            "file_count": getattr(candidate, "file_count", None),
+            "file_size_bytes": getattr(candidate, "file_size_bytes", None),
+            "natural_rank": candidate.es_rank,
+            "metadata_fetched_at": candidate.metadata_fetched_at,
+            "files_fetched_at": candidate.arquivos_fetched_at,
+            "updated_at": candidate.analise_profunda_updated_at,
+        }
+
+    @staticmethod
+    def _directory_statistics(
+        candidates: Sequence[WorkspaceCandidate],
+        states: Sequence[CandidateDecisionState],
+    ) -> Dict[str, Any]:
+        state_by_candidate = {state.candidate_id: state for state in states}
+        triage_counts: Dict[str, int] = {}
+        disposition_counts: Dict[str, int] = {}
+        lifecycle_counts: Dict[str, int] = {}
+        evidence_counts: Dict[str, int] = {}
+        for candidate in candidates:
+            state = state_by_candidate.get(candidate.id)
+            record = WorkspaceService._directory_record(candidate, state)
+            triage = record["triagem_resultado"]
+            triage_counts[triage] = triage_counts.get(triage, 0) + 1
+            for target, value in (
+                (disposition_counts, record["user_disposition"]),
+                (lifecycle_counts, record["analysis_status"]),
+                (evidence_counts, record["evidence_status"]),
+            ):
+                target[value] = target.get(value, 0) + 1
+        return {
+            "total_candidates": len(candidates),
+            "triage_counts": triage_counts,
+            "user_disposition_counts": disposition_counts,
+            "analysis_lifecycle_counts": lifecycle_counts,
+            "evidence_eligibility_counts": evidence_counts,
+        }
 
     @property
     def embedding_provider(self) -> HelBERTAEmbeddingProvider:
@@ -682,10 +920,53 @@ class WorkspaceService:
         exclude_discarded: bool = False
     ) -> List[WorkspaceCandidate]:
         """
-        Retrieves workspace candidates ordered by blended_rank ASC.
+        Retrieves workspace candidates in the decision-aware queue when the
+        additive projection has state, retaining the legacy blended-rank
+        query for workspaces that have not opted into a decision projection.
         """
         query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
         effective_filter = triagem_resultado or slm_tier
+
+        decision_states = self._decision_service.list_states(db, workspace_id)
+        if decision_states:
+            state_by_candidate = {
+                state.candidate_id: state for state in decision_states
+            }
+            ordered_candidates = self._decision_service.schedule_candidates(
+                db, workspace_id
+            )
+            if effective_filter:
+                requested_triage = effective_filter.upper()
+                ordered_candidates = [
+                    candidate
+                    for candidate in ordered_candidates
+                    if (
+                        (
+                            state_by_candidate.get(candidate.id).semantic_triage
+                            if state_by_candidate.get(candidate.id)
+                            and state_by_candidate.get(candidate.id).semantic_triage != "unknown"
+                            else candidate.triagem_resultado
+                        )
+                        or ""
+                    ).upper()
+                    == requested_triage
+                ]
+            elif exclude_discarded:
+                # This is the legacy quick-discard filter; semantic triage is
+                # recall-first and must not become an irreversible queue gate.
+                ordered_candidates = [
+                    candidate
+                    for candidate in ordered_candidates
+                    if candidate.triagem_resultado != "DISCARD"
+                ]
+            if user_flag:
+                ordered_candidates = [
+                    candidate
+                    for candidate in ordered_candidates
+                    if candidate.user_flag == user_flag
+                ]
+            return ordered_candidates[offset : offset + limit]
+
         if effective_filter:
             query = query.filter_by(triagem_resultado=effective_filter)
         elif exclude_discarded:

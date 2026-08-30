@@ -41,6 +41,8 @@ async def _analysis_event_generator(
     user_prompt: Optional[str] = None,
     resume_history: Optional[list] = None,
     turn_id: Optional[str] = None,
+    workspace_context: Optional[object] = None,
+    conversation_id: Optional[str] = None,
 ) -> AsyncGenerator[dict, None]:
     """
     Generator async que consome stream_run() do MaestroAgentService e formata eventos para SSE.
@@ -52,6 +54,12 @@ async def _analysis_event_generator(
 
     criterios = json.loads(ws.criterios_json) if ws.criterios_json else {}
     
+    metadata = {}
+    if conversation_id:
+        metadata["conversation_id"] = conversation_id
+    if workspace_context is not None:
+        metadata["workspace_context"] = workspace_context
+
     context = AgentInputContext(
         workspace_id=ws.id,
         workspace_type=ws.modo_operacao or "pesquisa_precos",
@@ -59,7 +67,8 @@ async def _analysis_event_generator(
         criterios=criterios,
         maestro_instructions=ws.maestro_instructions or "",
         user_message=user_prompt or "Iniciar Pesquisa Completa de Preços conforme Art. 23.",
-        chat_history=resume_history or []
+        chat_history=resume_history or [],
+        metadata=metadata,
     )
 
     agent_service = MaestroAgentService()
@@ -134,7 +143,16 @@ async def deep_analysis_stream(
     return EventSourceResponse(
         leased_event_stream(
             lease,
-            _analysis_event_generator(workspace_id, db, user_prompt=prompt, turn_id=turn_id),
+            _analysis_event_generator(
+                workspace_id,
+                db,
+                user_prompt=prompt,
+                turn_id=turn_id,
+                workspace_context=service.build_workspace_turn_context(
+                    db, workspace_id
+                ),
+                conversation_id=conversation.id,
+            ),
         ),
         media_type="text/event-stream"
     )
@@ -199,7 +217,16 @@ async def resume_analise(
     return EventSourceResponse(
         leased_event_stream(
             lease,
-            _analysis_event_generator(workspace_id, db, resume_history=history, turn_id=turn_id),
+            _analysis_event_generator(
+                workspace_id,
+                db,
+                resume_history=history,
+                turn_id=turn_id,
+                workspace_context=service.build_workspace_turn_context(
+                    db, workspace_id
+                ),
+                conversation_id=conversation.id,
+            ),
         ),
         media_type="text/event-stream"
     )
@@ -432,7 +459,19 @@ async def start_single_candidate_analysis(
     activity = TurnActivityService(db)
     turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
     return EventSourceResponse(
-        leased_event_stream(lease, _deep_mode_event_generator(workspace_id, candidate_id, db, turn_id=turn_id)),
+        leased_event_stream(
+            lease,
+            _deep_mode_event_generator(
+                workspace_id,
+                candidate_id,
+                db,
+                turn_id=turn_id,
+                workspace_context=service.build_workspace_turn_context(
+                    db, workspace_id, selected_candidate_id=candidate_id
+                ),
+                conversation_id=conversation.id,
+            ),
+        ),
         media_type="text/event-stream",
         ping=15,
     )
@@ -482,7 +521,14 @@ def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
     return AgentEvent(event_type, safe_payload, timestamp=timestamp) if timestamp else AgentEvent(event_type, safe_payload), _safe_subagent_identifier(getattr(event, "run_id", None), "deep-analyzer")
 
 
-async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: Session, turn_id: Optional[str] = None):
+async def _deep_mode_event_generator(
+    workspace_id: str,
+    candidate_id: int,
+    db: Session,
+    turn_id: Optional[str] = None,
+    workspace_context: Optional[object] = None,
+    conversation_id: Optional[str] = None,
+):
     """Gera eventos SSE para análise de um único candidato, incluindo checkpoints e thoughts."""
     from app.services.maestro_agent import MaestroAgentService
     from app.domain.agent_contract import AgentInputContext
@@ -490,6 +536,11 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
     ws = db.query(Workspace).filter_by(id=workspace_id).first()
     criterios = json.loads(ws.criterios_json) if ws.criterios_json else {}
     
+    metadata = {}
+    if conversation_id:
+        metadata["conversation_id"] = conversation_id
+    if workspace_context is not None:
+        metadata["workspace_context"] = workspace_context
     context = AgentInputContext(
         workspace_id=workspace_id,
         workspace_type=ws.modo_operacao or "pesquisa_precos",
@@ -497,7 +548,8 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
         criterios=criterios,
         maestro_instructions=ws.maestro_instructions or "",
         user_message=f"Realize a análise profunda do candidato {candidate_id}.",
-        chat_history=[]
+        chat_history=[],
+        metadata=metadata,
     )
     
     agent = MaestroAgentService()
