@@ -28,6 +28,19 @@ def test_workspace_sdk_conversation_id_field(db_session):
     assert retrieved is not None
     assert retrieved.sdk_conversation_id == "conv-123456-abc"
 
+
+def test_workspace_persists_exact_sdk_storage_path(db_session):
+    ws = Workspace(
+        descricao_necessidade="Teste SDK storage",
+        criterios_json='{"objeto": "teste"}',
+        sdk_storage_path="/persistent/agy/workspace-1",
+    )
+    db_session.add(ws)
+    db_session.commit()
+
+    retrieved = db_session.query(Workspace).filter_by(id=ws.id).one()
+    assert retrieved.sdk_storage_path == "/persistent/agy/workspace-1"
+
 def test_maestro_agent_initializes_the_agy_runtime():
     service = MaestroAgentService()
     assert isinstance(service.runtime, WorkspaceAgentRuntime)

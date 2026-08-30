@@ -22,6 +22,7 @@ class Workspace(Base):
     maestro_instructions = Column(Text, nullable=True)   # Prompt / instruções evoluídas do Maestro para o workspace
     maestro_instructions_updated_at = Column(DateTime, nullable=True) # Timestamp da última evolução do prompt do Maestro
     sdk_conversation_id = Column(String, nullable=True)  # SDK Antigravity Conversation ID para rastreamento de sessão do Maestro
+    sdk_storage_path = Column(String, nullable=True)  # Diretório persistente exato usado pelo armazenamento do SDK
     modo_operacao = Column(String, default="pesquisa_precos")  # "pesquisa_precos", "benchmarking"
     hitl_state_json = Column(Text, nullable=True)       # Serialized HitlState JSON for stateless suspension
     created_at = Column(DateTime(timezone=True), default=_utcnow)

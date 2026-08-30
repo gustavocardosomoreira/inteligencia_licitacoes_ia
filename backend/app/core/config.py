@@ -8,6 +8,11 @@ class Settings(BaseSettings):
     """
     # PostgreSQL connection URL in Railway production (SQLite is test-only).
     DATABASE_URL: Optional[str] = None
+
+    # Persistent root for AGY conversation trajectories. Railway should point
+    # this at its mounted volume; the application derives one directory per
+    # workspace and persists that exact path alongside the conversation ID.
+    AGY_STORAGE_DIR: Optional[str] = None
     
     # Origens de CORS permitidas (separadas por vírgula)
     ALLOWED_ORIGINS: str = "http://localhost:5173,http://localhost:3000"

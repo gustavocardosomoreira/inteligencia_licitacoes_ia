@@ -2,6 +2,7 @@ import os
 import asyncio
 import json
 import logging
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
 from sqlalchemy.orm import Session
@@ -15,6 +16,7 @@ from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.domain.tools import create_domain_tools
 from app.llm.router import RouterLLM
 from app.llm.router_bridge import RouterLLMBridge
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +31,16 @@ def validate_saved_agent_conversation_id(conversation_id: Optional[str]) -> None
         raise InvalidSavedAgentConversationError(
             "A conversa salva do agente é inválida e não pode ser retomada."
         )
+
+
+def default_sdk_storage_path(workspace_id: str) -> str:
+    """Returns the stable AGY trajectory directory for one workspace."""
+    configured_root = settings.AGY_STORAGE_DIR
+    if configured_root:
+        root = Path(configured_root).expanduser()
+    else:
+        root = Path(__file__).resolve().parents[2] / "storage" / "agy"
+    return str((root / workspace_id).resolve())
 
 
 class WorkspaceAgentRuntime:
@@ -70,6 +82,19 @@ class WorkspaceAgentRuntime:
         tools = context.tools
         if not tools and db is not None:
             tools = create_domain_tools(db=db, workspace_id=context.workspace_id)
+        db_ws = None
+        storage_path = None
+        if db is not None:
+            db_ws = db.query(Workspace).filter_by(id=context.workspace_id).first()
+            if db_ws is not None:
+                if not conversation_id and not context.session_id:
+                    conversation_id = db_ws.sdk_conversation_id
+                storage_path = db_ws.sdk_storage_path or default_sdk_storage_path(
+                    context.workspace_id
+                )
+                if db_ws.sdk_storage_path != storage_path:
+                    db_ws.sdk_storage_path = storage_path
+                    db.commit()
         saved_id = conversation_id or context.session_id
         validate_saved_agent_conversation_id(saved_id)
         bridge = self._bridge_factory(router=self.llm, model="router-maestro")
@@ -85,6 +110,7 @@ class WorkspaceAgentRuntime:
                     ),
                     tools=tools,
                     conversation_id=saved_id,
+                    save_dir=storage_path,
                 )
                 async with self._agent_factory(config) as agent:
                     response = await agent.chat(context.user_message)
@@ -94,7 +120,6 @@ class WorkspaceAgentRuntime:
                     # is consumed, so persist only after the stream drains.
                     active_id = getattr(agent, "conversation_id", None)
                     if active_id and db is not None:
-                        db_ws = db.query(Workspace).filter_by(id=context.workspace_id).first()
                         if db_ws:
                             db_ws.sdk_conversation_id = active_id
                             db.commit()

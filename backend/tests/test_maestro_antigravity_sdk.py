@@ -9,6 +9,7 @@ from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.agent_contract import AgentInputContext, AgentEventType
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.services.maestro_agent import MaestroAgentService, WorkspaceAgentRuntime
+from app.services.maestro_agent import default_sdk_storage_path
 from google.antigravity import types as agy_types
 
 
@@ -206,6 +207,50 @@ async def test_workspace_runtime_persists_conversation_after_stream(db_session):
     )
     _ = [event async for event in runtime.stream_run(context, db=db_session)]
     assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id == "d" * 32
+
+
+@pytest.mark.asyncio
+async def test_workspace_runtime_reuses_persisted_sdk_identity_after_restart(db_session, monkeypatch):
+    monkeypatch.setattr("app.services.maestro_agent.settings.AGY_STORAGE_DIR", "E:/agy-test-storage")
+    ws = Workspace(id="runtime-storage", descricao_necessidade="objeto", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+    configs = []
+
+    class Bridge:
+        model = "router-maestro"; base_url = "http://127.0.0.1:1234/v1"
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+    class Response:
+        @property
+        def chunks(self):
+            async def stream():
+                yield agy_types.Text(step_index=0, text="ok")
+            return stream()
+    class FakeAgent:
+        conversation_id = "e" * 32
+        def __init__(self, config):
+            configs.append(config)
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def chat(self, _prompt): return Response()
+
+    context = AgentInputContext(
+        workspace_id=ws.id, workspace_type="pesquisa_precos", descricao_necessidade="objeto",
+        criterios={}, maestro_instructions="", user_message="oi", metadata={"system_prompt": "prompt"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+    _ = [event async for event in runtime.stream_run(context, db=db_session)]
+    first_path = db_session.query(Workspace).filter_by(id=ws.id).one().sdk_storage_path
+
+    _ = [event async for event in runtime.stream_run(context, db=db_session)]
+
+    assert first_path == default_sdk_storage_path(ws.id)
+    assert configs[0].save_dir == first_path
+    assert configs[1].save_dir == first_path
+    assert configs[1].conversation_id == "e" * 32
 
 
 @pytest.mark.asyncio
