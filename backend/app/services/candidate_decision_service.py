@@ -70,6 +70,13 @@ def _clean_text(value: Optional[str]) -> Optional[str]:
     return text or None
 
 
+def _required_revision(value: Optional[str], dimension: str) -> str:
+    revision = _clean_text(value)
+    if not revision:
+        raise ValueError(f"{dimension} exige uma referential revision")
+    return revision
+
+
 def _normalise_quick_viability(status: Any) -> str:
     if isinstance(status, bool):
         return "discarded" if status else "viable"
@@ -258,6 +265,7 @@ class CandidateDecisionService:
             "analysis_lifecycle": state.analysis_lifecycle,
             "analysis_lifecycle_reason": state.analysis_lifecycle_reason,
             "analysis_lifecycle_at": state.analysis_lifecycle_at,
+            "analysis_lifecycle_referential_revision": state.analysis_lifecycle_referential_revision,
             "evidence_eligibility": state.evidence_eligibility,
             "evidence_eligibility_reason": state.evidence_eligibility_reason,
             "evidence_eligibility_at": state.evidence_eligibility_at,
@@ -327,6 +335,7 @@ class CandidateDecisionService:
         actor: str = "machine",
         evaluated_at: Optional[datetime] = None,
     ) -> CandidateDecisionState:
+        revision = _required_revision(referential_revision, "semantic triage")
         value = str(result or "unknown").strip().upper()
         if not value:
             value = "UNKNOWN"
@@ -335,9 +344,8 @@ class CandidateDecisionService:
         state.semantic_triage = value
         state.semantic_triage_rationale = _clean_text(rationale)
         state.semantic_triage_at = evaluated_at or self.clock()
-        state.semantic_triage_referential_revision = _clean_text(referential_revision)
-        if referential_revision:
-            state.current_referential_revision = referential_revision
+        state.semantic_triage_referential_revision = revision
+        state.current_referential_revision = revision
         self._event(
             db,
             state,
@@ -346,7 +354,7 @@ class CandidateDecisionService:
             new_value=value,
             reason=rationale,
             actor=actor,
-            referential_revision=referential_revision,
+            referential_revision=revision,
         )
         return self._commit(db, state)
 
@@ -363,6 +371,7 @@ class CandidateDecisionService:
         decided_at: Optional[datetime] = None,
     ) -> CandidateDecisionState:
         value = _normalise_disposition(disposition)
+        revision = _required_revision(referential_revision, "user disposition")
         clean_reason = _clean_text(reason)
         if not clean_reason:
             raise ValueError("user disposition exige um motivo")
@@ -375,9 +384,8 @@ class CandidateDecisionService:
         state.disposition_reason = clean_reason
         state.disposition_actor = clean_actor
         state.disposition_at = decided_at or self.clock()
-        state.disposition_referential_revision = _clean_text(referential_revision)
-        if referential_revision:
-            state.current_referential_revision = referential_revision
+        state.disposition_referential_revision = revision
+        state.current_referential_revision = revision
         self._event(
             db,
             state,
@@ -386,7 +394,7 @@ class CandidateDecisionService:
             new_value=value,
             reason=clean_reason,
             actor=clean_actor,
-            referential_revision=referential_revision,
+            referential_revision=revision,
         )
         return self._commit(db, state)
 
@@ -422,13 +430,16 @@ class CandidateDecisionService:
         *,
         actor: str = "system",
         changed_at: Optional[datetime] = None,
+        referential_revision: Optional[str] = None,
     ) -> CandidateDecisionState:
+        revision = _clean_text(referential_revision)
         value = _normalise_lifecycle(status)
         state = self._state(db, workspace_id, candidate_id)
         previous = state.analysis_lifecycle
         state.analysis_lifecycle = value
         state.analysis_lifecycle_reason = _clean_text(reason)
         state.analysis_lifecycle_at = changed_at or self.clock()
+        state.analysis_lifecycle_referential_revision = revision
         self._event(
             db,
             state,
@@ -437,6 +448,7 @@ class CandidateDecisionService:
             new_value=value,
             reason=reason,
             actor=actor,
+            referential_revision=revision,
         )
         return self._commit(db, state)
 
@@ -452,15 +464,15 @@ class CandidateDecisionService:
         actor: str = "system",
         evaluated_at: Optional[datetime] = None,
     ) -> CandidateDecisionState:
+        revision = _required_revision(referential_revision, "evidence eligibility")
         value = _normalise_eligibility(status)
         state = self._state(db, workspace_id, candidate_id)
         previous = state.evidence_eligibility
         state.evidence_eligibility = value
         state.evidence_eligibility_reason = _clean_text(reason)
         state.evidence_eligibility_at = evaluated_at or self.clock()
-        state.evidence_eligibility_referential_revision = _clean_text(referential_revision)
-        if referential_revision:
-            state.current_referential_revision = referential_revision
+        state.evidence_eligibility_referential_revision = revision
+        state.current_referential_revision = revision
         self._event(
             db,
             state,
@@ -469,7 +481,7 @@ class CandidateDecisionService:
             new_value=value,
             reason=reason,
             actor=actor,
-            referential_revision=referential_revision,
+            referential_revision=revision,
         )
         return self._commit(db, state)
 
@@ -496,6 +508,7 @@ class CandidateDecisionService:
                 state.analysis_lifecycle = "stale"
                 state.analysis_lifecycle_reason = "Referential revision changed."
                 state.analysis_lifecycle_at = self.clock()
+                state.analysis_lifecycle_referential_revision = revision
                 self._event(
                     db,
                     state,
@@ -673,6 +686,19 @@ class CandidateDecisionService:
             raise ValueError(f"Cohort {cohort_id} não encontrada")
         return cohort
 
+    def get_cohort(self, db: Session, cohort_id: str) -> ResearchCohort:
+        """Return cohort metadata without applying candidate eligibility."""
+        return self._cohort(db, cohort_id)
+
+    def list_cohorts(self, db: Session, workspace_id: str) -> list[ResearchCohort]:
+        self._workspace(db, workspace_id)
+        return (
+            db.query(ResearchCohort)
+            .filter_by(workspace_id=workspace_id)
+            .order_by(ResearchCohort.created_at.asc(), ResearchCohort.id.asc())
+            .all()
+        )
+
     def add_to_cohort(
         self,
         db: Session,
@@ -757,12 +783,19 @@ class CandidateDecisionService:
                 raw_files = json.loads(candidate.arquivos_json or "[]")
             except (TypeError, json.JSONDecodeError):
                 raw_files = []
+        if isinstance(raw_files, dict):
+            raw_files = raw_files.items()
         files: list[tuple[str, bytes]] = []
         for raw_file in raw_files or ():
             if isinstance(raw_file, (tuple, list)) and len(raw_file) == 2:
                 name, content = raw_file
                 if isinstance(content, str):
                     content = content.encode("utf-8")
+                if isinstance(content, Path):
+                    try:
+                        content = content.read_bytes()
+                    except OSError as exc:
+                        logger.warning("Unable to read cohort file %s: %s", content, exc)
                 if isinstance(content, (bytes, bytearray)):
                     files.append((str(name), bytes(content)))
                 continue
@@ -784,6 +817,12 @@ class CandidateDecisionService:
                         logger.warning("Unable to read cohort file %s: %s", path_value, exc)
                 if name and isinstance(content, (bytes, bytearray)):
                     files.append((str(name), bytes(content)))
+                continue
+            if isinstance(raw_file, Path):
+                try:
+                    files.append((raw_file.name, raw_file.read_bytes()))
+                except OSError as exc:
+                    logger.warning("Unable to read cohort file %s: %s", raw_file, exc)
         return files
 
     @staticmethod
@@ -844,6 +883,7 @@ class CandidateDecisionService:
                     "user_disposition": state.user_disposition,
                     "disposition_reason": state.disposition_reason,
                     "analysis_lifecycle": state.analysis_lifecycle,
+                    "analysis_lifecycle_referential_revision": state.analysis_lifecycle_referential_revision,
                     "evidence_eligibility": state.evidence_eligibility,
                     "evidence_eligibility_reason": state.evidence_eligibility_reason,
                     "current_referential_revision": state.current_referential_revision,
@@ -863,6 +903,7 @@ class CandidateDecisionService:
         metric: Optional[str] = None,
     ) -> FrozenReport:
         self._workspace(db, workspace_id)
+        revision = _required_revision(referential_revision, "frozen report")
         ordered_ids: list[int] = []
         seen: set[int] = set()
         for candidate_id in candidate_ids:
@@ -898,7 +939,7 @@ class CandidateDecisionService:
         sample_hash = hashlib.sha256(hash_input.encode("utf-8")).hexdigest()
         report = FrozenReport(
             workspace_id=workspace_id,
-            referential_revision=_clean_text(referential_revision),
+            referential_revision=revision,
             metric=_clean_text(metric),
             created_by=_clean_text(created_by),
             sample_hash=sample_hash,

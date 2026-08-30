@@ -62,6 +62,7 @@ class CandidateDecisionState(Base):
     analysis_lifecycle = Column(String, nullable=False, default="not_started")
     analysis_lifecycle_reason = Column(Text, nullable=True)
     analysis_lifecycle_at = Column(DateTime(timezone=True), nullable=True)
+    analysis_lifecycle_referential_revision = Column(String, nullable=True)
 
     # Evidence/report policy projection, independent from user disposition.
     evidence_eligibility = Column(String, nullable=False, default="unknown")
