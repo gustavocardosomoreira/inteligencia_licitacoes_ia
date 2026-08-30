@@ -236,6 +236,18 @@ class RouterLLMBridge:
             raise RuntimeError("RouterLLMBridge is not started")
         return f"http://127.0.0.1:{self._server.server_port}/v1"
 
+    @property
+    def harness_base_url(self) -> str:
+        """Return the endpoint root expected by the AGY local harness.
+
+        The harness appends ``/v1`` when it calls an OpenAI-compatible model
+        endpoint.  ``base_url`` intentionally remains the conventional
+        OpenAI client URL (which already includes ``/v1``) for direct callers.
+        """
+        if self._server is None:
+            raise RuntimeError("RouterLLMBridge is not started")
+        return f"http://127.0.0.1:{self._server.server_port}"
+
     def start(self) -> "RouterLLMBridge":
         if self._server is not None:
             return self

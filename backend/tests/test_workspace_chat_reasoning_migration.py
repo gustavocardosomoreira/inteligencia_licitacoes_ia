@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
@@ -10,7 +12,7 @@ def test_existing_chat_history_survives_reasoning_migration(tmp_path, monkeypatc
     database_url = f"sqlite:///{database_path.as_posix()}"
     monkeypatch.setattr(settings, "DATABASE_URL", database_url)
 
-    config = Config("backend/alembic.ini")
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     config.set_main_option("sqlalchemy.url", database_url)
     command.upgrade(config, "16deba2d2515")
 

@@ -110,9 +110,15 @@ class WorkspaceAgentRuntime:
         response = None
         try:
             with bridge:
+                harness_base_url = getattr(bridge, "harness_base_url", None)
+                if not harness_base_url:
+                    harness_base_url = bridge.base_url.removesuffix("/v1")
                 config = LocalOpenAIAgentConfig(
                     model=bridge.model,
-                    base_url=bridge.base_url,
+                    # AGY's Go harness appends /v1 to GemmaEndpoint URLs.
+                    # Passing the conventional OpenAI URL here would produce
+                    # /v1/v1/chat/completions and a misleading 404.
+                    base_url=harness_base_url,
                     system_instructions=context.metadata.get("system_prompt", ""),
                     capabilities=CapabilitiesConfig(
                         enabled_tools=[], compaction_threshold=50000

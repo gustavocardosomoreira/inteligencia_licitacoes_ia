@@ -66,6 +66,10 @@ O deploy usa dois serviços e um PostgreSQL no mesmo projeto:
   `DATABASE_URL=${{Postgres.DATABASE_URL}}` (ajuste `Postgres` para o nome real
   do serviço). Defina também `OPENROUTER_API_KEY` quando usar modelos cujo nome
   começa com `openrouter/`.
+  Crie um **Volume** no serviço backend e monte-o em `/app/data`; defina
+  `AGY_STORAGE_DIR=/app/data/agy`. O volume é obrigatório para as conversas
+  do Maestro: sem ele o backend recusa a inicialização da sessão em produção,
+  pois o filesystem efêmero do Railway não permite retomadas confiáveis.
 - **Frontend:** defina
   `BACKEND_URL=${{backend.RAILWAY_PRIVATE_DOMAIN}}` (ajuste `backend` para o
   nome real do serviço). O proxy usa a porta Railway padrão `8080`; defina
