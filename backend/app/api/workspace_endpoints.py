@@ -1250,6 +1250,19 @@ class ReportPreviewRequest(BaseModel):
     metrica_referencia: str = Field(default="mediana", description="mediana ou media")
     observacoes_usuario: Optional[str] = None
     frozen_report_id: Optional[str] = None
+    referential_revision: Optional[str] = Field(
+        default=None, description="Revisão referencial das avaliações de comparabilidade"
+    )
+    homologated_search_exhausted: bool = Field(
+        default=False,
+        description="Permite fallback explícito para preços estimados após esgotar homologados",
+    )
+    objective: str = Field(
+        default="neutral",
+        description="neutral, upper, lower, bounded ou exploratory",
+    )
+    objective_threshold: Optional[float] = None
+    objective_referential_revision: Optional[str] = None
 
 class ReportExportRequest(BaseModel):
     candidate_ids: Optional[List[int]] = None
@@ -1257,6 +1270,19 @@ class ReportExportRequest(BaseModel):
     observacoes_usuario: Optional[str] = None
     format: str = Field(default="excel", description="excel, pdf, ou json")
     frozen_report_id: Optional[str] = None
+    referential_revision: Optional[str] = Field(
+        default=None, description="Revisão referencial das avaliações de comparabilidade"
+    )
+    homologated_search_exhausted: bool = Field(
+        default=False,
+        description="Permite fallback explícito para preços estimados após esgotar homologados",
+    )
+    objective: str = Field(
+        default="neutral",
+        description="neutral, upper, lower, bounded ou exploratory",
+    )
+    objective_threshold: Optional[float] = None
+    objective_referential_revision: Optional[str] = None
 
 @router.post("/{workspace_id}/relatorio/preview", summary="Gerar prévia do Relatório Consolidado de Pesquisa de Mercado (Art. 23)")
 async def report_preview(
@@ -1274,6 +1300,11 @@ async def report_preview(
             metrica_ref=req.metrica_referencia,
             observacoes_usuario=req.observacoes_usuario,
             frozen_report_id=req.frozen_report_id,
+            referential_revision=req.referential_revision,
+            homologated_search_exhausted=req.homologated_search_exhausted,
+            objective=req.objective,
+            objective_threshold=req.objective_threshold,
+            objective_referential_revision=req.objective_referential_revision,
         )
         return data
     except ValueError as e:
@@ -1297,6 +1328,11 @@ async def report_export(
             metrica_ref=req.metrica_referencia,
             observacoes_usuario=req.observacoes_usuario,
             frozen_report_id=req.frozen_report_id,
+            referential_revision=req.referential_revision,
+            homologated_search_exhausted=req.homologated_search_exhausted,
+            objective=req.objective,
+            objective_threshold=req.objective_threshold,
+            objective_referential_revision=req.objective_referential_revision,
         )
         fmt = (req.format or "excel").lower()
 

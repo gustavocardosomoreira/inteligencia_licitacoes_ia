@@ -1,0 +1,632 @@
+import json
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db.models import Base
+from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.services.price_evidence_service import PriceEvidenceService
+from app.services.report_service import ReportService
+
+
+TEST_ENGINE = create_engine(
+    "sqlite:///:memory:",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=TEST_ENGINE)
+
+
+@pytest.fixture()
+def db():
+    Base.metadata.create_all(bind=TEST_ENGINE)
+    session = TestingSessionLocal()
+    workspace = Workspace(
+        descricao_necessidade="Aquisição de notebooks",
+        criterios_json=json.dumps({"objeto": "notebook"}),
+        status="ready",
+    )
+    session.add(workspace)
+    session.flush()
+    candidates = [
+        WorkspaceCandidate(
+            workspace_id=workspace.id,
+            numero_controle_pncp=f"source-{index}",
+            title=f"Candidate {index}",
+        )
+        for index in range(1, 8)
+    ]
+    session.add_all(candidates)
+    session.commit()
+    yield session, workspace, candidates
+    session.close()
+    Base.metadata.drop_all(bind=TEST_ENGINE)
+
+
+def record(
+    service,
+    db,
+    workspace,
+    candidate,
+    *,
+    source="portal-1",
+    item_key="item-1",
+    basis="homologated",
+    quote="Notebook i7 16GB — R$ 4.500,00",
+    verification="verified",
+):
+    return service.create_observation(
+        db,
+        workspace.id,
+        candidate.id,
+        source_identity=source,
+        source_kind="pncp",
+        source_reference=f"{source}/record",
+        item_key=item_key,
+        description="Notebook i7 16GB",
+        quantity=1,
+        unit="UN",
+        unit_price=4500,
+        total_price=4500,
+        observed_at="2026-08-30",
+        price_basis=basis,
+        evidence_quote=quote,
+        evidence_page=2,
+        verification_state=verification,
+    )
+
+
+def test_observation_is_item_level_and_does_not_use_candidate_estimate(db):
+    session, workspace, candidates = db
+    candidates[0].valor_estimado = 999999
+    session.commit()
+
+    service = PriceEvidenceService()
+    observation = record(service, session, workspace, candidates[0], source="authority-a")
+
+    assert observation.candidate_id == candidates[0].id
+    assert observation.source_identity == "authority-a"
+    assert service.list_observations(session, workspace.id)[0].id == observation.id
+    assert service.report_projection(session, workspace.id, referential_revision="rev-1")["primary_statistics"]["quantidade_amostras"] == 0
+
+
+def test_one_candidate_can_supply_multiple_item_observations_without_collapsing_them(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    first = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source="authority-a",
+        item_key="item-1",
+    )
+    second = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source="authority-a",
+        item_key="item-2",
+    )
+    assert first.id != second.id
+    assert {
+        row.item_key
+        for row in service.list_observations(
+            session, workspace.id, candidate_id=candidates[0].id
+        )
+    } == {"item-1", "item-2"}
+
+
+def test_comparability_is_revisioned_and_partial_is_visible_not_primary(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observation = record(service, session, workspace, candidates[0], source="authority-a")
+
+    direct = service.assess_comparability(
+        session,
+        workspace.id,
+        observation.id,
+        referential_revision="rev-1",
+        score=85,
+        rationale="Escopo, unidade e quantidade conferidos.",
+        dimension_scores={"scope": 90, "unit": 85},
+    )
+    partial = service.assess_comparability(
+        session,
+        workspace.id,
+        observation.id,
+        referential_revision="rev-2",
+        score=65,
+        rationale="Prazo de garantia diverge.",
+        mismatches=["garantia"],
+    )
+
+    assert direct.comparability_status == "direct"
+    assert direct.eligible_for_statistics is True
+    assert partial.comparability_status == "partial"
+    assert partial.report_visibility == "partial"
+    assert partial.eligible_for_statistics is False
+    assert len(service.list_assessments(session, workspace.id, observation.id)) == 2
+
+
+def test_partial_promotion_is_explicit_and_append_only(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observation = record(service, session, workspace, candidates[0], source="authority-a")
+    partial = service.assess_comparability(
+        session,
+        workspace.id,
+        observation.id,
+        referential_revision="rev-1",
+        score=65,
+        rationale="Garantia diverge, aguardando decisão documentada.",
+    )
+
+    promoted = service.promote_partial_assessment(
+        session,
+        workspace.id,
+        partial.id,
+        actor="user-1",
+        rationale="A área requisitante aprovou a divergência de garantia.",
+    )
+
+    assert promoted.id != partial.id
+    assert partial.comparability_status == "partial"
+    assert promoted.comparability_status == "direct"
+    assert promoted.eligible_for_statistics is True
+    assert promoted.promotion_actor == "user-1"
+    assert len(service.list_assessments(session, workspace.id, observation.id)) == 2
+
+
+def test_collection_requires_five_distinct_sources_and_reports_minimum_limitation(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observations = [
+        record(service, session, workspace, candidate, source=f"authority-{index}")
+        for index, candidate in enumerate(candidates[:3], start=1)
+    ]
+    for observation in observations:
+        service.assess_comparability(
+            session,
+            workspace.id,
+            observation.id,
+            referential_revision="rev-1",
+            score=90,
+            rationale="Conferido",
+        )
+
+    status = service.collection_status(session, workspace.id, "rev-1")
+    assert status["target_direct_observations"] == 5
+    assert status["minimum_direct_observations"] == 3
+    assert status["direct_observations"] == 3
+    assert status["distinct_sources"] == 3
+    assert status["minimum_met"] is True
+    assert status["target_met"] is False
+    assert status["limitation_required"] is True
+    assert status["continue_bounded_search"] is False
+    exhausted_status = service.collection_status(
+        session, workspace.id, "rev-1", homologated_search_exhausted=True
+    )
+    assert exhausted_status["continue_bounded_search"] is False
+    assert exhausted_status["input_required"] is False
+
+
+def test_report_primary_sample_caps_at_five_while_collection_keeps_full_count(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observations = [
+        record(service, session, workspace, candidate, source=f"authority-{index}")
+        for index, candidate in enumerate(candidates[:7], start=1)
+    ]
+    for observation in observations:
+        service.assess_comparability(
+            session,
+            workspace.id,
+            observation.id,
+            referential_revision="rev-1",
+            score=90,
+            rationale="Conferido",
+        )
+
+    projection = service.report_projection(session, workspace.id, referential_revision="rev-1")
+    assert projection["collection"]["direct_observations"] == 7
+    assert projection["primary_statistics"]["quantidade_amostras"] == 5
+    assert sum(item["primary_sample"] for item in projection["observations"]) == 5
+
+
+def test_homologated_first_does_not_admit_estimated_until_search_is_exhausted(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    homologated = record(service, session, workspace, candidates[0], source="authority-h")
+    estimated = record(
+        service,
+        session,
+        workspace,
+        candidates[1],
+        source="authority-e",
+        basis="estimated",
+    )
+    for observation in (homologated, estimated):
+        service.assess_comparability(
+            session,
+            workspace.id,
+            observation.id,
+            referential_revision="rev-1",
+            score=90,
+            rationale="Conferido",
+        )
+
+    before_exhaustion = service.select_primary_sample(
+        session, workspace.id, "rev-1", homologated_search_exhausted=False
+    )
+    after_exhaustion = service.select_primary_sample(
+        session, workspace.id, "rev-1", homologated_search_exhausted=True
+    )
+    assert [item.id for item in before_exhaustion] == [homologated.id]
+    assert [item.id for item in after_exhaustion] == [homologated.id, estimated.id]
+    projection = service.report_projection(
+        session,
+        workspace.id,
+        referential_revision="rev-1",
+        homologated_search_exhausted=True,
+    )
+    assert projection["primary_values_by_basis"] == {
+        "homologated": [4500.0],
+        "estimated": [4500.0],
+    }
+
+
+def test_directional_objective_changes_estimator_only_and_preserves_contrary_evidence(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    direct_values = [100.0, 200.0, 300.0]
+    for index, value in enumerate(direct_values):
+        observation = service.create_observation(
+            session,
+            workspace.id,
+            candidates[index].id,
+            source_identity=f"authority-value-{index}",
+            source_reference=f"authority-value-{index}/record",
+            item_key="item-1",
+            description="Notebook i7 16GB",
+            quantity=1,
+            unit="UN",
+            unit_price=value,
+            total_price=value,
+            evidence_quote=f"Notebook — R$ {value}",
+            evidence_page=2,
+            verification_state="verified",
+        )
+        service.assess_comparability(
+            session,
+            workspace.id,
+            observation.id,
+            referential_revision="rev-objective",
+            score=90,
+            rationale="Conferido",
+        )
+
+    partial = record(
+        service,
+        session,
+        workspace,
+        candidates[3],
+        source="authority-contrary",
+    )
+    service.assess_comparability(
+        session,
+        workspace.id,
+        partial.id,
+        referential_revision="rev-objective",
+        score=65,
+        rationale="Divergência de garantia mantida para auditoria.",
+        mismatches=["garantia"],
+    )
+
+    neutral = service.report_projection(
+        session, workspace.id, referential_revision="rev-objective", objective="neutral"
+    )
+    upper = service.report_projection(
+        session, workspace.id, referential_revision="rev-objective", objective="upper"
+    )
+    assert neutral["objective"] == "neutral"
+    assert upper["objective"] == "upper"
+    assert upper["estimator"] == "p75"
+    assert upper["recommended_estimate"] == 300.0
+    assert neutral["primary_statistics"]["quantidade_amostras"] == 3
+    assert upper["primary_statistics"]["quantidade_amostras"] == 3
+    assert {row["assessment"]["comparability_status"] for row in neutral["observations"]} == {
+        "direct",
+        "partial",
+    }
+    assert upper["sensitivity_analysis"]["partial_included"]["quantidade_amostras"] == 4
+    assert upper["contrary_evidence_preserved"] is True
+
+
+def test_normalization_proposal_is_immutable_and_derived_output_is_isolated(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    source = record(service, session, workspace, candidates[0], source="authority-year")
+    proposal = service.create_normalization_proposal(
+        session,
+        workspace.id,
+        input_observation_ids=[source.id],
+        description="Licença anual convertida para mensal",
+        source_unit="YEAR",
+        target_unit="MONTH",
+        formula="4500 / 12",
+        assumptions="Doze meses exatamente iguais.",
+        policy_scope="ETP-only",
+        before_score=65,
+        after_score=88,
+        provenance="doc:annex-a/page-4",
+    )
+    assert proposal.approval_state == "proposed"
+    approved = service.approve_normalization_proposal(
+        session,
+        workspace.id,
+        proposal.id,
+        actor="user-1",
+        rationale="A conversão é permitida apenas no ETP.",
+    )
+    assert approved.id != proposal.id
+    assert proposal.approval_state == "proposed"
+    assert approved.approval_state == "approved"
+
+    derived = service.create_derived_observation(
+        session,
+        workspace.id,
+        input_observation_ids=[source.id],
+        description="Licença mensal derivada",
+        unit="MONTH",
+        price=375,
+        formula="4500 / 12",
+        assumptions="Doze meses exatamente iguais.",
+        policy_scope="ETP-only",
+        approved_by="user-1",
+        normalization_proposal_id=approved.id,
+        before_score=approved.before_score,
+        after_score=approved.after_score,
+        provenance="proposal:" + approved.id,
+    )
+    assert derived.normalization_proposal_id == approved.id
+    assert derived.before_score == 65
+    assert derived.after_score == 88
+    assert derived.provenance == "proposal:" + approved.id
+    with pytest.raises(ValueError, match="imutável"):
+        proposal.assumptions = "changed"
+        session.commit()
+    session.rollback()
+
+
+def test_failed_evidence_never_becomes_direct_and_legacy_values_are_not_promoted(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    failed = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source="authority-f",
+        verification="failed",
+    )
+    assessment = service.assess_comparability(
+        session,
+        workspace.id,
+        failed.id,
+        referential_revision="rev-1",
+        score=99,
+        rationale="Score cannot override failed citation verification.",
+    )
+    assert assessment.comparability_status == "ineligible"
+    assert assessment.eligible_for_statistics is False
+    projection = service.report_projection(session, workspace.id, referential_revision="rev-1")
+    assert projection["primary_statistics"]["quantidade_amostras"] == 0
+    assert projection["legacy_candidate_values_excluded"] is True
+
+
+def test_derived_observation_is_separate_and_never_counts_as_direct(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    source = record(service, session, workspace, candidates[0], source="authority-a")
+    service.assess_comparability(
+        session,
+        workspace.id,
+        source.id,
+        referential_revision="rev-1",
+        score=70,
+        rationale="Annual price requires explicit normalization.",
+    )
+
+    derived = service.create_derived_observation(
+        session,
+        workspace.id,
+        candidate_id=candidates[0].id,
+        input_observation_ids=[source.id],
+        description="Monthly equivalent",
+        unit="MONTH",
+        price=375,
+        formula="4500 / 12",
+        assumptions="Exactly twelve equal months.",
+        policy_scope="ETP-only",
+        approved_by="user-1",
+    )
+    assessment = service.assess_derived_comparability(
+        session,
+        workspace.id,
+        derived.id,
+        referential_revision="rev-1",
+        score=95,
+        rationale="Derived score is retained for supplementary use.",
+    )
+
+    assert derived.derived_from_observation_ids_json == json.dumps([source.id])
+    assert assessment.is_derived is True
+    assert assessment.eligible_for_statistics is False
+    assert service.latest_referential_revision(session, workspace.id) == "rev-1"
+
+
+def test_frozen_sample_keeps_observation_and_assessment_snapshots(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observation = record(service, session, workspace, candidates[0], source="authority-a")
+    assessment = service.assess_comparability(
+        session,
+        workspace.id,
+        observation.id,
+        referential_revision="rev-1",
+        score=90,
+        rationale="Conferido",
+    )
+    frozen = service.freeze_sample(
+        session,
+        workspace.id,
+        [assessment.id],
+        referential_revision="rev-1",
+        created_by="user-1",
+    )
+    snapshot = service.get_frozen_sample(session, workspace.id, frozen.id)
+    assert snapshot["sample_hash"]
+    assert snapshot["entries"][0]["observation"]["source_identity"] == "authority-a"
+    observation.description = "Mutated after freeze"
+    with pytest.raises(ValueError, match="imutável"):
+        session.commit()
+    session.rollback()
+    after = service.get_frozen_sample(session, workspace.id, frozen.id)
+    assert after["entries"][0]["observation"]["description"] == "Notebook i7 16GB"
+
+
+def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visible(db):
+    session, workspace, candidates = db
+    candidates[0].valor_estimado = 999999
+    session.commit()
+    report_service = ReportService()
+    legacy = report_service.compilar_dados_candidatos(session, workspace.id)
+    assert legacy["valores_para_estatistica"] == []
+    assert legacy["itens_tabela"][0]["is_legacy_candidate_value"] is True
+
+    service = PriceEvidenceService()
+    direct = record(service, session, workspace, candidates[0], source="authority-direct")
+    partial = record(service, session, workspace, candidates[1], source="authority-partial")
+    service.assess_comparability(
+        session,
+        workspace.id,
+        direct.id,
+        referential_revision="rev-1",
+        score=90,
+        rationale="Fonte homologada e unidade conferida.",
+    )
+    service.assess_comparability(
+        session,
+        workspace.id,
+        partial.id,
+        referential_revision="rev-1",
+        score=65,
+        rationale="Pequena divergência documentada.",
+    )
+
+    compiled = report_service.compilar_dados_candidatos(
+        session, workspace.id, referential_revision="rev-1"
+    )
+    assert compiled["valores_para_estatistica"] == [4500.0]
+    assert {row["evidence_status"] for row in compiled["itens_tabela"]} == {"direct", "partial"}
+    assert all(row["is_legacy_candidate_value"] is False for row in compiled["itens_tabela"])
+
+
+def test_report_adapter_reads_frozen_observation_snapshot(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observation = record(service, session, workspace, candidates[0], source="authority-frozen")
+    assessment = service.assess_comparability(
+        session,
+        workspace.id,
+        observation.id,
+        referential_revision="rev-1",
+        score=90,
+        rationale="Fonte conferida antes do congelamento.",
+    )
+    frozen = service.freeze_sample(
+        session,
+        workspace.id,
+        [assessment.id],
+        referential_revision="rev-1",
+        created_by="user-1",
+    )
+    observation.unit_price = 1
+    observation.total_price = 1
+    observation.source_identity = "mutated-source"
+    with pytest.raises(ValueError, match="imutável"):
+        session.commit()
+    session.rollback()
+
+    compiled = ReportService().compilar_dados_candidatos(
+        session, workspace.id, frozen_report_id=frozen.id
+    )
+    assert compiled["itens_tabela"][0]["valor_total"] == 4500
+    assert compiled["itens_tabela"][0]["source_identity"] == "authority-frozen"
+    assert compiled["valores_para_estatistica"] == [4500]
+
+
+def test_price_evidence_migration_has_forward_and_rollback_paths():
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect
+    from app.core.config import settings
+
+    # The #99 revision intentionally follows #94.  This isolated base does
+    # not contain the parent file yet; the integration run executes the same
+    # test after #94 is present and verifies the complete chain.
+    trajectory_revision = Path(
+        "backend/alembic/versions/7a4c9e2f1b08_add_child_trajectory_fields.py"
+    )
+    if not trajectory_revision.exists():
+        pytest.skip("#94 trajectory migration is required before the #99 head")
+
+    database_file = Path(".price-evidence-migration-test.db")
+    database_url = f"sqlite:///{database_file.resolve().as_posix()}"
+    config = Config("backend/alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    previous_database_url = settings.DATABASE_URL
+    settings.DATABASE_URL = None
+    engine = None
+    try:
+        command.upgrade(config, "head")
+        engine = create_engine(database_url)
+        tables = set(inspect(engine).get_table_names())
+        assert {
+            "price_observations",
+            "price_comparability_assessments",
+            "normalization_proposals",
+            "derived_comparable_observations",
+            "frozen_price_observations",
+        }.issubset(tables)
+        frozen_columns = {
+            column["name"] for column in inspect(engine).get_columns("frozen_reports")
+        }
+        assert {
+            "objective",
+            "objective_threshold",
+            "objective_referential_revision",
+            "limitation",
+            "sensitivity_analysis_json",
+        }.issubset(frozen_columns)
+        # #94 owns the parent migration; #99 is deliberately chained after
+        # it so the two additive schemas have one deterministic Alembic head.
+        command.downgrade(config, "7a4c9e2f1b08")
+        tables = set(inspect(engine).get_table_names())
+        assert not {
+            "price_observations",
+            "price_comparability_assessments",
+            "normalization_proposals",
+            "derived_comparable_observations",
+            "frozen_price_observations",
+        }.intersection(tables)
+    finally:
+        settings.DATABASE_URL = previous_database_url
+        if engine is not None:
+            engine.dispose()
+        database_file.unlink(missing_ok=True)

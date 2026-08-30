@@ -16,6 +16,7 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -151,6 +152,14 @@ class FrozenReport(Base):
     workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True)
     referential_revision = Column(String, nullable=True)
     metric = Column(String, nullable=True)
+    # Price-research report metadata is optional for legacy candidate freezes,
+    # but when present it makes the exact estimator/objective/limitation and
+    # sensitivity calculation reproducible.
+    objective = Column(String, nullable=True)
+    objective_threshold = Column(Float, nullable=True)
+    objective_referential_revision = Column(String, nullable=True)
+    limitation = Column(Text, nullable=True)
+    sensitivity_analysis_json = Column(Text, nullable=False, default="{}")
     created_by = Column(String, nullable=True)
     sample_hash = Column(String(64), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
