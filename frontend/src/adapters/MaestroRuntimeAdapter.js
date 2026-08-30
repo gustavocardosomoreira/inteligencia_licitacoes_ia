@@ -217,6 +217,52 @@ export function createSSEEventParser(onEvent) {
 }
 
 /**
+ * Adapt a fetch response carrying SSE data to the EventSource-like interface
+ * consumed by the shared stream event handlers below. This lets POST-based
+ * checkpoint resume use its already-leased response without opening a second
+ * GET stream for the same AGY turn.
+ */
+export function createFetchSSEEventSource(responsePromise) {
+  const source = new EventTarget();
+  let reader = null;
+  let closed = false;
+
+  source.close = () => {
+    closed = true;
+    if (reader) void Promise.resolve(reader.cancel()).catch(() => {});
+  };
+
+  source.start = async () => {
+    try {
+      const response = await responsePromise;
+      if (!response.ok || !response.body?.getReader) {
+        throw new Error(`SSE response error HTTP ${response.status}`);
+      }
+
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      const parser = createSSEEventParser(({ eventType, eventData }) => {
+        source.dispatchEvent(new MessageEvent(eventType, { data: eventData }));
+      });
+
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        parser.push(decoder.decode(value, { stream: true }));
+      }
+
+      // EventSource signals a terminal connection through onerror. Mirror
+      // that behavior for a fetch-backed stream that ends without concluido.
+      if (!closed) source.dispatchEvent(new Event('error'));
+    } catch (error) {
+      if (!closed) source.dispatchEvent(new ErrorEvent('error', { error, message: error.message }));
+    }
+  };
+
+  return source;
+}
+
+/**
  * Normalize the visible text field emitted by the backend and legacy SSE
  * payloads. AGY events use `text`; older OpenAI-shaped events use `content`.
  */
@@ -402,7 +448,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   }, [workspaceId, apiBase, activeThreadId, updateThreadState]);
 
   const connectStream = useCallback(
-    (streamUrlOverride = null, targetThreadIdOverride = null) => {
+    (streamUrlOverride = null, targetThreadIdOverride = null, responsePromise = null) => {
       if (!workspaceId) return;
 
       const streamThreadId = targetThreadIdOverride || useWorkspaceStore.getState().activeThreadId;
@@ -438,7 +484,9 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       ]);
 
-      const es = new EventSource(streamUrl);
+      const es = responsePromise
+        ? createFetchSSEEventSource(responsePromise)
+        : new EventSource(streamUrl);
       eventSourceRef.current = es;
 
       let accumulatedText = 'Iniciando análise com o Agente Maestro...\n\n';
@@ -622,6 +670,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         console.warn('Conexão SSE de análise encerrada ou com erro:', err);
         stopStream();
       };
+
+      if (responsePromise) es.start();
     },
     [workspaceId, apiBase, stopStream, updateThreadMessages, updateThreadThoughts, updateThreadState]
   );
@@ -647,7 +697,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           throw new Error(`Erro ao retomar agent: HTTP ${res.status}`);
         }
 
-        connectStream(`${apiBase}/workspace/${workspaceId}/deep_analysis/stream`);
+        connectStream(
+          null,
+          useWorkspaceStore.getState().activeThreadId,
+          Promise.resolve(res)
+        );
       } catch (err) {
         console.error('Erro ao retomar checkpoint:', err);
         setIsRunning(false);

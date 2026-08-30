@@ -842,6 +842,9 @@ class WorkspaceService:
             return None
 
         if sdk_conversation_id is not None:
+            from app.services.maestro_agent import validate_saved_agent_conversation_id
+
+            validate_saved_agent_conversation_id(sdk_conversation_id)
             ws.sdk_conversation_id = sdk_conversation_id
 
         # Replace existing messages

@@ -337,6 +337,39 @@ async def test_workspace_runtime_persists_conversation_after_stream(db_session):
 
 
 @pytest.mark.asyncio
+async def test_workspace_runtime_persists_identity_before_first_model_call(db_session):
+    ws = Workspace(id="runtime-persist-before-chat", descricao_necessidade="objeto", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+
+    class Bridge:
+        model = "router-maestro"; base_url = "http://127.0.0.1:1234/v1"
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+
+    class FakeAgent:
+        conversation_id = "g" * 32
+        def __init__(self, config): self.config = config
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def chat(self, _prompt):
+            assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id == "g" * 32
+            raise RuntimeError("falha durante a primeira chamada")
+
+    context = AgentInputContext(
+        workspace_id=ws.id, workspace_type="pesquisa_precos", descricao_necessidade="objeto",
+        criterios={}, maestro_instructions="", user_message="oi", metadata={"system_prompt": "prompt"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+
+    events = [event async for event in runtime.stream_run(context, db=db_session)]
+
+    assert events[-1].event_type is AgentEventType.ERROR
+
+
+@pytest.mark.asyncio
 async def test_workspace_runtime_reuses_persisted_sdk_identity_after_restart(db_session, monkeypatch):
     monkeypatch.setattr("app.services.maestro_agent.settings.AGY_STORAGE_DIR", "E:/agy-test-storage")
     ws = Workspace(id="runtime-storage", descricao_necessidade="objeto", criterios_json="{}")

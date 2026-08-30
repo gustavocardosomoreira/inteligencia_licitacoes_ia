@@ -18,11 +18,7 @@ function getKeyboardBounds(layoutMode, bounds, key, step) {
 
   if (key === 'End') {
     const viewport = getViewportSize();
-    next.width = Math.floor(viewport.width * (
-      isDrawer
-        ? AGENT_PANEL_LIMITS.drawerMaxWidthRatio
-        : AGENT_PANEL_LIMITS.floatingMaxWidthRatio
-    ));
+    next.width = getMaxPanelWidth(layoutMode, viewport);
     if (!isDrawer) next.height = Math.max(
       AGENT_PANEL_LIMITS.minHeight,
       Math.floor(viewport.height - AGENT_PANEL_LIMITS.viewportPadding)

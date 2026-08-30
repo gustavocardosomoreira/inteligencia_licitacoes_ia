@@ -4,6 +4,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
+from app.db.workspace_models import Workspace, WorkspaceChat
 from app.domain.models import ContratacaoPNCP
 from app.services.workspace_service import WorkspaceService
 
@@ -60,6 +61,26 @@ def test_create_workspace(db_session, mock_ingestion):
     candidates = service.get_candidates(db_session, ws.id)
     assert len(candidates) == 2
     assert candidates[0].numero_controle_pncp == "00000000000191-1-000001/2026"
+
+def test_save_workspace_chat_history_rejects_invalid_sdk_identity(db_session, mock_ingestion):
+    service = WorkspaceService(ingestion_service=mock_ingestion)
+    ws = Workspace(
+        id="workspace-chat-invalid-identity",
+        descricao_necessidade="Água mineral",
+        criterios_json="{}",
+    )
+    db_session.add(ws)
+    db_session.commit()
+
+    with pytest.raises(ValueError, match="inválida"):
+        service.save_workspace_chat_history(
+            db_session,
+            ws.id,
+            [WorkspaceChat(role="user", content="oi")],
+            sdk_conversation_id="x" * 31 + "_",
+        )
+
+    assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id is None
 
 def test_flag_candidate_and_active_learning(db_session, mock_ingestion):
     service = WorkspaceService(ingestion_service=mock_ingestion)
