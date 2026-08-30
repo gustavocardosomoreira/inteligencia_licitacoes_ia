@@ -9,6 +9,7 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.hitl import HitlCheckpointInterrupt
 from app.domain.tools import create_domain_tools
+from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import PriceEvidenceService
 
 @pytest.fixture
@@ -61,6 +62,79 @@ def test_listar_candidatos_scopes_by_workspace(db_session):
 
     assert len(cands_ws1) == 1
     assert cands_ws1[0]["numero_controle_pncp"] == "111"
+
+
+def test_listar_candidatos_exposes_separate_decisions_without_legacy_discard_hiding(db_session):
+    ws = Workspace(id="ws-decisions", descricao_necessidade="WS", criterios_json="{}")
+    discarded = WorkspaceCandidate(
+        id=1,
+        workspace_id=ws.id,
+        numero_controle_pncp="discarded-legacy",
+        triagem_resultado="DISCARD",
+    )
+    reviewed = WorkspaceCandidate(
+        id=2,
+        workspace_id=ws.id,
+        numero_controle_pncp="reviewed",
+    )
+    db_session.add_all([ws, discarded, reviewed])
+    db_session.commit()
+
+    decisions = CandidateDecisionService()
+    decisions.record_quick_viability(
+        db_session, ws.id, reviewed.id, "viable", "Viável", actor="system"
+    )
+    decisions.record_semantic_triage(
+        db_session,
+        ws.id,
+        reviewed.id,
+        "PARTIAL",
+        "Revisar garantia",
+        "rev-1",
+    )
+    decisions.set_user_disposition(
+        db_session,
+        ws.id,
+        reviewed.id,
+        "prioritized",
+        "Usuário solicitou prioridade",
+        "user-1",
+        "rev-1",
+    )
+    decisions.set_analysis_lifecycle(
+        db_session,
+        ws.id,
+        reviewed.id,
+        "running",
+        "Análise iniciada",
+        actor="system",
+        referential_revision="rev-1",
+    )
+    decisions.set_evidence_eligibility(
+        db_session,
+        ws.id,
+        reviewed.id,
+        "partial",
+        "Fonte ainda incompleta",
+        "rev-1",
+    )
+
+    tools = {
+        tool.__name__: tool
+        for tool in create_domain_tools(db=db_session, workspace_id=ws.id)
+    }
+    listed = {candidate["id"]: candidate for candidate in tools["listar_candidatos"]()}
+
+    assert set(listed) == {discarded.id, reviewed.id}
+    assert listed[discarded.id]["triagem_resultado"] == "DISCARD"
+    assert listed[discarded.id]["quick_viability"] == "unknown"
+    assert listed[discarded.id]["user_disposition"] == "neutral"
+    assert listed[reviewed.id]["quick_viability"] == "viable"
+    assert listed[reviewed.id]["semantic_triage"] == "PARTIAL"
+    assert listed[reviewed.id]["user_disposition"] == "prioritized"
+    assert listed[reviewed.id]["analysis_lifecycle"] == "running"
+    assert listed[reviewed.id]["evidence_eligibility"] == "partial"
+
 
 def test_obter_detalhes_candidato(db_session):
     """Tool delegates enrichment to FileEnrichmentService."""

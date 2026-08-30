@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.services.price_evidence_service import PriceEvidenceService
 from app.services.workspace_service import WorkspaceService
 from app.domain.agent_contract import AgentInputContext
 from app.services.maestro_agent import MaestroAgentService
@@ -153,6 +154,71 @@ def test_workspace_candidate_queue_uses_independent_decision_priority():
     )
 
     assert [candidate.id for candidate in service.get_candidates(db, workspace.id)] == [22, 21]
+
+
+def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_memory():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-context-details",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+        maestro_instructions=(
+            "Regra global: preserve fontes oficiais.\n"
+            "[CANDIDATO 1] Decisão: aprovar — escopo confirmado\n"
+            "[CANDIDATO 2] Decisão: rejeitar — fora do escopo"
+        ),
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-context-1",
+        title="Computador",
+        metadata_json=json.dumps(
+            {"itens": [{"descricao": "CPU"}, {"descricao": "Monitor"}]}
+        ),
+        arquivos_json=json.dumps([{"id": 1, "size_bytes": 100}]),
+        atas_json=json.dumps([{"id": 2, "size_bytes": 200}]),
+        contratos_json=json.dumps([{"id": 3, "size_bytes": 300}]),
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    evidence = PriceEvidenceService().create_observation(
+        db,
+        workspace.id,
+        candidate.id,
+        source_identity="source-context-1",
+        source_reference="source-context-1/item-1",
+        item_key="item-1",
+        description="CPU",
+        quantity=1,
+        unit="UN",
+        unit_price=1000,
+        evidence_quote="CPU — R$ 1.000,00",
+        verification_state="verified",
+    )
+
+    context = WorkspaceService().build_workspace_turn_context(
+        db,
+        workspace.id,
+        selected_candidate_id=candidate.id,
+    )
+    card = context.directory.candidates[0].to_dict()
+    assert card["item_count"] == 2
+    assert card["file_count"] == 3
+    assert card["file_size_bytes"] == 600
+    assert card["evidence_count"] == 1
+    assert context.directory.statistics["total_items"] == 2
+    assert context.directory.statistics["total_files"] == 3
+    assert context.directory.statistics["total_evidence"] == 1
+
+    packet = context.focus_packet
+    assert packet is not None
+    assert packet.evidence[0]["id"] == evidence.id
+    memory = json.dumps(packet.memory, ensure_ascii=False)
+    assert "Regra global" in memory
+    assert "CANDIDATO 1" in memory
+    assert "CANDIDATO 2" not in memory
 
 
 def test_maestro_prompt_receives_one_safe_workspace_context_projection():

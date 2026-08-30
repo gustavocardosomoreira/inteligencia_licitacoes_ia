@@ -18,6 +18,7 @@ from app.integrations.pncp import PNCPClient
 from app.integrations.pncp_enums import CompositeFileId
 from app.services.file_enrichment import FileEnrichmentService
 from app.services.price_evidence_service import PriceEvidenceService
+from app.services.candidate_decision_service import CandidateDecisionService
 
 
 
@@ -41,6 +42,7 @@ def create_domain_tools(
     ingestion_svc = IngestionService(db_session=db, pncp_client=pncp_client)
     file_enrichment_svc = FileEnrichmentService(pncp_client=pncp_client, db=db)
     price_evidence_svc = PriceEvidenceService()
+    decision_svc = CandidateDecisionService()
 
     def solicitar_decisao_usuario(
         pergunta: str,
@@ -62,11 +64,14 @@ def create_domain_tools(
         potencial: Optional[str] = None,
         status: Optional[str] = None,
         situacao: Optional[str] = None,
-        exclude_descartados: bool = True
+        exclude_descartados: bool = False
     ) -> List[Dict[str, Any]]:
         """
-        Lista todos os candidatos cadastrados no workspace com seus metadados e status de análise.
-        Por padrão, exclui candidatos descartados pelo Quick Discard (triagem_resultado=DISCARD).
+        Lista candidatos com as cinco dimensões de decisão independentes.
+
+        ``triagem_resultado`` is retained as a legacy field for compatibility,
+        but it never hides a candidate. If callers explicitly request an
+        exclusion, only the reversible user disposition is filtered.
         """
         query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
         if potencial:
@@ -75,27 +80,69 @@ def create_domain_tools(
             query = query.filter_by(analise_profunda_status=status)
         if situacao:
             query = query.filter_by(situacao=situacao)
-        if exclude_descartados:
-            query = query.filter(
-                (WorkspaceCandidate.triagem_resultado != "DISCARD") |
-                (WorkspaceCandidate.triagem_resultado.is_(None))
-            )
-            
         candidates = query.all()
-        return [
-            {
-                "id": c.id,
-                "numero_controle_pncp": c.numero_controle_pncp,
-                "orgao_nome": c.orgao_nome,
-                "uf": c.uf,
-                "valor_estimado": c.valor_estimado,
-                "potencial_aprofundamento": c.potencial_aprofundamento,
-                "triagem_resultado": c.triagem_resultado,
-                "analise_profunda_status": c.analise_profunda_status,
-                "situacao": c.situacao,
-            }
-            for c in candidates
-        ]
+        states = {
+            state.candidate_id: decision_svc.state_payload(state)
+            for state in decision_svc.list_states(db, workspace_id)
+        }
+        result = []
+        for candidate in candidates:
+            state = states.get(candidate.id, {})
+            if exclude_descartados and state.get("user_disposition") == "excluded":
+                continue
+            result.append(
+                {
+                    "id": candidate.id,
+                    "numero_controle_pncp": candidate.numero_controle_pncp,
+                    "orgao_nome": candidate.orgao_nome,
+                    "uf": candidate.uf,
+                    "valor_estimado": candidate.valor_estimado,
+                    "potencial_aprofundamento": candidate.potencial_aprofundamento,
+                    # Legacy value remains visible for callers migrating to
+                    # the independent dimensions below.
+                    "triagem_resultado": candidate.triagem_resultado,
+                    "analise_profunda_status": candidate.analise_profunda_status,
+                    "situacao": candidate.situacao,
+                    "quick_viability": state.get("quick_viability", "unknown"),
+                    "quick_viability_reason": state.get("quick_viability_reason"),
+                    "quick_viability_at": state.get("quick_viability_at"),
+                    "semantic_triage": state.get("semantic_triage", "unknown"),
+                    "semantic_triage_rationale": state.get("semantic_triage_rationale"),
+                    "semantic_triage_at": state.get("semantic_triage_at"),
+                    "semantic_triage_referential_revision": state.get(
+                        "semantic_triage_referential_revision"
+                    ),
+                    "user_disposition": state.get("user_disposition", "neutral"),
+                    "disposition_reason": state.get("disposition_reason"),
+                    "disposition_actor": state.get("disposition_actor"),
+                    "disposition_at": state.get("disposition_at"),
+                    "disposition_referential_revision": state.get(
+                        "disposition_referential_revision"
+                    ),
+                    "analysis_lifecycle": state.get(
+                        "analysis_lifecycle", "not_started"
+                    ),
+                    "analysis_lifecycle_reason": state.get("analysis_lifecycle_reason"),
+                    "analysis_lifecycle_at": state.get("analysis_lifecycle_at"),
+                    "analysis_lifecycle_referential_revision": state.get(
+                        "analysis_lifecycle_referential_revision"
+                    ),
+                    "evidence_eligibility": state.get(
+                        "evidence_eligibility", "unknown"
+                    ),
+                    "evidence_eligibility_reason": state.get(
+                        "evidence_eligibility_reason"
+                    ),
+                    "evidence_eligibility_at": state.get("evidence_eligibility_at"),
+                    "evidence_eligibility_referential_revision": state.get(
+                        "evidence_eligibility_referential_revision"
+                    ),
+                    "current_referential_revision": state.get(
+                        "current_referential_revision"
+                    ),
+                }
+            )
+        return result
 
     def obter_detalhes_candidato(candidate_id: int) -> Dict[str, Any]:
         """

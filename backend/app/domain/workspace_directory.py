@@ -120,6 +120,7 @@ class DirectoryCard:
     user_disposition: Optional[str] = None
     analysis_status: Optional[str] = None
     natural_rank: Optional[int] = None
+    item_count: Optional[int] = None
     evidence_count: Optional[int] = None
     file_count: Optional[int] = None
     file_size_bytes: Optional[int] = None
@@ -266,6 +267,9 @@ class WorkspaceDirectoryBuilder:
                 _value(record, "analysis_status", "analise_profunda_status"), limit=60
             ),
             natural_rank=_integer(_value(record, "natural_rank", "es_rank")),
+            item_count=_integer(
+                _value(record, "item_count", "items_count", "itens_count")
+            ),
             evidence_count=_integer(
                 _value(
                     record,
@@ -300,6 +304,7 @@ class WorkspaceDirectoryBuilder:
         compact = {
             "total_candidates": len(cards),
             "triage_counts": triage_counts,
+            "total_items": sum(card.item_count or 0 for card in cards),
             "total_evidence": sum(card.evidence_count or 0 for card in cards),
             "total_files": sum(card.file_count or 0 for card in cards),
             "total_file_size_bytes": sum(card.file_size_bytes or 0 for card in cards),

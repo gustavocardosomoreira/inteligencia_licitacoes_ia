@@ -1,9 +1,11 @@
 import json
 import logging
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Dict, Any, Optional, Sequence
+from typing import List, Dict, Any, Mapping, Optional, Sequence
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -15,6 +17,7 @@ from app.db.workspace_models import (
     WorkspaceConversationLease,
 )
 from app.db.candidate_decision_models import CandidateDecisionState
+from app.db.price_evidence_models import PriceObservation
 from app.domain.models import ContratacaoPNCP, CriteriosBusca
 from app.services.ingestion import IngestionService
 from app.services.quick_discard import avaliar_descarte_rapido
@@ -26,6 +29,7 @@ from app.domain.procurement_repository import PNCPProcurementRepository
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.archive_manifest import ArchiveManifestInspector, ArchiveMemberRejected
 from app.services.focus_packet import FocusPacketService
+from app.services.price_evidence_service import PriceEvidenceService
 from app.services.workspace_context import WorkspaceContextAssembler, WorkspaceTurnContext
 
 logger = logging.getLogger(__name__)
@@ -44,6 +48,7 @@ class WorkspaceService:
         self._ingestion_service = ingestion_service
         self._triage_service = triage_service
         self._decision_service = decision_service or CandidateDecisionService()
+        self._price_evidence_service = PriceEvidenceService()
         self._archive_inspector = ArchiveManifestInspector()
         self._context_assembler = context_assembler or WorkspaceContextAssembler(
             focus_service=FocusPacketService(
@@ -124,11 +129,12 @@ class WorkspaceService:
             state.candidate_id: state
             for state in self._decision_service.list_states(db, workspace_id)
         }
+        counts = self._directory_counts(db, workspace_id, candidates)
         directory_records = [
-            self._directory_record(candidate, states.get(candidate.id))
+            self._directory_record(candidate, states.get(candidate.id), counts.get(candidate.id))
             for candidate in candidates
         ]
-        statistics = self._directory_statistics(candidates, states.values())
+        statistics = self._directory_statistics(candidates, states.values(), counts)
 
         def detail_loader(candidate_id: str) -> Dict[str, Any]:
             try:
@@ -163,6 +169,14 @@ class WorkspaceService:
             if state is not None:
                 loaded["active_referential_revision"] = state.current_referential_revision
                 loaded["decision_state"] = self._decision_service.state_payload(state)
+            loaded["evidence"] = self._focus_evidence(db, workspace_id, numeric_id)
+            if loaded.get("active_referential_revision") is None:
+                loaded["active_referential_revision"] = (
+                    self._price_evidence_service.latest_referential_revision(
+                        db, workspace_id
+                    )
+                )
+            loaded["memory"] = self._relevant_memory(workspace, candidate)
             if candidate is not None and candidate.analise_profunda_json:
                 try:
                     analysis = json.loads(candidate.analise_profunda_json)
@@ -192,8 +206,10 @@ class WorkspaceService:
     def _directory_record(
         candidate: WorkspaceCandidate,
         state: Optional[CandidateDecisionState],
+        counts: Optional[Mapping[str, Optional[int]]] = None,
     ) -> Dict[str, Any]:
-        """Map only card-level scalar fields into the directory projection."""
+        """Map card fields and precomputed cache counts into the directory."""
+        counts = counts or {}
         legacy_disposition = {
             "applicable": "prioritized",
             "prioritized": "prioritized",
@@ -232,12 +248,10 @@ class WorkspaceService:
                 if state
                 else legacy_analysis_status
             ),
-            # These are optional scalar projections for repositories that
-            # persist counts separately. Never derive them by deserializing
-            # candidate JSON during the all-candidate directory build.
-            "evidence_count": getattr(candidate, "evidence_count", None),
-            "file_count": getattr(candidate, "file_count", None),
-            "file_size_bytes": getattr(candidate, "file_size_bytes", None),
+            "item_count": counts.get("item_count"),
+            "evidence_count": counts.get("evidence_count"),
+            "file_count": counts.get("file_count"),
+            "file_size_bytes": counts.get("file_size_bytes"),
             "natural_rank": candidate.es_rank,
             "metadata_fetched_at": candidate.metadata_fetched_at,
             "files_fetched_at": candidate.arquivos_fetched_at,
@@ -248,15 +262,20 @@ class WorkspaceService:
     def _directory_statistics(
         candidates: Sequence[WorkspaceCandidate],
         states: Sequence[CandidateDecisionState],
+        counts: Optional[Mapping[int, Mapping[str, Optional[int]]]] = None,
     ) -> Dict[str, Any]:
         state_by_candidate = {state.candidate_id: state for state in states}
         triage_counts: Dict[str, int] = {}
         disposition_counts: Dict[str, int] = {}
         lifecycle_counts: Dict[str, int] = {}
         evidence_counts: Dict[str, int] = {}
+        records: list[Dict[str, Any]] = []
         for candidate in candidates:
             state = state_by_candidate.get(candidate.id)
-            record = WorkspaceService._directory_record(candidate, state)
+            record = WorkspaceService._directory_record(
+                candidate, state, (counts or {}).get(candidate.id)
+            )
+            records.append(record)
             triage = record["triagem_resultado"]
             triage_counts[triage] = triage_counts.get(triage, 0) + 1
             for target, value in (
@@ -271,7 +290,203 @@ class WorkspaceService:
             "user_disposition_counts": disposition_counts,
             "analysis_lifecycle_counts": lifecycle_counts,
             "evidence_eligibility_counts": evidence_counts,
+            "total_items": sum(record.get("item_count") or 0 for record in records),
+            "total_evidence": sum(record.get("evidence_count") or 0 for record in records),
+            "total_files": sum(record.get("file_count") or 0 for record in records),
+            "total_file_size_bytes": sum(
+                record.get("file_size_bytes") or 0 for record in records
+            ),
         }
+
+    @staticmethod
+    def _json_payload(value: Any) -> Any:
+        if isinstance(value, (dict, list, tuple)):
+            return value
+        if value is None or value == "":
+            return None
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+
+    @classmethod
+    def _cached_records(cls, value: Any, keys: Sequence[str]) -> Optional[list[Any]]:
+        payload = cls._json_payload(value)
+        if isinstance(payload, list):
+            return payload
+        if isinstance(payload, Mapping):
+            for key in keys:
+                nested = payload.get(key)
+                if isinstance(nested, list):
+                    return nested
+        return None
+
+    @staticmethod
+    def _nonnegative_integer(value: Any) -> Optional[int]:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            number = int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if number >= 0 else None
+
+    @classmethod
+    def _cached_counts(cls, candidate: WorkspaceCandidate) -> Dict[str, Optional[int]]:
+        """Read only cached JSON shapes to project compact item/file counts."""
+        metadata = cls._json_payload(candidate.metadata_json)
+        item_count: Optional[int] = None
+        if isinstance(metadata, list):
+            item_count = len(metadata)
+        elif isinstance(metadata, Mapping):
+            for key in ("itens", "items", "line_items"):
+                if key in metadata and isinstance(metadata[key], list):
+                    item_count = len(metadata[key])
+                    break
+
+        file_count: Optional[int] = None
+        file_size_bytes: Optional[int] = None
+        seen: set[tuple[str, str]] = set()
+        saw_cache = False
+        saw_valid_cache = False
+        saw_size = False
+        for source_name in ("arquivos_json", "atas_json", "contratos_json"):
+            raw = getattr(candidate, source_name, None)
+            if raw is None:
+                continue
+            saw_cache = True
+            records = cls._cached_records(raw, ("files", "arquivos", "documents"))
+            if records is None:
+                continue
+            saw_valid_cache = True
+            if file_count is None:
+                file_count = 0
+            for index, record in enumerate(records):
+                if isinstance(record, Mapping):
+                    identity = (
+                        record.get("source_identity")
+                        or record.get("id_documento")
+                        or record.get("document_id")
+                        or record.get("id")
+                        or record.get("hash")
+                        or record.get("url")
+                    )
+                    kind = (
+                        record.get("source_kind")
+                        or record.get("tipo_documento")
+                        or record.get("tipo_documento_nome")
+                        or source_name
+                    )
+                    key = (str(kind), str(identity)) if identity is not None else (
+                        source_name,
+                        str(index),
+                    )
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    size = None
+                    for size_key in (
+                        "size_bytes",
+                        "file_size_bytes",
+                        "file_size",
+                        "original_size",
+                        "tamanho_original",
+                        "size",
+                        "tamanho",
+                    ):
+                        size = cls._nonnegative_integer(record.get(size_key))
+                        if size is not None:
+                            break
+                    if size is not None:
+                        file_size_bytes = (file_size_bytes or 0) + size
+                        saw_size = True
+                else:
+                    key = (source_name, str(index))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                file_count = (file_count or 0) + 1
+        return {
+            "item_count": item_count,
+            "file_count": file_count if saw_cache and saw_valid_cache else None,
+            "file_size_bytes": file_size_bytes if saw_size else None,
+        }
+
+    @classmethod
+    def _directory_counts(
+        cls,
+        db: Session,
+        workspace_id: str,
+        candidates: Sequence[WorkspaceCandidate],
+    ) -> Dict[int, Dict[str, Optional[int]]]:
+        evidence_rows = (
+            db.query(PriceObservation.candidate_id, func.count(PriceObservation.id))
+            .filter(PriceObservation.workspace_id == workspace_id)
+            .group_by(PriceObservation.candidate_id)
+            .all()
+        )
+        evidence_by_candidate = {
+            candidate_id: int(count) for candidate_id, count in evidence_rows
+        }
+        return {
+            candidate.id: {
+                **cls._cached_counts(candidate),
+                "evidence_count": evidence_by_candidate.get(candidate.id, 0),
+            }
+            for candidate in candidates
+        }
+
+    def _focus_evidence(
+        self, db: Session, workspace_id: str, candidate_id: int
+    ) -> list[dict[str, Any]]:
+        observations = self._price_evidence_service.list_observations(
+            db, workspace_id, candidate_id=candidate_id
+        )
+        assessments_by_observation: Dict[str, list[dict[str, Any]]] = {}
+        for assessment in self._price_evidence_service.list_assessments(db, workspace_id):
+            if assessment.observation_id is None:
+                continue
+            assessments_by_observation.setdefault(assessment.observation_id, []).append(
+                self._price_evidence_service.assessment_payload(assessment)
+            )
+        evidence = []
+        for observation in observations:
+            payload = self._price_evidence_service.observation_payload(observation)
+            payload["assessments"] = assessments_by_observation.get(observation.id, [])
+            evidence.append(payload)
+        return evidence
+
+    @staticmethod
+    def _relevant_memory(
+        workspace: Workspace, candidate: Optional[WorkspaceCandidate]
+    ) -> list[dict[str, str]]:
+        candidate_id = str(candidate.id) if candidate is not None else None
+        entries: list[dict[str, str]] = []
+        instructions = workspace.maestro_instructions or ""
+        marker = re.compile(r"^\[CANDIDATO\s+([^\]]+)\]", re.IGNORECASE)
+        for raw_line in instructions.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            match = marker.match(line)
+            if match is not None and match.group(1).strip() != candidate_id:
+                continue
+            entries.append(
+                {
+                    "scope": "candidate" if match is not None else "workspace",
+                    "instruction": line[:800],
+                }
+            )
+            if len(entries) >= 32:
+                break
+        if candidate is not None and candidate.duvidas_pendentes:
+            for raw_line in str(candidate.duvidas_pendentes).splitlines():
+                line = raw_line.strip()
+                if line:
+                    entries.append({"scope": "candidate", "pending_question": line[:800]})
+                if len(entries) >= 36:
+                    break
+        return entries
 
     @property
     def embedding_provider(self) -> HelBERTAEmbeddingProvider:
