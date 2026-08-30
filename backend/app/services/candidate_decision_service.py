@@ -1007,6 +1007,15 @@ class CandidateDecisionService:
             "workspace_id": report.workspace_id,
             "referential_revision": report.referential_revision,
             "metric": report.metric,
+            "objective": report.objective,
+            "objective_threshold": report.objective_threshold,
+            "objective_referential_revision": report.objective_referential_revision,
+            "limitation": report.limitation,
+            "sensitivity_analysis": (
+                json.loads(report.sensitivity_analysis_json or "{}")
+                if report.sensitivity_analysis_json
+                else {}
+            ),
             "created_by": report.created_by,
             "created_at": report.created_at,
             "sample_hash": report.sample_hash,

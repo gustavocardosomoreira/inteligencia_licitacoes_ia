@@ -279,7 +279,11 @@ def test_report_endpoints(mock_sintese_fn):
         assert resp_prev.status_code == 200
         prev_data = resp_prev.json()
         assert prev_data["workspace_id"] == ws.id
-        assert prev_data["estatisticas"]["referencia_recomendada"] == 15000.0
+        # Candidate-level estimated/deep-analysis values remain visible as
+        # legacy context but are not valid Price Observation evidence.
+        assert prev_data["estatisticas"]["referencia_recomendada"] == 0.0
+        assert prev_data["legacy_candidate_values_excluded"] is True
+        assert prev_data["legacy_candidate_values"][0]["eligible_for_statistics"] is False
         assert len(prev_data["itens_tabela"]) == 1
 
         # 2. Test Export Excel Endpoint

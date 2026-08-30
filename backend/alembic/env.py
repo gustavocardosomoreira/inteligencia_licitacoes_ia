@@ -18,6 +18,7 @@ from app.db.models import Base
 import app.db.models  # noqa: F401
 import app.db.workspace_models  # noqa: F401
 import app.db.candidate_decision_models  # noqa: F401
+import app.db.price_evidence_models  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
