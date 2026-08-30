@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { AGENT_PANEL_LIMITS, getMaxPanelWidth, getViewportSize } from './desktopPanelBounds';
+import {
+  AGENT_PANEL_LIMITS,
+  clampAgentPanelBounds,
+  getMaxPanelWidth,
+  getViewportSize
+} from './desktopPanelBounds';
 
 function getKeyboardBounds(layoutMode, bounds, key, step) {
   const next = { ...bounds };
@@ -28,18 +33,21 @@ function getKeyboardBounds(layoutMode, bounds, key, step) {
   return next;
 }
 
-export function DesktopPanelResizeHandle({ layoutMode, bounds, onResize }) {
+export function DesktopPanelResizeHandle({ layoutMode, bounds, onResize, panelRef }) {
   const pointerRef = useRef(null);
+  const pendingPointerRef = useRef(null);
+  const animationFrameRef = useRef(null);
+  const previewBoundsRef = useRef(bounds);
   const [isResizing, setIsResizing] = useState(false);
   const isDrawer = layoutMode === 'drawer';
 
   useEffect(() => {
-    const handlePointerMove = (event) => {
+    const applyPointerResize = (event) => {
       const pointer = pointerRef.current;
       if (!pointer) return;
       if (pointer.pointerId !== undefined && event.pointerId !== undefined && pointer.pointerId !== event.pointerId) return;
 
-      onResize({
+      const nextBounds = clampAgentPanelBounds(layoutMode, {
         width: isDrawer
           ? pointer.bounds.width + pointer.startX - event.clientX
           : pointer.bounds.width + event.clientX - pointer.startX,
@@ -47,26 +55,91 @@ export function DesktopPanelResizeHandle({ layoutMode, bounds, onResize }) {
           ? null
           : pointer.bounds.height + event.clientY - pointer.startY
       });
+
+      previewBoundsRef.current = nextBounds;
+      // Pointer movement uses an imperative preview to avoid rerendering the
+      // full chat tree for every event; React state is committed on pointerup.
+      if (panelRef?.current) {
+        panelRef.current.style.width = `${nextBounds.width}px`;
+        if (!isDrawer) {
+          panelRef.current.style.left = `calc(50% - ${nextBounds.width / 2}px)`;
+          panelRef.current.style.height = `${nextBounds.height}px`;
+        }
+      }
+    };
+
+    const flushPointerResize = () => {
+      if (pendingPointerRef.current) {
+        applyPointerResize(pendingPointerRef.current);
+        pendingPointerRef.current = null;
+      }
+      if (animationFrameRef.current !== null) {
+        window.cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
+      }
+    };
+
+    const handlePointerMove = (event) => {
+      const pointer = pointerRef.current;
+      if (!pointer) return;
+      if (pointer.pointerId !== undefined && event.pointerId !== undefined && pointer.pointerId !== event.pointerId) return;
+
+      pendingPointerRef.current = event;
+      if (animationFrameRef.current === null) {
+        animationFrameRef.current = window.requestAnimationFrame(() => {
+          animationFrameRef.current = null;
+          flushPointerResize();
+        });
+      }
     };
 
     const handlePointerUp = (event) => {
-      if (!pointerRef.current) return;
-      if (pointerRef.current.pointerId !== undefined && event.pointerId !== undefined && pointerRef.current.pointerId !== event.pointerId) return;
+      const pointer = pointerRef.current;
+      if (!pointer) return;
+      if (pointer.pointerId !== undefined && event.pointerId !== undefined && pointer.pointerId !== event.pointerId) return;
 
+      pendingPointerRef.current = event;
+      flushPointerResize();
+      onResize(previewBoundsRef.current);
+      pointerRef.current = null;
+      setIsResizing(false);
+    };
+
+    const handlePointerCancel = (event) => {
+      const pointer = pointerRef.current;
+      if (!pointer) return;
+      if (pointer.pointerId !== undefined && event.pointerId !== undefined && pointer.pointerId !== event.pointerId) return;
+
+      if (animationFrameRef.current !== null) {
+        window.cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
+      }
+      pendingPointerRef.current = null;
+      if (panelRef?.current) {
+        panelRef.current.style.width = `${pointer.bounds.width}px`;
+        if (!isDrawer) {
+          panelRef.current.style.left = `calc(50% - ${pointer.bounds.width / 2}px)`;
+          panelRef.current.style.height = `${pointer.bounds.height}px`;
+        }
+      }
       pointerRef.current = null;
       setIsResizing(false);
     };
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
-    window.addEventListener('pointercancel', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
 
     return () => {
+      if (animationFrameRef.current !== null) {
+        window.cancelAnimationFrame(animationFrameRef.current);
+      }
+      pendingPointerRef.current = null;
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
-      window.removeEventListener('pointercancel', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
     };
-  }, [isDrawer, onResize]);
+  }, [isDrawer, layoutMode, onResize, panelRef]);
 
   const handlePointerDown = (event) => {
     if (event.button !== undefined && event.button !== 0) return;
@@ -78,6 +151,7 @@ export function DesktopPanelResizeHandle({ layoutMode, bounds, onResize }) {
       startY: event.clientY,
       bounds
     };
+    previewBoundsRef.current = bounds;
     setIsResizing(true);
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };

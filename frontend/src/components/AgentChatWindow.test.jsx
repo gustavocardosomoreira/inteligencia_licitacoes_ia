@@ -110,6 +110,8 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(resizeHandle.getAttribute('aria-label')).toBe('Redimensionar janela do Agente Maestro');
     expect(resizeHandle.getAttribute('aria-orientation')).toBe('horizontal');
     expect(resizeHandle.getAttribute('tabindex')).toBe('0');
+    expect(panel.style.left).toBe('calc(50% - 310px)');
+    expect(panel.style.transform).toBe('');
   });
 
   it('resizes the floating panel with pointer input and persists its bounds', () => {
@@ -123,6 +125,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     expect(screen.getByTestId('active-chat-window').style.width).toBe('700px');
     expect(screen.getByTestId('active-chat-window').style.height).toBe('500px');
+    expect(screen.getByTestId('active-chat-window').style.left).toBe('calc(50% - 350px)');
 
     unmount();
     render(<AgentChatWindow isOpen={true} />);
@@ -130,6 +133,19 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     expect(screen.getByTestId('active-chat-window').style.width).toBe('700px');
     expect(screen.getByTestId('active-chat-window').style.height).toBe('500px');
+  });
+
+  it('restores the floating panel when its resize pointer is cancelled', () => {
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    const resizeHandle = screen.getByTestId('agent-resize-handle');
+    fireEvent.pointerDown(resizeHandle, { clientX: 500, clientY: 400, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 580, clientY: 460, pointerId: 1 });
+    fireEvent.pointerCancel(window, { clientX: 580, clientY: 460, pointerId: 1 });
+
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('620px');
+    expect(screen.getByTestId('active-chat-window').style.height).toBe('440px');
   });
 
   it('preserves desktop panel preferences while loading on mobile and restores them on desktop', () => {
@@ -273,6 +289,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     const dragHandle = screen.getByTestId('mobile-drag-handle');
     expect(dragHandle).toBeDefined();
     expect(screen.queryByTestId('agent-resize-handle')).toBeNull();
+    expect(screen.getByTestId('mobile-resize-handle')).toBeDefined();
     expect(screen.getByTestId('active-chat-window').style.width).toBe('100vw');
     expect(screen.getByTestId('active-chat-window').style.height).toBe('88dvh');
 
@@ -285,6 +302,42 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.getByTestId('resting-chat-pill')).toBeDefined();
 
     // Reset window width
+    window.innerWidth = 1024;
+    fireEvent(window, new Event('resize'));
+  });
+
+  it('resizes the mobile bottom sheet upward without triggering the close gesture', () => {
+    window.innerWidth = 500;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+    fireEvent(window, new Event('resize'));
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    const resizeHandle = screen.getByTestId('mobile-resize-handle');
+    fireEvent.pointerDown(resizeHandle, { clientY: 400, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientY: 100, pointerId: 1 });
+    fireEvent.pointerCancel(window, { clientY: 100, pointerId: 1 });
+    expect(screen.getByTestId('active-chat-window').style.height).toBe('88dvh');
+
+    fireEvent.pointerDown(resizeHandle, { clientY: 400, pointerId: 2 });
+    fireEvent.pointerMove(window, { clientY: 100, pointerId: 2 });
+    fireEvent.pointerUp(window, { clientY: 100, pointerId: 2 });
+
+    expect(screen.getByTestId('active-chat-window')).toBeDefined();
+    expect(screen.getByTestId('active-chat-window').style.height).toBe('100dvh');
+    expect(screen.queryByTestId('resting-chat-pill')).toBeNull();
+
+    fireEvent.pointerDown(resizeHandle, { clientY: 400, pointerId: 3 });
+    fireEvent.pointerMove(window, { clientY: 500, pointerId: 3 });
+    fireEvent.pointerUp(window, { clientY: 500, pointerId: 3 });
+    expect(screen.getByTestId('active-chat-window').style.height).toBe('87.5dvh');
+
+    fireEvent.keyDown(resizeHandle, { key: 'ArrowDown' });
+    expect(screen.getByTestId('active-chat-window').style.height).toBe('85.5dvh');
+    expect(resizeHandle.getAttribute('role')).toBe('separator');
+    expect(resizeHandle.getAttribute('tabindex')).toBe('0');
+
     window.innerWidth = 1024;
     fireEvent(window, new Event('resize'));
   });

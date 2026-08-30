@@ -8,6 +8,7 @@ import ChatComposer from './ChatComposer';
 import CitationBadge from './CitationBadge';
 import { GroupedReasoning } from './ReasoningAccordion';
 import { DesktopPanelResizeHandle } from './DesktopPanelResizeHandle';
+import { MobilePanelResizeHandle } from './MobilePanelResizeHandle';
 import { useDesktopPanelBounds } from './desktopPanelBounds';
 import {
   Send, Loader2, Sparkles,
@@ -623,32 +624,61 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const [isMobile, setIsMobile] = useState(typeof window !== 'undefined' ? window.innerWidth < 768 : false);
   const [inspectingSubagent, setInspectingSubagent] = useState(null);
   const [isQuestionModalOpen, setIsQuestionModalOpen] = useState(false);
-  const [touchStartY, setTouchStartY] = useState(null);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [mobilePanelHeight, setMobilePanelHeight] = useState(88);
+  const panelRef = useRef(null);
+  const touchStartYRef = useRef(null);
+  const dragOffsetYRef = useRef(0);
+  const pendingTouchYRef = useRef(null);
+  const touchFrameRef = useRef(null);
   const { bounds: desktopPanelBounds, resizePanel } = useDesktopPanelBounds(layoutMode);
 
   const handleTouchStart = (e) => {
-    setTouchStartY(e.touches[0].clientY);
+    const startY = e.touches[0].clientY;
+    touchStartYRef.current = startY;
+    dragOffsetYRef.current = 0;
     setIsDragging(true);
   };
 
   const handleTouchMove = (e) => {
-    if (touchStartY !== null) {
-      const currentY = e.touches[0].clientY;
-      const diff = currentY - touchStartY;
-      if (diff > 0) {
-        setDragOffsetY(diff);
+    if (touchStartYRef.current !== null) {
+      pendingTouchYRef.current = e.touches[0].clientY;
+      if (touchFrameRef.current === null) {
+        touchFrameRef.current = window.requestAnimationFrame(() => {
+          touchFrameRef.current = null;
+          const currentY = pendingTouchYRef.current;
+          pendingTouchYRef.current = null;
+          if (currentY === null || touchStartYRef.current === null) return;
+          const diff = currentY - touchStartYRef.current;
+          if (diff > 0) {
+            dragOffsetYRef.current = diff;
+            setDragOffsetY(diff);
+          }
+        });
       }
     }
   };
 
   const handleTouchEnd = () => {
-    if (dragOffsetY > 70) {
+    if (touchFrameRef.current !== null) {
+      window.cancelAnimationFrame(touchFrameRef.current);
+      touchFrameRef.current = null;
+    }
+    if (pendingTouchYRef.current !== null && touchStartYRef.current !== null) {
+      const diff = pendingTouchYRef.current - touchStartYRef.current;
+      if (diff > 0) {
+        dragOffsetYRef.current = diff;
+        setDragOffsetY(diff);
+      }
+      pendingTouchYRef.current = null;
+    }
+    if (dragOffsetYRef.current > 70) {
       setIsMinimized(true);
     }
+    touchStartYRef.current = null;
+    dragOffsetYRef.current = 0;
     setDragOffsetY(0);
-    setTouchStartY(null);
     setIsDragging(false);
   };
 
@@ -779,6 +809,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     <AssistantRuntimeProvider runtime={runtime}>
       <div
         data-testid="active-chat-window"
+        ref={panelRef}
         style={{
           position: 'fixed',
           ...(isMobile
@@ -786,8 +817,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 bottom: 0,
                 left: 0,
                 width: '100vw',
-                minHeight: '88vh',
-                height: '88dvh',
+                minHeight: `${mobilePanelHeight}vh`,
+                height: `${mobilePanelHeight}dvh`,
                 backgroundColor: '#0f172a',
                 borderTopLeftRadius: '20px',
                 borderTopRightRadius: '20px',
@@ -813,8 +844,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               }
             : {
                 bottom: '16px',
-                left: '50%',
-                transform: 'translateX(-50%)',
+                left: `calc(50% - ${desktopPanelBounds.width / 2}px)`,
                 width: `${desktopPanelBounds.width}px`,
                 maxWidth: '94vw',
                 height: `${desktopPanelBounds.height}px`,
@@ -837,14 +867,18 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         {isMobile && (
           <div
             data-testid="mobile-drag-handle"
-            role="slider"
-            aria-label="Arrastar para fechar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={dragOffsetY}
+            role="button"
+            aria-label="Arrastar para fechar a janela"
+            tabIndex={0}
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                setIsMinimized(true);
+              }
+            }}
             style={{
               width: '100%',
               display: 'flex',
@@ -867,11 +901,20 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           </div>
         )}
 
+        {isMobile && (
+          <MobilePanelResizeHandle
+            height={mobilePanelHeight}
+            onResize={setMobilePanelHeight}
+            panelRef={panelRef}
+          />
+        )}
+
         {!isMobile && (
           <DesktopPanelResizeHandle
             layoutMode={isDrawer ? 'drawer' : 'floating'}
             bounds={desktopPanelBounds}
             onResize={resizePanel}
+            panelRef={panelRef}
           />
         )}
 
