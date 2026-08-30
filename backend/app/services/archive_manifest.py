@@ -23,6 +23,7 @@ _DRIVE_PATH = re.compile(r"^[a-zA-Z]:($|/)")
 _ZIP_MAGIC = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 _RAR_MAGIC = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
 _SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
+_PDF_PAGE_MARKER = re.compile(rb"/Type\s*/Page(?=[\s/>])")
 
 
 class ArchiveMemberRejected(ValueError):
@@ -136,6 +137,14 @@ def _looks_archive(path: str, data: bytes = b"") -> str:
         return detected
     suffix = Path(path.replace("\\", "/")).suffix.lower()
     return {".zip": "zip", ".rar": "rar", ".7z": "7z"}.get(suffix, "unknown")
+
+
+def _pdf_page_count(path: str, data: bytes) -> Optional[int]:
+    """Count bounded PDF page objects when an archive member is a PDF."""
+    if not (data.startswith(b"%PDF-") or Path(path).suffix.lower() == ".pdf"):
+        return None
+    count = len(_PDF_PAGE_MARKER.findall(data))
+    return count or None
 
 
 def _safe_member_parts(raw_path: str) -> tuple[str, ...]:
@@ -360,8 +369,18 @@ class ArchiveManifestInspector:
                     continue
                 state.expanded_bytes += len(content)
                 digest = hashlib.sha256(content).hexdigest()
+                page_count = _pdf_page_count(raw_name, content)
                 state.members.append(
-                    ArchiveMember(display_name, size, compressed, detected, depth, "ok", digest)
+                    ArchiveMember(
+                        display_name,
+                        size,
+                        compressed,
+                        detected,
+                        depth,
+                        "ok",
+                        digest,
+                        page_count,
+                    )
                 )
                 if detected == "zip":
                     nested_status = self._inspect_zip_bytes(

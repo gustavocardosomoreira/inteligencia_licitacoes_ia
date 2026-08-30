@@ -4,6 +4,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from sqlalchemy.pool import StaticPool
@@ -117,6 +118,58 @@ def test_analysis_event_generator_raciocinio_and_tool_call_routing():
     assert "tool_call" in event_types
 
     db.close()
+
+
+def test_deep_analysis_context_routes_at_reference_to_focus_packet():
+    from app.api.analysis_stream import _build_deep_analysis_workspace_context
+
+    service = MagicMock()
+    focus_packet = object()
+    service.build_workspace_turn_context.return_value = SimpleNamespace(
+        focus_packet=focus_packet
+    )
+
+    context = _build_deep_analysis_workspace_context(
+        service,
+        db=MagicMock(),
+        workspace_id="workspace-deep-at",
+        user_prompt="Analise @candidate-17 com foco no prazo.",
+    )
+
+    service.choose_autonomous_candidate_id.assert_not_called()
+    call = service.build_workspace_turn_context.call_args
+    assert call.args[1] == "workspace-deep-at"
+    assert call.kwargs["at_reference"] == "@candidate-17"
+    assert call.kwargs["autonomous_candidate_id"] is None
+    assert context.focus_packet is focus_packet
+
+
+def test_deep_analysis_context_resolves_autonomous_focus_packet():
+    from app.api.analysis_stream import _build_deep_analysis_workspace_context
+
+    service = MagicMock()
+    service.choose_autonomous_candidate_id.return_value = 23
+    focus_packet = object()
+    service.build_workspace_turn_context.return_value = SimpleNamespace(
+        focus_packet=focus_packet
+    )
+
+    db = MagicMock()
+    context = _build_deep_analysis_workspace_context(
+        service,
+        db=db,
+        workspace_id="workspace-deep-autonomous",
+        user_prompt="Continue a pesquisa de preços.",
+    )
+
+    service.choose_autonomous_candidate_id.assert_called_once_with(
+        db, "workspace-deep-autonomous"
+    )
+    call = service.build_workspace_turn_context.call_args
+    assert call.kwargs["at_reference"] is None
+    assert call.kwargs["autonomous_candidate_id"] == 23
+    assert context.focus_packet is focus_packet
+
 
 def test_maestro_agent_yields_raciocinio_and_tool_call():
     """Garante que o MaestroAgentService emite eventos através do SDK Antigravity."""

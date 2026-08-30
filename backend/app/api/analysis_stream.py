@@ -17,7 +17,10 @@ from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputCont
 from app.services.maestro_agent import MaestroAgentService
 from app.services.workspace_service import WorkspaceService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
-from app.api.workspace_endpoints import get_workspace_service
+from app.api.workspace_endpoints import (
+    _candidate_reference_from_message,
+    get_workspace_service,
+)
 from app.services.turn_activity import TurnActivityService, public_agent_event_payload
 from app.services.turn_control import turn_execution_registry
 
@@ -42,6 +45,49 @@ class ResumeCheckpointRequest(BaseModel):
 class IniciarAnaliseRequest(BaseModel):
     candidate_ids: Optional[List[int]] = None
     prompt_adicional: Optional[str] = None
+
+
+def _build_deep_analysis_workspace_context(
+    service: WorkspaceService,
+    db: Session,
+    workspace_id: str,
+    *,
+    user_prompt: Optional[str] = None,
+    resume_history: Optional[list] = None,
+):
+    """Resolve deep-analysis focus before the Maestro stream starts.
+
+    Deep analysis is an explicit focus surface. A prompt ``@`` reference wins;
+    resumed history may carry the same user intent. Otherwise the service's
+    bounded autonomous queue selection supplies the candidate. The ordinary
+    chat route keeps its own lazy, directory-only behavior.
+    """
+    at_reference = (
+        _candidate_reference_from_message(user_prompt)
+        if isinstance(user_prompt, str)
+        else None
+    )
+    if at_reference is None:
+        for entry in reversed(resume_history or []):
+            if not isinstance(entry, dict):
+                continue
+            content = entry.get("content")
+            if not isinstance(content, str):
+                continue
+            at_reference = _candidate_reference_from_message(content)
+            if at_reference is not None:
+                break
+    autonomous_candidate_id = (
+        None
+        if at_reference is not None
+        else service.choose_autonomous_candidate_id(db, workspace_id)
+    )
+    return service.build_workspace_turn_context(
+        db,
+        workspace_id,
+        at_reference=at_reference,
+        autonomous_candidate_id=autonomous_candidate_id,
+    )
 
 
 async def _analysis_event_generator(
@@ -189,8 +235,11 @@ async def deep_analysis_stream(
                 db,
                 user_prompt=prompt,
                 turn_id=turn_id,
-                workspace_context=service.build_workspace_turn_context(
-                    db, workspace_id
+                workspace_context=_build_deep_analysis_workspace_context(
+                    service,
+                    db,
+                    workspace_id,
+                    user_prompt=prompt,
                 ),
                 conversation_id=conversation.id,
             ),
@@ -303,8 +352,11 @@ async def resume_analise(
                 db,
                 resume_history=history,
                 turn_id=turn_id,
-                workspace_context=service.build_workspace_turn_context(
-                    db, workspace_id
+                workspace_context=_build_deep_analysis_workspace_context(
+                    service,
+                    db,
+                    workspace_id,
+                    resume_history=history,
                 ),
                 conversation_id=conversation.id,
             ),

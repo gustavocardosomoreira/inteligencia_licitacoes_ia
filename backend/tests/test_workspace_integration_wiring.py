@@ -481,6 +481,54 @@ def test_focus_packet_routes_cached_ata_archive_with_source_type_ata(tmp_path):
     } == {"ata.zip", "contrato.zip"}
 
 
+def test_focus_packet_normalizes_unknown_cached_source_type_before_download(tmp_path):
+    db = _database()
+    workspace = Workspace(
+        id="workspace-focus-unknown-source-type",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-focus-unknown-source-type-1",
+        arquivos_json=json.dumps(
+            [
+                {
+                    "id": 11,
+                    "name": "desconhecido.zip",
+                    "url": "https://example.test/desconhecido.zip",
+                    "type": "application/zip",
+                    "source_type": "unknown-source",
+                }
+            ]
+        ),
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    archive_path = tmp_path / "desconhecido.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("edital.pdf", b"%PDF-1.4")
+    calls = []
+
+    class StubIngestion:
+        def buscar_arquivos_com_cache(self, _pncp):
+            return []
+
+        def download_e_armazenar_arquivo(self, **kwargs):
+            calls.append(kwargs)
+            return str(archive_path)
+
+    packet = WorkspaceService(ingestion_service=StubIngestion()).build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert calls[0]["source_type"] == "contratacao"
+    assert packet.files[0]["source_type"] == "contratacao"
+
+
 def test_focus_packet_memory_allows_only_bounded_experiential_fields():
     db = _database()
     workspace = Workspace(
@@ -523,6 +571,49 @@ def test_focus_packet_memory_allows_only_bounded_experiential_fields():
             "insight": "Use fontes oficiais.",
             "created_at": "2026-08-30T00:00:00+00:00",
             "candidate_id": 1,
+        }
+    ]
+
+
+def test_focus_packet_projects_persisted_child_findings_with_citations():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-child-findings",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-child-findings-1",
+        metadata_json=json.dumps({"itens": []}),
+        arquivos_json=json.dumps([]),
+        analise_profunda_json=json.dumps(
+            {
+                "score": 88,
+                "findings": [
+                    {
+                        "summary": "Prazo de entrega identificado.",
+                        "citations": [{"file": "tr.pdf", "page": 4}],
+                        "document_text": "não projetar",
+                        "provider_payload": {"secret": "não projetar"},
+                    }
+                ],
+            }
+        ),
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    packet = WorkspaceService().build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert packet.findings == [
+        {
+            "summary": "Prazo de entrega identificado.",
+            "citations": [{"file": "tr.pdf", "page": 4}],
         }
     ]
 

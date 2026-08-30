@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 class WorkspaceService:
     CONVERSATION_TITLE_MAX_LENGTH = 120
     DEFAULT_CONVERSATION_TITLE = "Conversa Principal"
+    CANONICAL_SOURCE_TYPES = frozenset(("contratacao", "ata", "contrato"))
 
     def __init__(
         self,
@@ -209,6 +210,14 @@ class WorkspaceService:
         return None
 
     @staticmethod
+    def _canonical_source_type(value: Any) -> str:
+        """Return only a PNCP-supported source type for ingestion routing."""
+        source_type = str(value or "").strip().lower()
+        if source_type in WorkspaceService.CANONICAL_SOURCE_TYPES:
+            return source_type
+        return "contratacao"
+
+    @staticmethod
     def _deferred_archive_manifest(
         item: Mapping[str, Any], archive_type: str, reason: str
     ) -> Dict[str, Any]:
@@ -291,13 +300,15 @@ class WorkspaceService:
                     )
                 )
                 continue
+            source_type = self._canonical_source_type(item.get("source_type"))
+            item["source_type"] = source_type
             try:
                 local_path = ingestion.download_e_armazenar_arquivo(
                     numero_controle_pncp=candidate.numero_controle_pncp,
                     id_documento=int(document_id),
                     nome_arquivo=str(source_name),
                     url_direta=url,
-                    source_type=str(item.get("source_type") or "contratacao"),
+                    source_type=source_type,
                 )
             except Exception as exc:
                 logger.warning(
@@ -453,7 +464,7 @@ class WorkspaceService:
                 files.extend(
                     [
                         {**record, "source_type": source_type}
-                        if isinstance(record, Mapping) and "source_type" not in record
+                        if isinstance(record, Mapping)
                         else record
                         for record in (
                             self._cached_records(
@@ -465,8 +476,13 @@ class WorkspaceService:
                     ]
                 )
             files = [
-                {**record, "source_type": "contratacao"}
-                if isinstance(record, Mapping) and "source_type" not in record
+                {
+                    **record,
+                    "source_type": self._canonical_source_type(
+                        record.get("source_type", "contratacao")
+                    ),
+                }
+                if isinstance(record, Mapping)
                 else record
                 for record in files
             ]
@@ -494,6 +510,9 @@ class WorkspaceService:
                 except (TypeError, json.JSONDecodeError):
                     analysis = {}
                 loaded["analyses"] = [analysis] if isinstance(analysis, dict) else analysis
+                loaded["focused_findings"] = self._focused_child_findings(analysis)
+            else:
+                loaded["focused_findings"] = []
             local_archives = self._load_archive_manifests(str(numeric_id), loaded)
             remote_archives = self._materialize_remote_archive_manifests(
                 db, candidate, files
@@ -679,6 +698,84 @@ class WorkspaceService:
         if payload is None:
             return []
         return payload if isinstance(payload, list) else [payload]
+
+    @classmethod
+    def _focused_child_findings(cls, analysis: Any) -> list[dict[str, Any]]:
+        """Project persisted child results into bounded summary/citation records."""
+        analysis_entries = (
+            [analysis]
+            if isinstance(analysis, Mapping)
+            else analysis
+            if isinstance(analysis, list)
+            else []
+        )
+        result: list[dict[str, Any]] = []
+        for analysis_entry in analysis_entries:
+            if not isinstance(analysis_entry, Mapping):
+                continue
+            raw_findings = analysis_entry.get(
+                "focused_findings",
+                analysis_entry.get("child_findings", analysis_entry.get("findings", [])),
+            )
+            if isinstance(raw_findings, Mapping):
+                raw_findings = [raw_findings]
+            if not isinstance(raw_findings, list):
+                continue
+            for raw_finding in raw_findings[:32]:
+                if not isinstance(raw_finding, Mapping):
+                    continue
+                summary = next(
+                    (
+                        raw_finding.get(key)
+                        for key in ("summary", "finding", "title")
+                        if isinstance(raw_finding.get(key), str)
+                        and raw_finding[key].strip()
+                    ),
+                    None,
+                )
+                if summary is None:
+                    continue
+                finding: dict[str, Any] = {"summary": summary.strip()[:1_000]}
+                for key in ("status", "severity", "dimension"):
+                    value = raw_finding.get(key)
+                    if isinstance(value, str) and value.strip():
+                        finding[key] = value.strip()[:100]
+                score = raw_finding.get("score")
+                if isinstance(score, (int, float)) and not isinstance(score, bool):
+                    if 0 <= score <= 100:
+                        finding["score"] = score
+                citations = cls._focused_finding_citations(
+                    raw_finding.get("citations", raw_finding.get("references", []))
+                )
+                if citations:
+                    finding["citations"] = citations
+                result.append(finding)
+                if len(result) >= 32:
+                    return result
+        return result
+
+    @staticmethod
+    def _focused_finding_citations(value: Any) -> list[dict[str, Any]]:
+        if isinstance(value, Mapping):
+            value = [value]
+        if not isinstance(value, list):
+            return []
+        citations: list[dict[str, Any]] = []
+        for raw_citation in value[:8]:
+            if not isinstance(raw_citation, Mapping):
+                continue
+            citation: dict[str, Any] = {}
+            for key in ("file", "path", "source", "section", "clause"):
+                field = raw_citation.get(key)
+                if isinstance(field, str) and field.strip():
+                    citation[key] = field.strip()[:300]
+            for key in ("page", "pages"):
+                field = raw_citation.get(key)
+                if isinstance(field, int) and not isinstance(field, bool) and 0 <= field <= 100_000:
+                    citation[key] = field
+            if citation:
+                citations.append(citation)
+        return citations
 
     @classmethod
     def _cached_records(cls, value: Any, keys: Sequence[str]) -> Optional[list[Any]]:
