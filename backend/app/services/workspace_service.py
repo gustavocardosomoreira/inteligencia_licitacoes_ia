@@ -109,18 +109,15 @@ class WorkspaceService:
         eligible = [
             candidate
             for candidate in candidates
-            if (candidate.user_flag or "").strip().lower()
-            not in {"unapplicable", "excluded"}
-            and not (
-                states.get(candidate.id) is not None
-                and states[candidate.id].user_disposition == "excluded"
-            )
+            if self._effective_user_disposition(candidate, states.get(candidate.id))
+            != "excluded"
         ]
 
         def priority_key(candidate: WorkspaceCandidate) -> tuple[int, int, int, int]:
             state = states.get(candidate.id)
+            disposition = self._effective_user_disposition(candidate, state)
             disposition_rank = (
-                0 if state and state.user_disposition == "prioritized" else 1
+                0 if disposition == "prioritized" else 1
             )
             triage = (
                 state.semantic_triage
@@ -449,10 +446,13 @@ class WorkspaceService:
                     getattr(candidate, "arquivos_json", None),
                     ("files", "arquivos", "documents"),
                 ) or []
-            for source_name in ("atas_json", "contratos_json"):
+            for source_name, source_type in (
+                ("atas_json", "ata"),
+                ("contratos_json", "contrato"),
+            ):
                 files.extend(
                     [
-                        {**record, "source_type": source_name[:-5]}
+                        {**record, "source_type": source_type}
                         if isinstance(record, Mapping) and "source_type" not in record
                         else record
                         for record in (
@@ -1048,7 +1048,7 @@ class WorkspaceService:
     def _relevant_memory(
         workspace: Workspace, candidate: Optional[WorkspaceCandidate]
     ) -> list[dict[str, Any]]:
-        """Read only a future dedicated experiential-memory projection.
+        """Read only bounded, allowlisted experiential-memory fields.
 
         ``maestro_instructions`` and ``duvidas_pendentes`` are case/workflow
         state, not experiential memory, so they must not be replayed here.
@@ -1073,11 +1073,30 @@ class WorkspaceService:
             entry_candidate = entry.get("candidate_id")
             if entry_candidate is not None and str(entry_candidate) != candidate_id:
                 continue
-            projected = {
-                key: value
-                for key, value in entry.items()
-                if key not in {"raw", "text", "reasoning", "content"}
-            }
+            # Keep the public memory contract deliberately narrow.  The
+            # legacy ``instruction`` alias is normalized to ``insight``;
+            # arbitrary persisted keys (including private reasoning and
+            # provider payloads) never cross into model context.
+            insight = entry.get("insight", entry.get("instruction"))
+            if not isinstance(insight, str) or not insight.strip():
+                continue
+            projected: dict[str, Any] = {"insight": insight.strip()[:2000]}
+            category = entry.get("category")
+            if isinstance(category, str) and category.strip():
+                projected["category"] = category.strip()[:100]
+            created_at = entry.get("created_at", entry.get("timestamp"))
+            if created_at is not None and isinstance(
+                created_at, (str, int, float, bool)
+            ):
+                projected["created_at"] = str(created_at)
+            elif created_at is not None:
+                isoformat = getattr(created_at, "isoformat", None)
+                if callable(isoformat):
+                    projected["created_at"] = isoformat()
+            if entry_candidate is not None and isinstance(
+                entry_candidate, (str, int)
+            ):
+                projected["candidate_id"] = entry_candidate
             if projected:
                 result.append(projected)
             if len(result) >= 32:

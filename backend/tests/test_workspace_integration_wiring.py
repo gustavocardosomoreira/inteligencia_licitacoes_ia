@@ -178,6 +178,78 @@ def test_workspace_candidate_queue_uses_independent_decision_priority():
     assert [candidate.id for candidate in service.get_candidates(db, workspace.id)] == [22, 21]
 
 
+def test_autonomous_chooser_honors_explicit_reintroduction_of_legacy_exclusion():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-autonomous-reintroduced",
+        descricao_necessidade="Monitores",
+        criterios_json="{}",
+    )
+    reintroduced = WorkspaceCandidate(
+        id=31,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-31",
+        user_flag="unapplicable",
+        es_rank=1,
+    )
+    fallback = WorkspaceCandidate(
+        id=32,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-32",
+        es_rank=2,
+    )
+    db.add_all([workspace, reintroduced, fallback])
+    db.commit()
+    service = WorkspaceService()
+    service.decision_service.record_quick_viability(
+        db, workspace.id, reintroduced.id, "viable", "Revisão solicitada"
+    )
+    service.decision_service.record_quick_viability(
+        db, workspace.id, fallback.id, "viable", "Revisão solicitada"
+    )
+    service.decision_service.reintroduce_candidate(
+        db,
+        workspace.id,
+        reintroduced.id,
+        "Usuário reintroduziu o candidato",
+        "user-1",
+        "rev-1",
+    )
+
+    assert service.choose_autonomous_candidate_id(db, workspace.id) == reintroduced.id
+
+
+def test_autonomous_chooser_maps_legacy_applicable_to_priority_with_state():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-autonomous-legacy-priority",
+        descricao_necessidade="Monitores",
+        criterios_json="{}",
+    )
+    prioritized = WorkspaceCandidate(
+        id=41,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-41",
+        user_flag="applicable",
+        es_rank=2,
+    )
+    natural = WorkspaceCandidate(
+        id=42,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-42",
+        es_rank=1,
+    )
+    db.add_all([workspace, prioritized, natural])
+    db.commit()
+    service = WorkspaceService()
+    for candidate in (prioritized, natural):
+        service.decision_service.record_quick_viability(
+            db, workspace.id, candidate.id, "viable", "Metadados disponíveis"
+        )
+
+    assert service.choose_autonomous_candidate_id(db, workspace.id) == prioritized.id
+
+
 def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_memory():
     db = _database()
     workspace = Workspace(
@@ -348,6 +420,111 @@ def test_focus_packet_materializes_remote_archive_and_exposes_deferred_state(tmp
     assert packet.archive_manifest["status"] == "ok"
     assert packet.archive_manifest["source_url"] == "https://example.test/anexos.zip"
     assert packet.archive_manifest["members"][0]["path"] == "edital.pdf"
+
+
+def test_focus_packet_routes_cached_ata_archive_with_source_type_ata(tmp_path):
+    db = _database()
+    workspace = Workspace(
+        id="workspace-focus-ata-archive",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-focus-ata-archive-1",
+        atas_json=json.dumps(
+            [
+                {
+                    "id": 9,
+                    "name": "ata.zip",
+                    "url": "https://example.test/ata.zip",
+                    "type": "application/zip",
+                }
+            ]
+        ),
+        contratos_json=json.dumps(
+            [
+                {
+                    "id": 10,
+                    "name": "contrato.zip",
+                    "url": "https://example.test/contrato.zip",
+                    "type": "application/zip",
+                }
+            ]
+        ),
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    archive_path = tmp_path / "ata.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("ata.pdf", b"%PDF-1.4")
+    calls = []
+
+    class StubIngestion:
+        def buscar_arquivos_com_cache(self, _pncp):
+            return []
+
+        def download_e_armazenar_arquivo(self, **kwargs):
+            calls.append(kwargs)
+            return str(archive_path)
+
+    packet = WorkspaceService(ingestion_service=StubIngestion()).build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert {call["source_type"] for call in calls} == {"ata", "contrato"}
+    assert {
+        manifest["source_name"] for manifest in packet.archive_manifest["archives"]
+    } == {"ata.zip", "contrato.zip"}
+
+
+def test_focus_packet_memory_allows_only_bounded_experiential_fields():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-memory-safe-projection",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+        experiential_memory_json=json.dumps(
+            {
+                "schema_version": 1,
+                "entries": [
+                    {
+                        "category": "geral",
+                        "insight": "Use fontes oficiais.",
+                        "created_at": "2026-08-30T00:00:00+00:00",
+                        "candidate_id": 1,
+                        "raciocinio_comparacao": "não expor",
+                        "provider_payload": {"token": "não expor"},
+                        "unexpected": "não projetar",
+                    }
+                ],
+            }
+        ),
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-memory-safe-1",
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    packet = WorkspaceService().build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert packet.memory == [
+        {
+            "category": "geral",
+            "insight": "Use fontes oficiais.",
+            "created_at": "2026-08-30T00:00:00+00:00",
+            "candidate_id": 1,
+        }
+    ]
 
 
 def test_focus_packet_marks_unavailable_remote_archive_deferred():
