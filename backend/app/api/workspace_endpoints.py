@@ -3,7 +3,7 @@ import json
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 
@@ -56,6 +56,19 @@ class WorkspaceChatSchema(BaseModel):
 class SaveWorkspaceChatRequest(BaseModel):
     sdk_conversation_id: Optional[str] = None
     messages: List[WorkspaceChatSchema] = Field(default_factory=list)
+
+    @field_validator("sdk_conversation_id")
+    @classmethod
+    def validate_sdk_conversation_id(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return value
+        from app.services.maestro_agent import validate_saved_agent_conversation_id
+
+        try:
+            validate_saved_agent_conversation_id(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+        return value
 
 # Dependency
 def get_workspace_service(db: Session = Depends(get_db)) -> WorkspaceService:

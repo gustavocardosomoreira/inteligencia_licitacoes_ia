@@ -10,10 +10,12 @@ from app.domain.agent_contract import AgentInputContext, AgentEventType
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.services.maestro_agent import (
     AgentStorageConfigurationError,
+    InvalidSavedAgentConversationError,
     MaestroAgentService,
     WorkspaceAgentRuntime,
     PersistentLocalOpenAIAgentConfig,
     default_sdk_storage_path,
+    validate_saved_agent_conversation_id,
 )
 from google.antigravity import types as agy_types
 
@@ -77,6 +79,15 @@ def test_default_sdk_storage_requires_shared_root_for_postgres(monkeypatch):
 
     with pytest.raises(AgentStorageConfigurationError, match="AGY_STORAGE_DIR"):
         default_sdk_storage_path("workspace-production")
+
+
+@pytest.mark.parametrize(
+    "conversation_id",
+    ["", "x" * 31, "x" * 31 + "_", "x" * 32 + " ", "x" * 31 + "!"]
+)
+def test_saved_agent_conversation_id_rejects_ids_outside_the_sdk_contract(conversation_id):
+    with pytest.raises(InvalidSavedAgentConversationError, match="inválida"):
+        validate_saved_agent_conversation_id(conversation_id)
 
 
 @pytest.mark.asyncio

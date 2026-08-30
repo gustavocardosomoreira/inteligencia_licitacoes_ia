@@ -30,6 +30,8 @@ vi.mock('@assistant-ui/react', () => ({
 describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite)', () => {
   beforeEach(() => {
     mockOnNewMessage.mockClear();
+    window.innerWidth = 1024;
+    window.localStorage.clear();
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Pregão Eletrônico 45/2026' },
       analysisStatus: 'idle',
@@ -93,6 +95,62 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     // After toggle, title should update to unpin
     expect(screen.getByTitle('Desafixar para Janela Central')).toBeDefined();
+  });
+
+  it('provides an accessible floating-panel resize handle with sensible desktop bounds', () => {
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    const panel = screen.getByTestId('active-chat-window');
+    const resizeHandle = screen.getByTestId('agent-resize-handle');
+
+    expect(panel.style.width).toBe('620px');
+    expect(panel.style.height).toBe('440px');
+    expect(resizeHandle.getAttribute('role')).toBe('separator');
+    expect(resizeHandle.getAttribute('aria-label')).toBe('Redimensionar janela do Agente Maestro');
+    expect(resizeHandle.getAttribute('aria-orientation')).toBe('horizontal');
+    expect(resizeHandle.getAttribute('tabindex')).toBe('0');
+  });
+
+  it('resizes the floating panel with pointer input and persists its bounds', () => {
+    const { unmount } = render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    const resizeHandle = screen.getByTestId('agent-resize-handle');
+    fireEvent.pointerDown(resizeHandle, { clientX: 500, clientY: 400, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 580, clientY: 460, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 580, clientY: 460, pointerId: 1 });
+
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('700px');
+    expect(screen.getByTestId('active-chat-window').style.height).toBe('500px');
+
+    unmount();
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('700px');
+    expect(screen.getByTestId('active-chat-window').style.height).toBe('500px');
+  });
+
+  it('supports keyboard resizing without coupling the floating and drawer layouts', () => {
+    render(<AgentChatWindow isOpen={true} displayMode="drawer" />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    const drawerHandle = screen.getByTestId('agent-resize-handle');
+    expect(drawerHandle.getAttribute('aria-orientation')).toBe('vertical');
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('420px');
+
+    fireEvent.keyDown(drawerHandle, { key: 'ArrowLeft' });
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('436px');
+
+    fireEvent.keyDown(drawerHandle, { key: 'Home' });
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('360px');
+
+    fireEvent.click(screen.getByTitle('Desafixar para Janela Central'));
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('620px');
+
+    fireEvent.click(screen.getByTitle('Fixar no Painel Lateral (Drawer)'));
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('360px');
   });
 
   it('renders AGY 2.0 Question Modal with dynamic options and dispatches decision', () => {
@@ -197,6 +255,9 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     const dragHandle = screen.getByTestId('mobile-drag-handle');
     expect(dragHandle).toBeDefined();
+    expect(screen.queryByTestId('agent-resize-handle')).toBeNull();
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('100vw');
+    expect(screen.getByTestId('active-chat-window').style.height).toBe('88dvh');
 
     // Simulate touch swipe down (> 70px)
     fireEvent.touchStart(dragHandle, { touches: [{ clientY: 100 }] });

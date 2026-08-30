@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { useMaestroRuntimeAdapter } from '../adapters/MaestroRuntimeAdapter';
 import { AssistantRuntimeProvider } from '@assistant-ui/react';
@@ -7,6 +7,8 @@ import remarkGfm from 'remark-gfm';
 import ChatComposer from './ChatComposer';
 import CitationBadge from './CitationBadge';
 import { GroupedReasoning } from './ReasoningAccordion';
+import { DesktopPanelResizeHandle } from './DesktopPanelResizeHandle';
+import { useDesktopPanelBounds } from './desktopPanelBounds';
 import {
   Send, Loader2, Sparkles,
   CheckCircle2, AlertCircle,
@@ -624,6 +626,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const [touchStartY, setTouchStartY] = useState(null);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  const { bounds: desktopPanelBounds, resizePanel } = useDesktopPanelBounds(layoutMode);
 
   const handleTouchStart = (e) => {
     setTouchStartY(e.touches[0].clientY);
@@ -700,6 +703,11 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     scrollToBottom();
   }, [messages, thoughts, analysisStatus]);
 
+  const isDrawer = layoutMode === 'drawer' && !isMobile;
+  const handleDesktopPanelResize = useCallback((nextBounds) => {
+    resizePanel(nextBounds);
+  }, [resizePanel]);
+
   if (!currentWorkspace || !isOpen) return null;
 
   const handleSendMessage = async (submittedText) => {
@@ -738,8 +746,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
       default: return '#0284c7';
     }
   };
-
-  const isDrawer = layoutMode === 'drawer' && !isMobile;
 
   // ── Resting FAB: Bottom Center Icon Button (No text name, glowing ambient border) ──
   if (isMinimized) {
@@ -802,7 +808,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 top: '40px',
                 right: 0,
                 bottom: 0,
-                width: '420px',
+                width: `${desktopPanelBounds.width}px`,
+                maxWidth: '90vw',
                 borderRadius: 0,
                 borderLeft: '1px solid rgba(255, 255, 255, 0.15)',
                 animation: 'slideInRight 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
@@ -812,9 +819,10 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 bottom: '16px',
                 left: '50%',
                 transform: 'translateX(-50%)',
-                width: '620px',
+                width: `${desktopPanelBounds.width}px`,
                 maxWidth: '94vw',
-                height: '440px',
+                height: `${desktopPanelBounds.height}px`,
+                maxHeight: 'calc(100vh - 32px)',
                 borderRadius: '16px',
                 border: '1px solid rgba(255, 255, 255, 0.18)',
                 animation: 'spring-pop-center 0.34s cubic-bezier(0.16, 1, 0.3, 1)',
@@ -861,6 +869,14 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               }}
             />
           </div>
+        )}
+
+        {!isMobile && (
+          <DesktopPanelResizeHandle
+            layoutMode={isDrawer ? 'drawer' : 'floating'}
+            bounds={desktopPanelBounds}
+            onResize={handleDesktopPanelResize}
+          />
         )}
 
         {/* Subagent Transcript Inspector Overlay */}

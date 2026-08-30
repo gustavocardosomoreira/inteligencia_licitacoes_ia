@@ -4,6 +4,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceConversationLease
+from app.services.maestro_agent import InvalidSavedAgentConversationError
 from app.services.maestro_agent import MaestroAgentService, WorkspaceAgentRuntime
 from app.services.workspace_service import WorkspaceService
 from datetime import datetime, timedelta, timezone
@@ -21,14 +22,14 @@ def test_workspace_sdk_conversation_id_field(db_session):
     ws = Workspace(
         descricao_necessidade="Teste SDK Harness",
         criterios_json='{"objeto": "teste"}',
-        sdk_conversation_id="conv-123456-abc"
+        sdk_conversation_id="c" * 32
     )
     db_session.add(ws)
     db_session.commit()
 
     retrieved = db_session.query(Workspace).filter_by(id=ws.id).first()
     assert retrieved is not None
-    assert retrieved.sdk_conversation_id == "conv-123456-abc"
+    assert retrieved.sdk_conversation_id == "c" * 32
 
 
 def test_workspace_persists_exact_sdk_storage_path(db_session):
@@ -60,12 +61,27 @@ def test_maestro_agent_sdk_conversation_id_helpers(db_session):
     assert service.get_sdk_conversation_id(db_session, ws.id) is None
 
     # Save conversation ID
-    saved_id = service.save_sdk_conversation_id(db_session, ws.id, "conv-antigravity-999")
-    assert saved_id == "conv-antigravity-999"
+    saved_id = service.save_sdk_conversation_id(db_session, ws.id, "d" * 32)
+    assert saved_id == "d" * 32
 
     # Get conversation ID
     retrieved_id = service.get_sdk_conversation_id(db_session, ws.id)
-    assert retrieved_id == "conv-antigravity-999"
+    assert retrieved_id == "d" * 32
+
+
+def test_maestro_agent_does_not_save_an_invalid_conversation_id(db_session):
+    ws = Workspace(
+        descricao_necessidade="Teste de identidade inválida",
+        criterios_json="{}",
+    )
+    db_session.add(ws)
+    db_session.commit()
+    service = MaestroAgentService()
+
+    with pytest.raises(InvalidSavedAgentConversationError):
+        service.save_sdk_conversation_id(db_session, ws.id, "x" * 31 + "_")
+
+    assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id is None
 
 
 def test_workspace_conversation_lease_is_exclusive_and_refreshable(db_session):

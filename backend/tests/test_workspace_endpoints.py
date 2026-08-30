@@ -11,7 +11,7 @@ from app.domain.models import ContratacaoPNCP
 from app.services.workspace_service import WorkspaceService
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
-from app.db.workspace_models import WorkspaceConversationLease
+from app.db.workspace_models import Workspace, WorkspaceConversationLease
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.pool import StaticPool
@@ -202,7 +202,7 @@ def test_get_and_put_workspace_chat_endpoints(client):
 
     # 3. PUT save chat history and sdk_conversation_id
     put_payload = {
-        "sdk_conversation_id": "conv-test-uuid-123",
+        "sdk_conversation_id": "a" * 32,
         "messages": [
             {"role": "user", "content": "Olá, qual a necessidade?"},
             {
@@ -215,14 +215,14 @@ def test_get_and_put_workspace_chat_endpoints(client):
     put_res = client.put(f"/api/workspace/{ws_id}/chat", json=put_payload)
     assert put_res.status_code == 200
     put_data = put_res.json()
-    assert put_data["sdk_conversation_id"] == "conv-test-uuid-123"
+    assert put_data["sdk_conversation_id"] == "a" * 32
     assert len(put_data["messages"]) == 2
 
     # 4. GET saved chat history
     get_res2 = client.get(f"/api/workspace/{ws_id}/chat")
     assert get_res2.status_code == 200
     chat_data2 = get_res2.json()
-    assert chat_data2["sdk_conversation_id"] == "conv-test-uuid-123"
+    assert chat_data2["sdk_conversation_id"] == "a" * 32
     assert len(chat_data2["messages"]) == 2
     assert chat_data2["messages"][0]["role"] == "user"
     assert chat_data2["messages"][0]["content"] == "Olá, qual a necessidade?"
@@ -232,7 +232,7 @@ def test_get_and_put_workspace_chat_endpoints(client):
 
     # 5. PUT replace chat history
     put_payload_replace = {
-        "sdk_conversation_id": "conv-test-uuid-456",
+        "sdk_conversation_id": "b" * 32,
         "messages": [
             {"role": "user", "content": "Mensagem nova única"}
         ]
@@ -243,7 +243,7 @@ def test_get_and_put_workspace_chat_endpoints(client):
     get_res3 = client.get(f"/api/workspace/{ws_id}/chat")
     assert get_res3.status_code == 200
     chat_data3 = get_res3.json()
-    assert chat_data3["sdk_conversation_id"] == "conv-test-uuid-456"
+    assert chat_data3["sdk_conversation_id"] == "b" * 32
     assert len(chat_data3["messages"]) == 1
     assert chat_data3["messages"][0]["content"] == "Mensagem nova única"
 
@@ -527,16 +527,16 @@ def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db
     ).one_or_none() is None
 
 
-def test_workspace_chat_rejects_an_invalid_saved_agent_conversation(client):
+def test_workspace_chat_rejects_an_invalid_saved_agent_conversation(client, db_session):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    client.put(
-        f"/api/workspace/{workspace_id}/chat",
-        json={"sdk_conversation_id": "legacy-id", "messages": []},
-    )
+    # Simulate an ID written by the legacy backend directly in durable storage.
+    # New writes are rejected by the request validator below.
+    db_session.query(Workspace).filter_by(id=workspace_id).one().sdk_conversation_id = "legacy-id"
+    db_session.commit()
 
     response = client.post(
         f"/api/workspace/{workspace_id}/chat",
@@ -549,16 +549,30 @@ def test_workspace_chat_rejects_an_invalid_saved_agent_conversation(client):
     }
 
 
-def test_workspace_chat_stream_rejects_an_invalid_saved_agent_conversation(client):
+def test_workspace_chat_does_not_persist_an_id_outside_the_sdk_contract(client, db_session):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    client.put(
+
+    response = client.put(
         f"/api/workspace/{workspace_id}/chat",
-        json={"sdk_conversation_id": "legacy-id", "messages": []},
+        json={"sdk_conversation_id": "x" * 31 + "_", "messages": []},
     )
+
+    assert response.status_code == 422
+    assert db_session.query(Workspace).filter_by(id=workspace_id).one().sdk_conversation_id is None
+
+
+def test_workspace_chat_stream_rejects_an_invalid_saved_agent_conversation(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    db_session.query(Workspace).filter_by(id=workspace_id).one().sdk_conversation_id = "legacy-id"
+    db_session.commit()
 
     response = client.post(
         f"/api/workspace/{workspace_id}/chat/stream",

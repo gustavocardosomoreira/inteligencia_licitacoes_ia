@@ -2,6 +2,7 @@ import os
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
@@ -66,8 +67,12 @@ class InvalidSavedAgentConversationError(ValueError):
 
 
 def validate_saved_agent_conversation_id(conversation_id: Optional[str]) -> None:
-    """Reject legacy IDs that AGY would otherwise turn into a fresh session."""
-    if conversation_id and len(conversation_id) < 32:
+    """Reject IDs that AGY would not accept as a resumable session."""
+    if conversation_id is not None and (
+        not isinstance(conversation_id, str)
+        or len(conversation_id) < 32
+        or re.fullmatch(r"[a-zA-Z0-9-]+", conversation_id) is None
+    ):
         raise InvalidSavedAgentConversationError(
             "A conversa salva do agente é inválida e não pode ser retomada."
         )
@@ -136,7 +141,7 @@ class WorkspaceAgentRuntime:
         if db is not None:
             db_ws = db.query(Workspace).filter_by(id=context.workspace_id).first()
             if db_ws is not None:
-                if not conversation_id and not context.session_id:
+                if conversation_id is None and context.session_id is None:
                     conversation_id = db_ws.sdk_conversation_id
                 storage_path = db_ws.sdk_storage_path or default_sdk_storage_path(
                     context.workspace_id
@@ -144,7 +149,7 @@ class WorkspaceAgentRuntime:
                 if db_ws.sdk_storage_path != storage_path:
                     db_ws.sdk_storage_path = storage_path
                     db.commit()
-        saved_id = conversation_id or context.session_id
+        saved_id = conversation_id if conversation_id is not None else context.session_id
         validate_saved_agent_conversation_id(saved_id)
         bridge = self._bridge_factory(router=self.llm, model="router-maestro")
         response = None
@@ -268,6 +273,7 @@ class MaestroAgentService:
         return ws.sdk_conversation_id if ws else None
 
     def save_sdk_conversation_id(self, db: Session, workspace_id: str, conversation_id: str) -> Optional[str]:
+        validate_saved_agent_conversation_id(conversation_id)
         ws = db.query(Workspace).filter_by(id=workspace_id).first()
         if ws:
             ws.sdk_conversation_id = conversation_id
