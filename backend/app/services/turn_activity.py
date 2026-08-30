@@ -18,7 +18,11 @@ from sqlalchemy.orm import Session
 
 from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceTurn, WorkspaceTurnActivity
 from app.domain.agent_contract import AgentEvent, AgentEventType
-from app.services.workspace_trajectory import WorkspaceTrajectoryService, event_sdk_trajectory_id
+from app.services.workspace_trajectory import (
+    WorkspaceTrajectoryService,
+    event_sdk_trajectory_id,
+    event_trajectory_attribution,
+)
 
 
 _MAX_SUMMARY_LENGTH = 1_000
@@ -128,6 +132,9 @@ def _safe_activity_metadata(metadata: Any) -> dict[str, Any]:
         value = _safe_identifier(metadata.get(key), limit=120)
         if value:
             safe[key] = value
+    attribution = _safe_identifier(metadata.get("trajectory_attribution"), limit=40)
+    if attribution in {"verified", "unverified"}:
+        safe["trajectory_attribution"] = attribution
     for key in ("current", "total", "completed", "count"):
         value = metadata.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1_000_000:
@@ -163,10 +170,12 @@ def _safe_step_id(payload: dict[str, Any], fallback: str) -> str:
 
 
 def _with_trajectory(payload: dict[str, Any], projection: dict[str, Any]) -> dict[str, Any]:
-    """Attach only an application-safe trajectory id to a public envelope."""
-    trajectory_id = _safe_identifier(payload.get("trajectory_id"), limit=_MAX_SUBAGENT_ID_LENGTH)
-    if trajectory_id:
-        projection["trajectory_id"] = trajectory_id
+    """Attach only safe attribution state; never copy an SDK trajectory id."""
+    attribution = event_trajectory_attribution(payload)
+    if attribution:
+        metadata = dict(projection.get("metadata") or {})
+        metadata["trajectory_attribution"] = attribution
+        projection["metadata"] = metadata
     return projection
 
 
@@ -292,19 +301,26 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
     envelopes so clients cannot accidentally render private payloads.
     """
     payload = dict(event.payload) if isinstance(event.payload, dict) else {}
+    attribution = event_trajectory_attribution(event)
     # SDK trajectory ids are only correlation inputs. API routes replace them
     # with the application-owned id from the persisted target turn after
     # recording the event; never emit the SDK value from this generic helper.
     payload.pop("trajectory_id", None)
     kind = _event_type(event)
     if kind is AgentEventType.THOUGHT:
-        return _with_trajectory(payload, {"summary": "O agente atualizou o raciocínio."})
+        result = {"summary": "O agente atualizou o raciocínio."}
+        if attribution:
+            result["trajectory_attribution"] = attribution
+        return result
     if kind is AgentEventType.TOOL_CALL:
         tool_name = _safe_identifier(
             payload.get("tool_name") or payload.get("name") or payload.get("tool"),
             limit=_MAX_TOOL_NAME_LENGTH,
         )
-        return _with_trajectory(payload, {"tool_name": tool_name, "status": "started"} if tool_name else {"status": "started"})
+        result = {"tool_name": tool_name, "status": "started"} if tool_name else {"status": "started"}
+        if attribution:
+            result["trajectory_attribution"] = attribution
+        return result
     if kind is AgentEventType.TOOL_RESULT:
         tool_name = _safe_identifier(
             payload.get("tool_name") or payload.get("name") or payload.get("tool"),
@@ -314,9 +330,14 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
         result = {"status": "failed" if failed else "completed"}
         if tool_name:
             result["tool_name"] = tool_name
-        return _with_trajectory(payload, result)
+        if attribution:
+            result["trajectory_attribution"] = attribution
+        return result
     if kind is AgentEventType.PIPELINE_STEP:
-        return _with_trajectory(payload, _safe_progress_metadata(payload))
+        result = _safe_progress_metadata(payload)
+        if attribution:
+            result["trajectory_attribution"] = attribution
+        return result
     if kind is AgentEventType.CHECKPOINT:
         result = {
             "pergunta": _bounded_text(
@@ -331,17 +352,31 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
             # response. It is safe to expose; provider interaction objects
             # and their payloads remain excluded from the projection.
             result["checkpoint_id"] = checkpoint_id
-        return _with_trajectory(payload, result)
+        if attribution:
+            result["trajectory_attribution"] = attribution
+        return result
     if kind is AgentEventType.ERROR:
-        return _with_trajectory(payload, {"mensagem": "A execução encontrou um erro."})
+        result = {"mensagem": "A execução encontrou um erro."}
+        if attribution:
+            result["trajectory_attribution"] = attribution
+        return result
     if kind is AgentEventType.MESSAGE:
         text = payload.get("text")
         if not isinstance(text, str):
             text = payload.get("content")
-        return _with_trajectory(payload, {"text": text if isinstance(text, str) else ""})
+        result = {"text": text if isinstance(text, str) else ""}
+        if attribution:
+            result["trajectory_attribution"] = attribution
+        return result
     if kind is AgentEventType.ARTIFACT:
-        return _with_trajectory(payload, {"status": "available"})
-    return _with_trajectory(payload, {})
+        result = {"status": "available"}
+        if attribution:
+            result["trajectory_attribution"] = attribution
+        return result
+    result: dict[str, Any] = {}
+    if attribution:
+        result["trajectory_attribution"] = attribution
+    return result
 
 
 class TurnActivityService:
@@ -445,6 +480,7 @@ class TurnActivityService:
         target_turn_id = turn_id
         target_subagent_id = subagent_id
         trajectory_id = event_sdk_trajectory_id(event)
+        attribution = event_trajectory_attribution(event)
         if trajectory_id is not None:
             trajectory_service = WorkspaceTrajectoryService(self.db)
             target_turn = trajectory_service.turn_for_event(
@@ -456,10 +492,23 @@ class TurnActivityService:
             target_turn_id = target_turn.id
             if target_turn.id != turn_id:
                 target_subagent_id = target_turn.trajectory_id
+            if (
+                attribution != "verified"
+                and target_turn.sdk_trajectory_id == trajectory_id
+                and target_turn.trajectory_kind in {"main", "child"}
+            ):
+                # A repeated id is verified only after an earlier event
+                # established the application-owned relation explicitly.
+                attribution = "verified"
+        projection = project_agent_event(event)
+        if attribution:
+            metadata = dict(projection.get("metadata") or {})
+            metadata["trajectory_attribution"] = attribution
+            projection["metadata"] = metadata
         return self._append(
             workspace_id,
             target_turn_id,
-            project_agent_event(event),
+            projection,
             conversation_id=conversation_id,
             subagent_id=target_subagent_id,
             occurred_at=event.timestamp,
@@ -596,7 +645,12 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         else None
     )
     trajectory_label = _safe_trajectory_label(getattr(turn, "trajectory_label", None))
-    return {
+    trajectory_attribution = metadata.get("trajectory_attribution")
+    if trajectory_attribution not in {"verified", "unverified"}:
+        # Rows written before explicit relation signals were required must not
+        # be rendered as verified child trajectories during hydration.
+        trajectory_attribution = "unverified" if trajectory_kind == "child" else None
+    result = {
         "id": row.id,
         "workspace_id": row.workspace_id,
         "conversation_id": row.conversation_id,
@@ -618,6 +672,9 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
+    if trajectory_attribution:
+        result["trajectory_attribution"] = trajectory_attribution
+    return result
 
 
 def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:

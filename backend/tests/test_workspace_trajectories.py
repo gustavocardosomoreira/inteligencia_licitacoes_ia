@@ -100,7 +100,12 @@ def test_activity_routes_child_events_and_parent_completion_to_safe_child_turn(d
         parent.id,
         AgentEvent(
             AgentEventType.MESSAGE,
-            {"text": "main", "trajectory_id": "main-trajectory", "step_id": "main-1"},
+            {
+                "text": "main",
+                "trajectory_id": "main-trajectory",
+                "trajectory_kind": "main",
+                "step_id": "main-1",
+            },
         ),
         conversation_id=conversation.id,
     )
@@ -109,7 +114,13 @@ def test_activity_routes_child_events_and_parent_completion_to_safe_child_turn(d
         parent.id,
         AgentEvent(
             AgentEventType.MESSAGE,
-            {"text": "child", "trajectory_id": "child-trajectory", "step_id": "child-1"},
+            {
+                "text": "child",
+                "trajectory_id": "child-trajectory",
+                "trajectory_kind": "child",
+                "parent_trajectory_id": "main-trajectory",
+                "step_id": "child-1",
+            },
         ),
         conversation_id=conversation.id,
     )
@@ -118,7 +129,13 @@ def test_activity_routes_child_events_and_parent_completion_to_safe_child_turn(d
         parent.id,
         AgentEvent(
             AgentEventType.TOOL_CALL,
-            {"tool_name": "ler_documento", "trajectory_id": "child-trajectory", "step_id": "child-2"},
+            {
+                "tool_name": "ler_documento",
+                "trajectory_id": "child-trajectory",
+                "trajectory_kind": "child",
+                "parent_trajectory_id": "main-trajectory",
+                "step_id": "child-2",
+            },
         ),
         conversation_id=conversation.id,
     )
@@ -130,6 +147,7 @@ def test_activity_routes_child_events_and_parent_completion_to_safe_child_turn(d
     assert child_payload["trajectory_kind"] == "child"
     assert child_payload["parent_turn_id"] == parent.id
     assert child_payload["trajectory_id"] == child_row.turn.trajectory_id
+    assert child_payload["trajectory_attribution"] == "verified"
 
     activity.finish_turn(
         workspace.id,
@@ -140,6 +158,71 @@ def test_activity_routes_child_events_and_parent_completion_to_safe_child_turn(d
     db_session.refresh(child_row.turn)
     assert child_row.turn.outcome_status == "stopped"
     assert child_row.turn.completed_at is not None
+
+
+def test_unrelated_sdk_trajectory_is_not_inferred_as_a_verified_child(db_session):
+    workspace, conversation, parent = _workspace_and_parent(db_session)
+    activity = TurnActivityService(db_session)
+
+    row = activity.record_event(
+        workspace.id,
+        parent.id,
+        AgentEvent(
+            AgentEventType.MESSAGE,
+            {
+                "text": "unknown trajectory",
+                "trajectory_id": "sdk-unknown",
+                "step_id": "unknown-1",
+            },
+        ),
+        conversation_id=conversation.id,
+    )
+
+    db_session.refresh(parent)
+    payload = serialize_activity(row)
+    assert row.turn_id == parent.id
+    assert parent.sdk_trajectory_id is None
+    assert payload["trajectory_kind"] == "main"
+    assert payload["trajectory_attribution"] == "unverified"
+    assert payload["trajectory_id"] == parent.trajectory_id
+
+
+def test_explicit_parent_trajectory_signal_is_required_for_child_creation(db_session):
+    workspace, conversation, parent = _workspace_and_parent(db_session)
+    activity = TurnActivityService(db_session)
+
+    activity.record_event(
+        workspace.id,
+        parent.id,
+        AgentEvent(
+            AgentEventType.MESSAGE,
+            {
+                "text": "main",
+                "trajectory_id": "sdk-main",
+                "trajectory_kind": "main",
+                "step_id": "main-1",
+            },
+        ),
+        conversation_id=conversation.id,
+    )
+    row = activity.record_event(
+        workspace.id,
+        parent.id,
+        AgentEvent(
+            AgentEventType.MESSAGE,
+            {
+                "text": "child",
+                "trajectory_id": "sdk-child",
+                "trajectory_kind": "child",
+                "parent_trajectory_id": "sdk-main",
+                "step_id": "child-1",
+            },
+        ),
+        conversation_id=conversation.id,
+    )
+
+    assert row.turn_id != parent.id
+    assert serialize_activity(row)["trajectory_attribution"] == "verified"
 
 
 @pytest.mark.asyncio
@@ -177,6 +260,15 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
         async def chat(self, _prompt):
             return Response()
 
+    def ler_documento():
+        pass
+
+    def extrair_tabela_de_precos():
+        pass
+
+    def buscar_pncp():
+        pass
+
     context = AgentInputContext(
         workspace_id="trajectory-runtime",
         workspace_type="pesquisa_precos",
@@ -185,7 +277,7 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
         maestro_instructions="",
         user_message="analisar profundamente o candidato 1",
         metadata={"system_prompt": "prompt"},
-        tools=[lambda: None],
+        tools=[ler_documento, extrair_tabela_de_precos, buscar_pncp],
     )
     runtime = WorkspaceAgentRuntime(
         MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
@@ -198,9 +290,15 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
     assert agy_types.BuiltinTools.START_SUBAGENT in config.capabilities.enabled_tools
     assert config.capabilities.enable_subagents is True
     assert len(config.subagents) == 1
+    assert config.skills_paths
+    assert config.skills_paths[0].replace("\\", "/").endswith("backend/app/skills")
     child = config.subagents[0]
     assert child.name == "deep-document-analysis"
     assert child.capabilities.enabled_tools == []
+    assert {tool.__name__ for tool in child.tools} == {
+        "ler_documento",
+        "extrair_tabela_de_precos",
+    }
 
 
 @pytest.mark.asyncio
@@ -225,6 +323,7 @@ async def test_runtime_maps_public_trajectory_id_from_low_level_steps():
         async def receive_steps(self):
             yield SimpleNamespace(
                 trajectory_id="main-trajectory",
+                trajectory_kind="main",
                 step_index=1,
                 thinking_delta="private thought",
                 content_delta="",
@@ -235,6 +334,8 @@ async def test_runtime_maps_public_trajectory_id_from_low_level_steps():
             )
             yield SimpleNamespace(
                 trajectory_id="child-trajectory",
+                trajectory_kind="child",
+                parent_trajectory_id="main-trajectory",
                 step_index=2,
                 thinking_delta="child thought",
                 content_delta="child result",
@@ -280,6 +381,8 @@ async def test_runtime_maps_public_trajectory_id_from_low_level_steps():
     ]
     assert child_events
     assert all(event.payload["trajectory_id"] == "child-trajectory" for event in child_events)
+    assert all(event.payload["trajectory_kind"] == "child" for event in child_events)
+    assert all(event.payload["parent_trajectory_id"] == "main-trajectory" for event in child_events)
     public_events = [public_agent_event_payload(event) for event in events]
     assert all("private thought" not in event.values() for event in public_events)
     assert "child-trajectory" not in str(public_events)

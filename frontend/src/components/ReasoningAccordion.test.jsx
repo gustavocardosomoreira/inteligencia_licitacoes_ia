@@ -75,4 +75,25 @@ describe('GroupedReasoning safe activity visibility', () => {
 
     expect(screen.getByRole('button', { name: /Needs your input/i })).toBeTruthy();
   });
+
+  it('does not group an unverified trajectory as a child subagent', () => {
+    const { container } = render(
+      <GroupedReasoning
+        activity={[
+          {
+            id: 1,
+            event_type: 'reasoning',
+            status: 'progress',
+            summary: 'O agente atualizou o raciocínio.',
+            trajectory_id: 'unverified-trajectory',
+            trajectory_kind: 'child',
+            trajectory_attribution: 'unverified',
+          },
+        ]}
+      />
+    );
+
+    expect(container.querySelectorAll('.reasoning-accordion')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Inspecionar/i })).toBeNull();
+  });
 });

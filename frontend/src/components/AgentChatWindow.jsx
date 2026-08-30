@@ -212,7 +212,7 @@ function SubagentInspector({ subagent, onClose }) {
             thoughts.map((t, idx) => {
               const item = typeof t === 'string' ? { text: t } : (t || {});
               const textContent = typeof item.text === 'string' ? item.text : '';
-              const toolName = item.tool_name || (item.text?.includes('ler_documento') ? 'ler_documento' : item.text?.includes('comparar') ? 'comparar_candidato' : 'raciocinio');
+              const toolName = item.tool_name || 'atividade';
 
               return (
                 <div
@@ -821,7 +821,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   // SSE events replace its timeline without exposing raw SDK payloads.
   const liveChildActivity = inspectingSubagent?.trajectory_id && Array.isArray(activity)
     ? activity.filter((item) => item.trajectory_id === inspectingSubagent.trajectory_id
-      && item.trajectory_kind === 'child')
+      && item.trajectory_kind === 'child'
+      && item.trajectory_attribution === 'verified')
     : [];
   const inspectedTurn = inspectingSubagent?.trajectory_id && Array.isArray(turns)
     ? turns.find((turn) => turn.trajectory_id === inspectingSubagent.trajectory_id)

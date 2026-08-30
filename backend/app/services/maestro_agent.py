@@ -20,7 +20,10 @@ from app.domain.tools import create_domain_tools
 from app.llm.router import RouterLLM
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
-from app.services.workspace_trajectory import normalize_sdk_trajectory_id
+from app.services.workspace_trajectory import (
+    normalize_sdk_trajectory_id,
+    normalize_trajectory_kind,
+)
 from app.services.turn_control import TurnControl, turn_execution_registry
 
 from google.antigravity.hooks import hooks as agy_hooks
@@ -152,6 +155,11 @@ def validate_agy_storage_configuration() -> str:
     return str(root)
 
 
+def default_agent_skills_path() -> str:
+    """Return the repository-owned micro-skill directory for AGY agents."""
+    return str((Path(__file__).resolve().parents[1] / "skills").resolve())
+
+
 class WorkspaceAgentRuntime:
     """AGY-backed runtime for one workspace turn.
 
@@ -166,23 +174,41 @@ class WorkspaceAgentRuntime:
         self._agent_factory = agent_factory
 
     @staticmethod
-    def _deep_analysis_subagent() -> agy_types.SubagentConfig:
+    def _deep_analysis_subagent(
+        domain_tools: Optional[list[Any]] = None,
+    ) -> agy_types.SubagentConfig:
         """Describe the one supported child trajectory to the AGY harness.
 
         AGY owns the child loop after ``start_subagent`` is called.  The child
         has no subagent capability of its own, which keeps unsupported nested
         trajectories out of the public contract.
         """
+        deep_tool_names = {
+            "obter_detalhes_candidato",
+            "ler_documento",
+            "extrair_tabela_de_precos",
+            "comparar_candidato",
+            "salvar_analise",
+            "buscar_evidencias_preco",
+        }
+        child_tools = [
+            tool
+            for tool in (domain_tools or [])
+            if getattr(tool, "__name__", None) in deep_tool_names
+        ]
         return agy_types.SubagentConfig(
             name="deep-document-analysis",
             description="Analisa profundamente os documentos do candidato solicitado.",
             system_instructions=(
                 "Execute a análise profunda solicitada pelo Maestro. "
-                "Retorne achados estruturados, evidências e limitações; "
+                "Use obter_detalhes_candidato e ler_documento para consultar "
+                "cada arquivo necessário, extraia apenas evidências verificáveis "
+                "com extrair_tabela_de_precos/comparar_candidato, e retorne "
+                "achados estruturados e limitações; "
                 "não inicie subagentes adicionais."
             ),
             capabilities=agy_types.SubagentCapabilities(enabled_tools=[]),
-            tools=[],
+            tools=child_tools,
         )
 
     @staticmethod
@@ -216,6 +242,16 @@ class WorkspaceAgentRuntime:
         runtime.
         """
         trajectory_id = normalize_sdk_trajectory_id(getattr(step, "trajectory_id", None))
+        trajectory_kind = normalize_trajectory_kind(
+            getattr(step, "trajectory_kind", None)
+            or getattr(step, "trajectory_role", None)
+            or getattr(step, "trajectory_type", None)
+        )
+        parent_trajectory_id = normalize_sdk_trajectory_id(
+            getattr(step, "parent_trajectory_id", None)
+            or getattr(step, "parent_sdk_trajectory_id", None)
+            or getattr(step, "parent_id", None)
+        )
         step_index = getattr(step, "step_index", None)
         step_id = (
             f"agy:{trajectory_id}:{step_index}"
@@ -229,6 +265,10 @@ class WorkspaceAgentRuntime:
         def add(event: AgentEvent) -> None:
             if trajectory_id is not None:
                 event.payload["trajectory_id"] = trajectory_id
+            if trajectory_kind is not None:
+                event.payload["trajectory_kind"] = trajectory_kind
+            if parent_trajectory_id is not None:
+                event.payload["parent_trajectory_id"] = parent_trajectory_id
             if step_id is not None:
                 event.payload["step_id"] = step_id
             events.append(event)
@@ -333,7 +373,8 @@ class WorkspaceAgentRuntime:
                         compaction_threshold=50000,
                     ),
                     tools=tools,
-                    subagents=[self._deep_analysis_subagent()],
+                    subagents=[self._deep_analysis_subagent(tools)],
+                    skills_paths=[default_agent_skills_path()],
                     hooks=(
                         [agy_hooks.on_interaction(turn_control.handle_interaction)]
                         if turn_control is not None

@@ -29,6 +29,8 @@ _OUTCOMES = {
     "cancelled",
     "awaiting_input",
 }
+_TRAJECTORY_KINDS = {"main", "child"}
+_TRAJECTORY_ATTRIBUTIONS = {"verified", "unverified"}
 
 
 def normalize_sdk_trajectory_id(value: Any) -> Optional[str]:
@@ -48,10 +50,54 @@ def normalize_trajectory_label(value: Any) -> Optional[str]:
 
 def event_sdk_trajectory_id(event: Any) -> Optional[str]:
     """Read the SDK's public trajectory field without parsing protocol data."""
-    payload = getattr(event, "payload", None)
+    payload = event if isinstance(event, dict) else getattr(event, "payload", None)
     if not isinstance(payload, dict):
         payload = {}
     return normalize_sdk_trajectory_id(payload.get("trajectory_id"))
+
+
+def normalize_trajectory_kind(value: Any) -> Optional[str]:
+    """Accept only an explicit parent/child role supplied by the runtime."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value if value in _TRAJECTORY_KINDS else None
+
+
+def event_trajectory_relation(event: Any) -> tuple[Optional[str], Optional[str]]:
+    """Read an explicit SDK parent relation without guessing from ordering.
+
+    A trajectory id by itself is only a correlation token.  Child ownership is
+    considered verified only when the runtime supplies the parent trajectory
+    id (or an explicit main role for the parent event).
+    """
+    payload = event if isinstance(event, dict) else getattr(event, "payload", None)
+    if not isinstance(payload, dict):
+        payload = {}
+    kind = normalize_trajectory_kind(payload.get("trajectory_kind"))
+    parent_id = normalize_sdk_trajectory_id(
+        payload.get("parent_trajectory_id")
+        or payload.get("parent_sdk_trajectory_id")
+    )
+    if kind == "main":
+        return "main", None
+    if kind == "child" and parent_id is not None:
+        return "child", parent_id
+    # Some SDK versions expose the parent id but omit a role field.  The
+    # parent id is still an explicit relationship signal in that case.
+    if parent_id is not None:
+        return "child", parent_id
+    return None, None
+
+
+def event_trajectory_attribution(event: Any) -> Optional[str]:
+    """Classify SDK attribution; absent relation data is never verified."""
+    if event_sdk_trajectory_id(event) is None:
+        return None
+    kind, parent_id = event_trajectory_relation(event)
+    if kind == "main" or (kind == "child" and parent_id is not None):
+        return "verified"
+    return "unverified"
 
 
 class WorkspaceTrajectoryService:
@@ -146,26 +192,42 @@ class WorkspaceTrajectoryService:
     ) -> WorkspaceTurn:
         """Resolve an event to its parent or a verified child trajectory.
 
-        The first public trajectory id observed belongs to the parent.  A
-        later distinct id is a child candidate and is materialized through the
-        explicit parent turn, never through an inferred protocol relationship.
+        SDK ids are never assigned by arrival order.  A main event or a child
+        event carrying an explicit parent SDK id is required before the
+        application materializes a relationship.
         """
         parent = self._parent(workspace_id, parent_turn_id, conversation_id)
         sdk_id = event_sdk_trajectory_id(event)
         if sdk_id is None:
             return parent
-        if parent.sdk_trajectory_id is None:
-            parent.sdk_trajectory_id = sdk_id
-            self.db.commit()
+        relation, parent_sdk_id = event_trajectory_relation(event)
+        if relation == "main":
+            if parent_sdk_id is not None and parent_sdk_id != sdk_id:
+                return parent
+            if parent.sdk_trajectory_id is None:
+                parent.sdk_trajectory_id = sdk_id
+                self.db.commit()
             return parent
-        if parent.sdk_trajectory_id == sdk_id:
-            return parent
-        return self.ensure_child(
-            workspace_id,
-            parent_turn_id,
-            conversation_id,
-            sdk_trajectory_id=sdk_id,
-        )
+
+        if relation == "child" and parent_sdk_id is not None:
+            if parent.sdk_trajectory_id is None:
+                # This assignment is grounded by the explicit child->parent
+                # signal, not by which SDK id arrived first.
+                parent.sdk_trajectory_id = parent_sdk_id
+                self.db.commit()
+            if parent.sdk_trajectory_id == parent_sdk_id:
+                if sdk_id == parent_sdk_id:
+                    return parent
+                return self.ensure_child(
+                    workspace_id,
+                    parent_turn_id,
+                    conversation_id,
+                    sdk_trajectory_id=sdk_id,
+                )
+        # Keep the activity attached to the application turn while clearly
+        # marking its SDK attribution unverified.  Never create a child from a
+        # second arbitrary SDK id.
+        return parent
 
     def finish_children(
         self,
@@ -192,6 +254,9 @@ class WorkspaceTrajectoryService:
 __all__ = [
     "WorkspaceTrajectoryService",
     "event_sdk_trajectory_id",
+    "event_trajectory_attribution",
+    "event_trajectory_relation",
     "normalize_sdk_trajectory_id",
+    "normalize_trajectory_kind",
     "normalize_trajectory_label",
 ]

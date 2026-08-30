@@ -115,6 +115,7 @@ describe('workspace chat persistence', () => {
         trajectory_id: 'child-public-1',
         parent_turn_id: 'turn-parent',
         trajectory_kind: 'child',
+        trajectory_attribution: 'verified',
         trajectory_label: 'Deep document analysis',
         event_type: 'reasoning',
         status: 'progress',
@@ -127,6 +128,7 @@ describe('workspace chat persistence', () => {
         trajectory_id: 'private/id',
         parent_turn_id: 'turn-parent',
         trajectory_kind: 'child',
+        trajectory_attribution: 'unverified',
         event_type: 'reasoning',
         status: 'progress',
         metadata: {},
@@ -140,6 +142,7 @@ describe('workspace chat persistence', () => {
       trajectory_label: 'Deep document analysis',
     });
     expect(hydrated.activity[1]).not.toHaveProperty('trajectory_id');
+    expect(hydrated.activity[1].trajectory_attribution).toBe('unverified');
     expect(hydrated.thoughts[0]).toMatchObject({
       subagent_id: 'child-public-1',
       trajectory_id: 'child-public-1',
@@ -149,8 +152,29 @@ describe('workspace chat persistence', () => {
 
     expect(projectLiveTurnActivity('thought', {
       trajectory_id: 'child-public-1',
+      trajectory_kind: 'child',
+      trajectory_attribution: 'verified',
       summary: 'O agente atualizou o raciocínio.',
-    })).toMatchObject({ trajectory_id: 'child-public-1' });
+    })).toMatchObject({
+      trajectory_id: 'child-public-1',
+      trajectory_attribution: 'verified',
+    });
+  });
+
+  it('keeps an SDK trajectory unverified unless the backend sends explicit attribution', () => {
+    const hydrated = hydrateWorkspaceTurnActivity([{
+      id: 'activity-unverified',
+      turn_id: 'turn-parent',
+      trajectory_id: 'sdk-unknown',
+      trajectory_kind: 'child',
+      event_type: 'reasoning',
+      status: 'progress',
+      summary: 'O agente atualizou o raciocínio.',
+      metadata: {},
+    }]);
+
+    expect(hydrated.activity[0]).not.toHaveProperty('trajectory_attribution', 'verified');
+    expect(hydrated.thoughts[0].subagent_id).toBeUndefined();
   });
 
   it('hydrates child lifecycle outcomes for the related window', () => {

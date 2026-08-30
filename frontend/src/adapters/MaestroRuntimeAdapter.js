@@ -203,6 +203,10 @@ function safeActivityMetadata(metadata) {
   if (step) safe.step = step;
   const status = safeActivityIdentifier(metadata.status);
   if (status) safe.status = status;
+  const trajectoryAttribution = safeActivityIdentifier(metadata.trajectory_attribution, 40);
+  if (trajectoryAttribution === 'verified' || trajectoryAttribution === 'unverified') {
+    safe.trajectory_attribution = trajectoryAttribution;
+  }
   for (const key of ['current', 'total', 'completed', 'count']) {
     if (Number.isInteger(metadata[key]) && metadata[key] >= 0 && metadata[key] <= 1000000) {
       safe[key] = metadata[key];
@@ -280,6 +284,11 @@ export function hydrateWorkspaceTurnActivity(items) {
         created_at: item.created_at || null,
         updated_at: item.updated_at || item.created_at || null,
       };
+      const trajectoryAttribution = item.trajectory_attribution
+        || metadata.trajectory_attribution;
+      if (trajectoryAttribution === 'verified' || trajectoryAttribution === 'unverified') {
+        hydratedItem.trajectory_attribution = trajectoryAttribution;
+      }
       const trajectoryId = safeActivityIdentifier(item.trajectory_id);
       const parentTurnId = safeActivityIdentifier(item.parent_turn_id, 200);
       const trajectoryKind = safeActivityIdentifier(item.trajectory_kind, 40);
@@ -299,7 +308,8 @@ export function hydrateWorkspaceTurnActivity(items) {
       id: `activity-${item.id}`,
       text: item.summary,
       timestamp: item.created_at,
-      subagent_id: item.trajectory_kind === 'child' || item.parent_turn_id
+      subagent_id: item.trajectory_kind === 'child'
+        && item.trajectory_attribution === 'verified'
         ? item.trajectory_id
         : item.subagent_id,
       ...(item.trajectory_id ? { trajectory_id: item.trajectory_id } : {}),
@@ -363,6 +373,9 @@ export function projectLiveTurnActivity(eventType, data = {}, index = 0) {
     ...(data.parent_turn_id ? { parent_turn_id: data.parent_turn_id } : {}),
     ...(data.trajectory_kind ? { trajectory_kind: data.trajectory_kind } : {}),
     ...(data.trajectory_label ? { trajectory_label: data.trajectory_label } : {}),
+    ...(data.trajectory_attribution
+      ? { trajectory_attribution: data.trajectory_attribution }
+      : {}),
     created_at: data.created_at || new Date().toISOString(),
   }]);
   return hydrated.activity[0] || null;
@@ -587,7 +600,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         id: `activity-${item.id}`,
         text: item.summary,
         timestamp: item.created_at,
-        subagent_id: item.trajectory_kind === 'child' || item.parent_turn_id
+        subagent_id: item.trajectory_kind === 'child'
+          && item.trajectory_attribution === 'verified'
           ? item.trajectory_id
           : item.subagent_id,
         ...(item.trajectory_id ? { trajectory_id: item.trajectory_id } : {}),

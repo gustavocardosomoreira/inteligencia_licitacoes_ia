@@ -196,12 +196,14 @@ export function GroupedReasoning({
       id: `activity-${item.id}`,
       text: item.summary,
       timestamp: item.created_at,
-      subagent_id: item.trajectory_kind === 'child' || item.parent_turn_id
+      subagent_id: item.trajectory_kind === 'child'
+        && item.trajectory_attribution === 'verified'
         ? item.trajectory_id
         : item.subagent_id,
       trajectory_id: item.trajectory_id,
       parent_turn_id: item.parent_turn_id,
       trajectory_kind: item.trajectory_kind,
+      trajectory_attribution: item.trajectory_attribution,
       trajectory_label: item.trajectory_label,
       status: item.status,
       tool_name: item.metadata?.tool_name,
