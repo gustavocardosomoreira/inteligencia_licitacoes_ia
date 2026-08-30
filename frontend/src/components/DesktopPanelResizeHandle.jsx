@@ -13,8 +13,8 @@ function getKeyboardBounds(layoutMode, bounds, key, step) {
   if (key === 'ArrowLeft') next.width += isDrawer ? step : -step;
   if (key === 'ArrowRight') next.width += isDrawer ? -step : step;
 
-  if (!isDrawer && key === 'ArrowUp') next.height -= step;
-  if (!isDrawer && key === 'ArrowDown') next.height += step;
+  if (!isDrawer && key === 'ArrowUp') next.height += step;
+  if (!isDrawer && key === 'ArrowDown') next.height -= step;
 
   if (key === 'Home') {
     next.width = AGENT_PANEL_LIMITS.minWidth;
@@ -53,7 +53,7 @@ export function DesktopPanelResizeHandle({ layoutMode, bounds, onResize, panelRe
           : pointer.bounds.width + event.clientX - pointer.startX,
         height: isDrawer
           ? null
-          : pointer.bounds.height + event.clientY - pointer.startY
+          : pointer.bounds.height + pointer.startY - event.clientY
       });
 
       previewBoundsRef.current = nextBounds;
@@ -188,12 +188,12 @@ export function DesktopPanelResizeHandle({ layoutMode, bounds, onResize, panelRe
         position: 'absolute',
         ...(isDrawer
           ? { left: 0, top: 0, bottom: 0, width: '12px', cursor: isResizing ? 'ew-resize' : 'col-resize' }
-          : { right: 0, bottom: 0, width: '28px', height: '28px', cursor: 'nwse-resize' }),
+          : { right: 0, top: 0, width: '28px', height: '28px', cursor: 'nesw-resize' }),
         zIndex: 2,
         touchAction: 'none',
         background: isDrawer
           ? 'linear-gradient(to right, rgba(56, 189, 248, 0.32), transparent)'
-          : 'linear-gradient(135deg, transparent 48%, rgba(148, 163, 184, 0.65) 49%, rgba(148, 163, 184, 0.65) 53%, transparent 54%)'
+          : 'linear-gradient(45deg, transparent 48%, rgba(148, 163, 184, 0.65) 49%, rgba(148, 163, 184, 0.65) 53%, transparent 54%)'
       }}
     />
   );

@@ -110,8 +110,15 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(resizeHandle.getAttribute('aria-label')).toBe('Redimensionar janela do Agente Maestro');
     expect(resizeHandle.getAttribute('aria-orientation')).toBe('horizontal');
     expect(resizeHandle.getAttribute('tabindex')).toBe('0');
+    expect(resizeHandle.style.top).toBe('0px');
+    expect(resizeHandle.style.bottom).toBe('');
     expect(panel.style.left).toBe('calc(50% - 310px)');
     expect(panel.style.transform).toBe('');
+
+    fireEvent.keyDown(resizeHandle, { key: 'ArrowUp' });
+    expect(panel.style.height).toBe('456px');
+    fireEvent.keyDown(resizeHandle, { key: 'ArrowDown' });
+    expect(panel.style.height).toBe('440px');
   });
 
   it('resizes the floating panel with pointer input and persists its bounds', () => {
@@ -120,8 +127,8 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     const resizeHandle = screen.getByTestId('agent-resize-handle');
     fireEvent.pointerDown(resizeHandle, { clientX: 500, clientY: 400, pointerId: 1 });
-    fireEvent.pointerMove(window, { clientX: 580, clientY: 460, pointerId: 1 });
-    fireEvent.pointerUp(window, { clientX: 580, clientY: 460, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 580, clientY: 340, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientX: 580, clientY: 340, pointerId: 1 });
 
     expect(screen.getByTestId('active-chat-window').style.width).toBe('700px');
     expect(screen.getByTestId('active-chat-window').style.height).toBe('500px');
@@ -141,8 +148,8 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     const resizeHandle = screen.getByTestId('agent-resize-handle');
     fireEvent.pointerDown(resizeHandle, { clientX: 500, clientY: 400, pointerId: 1 });
-    fireEvent.pointerMove(window, { clientX: 580, clientY: 460, pointerId: 1 });
-    fireEvent.pointerCancel(window, { clientX: 580, clientY: 460, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 580, clientY: 340, pointerId: 1 });
+    fireEvent.pointerCancel(window, { clientX: 580, clientY: 340, pointerId: 1 });
 
     expect(screen.getByTestId('active-chat-window').style.width).toBe('620px');
     expect(screen.getByTestId('active-chat-window').style.height).toBe('440px');
