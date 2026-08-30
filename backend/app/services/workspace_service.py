@@ -521,6 +521,33 @@ class WorkspaceService:
         )
 
     @staticmethod
+    def _effective_user_disposition(
+        candidate: WorkspaceCandidate,
+        state: Optional[CandidateDecisionState],
+    ) -> str:
+        """Keep legacy flags visible until an additive disposition is explicit."""
+        legacy_disposition = {
+            "applicable": "prioritized",
+            "prioritized": "prioritized",
+            "unapplicable": "excluded",
+            "excluded": "excluded",
+        }.get((candidate.user_flag or "").strip().lower(), "neutral")
+        if state is None:
+            return legacy_disposition
+        explicitly_decided = any(
+            getattr(state, field, None) is not None
+            for field in (
+                "disposition_reason",
+                "disposition_actor",
+                "disposition_at",
+                "disposition_referential_revision",
+            )
+        )
+        if state.user_disposition in (None, "neutral") and not explicitly_decided:
+            return legacy_disposition
+        return state.user_disposition or legacy_disposition
+
+    @staticmethod
     def _directory_record(
         candidate: WorkspaceCandidate,
         state: Optional[CandidateDecisionState],
@@ -528,12 +555,6 @@ class WorkspaceService:
     ) -> Dict[str, Any]:
         """Map card fields and precomputed cache counts into the directory."""
         counts = counts or {}
-        legacy_disposition = {
-            "applicable": "prioritized",
-            "prioritized": "prioritized",
-            "unapplicable": "excluded",
-            "excluded": "excluded",
-        }.get((candidate.user_flag or "").strip().lower(), "neutral")
         legacy_analysis_status = {
             "pending": "not_started",
             "scanning": "running",
@@ -561,7 +582,9 @@ class WorkspaceService:
                 else candidate.triagem_resultado or "PENDENTE"
             ),
             "evidence_status": state.evidence_eligibility if state else "unknown",
-            "user_disposition": state.user_disposition if state else legacy_disposition,
+            "user_disposition": WorkspaceService._effective_user_disposition(
+                candidate, state
+            ),
             "analysis_status": (
                 state.analysis_lifecycle
                 if state

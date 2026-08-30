@@ -11,6 +11,7 @@ from app.domain.hitl import HitlCheckpointInterrupt
 from app.domain.tools import create_domain_tools
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import PriceEvidenceService
+from app.services.workspace_service import WorkspaceService
 
 @pytest.fixture
 def db_session():
@@ -139,6 +140,34 @@ def test_listar_candidatos_exposes_separate_decisions_without_legacy_discard_hid
     assert [candidate["id"] for candidate in filtered] == [reviewed.id]
     # Domain tools are consumed by Maestro and API serializers.
     json.dumps(listed, ensure_ascii=False)
+
+
+def test_legacy_user_exclusion_survives_quick_viability_state_in_tool_and_directory(db_session):
+    ws = Workspace(id="ws-mixed-legacy", descricao_necessidade="WS", criterios_json="{}")
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=ws.id,
+        numero_controle_pncp="mixed-legacy",
+        user_flag="unapplicable",
+    )
+    db_session.add_all([ws, candidate])
+    db_session.commit()
+
+    CandidateDecisionService().record_quick_viability(
+        db_session, ws.id, candidate.id, "discarded", "Situação terminal"
+    )
+
+    tools = {
+        tool.__name__: tool
+        for tool in create_domain_tools(db=db_session, workspace_id=ws.id)
+    }
+    listed = tools["listar_candidatos"]()
+    assert listed[0]["quick_viability"] == "discarded"
+    assert listed[0]["user_disposition"] == "excluded"
+    assert tools["listar_candidatos"](exclude_descartados=True) == []
+
+    context = WorkspaceService().build_workspace_turn_context(db_session, ws.id)
+    assert context.directory.candidates[0].to_dict()["user_disposition"] == "excluded"
 
 
 def test_salvar_aprendizado_persists_bounded_experiential_memory(db_session):

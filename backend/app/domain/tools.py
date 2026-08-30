@@ -162,7 +162,18 @@ def create_domain_tools(
                 "unapplicable": "excluded",
                 "excluded": "excluded",
             }.get((candidate.user_flag or "").strip().lower(), "neutral")
-            effective_disposition = state.get("user_disposition", legacy_disposition)
+            explicit_disposition = any(
+                state.get(field) is not None
+                for field in (
+                    "disposition_reason",
+                    "disposition_actor",
+                    "disposition_at",
+                    "disposition_referential_revision",
+                )
+            )
+            effective_disposition = state.get("user_disposition")
+            if effective_disposition in (None, "neutral") and not explicit_disposition:
+                effective_disposition = legacy_disposition
             if exclude_descartados and effective_disposition == "excluded":
                 continue
             result.append(
