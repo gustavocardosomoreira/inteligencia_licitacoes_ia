@@ -19,17 +19,15 @@ from app.domain.tools import create_domain_tools
 
 @pytest.fixture(autouse=True)
 def mock_pdf_extraction_and_llm():
-    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext, patch("app.domain.tools.RouterLLM") as mock_llm:
+    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext:
         mock_ext.return_value = {"texto": "A" * 100, "paginas_processadas": 1, "ocr_aplicado": False, "metodo": "fake"}
-        mock_llm.return_value.invoke.return_value = type("AIMessage", (), {"content": "Fake LLM response"})()
         yield
 
 
 @pytest.fixture(autouse=True)
 def mock_pdf_extraction_and_llm():
-    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext, patch("app.domain.tools.RouterLLM") as mock_llm:
+    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext:
         mock_ext.return_value = {"texto": "A" * 100, "paginas_processadas": 1, "ocr_aplicado": False, "metodo": "fake"}
-        mock_llm.return_value.invoke.return_value = type("AIMessage", (), {"content": "Fake LLM response"})()
         yield
 
 

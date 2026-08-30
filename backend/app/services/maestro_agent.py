@@ -309,7 +309,11 @@ class WorkspaceAgentRuntime:
                          turn_control: Optional[TurnControl] = None) -> AsyncGenerator[AgentEvent, None]:
         tools = context.tools
         if not tools and db is not None:
-            tools = create_domain_tools(db=db, workspace_id=context.workspace_id)
+            tools = create_domain_tools(
+                db=db,
+                workspace_id=context.workspace_id,
+                router_llm=self.llm,
+            )
         db_ws = None
         db_conversation = None
         storage_path = None
@@ -611,7 +615,11 @@ class MaestroAgentService:
         session = db or SessionLocal()
 
         try:
-            domain_tools = create_domain_tools(db=session, workspace_id=context.workspace_id)
+            domain_tools = create_domain_tools(
+                db=session,
+                workspace_id=context.workspace_id,
+                router_llm=self.llm,
+            )
             system_prompt = self.build_system_prompt(context)
 
             history = context.chat_history or []
@@ -728,7 +736,11 @@ class MaestroAgentService:
 
         # Create tools once (outside the loop)
         from app.domain.tools import create_domain_tools
-        tools = create_domain_tools(db=db, workspace_id=workspace_id)
+        tools = create_domain_tools(
+            db=db,
+            workspace_id=workspace_id,
+            router_llm=self.llm,
+        )
         tool_dict = {fn.__name__: fn for fn in tools}
         comparar_fn = tool_dict.get("comparar_candidato")
 

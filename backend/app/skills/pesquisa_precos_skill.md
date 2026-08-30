@@ -23,11 +23,11 @@ To generate a defensible Art. 23 statistical report, target 5 directly valid ite
 
 - `listar_candidatos` — List workspace candidates with optional filters (potencial, status)
 - `obter_detalhes_candidato` — Get candidate details with unified file list (atas, contratos, arquivos)
-- `ler_documento` — Read and Q&A over specific documents
+- `ler_documento` — Extract grounded text from a specific document; the Maestro answers the question
 - `extrair_especificacoes` — Extract technical specifications
 - `comparar_itens` — Compare items against Termo de Referência
 - `salvar_analise` — Save analysis results to DB
-- `gerar_relatorio_art23` — Generate Art. 23 statistical report
+- `gerar_relatorio_art23` — Project the Art. 23 report from revisioned PriceObservations
 - `buscar_evidencias_preco` — Execute bounded homologated-first price-evidence expansion; only then supplement with clearly labelled published estimates
 - `solicitar_decisao_usuario` — HITL checkpoint (pause for user decision)
 - `buscar_pncp` — Expanded PNCP search (search + dedup + ingest) when candidates are exhausted
