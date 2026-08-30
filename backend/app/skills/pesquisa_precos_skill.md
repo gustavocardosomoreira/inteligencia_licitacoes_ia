@@ -25,6 +25,7 @@ To generate a defensible Art. 23 statistical report, target 5 directly valid ite
 - `obter_detalhes_candidato` — Get candidate details with unified file list (atas, contratos, arquivos)
 - `ler_documento` — Extract grounded text from a specific document; the Maestro answers the question
 - `extrair_especificacoes` — Extract technical specifications
+- `extrair_tabela_de_precos` — Extract source-grounded item/lot prices; pass the confirmed `price_basis` (`homologated` or official `estimated`) and `referential_revision` so verified observations are persisted
 - `comparar_itens` — Compare items against Termo de Referência
 - `salvar_analise` — Save analysis results to DB
 - `gerar_relatorio_art23` — Project the Art. 23 report from revisioned PriceObservations
@@ -109,9 +110,9 @@ Violations of this rule will trigger automatic verification and potential reject
 - Enquanto a amostra diretamente válida estiver abaixo da meta, chame `buscar_evidencias_preco` com uma query derivada do objeto, descrição e referencial confirmado.
 - Para pesquisa de preços, não substitua essa ferramenta por `buscar_pncp`: o caminho genérico não decide a ordem de bases nem autoriza fallback.
 - A ferramenta executa as rotas PNCP de contratações encerradas e atas em uma fase homologada. Ela devolve candidatos para inspeção; isso não cria Price Observations nem torna valores de candidato válidos automaticamente.
-- Analise os candidatos homologados encontrados, extraia citações explícitas, persista as observações item/lote e registre a avaliação revisionada antes de repetir a expansão.
+- Analise os candidatos homologados encontrados, extraia citações explícitas com `extrair_tabela_de_precos`, passando o `price_basis` indicado pela fonte e o `referential_revision` confirmado. A ferramenta persiste somente itens/lotes com citação verificada; depois chame `comparar_candidato` com a mesma revisão para registrar a avaliação estruturada.
 - Se a ferramenta informar que não há mais resultados homologados na rota limitada, ela executará a fase de fallback de estimados publicados separadamente. Nunca passe ou invente uma flag de esgotamento para pular a fase homologada.
-- Estimados devem permanecer identificados como `price_basis=estimated`, com distribuição e metodologia separadas. Não os confunda com valores inferidos pelo modelo.
+- Estimados devem permanecer identificados como `price_basis=estimated`, com distribuição e metodologia separadas. Só passe esse basis quando a fonte publicar explicitamente o estimado; não o derive de uma resposta do modelo nem o confunda com valores inferidos.
 - Se ainda houver menos de 3 observações diretamente válidas após o retorno `input_required`, chame `solicitar_decisao_usuario` com o resumo dos caminhos já tentados. Com 3 ou 4, prossiga com limitação explícita; com 5, a meta foi atingida.
 
 ---

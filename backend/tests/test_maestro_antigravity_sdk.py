@@ -70,6 +70,18 @@ def test_build_system_prompt(db_session):
     assert "Art. 23" in prompt or "Maestro" in prompt
 
 
+def test_unknown_agy_chunk_is_redacted_from_public_activity():
+    class PrivateProviderChunk:
+        def __str__(self):
+            return "provider-secret-payload"
+
+    event = WorkspaceAgentRuntime._event_for(PrivateProviderChunk())
+
+    assert event.event_type is AgentEventType.MESSAGE
+    assert "provider-secret-payload" not in event.payload["text"]
+    assert "omitido" in event.payload["text"]
+
+
 def test_default_sdk_storage_requires_shared_root_for_postgres(monkeypatch):
     monkeypatch.setattr("app.services.maestro_agent.settings.AGY_STORAGE_DIR", None)
     monkeypatch.setattr(

@@ -7,8 +7,10 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.db.price_evidence_models import PriceComparabilityAssessment, PriceObservation
 from app.domain.hitl import HitlCheckpointInterrupt
 from app.domain.tools import create_domain_tools
+from app.domain.verification import ItemExtraido
 from app.services.price_evidence_service import PriceEvidenceService
 
 @pytest.fixture
@@ -234,6 +236,154 @@ def test_gerar_relatorio_art23_excludes_legacy_candidate_values(db_session):
     assert report["legacy_candidate_values_excluded"] is True
 
 
+def test_extraction_and_comparison_persist_revisioned_price_observation(db_session, tmp_path):
+    ws = Workspace(id="ws-price-extraction", descricao_necessidade="Equipamento", criterios_json="{}")
+    candidate = WorkspaceCandidate(
+        workspace_id=ws.id,
+        numero_controle_pncp="80881915000192-1-000044/2026",
+        atas_json=json.dumps([{"id": 101, "titulo": "ata_homologacao.pdf"}]),
+    )
+    db_session.add_all([ws, candidate])
+    db_session.commit()
+
+    source_file = tmp_path / "source.pdf"
+    source_file.write_bytes(b"%PDF-1.4" + b"x" * 100)
+
+    class StructuredExtraction:
+        def invoke(self, _messages):
+            return SimpleNamespace(
+                resumo_contextual="Preço explícito na ata.",
+                itens=[ItemExtraido(
+                    descricao="Equipamento de teste",
+                    quantidade=2,
+                    unidade="UN",
+                    valor_unitario=450.0,
+                    valor_total=900.0,
+                    item_key="item-1",
+                    evidence_quote="Equipamento de teste — R$ 900,00",
+                )],
+            )
+
+    class FakeLLM:
+        def with_structured_output(self, _schema):
+            return StructuredExtraction()
+
+        def chat(self, _messages):
+            return {"content": json.dumps({
+                "analise_item_a_item": "Item plenamente comparável.",
+                "score": 92,
+                "usable_item_filter": ["item-1 -> VALID"],
+                "justificativa": "Unidade e especificação conferidas.",
+            })}
+
+    with patch("app.domain.tools.IngestionService") as MockIngestion, \
+         patch("app.services.pdf_extraction.extrair_de_arquivo") as extract_pdf:
+        MockIngestion.return_value.download_e_armazenar_arquivo.return_value = str(source_file)
+        extract_pdf.return_value = {
+            "texto": "Equipamento de teste — R$ 900,00. Observação oficial de preço da ata.",
+            "paginas_processadas": 1,
+            "ocr_aplicado": False,
+            "metodo": "text",
+        }
+        tools = {
+            fn.__name__: fn
+            for fn in create_domain_tools(
+                db=db_session,
+                workspace_id=ws.id,
+                router_llm=FakeLLM(),
+            )
+        }
+        extracted = tools["extrair_tabela_de_precos"](
+            candidate_id=candidate.id,
+            arquivo="ata__101",
+            price_basis="homologated",
+            referential_revision="rev-price-1",
+        )
+        compared = tools["comparar_candidato"](
+            candidate_id=candidate.id,
+            criterios_atuais={},
+            referential_revision="rev-price-1",
+        )
+
+    assert extracted["observations_created"] == 1
+    observation = db_session.query(PriceObservation).one()
+    assert observation.observation_level == "item"
+    assert observation.item_key == "item-1"
+    assert observation.source_identity == (
+        "pncp:80881915000192-1-000044/2026:ata:101"
+    )
+    assert observation.price_basis == "homologated"
+    assert observation.price_origin == "source_document"
+    assert observation.discovery_referential_revision == "rev-price-1"
+    assert observation.evidence_quote == "Equipamento de teste — R$ 900,00"
+    assert compared["evidence_assessments"] == 1
+    assessment = db_session.query(PriceComparabilityAssessment).one()
+    assert assessment.referential_revision == "rev-price-1"
+    assert assessment.comparability_status == "direct"
+    assert assessment.eligible_for_statistics is True
+
+
+def test_extraction_does_not_create_observation_without_explicit_price_basis(db_session, tmp_path):
+    ws = Workspace(id="ws-price-basis", descricao_necessidade="Equipamento", criterios_json="{}")
+    candidate = WorkspaceCandidate(
+        workspace_id=ws.id,
+        numero_controle_pncp="basis-required",
+        atas_json=json.dumps([{"id": 102, "titulo": "ata.pdf"}]),
+    )
+    db_session.add_all([ws, candidate])
+    db_session.commit()
+    source_file = tmp_path / "source.pdf"
+    source_file.write_bytes(b"%PDF-1.4" + b"x" * 100)
+
+    class StructuredExtraction:
+        def invoke(self, _messages):
+            return SimpleNamespace(
+                resumo_contextual="Preço explícito.",
+                itens=[ItemExtraido(
+                    descricao="Equipamento",
+                    quantidade=1,
+                    unidade="UN",
+                    valor_unitario=100.0,
+                    valor_total=100.0,
+                    evidence_quote="Equipamento — R$ 100,00",
+                )],
+            )
+
+    class FakeLLM:
+        def with_structured_output(self, _schema):
+            return StructuredExtraction()
+
+    with patch("app.domain.tools.IngestionService") as MockIngestion, \
+         patch("app.services.pdf_extraction.extrair_de_arquivo") as extract_pdf:
+        MockIngestion.return_value.download_e_armazenar_arquivo.return_value = str(source_file)
+        extract_pdf.return_value = {
+            "texto": "Equipamento — R$ 100,00. Observação oficial de preço da ata.",
+            "paginas_processadas": 1,
+            "ocr_aplicado": False,
+            "metodo": "text",
+        }
+        tools = {
+            fn.__name__: fn
+            for fn in create_domain_tools(
+                db=db_session,
+                workspace_id=ws.id,
+                router_llm=FakeLLM(),
+            )
+        }
+        extracted = tools["extrair_tabela_de_precos"](
+            candidate_id=candidate.id,
+            arquivo="ata__102",
+            referential_revision="rev-price-1",
+        )
+
+    assert extracted["status"] == "sucesso"
+    assert extracted["observations_created"] == 0
+    assert extracted["observation_warnings"] == [
+        "price_basis explícito é obrigatório para persistir observações."
+    ]
+    assert db_session.query(PriceObservation).count() == 0
+
+
 def _search_result(numero: str, *, homologated: float | None = None, estimated: float | None = None):
     return SimpleNamespace(
         numero_controle_pncp=numero,
@@ -309,6 +459,45 @@ def test_buscar_evidencias_preco_keeps_homologated_phase_before_estimated_fallba
         ]
 
     assert db_session.query(WorkspaceCandidate).count() == 2
+
+
+def test_buscar_evidencias_preco_fallback_counts_filtered_homologated_rows(db_session):
+    ws = Workspace(id="ws-filtered-price-search", descricao_necessidade="Equipamento", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+    unpriced_contracts = [
+        _search_result(f"unpriced-contract-{i}")
+        for i in range(2)
+    ]
+    unpriced_atas = [
+        _search_result(f"unpriced-ata-{i}")
+        for i in range(2)
+    ]
+    estimated = _search_result("estimated-filtered", estimated=4700.0)
+
+    with patch("app.domain.tools.IngestionService") as MockIngestion:
+        ingestion = MockIngestion.return_value
+        ingestion.buscar_lista_contratacoes.side_effect = [
+            unpriced_contracts,
+            [estimated],
+        ]
+        ingestion.buscar_atas_rp.side_effect = [unpriced_atas, []]
+        tools = {
+            fn.__name__: fn
+            for fn in create_domain_tools(db=db_session, workspace_id=ws.id)
+        }
+
+        result = tools["buscar_evidencias_preco"](
+            query="equipamento",
+            referential_revision="rev-filtered",
+            search_limit=2,
+        )
+
+    assert result["phase"] == "estimated"
+    assert result["homologated_search_exhausted"] is True
+    assert result["estimated_fallback_used"] is True
+    assert result["searches"][0]["results"] == 0
+    assert result["candidates"][0]["price_basis"] == "estimated"
 
 
 def test_buscar_pncp_keeps_generic_unpriced_candidate_discovery(db_session):

@@ -28,14 +28,14 @@ flowchart TB
         I --> FP["Focus Packet on @ reference, UI priority,<br/>or autonomous candidate choice"]
         FP --> H["Bounded document/archive processing"]
         I -->|Structured Extraction| EX["extrair_tabela_de_precos(alvo, arquivo)"]
-        I -->|Quick Document Q&A| LD["perguntar_ao_documento(candidate_id, pergunta, arquivo)"]
-        I -->|Multi-file Deep Analysis| SA["iniciar_analise_profunda_subagente(candidate_id)"]
+        I -->|Grounded Document Retrieval| LD["ler_documento(candidate_id, pergunta, arquivo)"]
+        I -->|Multi-file Deep Analysis| SA["AGY start_subagent(deep-document-analysis)"]
         I -->|Structured Comparison| CP["comparar_candidato(candidate_id)"]
         I -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
     end
 
     subgraph Evaluation ["Phase 3: Quorum Evaluation & HITL Protocol"]
-        CP --> EVAL{"Score Evaluation & Quorum Check"}
+        CP --> EVAL{"Observation comparability & quorum check"}
         EVAL -->|Target 5 direct observations| RPT["Freeze evidence sample and report"]
         EVAL -->|3-4 observations| RPTL["Report with explicit limitation"]
         EVAL -->|Below 3 after bounded expansion / material doubt| HITL["solicitar_decisao_usuario()"]

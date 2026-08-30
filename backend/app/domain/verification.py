@@ -13,6 +13,8 @@ class ItemExtraido(BaseModel):
     unidade: str
     valor_unitario: float
     valor_total: float
+    modo_adjudicacao: str = "Por Item"
+    item_key: Optional[str] = None
     evidence_quote: str
     verificado: bool = False
     pagina: Optional[int] = None

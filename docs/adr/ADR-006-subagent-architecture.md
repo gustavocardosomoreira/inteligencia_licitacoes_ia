@@ -8,25 +8,25 @@ The Maestro orchestrator needs a mechanism to conduct multi-step deep document a
 
 ## Decision
 
-We introduce `iniciar_analise_profunda_subagente(candidate_id)` which spawns **one persistent SDK subagent per candidate**:
+We configure AGY with one static `deep-document-analysis` child and expose it only through the SDK's supported `start_subagent` capability:
 
 1. **Subagent Execution Model**:
-   - Each subagent is dedicated to analyzing a single candidate's full document suite.
-   - It iterates through micro-skills (`backend/app/skills/`) as internal LLM calls to perform specific analytical steps (reading full text, semantic item mapping, scope divergence verification, price extraction).
-   - Returns a layered JSON report containing per-file findings and a consolidated candidate evaluation.
+   - The Maestro starts the child for the explicitly selected candidate's document suite.
+   - The child receives only the bounded document/evidence tools needed for deep analysis and cannot start nested subagents.
+   - It returns structured findings and limitations to the parent trajectory; durable price facts and comparability assessments are written by the domain tools.
 
 2. **Dual-Engine Architecture (NotebookLM + Local Fallback)**:
-   - **NotebookLM Path (Preferred)**: Ingests multiple candidate PDFs simultaneously into NotebookLM, leveraging multi-document grounding.
-   - **Local SDK Subagent Path (Fallback)**: Orchestrates local micro-skills over pre-extracted text.
+   - **AGY SDK Path**: The supported runtime owns the child trajectory and orchestrates the repository micro-skills over grounded source documents.
+   - NotebookLM remains an optional domain-tool strategy, not a second subagent lifecycle.
 
 3. **Persistent Subagent Lifecycle & Communication**:
-   - The subagent conversation persists. The Maestro can send follow-up messages or spawn a specialized cross-examiner subagent for cross-candidate comparisons via the AGY SDK communication protocol.
+   - The child trajectory is attributed to its parent and settled with the parent turn. Nested child creation and cross-examiner trajectories are intentionally unsupported.
 
 4. **Real-time SSE Streaming**:
-   - Subagent reasoning thoughts stream via Server-Sent Events (`thought` events with `subagent: "<conversation_id>"`) directly into the frontend `<Reasoning>` accordion in real time.
+   - Normalized AGY activity events stream through the platform contract with safe trajectory identifiers; provider-private tool payloads and hidden reasoning are not exposed.
 
 ## Consequences
 
-- Clear division of responsibility: Maestro handles macro-orchestration (candidate comparison, quorum calculations, Art. 23 reports); subagents handle micro-analysis over 100+ page documents.
+- Clear division of responsibility: Maestro handles macro-orchestration (candidate comparison, revisioned quorum calculations, Art. 23 reports); the child handles grounded micro-analysis over long document suites.
 - Real-time transparency: Users observe subagent reasoning as it happens rather than waiting for opaque batch operations.
 - Modular skill evolution: Subagent skills live as prompt templates in `backend/app/skills/` and can be upgraded independently of platform tool code.
