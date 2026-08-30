@@ -111,6 +111,11 @@ class WorkspaceAgentRuntime:
                     tools=tools,
                     conversation_id=saved_id,
                     save_dir=storage_path,
+                    session_continuation_mode=(
+                        agy_types.SessionContinuationMode.RESUME
+                        if saved_id
+                        else agy_types.SessionContinuationMode.CREATE_ONLY
+                    ),
                 )
                 async with self._agent_factory(config) as agent:
                     response = await agent.chat(context.user_message)

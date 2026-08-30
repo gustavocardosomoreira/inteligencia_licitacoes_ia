@@ -285,6 +285,8 @@ async def test_workspace_runtime_reuses_persisted_sdk_identity_after_restart(db_
     assert configs[0].save_dir == first_path
     assert configs[1].save_dir == first_path
     assert configs[1].conversation_id == "e" * 32
+    assert configs[0].session_continuation_mode is agy_types.SessionContinuationMode.CREATE_ONLY
+    assert configs[1].session_continuation_mode is agy_types.SessionContinuationMode.RESUME
 
 
 @pytest.mark.asyncio
