@@ -22,7 +22,8 @@ The platform exposes the following canonical domain tools created via `create_do
 9. `solicitar_decisao_usuario(pergunta, opcoes) -> dict`: Triggers Human-in-the-Loop checkpoint (aggregated after ~15 candidate evaluations per ADR-007).
 10. `gerar_relatorio_art23() -> dict`: Calculates Art. 23 statistical report (Mean, Median, P25, P75) over analyzed candidates.
 11. `buscar_pncp(query: str) -> dict`: Domain tool for expanding PNCP candidate search when workspace pool is exhausted.
-12. UI side effect helpers (`destacar_candidato`, `rolar_para_card`, `filtrar_lista`).
+12. `buscar_evidencias_preco(query: str, referential_revision: str = None) -> dict`: Executes bounded homologated-first expansion and only then supplements with explicitly labelled published estimates. Search candidates remain subject to document grounding and revisioned evidence assessment.
+13. UI side effect helpers (`destacar_candidato`, `rolar_para_card`, `filtrar_lista`).
 
 ---
 

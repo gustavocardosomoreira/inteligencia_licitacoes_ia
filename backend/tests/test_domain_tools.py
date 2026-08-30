@@ -1,6 +1,7 @@
 import json
 import pytest
 from unittest.mock import patch
+from types import SimpleNamespace
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -179,3 +180,109 @@ def test_gerar_relatorio_art23_statistics(db_session):
     assert rep["mediana"] == 1500.0
     assert rep["p25"] == 1200.0
     assert rep["p75"] == 1800.0
+
+
+def _search_result(numero: str, *, homologated: float | None = None, estimated: float | None = None):
+    return SimpleNamespace(
+        numero_controle_pncp=numero,
+        orgao_nome="Órgão de teste",
+        uf="SP",
+        title=f"Objeto {numero}",
+        description="Objeto comparável",
+        valorTotalHomologado=homologated,
+        valorTotalEstimado=estimated,
+        valor_homologado=homologated,
+        valor_estimado=estimated,
+        existe_resultado=homologated is not None,
+        sigiloso=False,
+        data_publicacao_pncp="2026-08-30",
+        data_encerramento_proposta=None,
+        tipo_documento="edital",
+        permite_adesao=None,
+        tem_resultado=homologated is not None,
+    )
+
+
+def test_buscar_evidencias_preco_keeps_homologated_phase_before_estimated_fallback(db_session):
+    ws = Workspace(id="ws-price-search", descricao_necessidade="Equipamento", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+
+    homologated = _search_result("homologated-1", homologated=4500.0)
+    estimated = _search_result("estimated-1", estimated=4700.0)
+
+    with patch("app.domain.tools.IngestionService") as MockIngestion:
+        ingestion = MockIngestion.return_value
+        ingestion.buscar_lista_contratacoes.side_effect = [[homologated], [], [estimated]]
+        ingestion.buscar_atas_rp.return_value = []
+
+        tools = {
+            fn.__name__: fn
+            for fn in create_domain_tools(
+                db=db_session,
+                workspace_id=ws.id,
+            )
+        }
+
+        first = tools["buscar_evidencias_preco"](
+            query="equipamento",
+            referential_revision="rev-price-1",
+            search_limit=5,
+        )
+        assert first["phase"] == "homologated"
+        assert first["estimated_fallback_allowed"] is False
+        assert first["homologated_search_exhausted"] is False
+        assert first["searches"][0]["basis"] == "homologated"
+        assert first["searches"][0]["new_candidates"] == 1
+        assert ingestion.buscar_lista_contratacoes.call_args_list[0].kwargs["status"] == "encerradas"
+
+        second = tools["buscar_evidencias_preco"](
+            query="equipamento",
+            referential_revision="rev-price-1",
+            search_limit=5,
+        )
+        assert second["phase"] == "estimated"
+        assert second["estimated_fallback_allowed"] is True
+        assert second["estimated_fallback_used"] is True
+        assert [search["basis"] for search in second["searches"]] == [
+            "homologated",
+            "estimated",
+        ]
+        assert second["candidates"][0]["price_basis"] == "estimated"
+        assert second["candidates"][0]["price_origin"] == "source_document"
+        assert [call.kwargs["status"] for call in ingestion.buscar_lista_contratacoes.call_args_list] == [
+            "encerradas",
+            "encerradas",
+            "todos",
+        ]
+
+    assert db_session.query(WorkspaceCandidate).count() == 2
+
+
+def test_buscar_pncp_keeps_generic_unpriced_candidate_discovery(db_session):
+    ws = Workspace(id="ws-generic-search", descricao_necessidade="Equipamento", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+    result = SimpleNamespace(
+        numero_controle_pncp="unpriced-1",
+        orgao_nome="Órgão de teste",
+        uf="RJ",
+        title="Objeto sem preço",
+        description="A descoberta genérica pode não ter preço ainda",
+        valorTotalHomologado=None,
+        valorTotalEstimado=None,
+        sigiloso=False,
+        data_publicacao_pncp="2026-08-30",
+        tipo_documento="edital",
+    )
+
+    with patch("app.domain.tools.IngestionService") as MockIngestion:
+        MockIngestion.return_value.buscar_lista_contratacoes.return_value = [result]
+        tools = {
+            fn.__name__: fn
+            for fn in create_domain_tools(db=db_session, workspace_id=ws.id)
+        }
+        response = tools["buscar_pncp"]("equipamento")
+
+    assert response["total_novos"] == 1
+    assert response["novos_candidatos"][0]["id"]

@@ -19,6 +19,7 @@ from app.domain.pncp_enums import get_tipo_documento_nome
 from app.integrations.pncp import PNCPClient
 from app.integrations.pncp_enums import CompositeFileId
 from app.services.file_enrichment import FileEnrichmentService
+from app.services.price_evidence_service import PriceEvidenceService
 
 
 
@@ -36,6 +37,7 @@ def create_domain_tools(
     pncp_client = PNCPClient()
     ingestion_svc = IngestionService(db_session=db, pncp_client=pncp_client)
     file_enrichment_svc = FileEnrichmentService(pncp_client=pncp_client, db=db)
+    price_evidence_svc = PriceEvidenceService()
 
     def solicitar_decisao_usuario(
         pergunta: str,
@@ -492,6 +494,136 @@ def create_domain_tools(
             "quorum_alcançado": len(candidates) >= 5
         }
 
+    def _search_value(result: Any, *names: str) -> Optional[float]:
+        """Read a source value without treating it as report evidence."""
+        for name in names:
+            value = getattr(result, name, None)
+            if value is None and isinstance(result, dict):
+                value = result.get(name)
+            if value in (None, ""):
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if number > 0:
+                return number
+        return None
+
+    def _search_identity(result: Any) -> Optional[str]:
+        identity = getattr(result, "numero_controle_pncp", None)
+        if identity is None and isinstance(result, dict):
+            identity = result.get("numero_controle_pncp") or result.get("numeroControlePNCP")
+        identity = str(identity or "").strip()
+        return identity or None
+
+    def _search_result_basis(result: Any) -> Optional[str]:
+        """Classify only explicit source values; never classify model output."""
+        if _search_value(result, "valorTotalHomologado", "valor_homologado") is not None:
+            return "homologated"
+        if _search_value(result, "valorTotalEstimado", "valor_estimado") is not None:
+            return "estimated"
+        return None
+
+    def _persist_search_results(
+        results: List[Any],
+        *,
+        basis: Optional[str] = None,
+        include_unpriced: bool = False,
+    ) -> tuple[List[Dict[str, Any]], bool]:
+        """Ingest source candidates and annotate their evidence-search basis.
+
+        Search discovery is deliberately not observation creation.  A returned
+        candidate still needs document/PNCP grounding and a revisioned
+        comparability assessment before it can enter a report sample.
+        """
+        existing = {
+            row.numero_controle_pncp: row
+            for row in db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id)
+            .all()
+        }
+        payloads: List[Dict[str, Any]] = []
+        new_rows: List[WorkspaceCandidate] = []
+        for result in results or []:
+            identity = _search_identity(result)
+            result_basis = basis or _search_result_basis(result)
+            if not identity or (
+                result_basis not in {"homologated", "estimated"}
+                and not (include_unpriced and result_basis is None)
+            ):
+                continue
+
+            def _value(*names: str) -> Any:
+                value = getattr(result, names[0], None)
+                if value is None and isinstance(result, dict):
+                    value = result.get(names[0])
+                return value
+
+            title = _value("title") or _value("numero_ata") or identity
+            description = _value("description") or _value("objeto")
+            estimated = _search_value(result, "valorTotalEstimado", "valor_estimado")
+            homologated = _search_value(result, "valorTotalHomologado", "valor_homologado")
+            row = existing.get(identity)
+            is_new = row is None
+            if row is None:
+                row = WorkspaceCandidate(
+                    workspace_id=workspace_id,
+                    numero_controle_pncp=identity,
+                    title=title,
+                    description=description,
+                    valor_estimado=estimated,
+                    valor_homologado=homologated,
+                    sigiloso=bool(_value("sigiloso") or False),
+                    orgao_nome=_value("orgao_nome"),
+                    uf=_value("uf"),
+                    data_publicacao=_value("data_publicacao_pncp"),
+                    tipo_documento=_value("tipo_documento") or "edital",
+                    permite_adesao=_value("permite_adesao"),
+                    data_encerramento_proposta=_value("data_encerramento_proposta"),
+                    tem_resultado=bool(_value("tem_resultado") or _value("existe_resultado") or False),
+                )
+                db.add(row)
+                existing[identity] = row
+                new_rows.append(row)
+
+            source_value = (
+                homologated
+                if result_basis == "homologated"
+                else estimated
+                if result_basis == "estimated"
+                else None
+            )
+            payloads.append({
+                "candidate_id": row.id,
+                "numero_controle_pncp": identity,
+                "title": row.title,
+                "orgao": row.orgao_nome,
+                "uf": row.uf,
+                "valor_estimado": row.valor_estimado,
+                "valor_homologado": row.valor_homologado,
+                "price_basis": result_basis,
+                "price_value": source_value,
+                "price_origin": "source_document" if result_basis else None,
+                "source_identity": f"pncp:{identity}",
+                "evidence_status": "candidate_only",
+                "requires_document_verification": True,
+                "new_candidate": is_new,
+            })
+
+        if new_rows:
+            db.commit()
+            for row in new_rows:
+                db.refresh(row)
+            # Rows were transient while payloads were assembled; expose their
+            # durable IDs after the commit without changing any source fact.
+            by_identity = {row.numero_controle_pncp: row for row in new_rows}
+            for payload in payloads:
+                row = by_identity.get(payload["numero_controle_pncp"])
+                if row is not None:
+                    payload["candidate_id"] = row.id
+        return payloads, bool(new_rows)
+
     def buscar_pncp(query: str) -> Dict[str, Any]:
         """
         Realiza uma busca expandida no PNCP para encontrar novos editais ou atas de registro de preços.
@@ -501,61 +633,201 @@ def create_domain_tools(
         try:
             contratacoes = ingestion_svc.buscar_lista_contratacoes(
                 termo_busca=query,
-                max_resultados=None
+                max_resultados=None,
             )
         except Exception as e:
             return {"erro": f"Erro ao buscar no PNCP: {e}", "total_novos": 0, "novos_candidatos": []}
-
-        existing_ncps = {
-            c.numero_controle_pncp
-            for c in db.query(WorkspaceCandidate.numero_controle_pncp)
-            .filter_by(workspace_id=workspace_id)
-            .all()
-        }
-
-        novos = []
-        novos_db = []
-        for c in contratacoes:
-            if c.numero_controle_pncp in existing_ncps:
-                continue
-            existing_ncps.add(c.numero_controle_pncp)
-            db_cand = WorkspaceCandidate(
-                workspace_id=workspace_id,
-                numero_controle_pncp=c.numero_controle_pncp,
-                title=c.title,
-                description=c.description,
-                valor_estimado=c.valor_estimado,
-                valor_homologado=c.valor_homologado,
-                sigiloso=c.sigiloso or False,
-                orgao_nome=c.orgao_nome,
-                uf=c.uf,
-                data_publicacao=c.data_publicacao,
-                tipo_documento=c.tipo_documento or "edital",
-                permite_adesao=c.permite_adesao,
-                data_encerramento_proposta=c.data_encerramento_proposta,
-                tem_resultado=c.tem_resultado or False,
-            )
-            db.add(db_cand)
-            novos.append(c)
-            novos_db.append(db_cand)
-
-        if novos:
-            db.commit()
-            for db_cand in novos_db:
-                db.refresh(db_cand)
-
+        candidates, _ = _persist_search_results(contratacoes, include_unpriced=True)
+        novos = [candidate for candidate in candidates if candidate["new_candidate"]]
         return {
-            "total_novos": len(novos_db),
+            "total_novos": len(novos),
             "novos_candidatos": [
                 {
-                    "id": db_cand.id,
-                    "title": db_cand.title,
-                    "orgao": db_cand.orgao_nome,
-                    "uf": db_cand.uf,
-                    "valor_estimado": db_cand.valor_estimado,
+                    "id": candidate["candidate_id"],
+                    "title": candidate["title"],
+                    "orgao": candidate["orgao"],
+                    "uf": candidate["uf"],
+                    "valor_estimado": candidate["valor_estimado"],
                 }
-                for db_cand in novos_db
+                for candidate in novos
             ]
+        }
+
+    def buscar_evidencias_preco(
+        query: str,
+        referential_revision: Optional[str] = None,
+        objective: str = "neutral",
+        search_limit: int = 20,
+    ) -> Dict[str, Any]:
+        """Expand price research in an auditable homologated-first order.
+
+        The tool computes fallback eligibility from the bounded homologated
+        search itself.  Callers cannot skip that phase by passing an
+        ``homologated_search_exhausted`` flag.  Search results are candidates
+        for document extraction only; they are never PriceObservations.
+        """
+        query_text = str(query or "").strip()
+        if not query_text:
+            return {"status": "erro", "erro": "query é obrigatória"}
+        try:
+            limit = max(1, min(int(search_limit), 50))
+        except (TypeError, ValueError):
+            return {"status": "erro", "erro": "search_limit deve ser inteiro"}
+
+        collection: Dict[str, Any]
+        if referential_revision:
+            collection = price_evidence_svc.collection_status(
+                db,
+                workspace_id,
+                referential_revision,
+                objective=objective,
+            )
+        else:
+            collection = {
+                "referential_revision": None,
+                "objective": objective,
+                "direct_observations": 0,
+                "target_direct_observations": price_evidence_svc.policy.target_direct_observations,
+                "minimum_direct_observations": price_evidence_svc.policy.minimum_direct_observations,
+            }
+
+        direct_count = int(collection.get("direct_observations", 0) or 0)
+        target = int(collection.get("target_direct_observations", price_evidence_svc.policy.target_direct_observations))
+        if direct_count >= target:
+            return {
+                "status": "target_met",
+                "phase": "complete",
+                "workspace_id": workspace_id,
+                "query": query_text,
+                "collection": collection,
+                "searches": [],
+                "candidates": [],
+                "homologated_search_exhausted": False,
+                "estimated_fallback_allowed": False,
+                "estimated_fallback_used": False,
+            }
+
+        errors: List[str] = []
+        try:
+            homologated_contracts = ingestion_svc.buscar_lista_contratacoes(
+                termo_busca=query_text,
+                max_resultados=limit,
+                status="encerradas",
+            ) or []
+        except Exception as exc:
+            homologated_contracts = []
+            errors.append(f"contratacoes homologadas: {exc}")
+        try:
+            homologated_atas = ingestion_svc.buscar_atas_rp(
+                palavra_chave=query_text,
+                somente_vigentes=False,
+                tamanho_pagina=limit,
+            ) or []
+        except Exception as exc:
+            homologated_atas = []
+            errors.append(f"atas homologadas: {exc}")
+
+        homologated_results = [
+            result
+            for result in [*homologated_contracts, *homologated_atas]
+            if _search_result_basis(result) == "homologated"
+        ]
+        homologated_candidates, _ = _persist_search_results(
+            homologated_results,
+            basis="homologated",
+        )
+        observed_candidate_ids = {
+            observation.candidate_id
+            for observation in price_evidence_svc.list_observations(db, workspace_id)
+        }
+        homologated_candidates = [
+            candidate
+            for candidate in homologated_candidates
+            if candidate["new_candidate"]
+            or candidate["candidate_id"] not in observed_candidate_ids
+        ]
+        homologated_route_exhausted = (
+            not errors
+            and len(homologated_contracts) < limit
+            and len(homologated_atas) < limit
+        )
+        # A discovered homologated candidate still needs extraction and
+        # assessment.  Do not supplement it with estimates in the same turn;
+        # repeat the bounded route after the candidate has been reviewed.
+        homologated_search_exhausted = homologated_route_exhausted and not homologated_candidates
+        searches = [{
+            "basis": "homologated",
+            "sources": ["contratacoes_encerradas", "atas_registro_preco"],
+            "results": len(homologated_results),
+            "new_candidates": sum(item["new_candidate"] for item in homologated_candidates),
+            "route_exhausted": homologated_route_exhausted,
+        }]
+
+        if not homologated_search_exhausted:
+            return {
+                "status": "homologated_search",
+                "phase": "homologated",
+                "workspace_id": workspace_id,
+                "query": query_text,
+                "collection": collection,
+                "searches": searches,
+                "candidates": homologated_candidates,
+                "homologated_search_exhausted": False,
+                "estimated_fallback_allowed": False,
+                "estimated_fallback_used": False,
+                "next_action": "review_homologated_candidates_before_estimated_fallback",
+                "errors": errors,
+            }
+
+        try:
+            estimated_contracts = ingestion_svc.buscar_lista_contratacoes(
+                termo_busca=query_text,
+                max_resultados=limit,
+                status="todos",
+            ) or []
+        except Exception as exc:
+            estimated_contracts = []
+            errors.append(f"contratacoes estimadas publicadas: {exc}")
+        try:
+            estimated_atas = ingestion_svc.buscar_atas_rp(
+                palavra_chave=query_text,
+                somente_vigentes=False,
+                tamanho_pagina=limit,
+            ) or []
+        except Exception as exc:
+            estimated_atas = []
+            errors.append(f"atas estimadas publicadas: {exc}")
+        estimated_results = [
+            result
+            for result in [*estimated_contracts, *estimated_atas]
+            if _search_result_basis(result) == "estimated"
+        ]
+        estimated_candidates, _ = _persist_search_results(
+            estimated_results,
+            basis="estimated",
+        )
+        searches.append({
+            "basis": "estimated",
+            "sources": ["contratacoes_publicadas", "atas_registro_preco"],
+            "results": len(estimated_results),
+            "new_candidates": sum(item["new_candidate"] for item in estimated_candidates),
+            "route_exhausted": (
+                len(estimated_contracts) < limit and len(estimated_atas) < limit
+            ),
+        })
+        return {
+            "status": "estimated_fallback" if estimated_candidates else "homologated_exhausted",
+            "phase": "estimated",
+            "workspace_id": workspace_id,
+            "query": query_text,
+            "collection": collection,
+            "searches": searches,
+            "candidates": estimated_candidates,
+            "homologated_search_exhausted": True,
+            "estimated_fallback_allowed": True,
+            "estimated_fallback_used": bool(estimated_candidates),
+            "next_action": "extract_and_assess_source_documents",
+            "errors": errors,
         }
     def extrair_tabela_de_precos(
         candidate_id: int,
@@ -853,6 +1125,7 @@ def create_domain_tools(
         destacar_candidato,
         gerar_relatorio_art23,
         buscar_pncp,
+        buscar_evidencias_preco,
         extrair_tabela_de_precos,
         comparar_candidato,
     ]
