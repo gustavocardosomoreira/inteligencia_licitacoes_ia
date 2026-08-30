@@ -1,5 +1,6 @@
 import logging
 import json
+import uuid
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -295,15 +296,24 @@ async def workspace_chat(
     except InvalidSavedAgentConversationError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    text = []
-    async for event in MaestroAgentService().stream_run(
-        _workspace_agent_context(ws, req.message, req.candidate_id), db=db
+    lease_token = uuid.uuid4().hex
+    if not service.acquire_conversation_lease(
+        db, workspace_id, lease_token, ws.sdk_conversation_id
     ):
-        if event.event_type is AgentEventType.ERROR:
-            raise HTTPException(status_code=502, detail=event.payload.get("mensagem", "Falha do agente"))
-        if event.event_type is AgentEventType.MESSAGE:
-            text.append(event.payload.get("text", ""))
-    return {"response": "".join(text)}
+        raise HTTPException(status_code=409, detail="Já existe um turno ativo nesta conversa.")
+
+    text = []
+    try:
+        async for event in MaestroAgentService().stream_run(
+            _workspace_agent_context(ws, req.message, req.candidate_id), db=db
+        ):
+            if event.event_type is AgentEventType.ERROR:
+                raise HTTPException(status_code=502, detail=event.payload.get("mensagem", "Falha do agente"))
+            if event.event_type is AgentEventType.MESSAGE:
+                text.append(event.payload.get("text", ""))
+        return {"response": "".join(text)}
+    finally:
+        service.release_conversation_lease(db, workspace_id, lease_token)
 
 @router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
 async def workspace_chat_stream(
@@ -330,14 +340,23 @@ async def workspace_chat_stream(
     except InvalidSavedAgentConversationError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    async def chat_event_generator() -> AsyncGenerator[dict, None]:
-        from app.services.maestro_agent import MaestroAgentService
+    lease_token = uuid.uuid4().hex
+    if not service.acquire_conversation_lease(
+        db, workspace_id, lease_token, ws.sdk_conversation_id
+    ):
+        raise HTTPException(status_code=409, detail="Já existe um turno ativo nesta conversa.")
 
-        async for event in MaestroAgentService().stream_run(
-            _workspace_agent_context(ws, req.message, req.candidate_id), db=db
-        ):
-            yield {"event": event.event_type.value,
-                   "data": json.dumps(event.payload, ensure_ascii=False)}
+    async def chat_event_generator() -> AsyncGenerator[dict, None]:
+        try:
+            from app.services.maestro_agent import MaestroAgentService
+
+            async for event in MaestroAgentService().stream_run(
+                _workspace_agent_context(ws, req.message, req.candidate_id), db=db
+            ):
+                yield {"event": event.event_type.value,
+                       "data": json.dumps(event.payload, ensure_ascii=False)}
+        finally:
+            service.release_conversation_lease(db, workspace_id, lease_token)
 
     return EventSourceResponse(chat_event_generator(), media_type="text/event-stream")
 

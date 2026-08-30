@@ -11,6 +11,8 @@ from app.domain.models import ContratacaoPNCP
 from app.services.workspace_service import WorkspaceService
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
+from app.db.workspace_models import WorkspaceConversationLease
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.pool import StaticPool
 
@@ -449,6 +451,52 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
     assert '"text": "Encontrei opções."' in response.text
     assert 'event: pipeline_step' in response.text
     assert '"status": "completed"' in response.text
+
+
+def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    db_session.add(WorkspaceConversationLease(
+        workspace_id=workspace_id,
+        lease_token="other-turn",
+        acquired_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    ))
+    db_session.commit()
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/chat",
+        json={"message": "Pesquise"},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Já existe um turno ativo nesta conversa."}
+
+
+def test_workspace_chat_releases_its_lease_after_completion(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "ok"})
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat",
+            json={"message": "Pesquise"},
+        )
+
+    assert response.status_code == 200
+    assert db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=workspace_id
+    ).one_or_none() is None
 
 
 def test_workspace_chat_rejects_an_invalid_saved_agent_conversation(client):

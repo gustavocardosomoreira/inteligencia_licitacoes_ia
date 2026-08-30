@@ -97,3 +97,15 @@ class WorkspaceChat(Base):
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
     workspace = relationship("Workspace", back_populates="chats")
+
+
+class WorkspaceConversationLease(Base):
+    """Database-visible lease for the single default AGY conversation."""
+
+    __tablename__ = "workspace_conversation_leases"
+
+    workspace_id = Column(String, ForeignKey("workspaces.id"), primary_key=True)
+    conversation_id = Column(String, nullable=True)
+    lease_token = Column(String, nullable=False, index=True)
+    acquired_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    expires_at = Column(DateTime(timezone=True), nullable=False)

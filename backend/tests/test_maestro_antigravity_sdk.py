@@ -175,6 +175,40 @@ async def test_workspace_runtime_maps_chunks_without_raw_tool_args():
 
 
 @pytest.mark.asyncio
+async def test_workspace_runtime_configures_sdk_compaction_threshold():
+    configs = []
+
+    class Bridge:
+        model = "router-maestro"; base_url = "http://127.0.0.1:1234/v1"
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+    class Response:
+        @property
+        def chunks(self):
+            async def stream():
+                yield agy_types.Text(step_index=0, text="compactado")
+            return stream()
+    class FakeAgent:
+        def __init__(self, config): configs.append(config)
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def chat(self, _prompt): return Response()
+
+    context = AgentInputContext(
+        workspace_id="runtime-compaction", workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto", criterios={}, maestro_instructions="",
+        user_message="oi", metadata={"system_prompt": "prompt"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+
+    _ = [event async for event in runtime.stream_run(context)]
+
+    assert configs[0].capabilities.compaction_threshold == 50000
+
+
+@pytest.mark.asyncio
 async def test_workspace_runtime_persists_conversation_after_stream(db_session):
     ws = Workspace(id="runtime-persist", descricao_necessidade="objeto", criterios_json="{}")
     db_session.add(ws)

@@ -1,10 +1,16 @@
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Optional
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.workspace_models import Workspace, WorkspaceCandidate, WorkspaceChat
+from app.db.workspace_models import (
+    Workspace,
+    WorkspaceCandidate,
+    WorkspaceChat,
+    WorkspaceConversationLease,
+)
 from app.domain.models import ContratacaoPNCP, CriteriosBusca
 from app.services.ingestion import IngestionService
 from app.services.quick_discard import avaliar_descarte_rapido
@@ -261,6 +267,61 @@ class WorkspaceService:
         Retrieves a workspace by ID.
         """
         return db.query(Workspace).filter_by(id=workspace_id).first()
+
+    def acquire_conversation_lease(
+        self,
+        db: Session,
+        workspace_id: str,
+        lease_token: str,
+        conversation_id: Optional[str] = None,
+        ttl_seconds: int = 300,
+    ) -> bool:
+        """Atomically reserve the default conversation for one active turn."""
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(seconds=ttl_seconds)
+        lease = (
+            db.query(WorkspaceConversationLease)
+            .filter_by(workspace_id=workspace_id)
+            .with_for_update()
+            .first()
+        )
+        if lease is not None:
+            existing_expiry = lease.expires_at
+            if existing_expiry.tzinfo is None:
+                existing_expiry = existing_expiry.replace(tzinfo=timezone.utc)
+            if existing_expiry > now and lease.lease_token != lease_token:
+                return False
+            lease.conversation_id = conversation_id
+            lease.lease_token = lease_token
+            lease.acquired_at = now
+            lease.expires_at = expires_at
+        else:
+            db.add(
+                WorkspaceConversationLease(
+                    workspace_id=workspace_id,
+                    conversation_id=conversation_id,
+                    lease_token=lease_token,
+                    acquired_at=now,
+                    expires_at=expires_at,
+                )
+            )
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return False
+        return True
+
+    def release_conversation_lease(
+        self, db: Session, workspace_id: str, lease_token: str
+    ) -> None:
+        """Release only the lease owned by this turn."""
+        (
+            db.query(WorkspaceConversationLease)
+            .filter_by(workspace_id=workspace_id, lease_token=lease_token)
+            .delete(synchronize_session=False)
+        )
+        db.commit()
 
     def get_workspace_stats(self, db: Session, workspace_id: str) -> Dict[str, Any]:
         """

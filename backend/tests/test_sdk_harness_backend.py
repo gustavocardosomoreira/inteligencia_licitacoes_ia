@@ -3,8 +3,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
-from app.db.workspace_models import Workspace
+from app.db.workspace_models import Workspace, WorkspaceConversationLease
 from app.services.maestro_agent import MaestroAgentService, WorkspaceAgentRuntime
+from app.services.workspace_service import WorkspaceService
+from datetime import datetime, timedelta, timezone
 
 @pytest.fixture
 def db_session():
@@ -64,3 +66,24 @@ def test_maestro_agent_sdk_conversation_id_helpers(db_session):
     # Get conversation ID
     retrieved_id = service.get_sdk_conversation_id(db_session, ws.id)
     assert retrieved_id == "conv-antigravity-999"
+
+
+def test_workspace_conversation_lease_is_exclusive_and_refreshable(db_session):
+    ws = Workspace(
+        descricao_necessidade="Teste lease",
+        criterios_json='{"objeto": "teste"}',
+    )
+    db_session.add(ws)
+    db_session.commit()
+    service = WorkspaceService()
+
+    assert service.acquire_conversation_lease(db_session, ws.id, "turn-a")
+    assert not service.acquire_conversation_lease(db_session, ws.id, "turn-b")
+    assert service.acquire_conversation_lease(db_session, ws.id, "turn-a")
+    service.release_conversation_lease(db_session, ws.id, "turn-b")
+    assert service.acquire_conversation_lease(db_session, ws.id, "turn-b") is False
+
+    lease = db_session.query(WorkspaceConversationLease).filter_by(workspace_id=ws.id).one()
+    lease.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db_session.commit()
+    assert service.acquire_conversation_lease(db_session, ws.id, "turn-b")
