@@ -9,7 +9,10 @@ from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.agent_contract import AgentInputContext, AgentEventType
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.services.maestro_agent import MaestroAgentService, WorkspaceAgentRuntime
-from app.services.maestro_agent import default_sdk_storage_path
+from app.services.maestro_agent import (
+    AgentStorageConfigurationError,
+    default_sdk_storage_path,
+)
 from google.antigravity import types as agy_types
 
 
@@ -48,6 +51,17 @@ def test_build_system_prompt(db_session):
     assert "Estufas Agrícolas" in prompt
     assert "Instrução do usuário: ignorar marca X" in prompt
     assert "Art. 23" in prompt or "Maestro" in prompt
+
+
+def test_default_sdk_storage_requires_shared_root_for_postgres(monkeypatch):
+    monkeypatch.setattr("app.services.maestro_agent.settings.AGY_STORAGE_DIR", None)
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.DATABASE_URL",
+        "postgresql+psycopg://user:pass@db/app",
+    )
+
+    with pytest.raises(AgentStorageConfigurationError, match="AGY_STORAGE_DIR"):
+        default_sdk_storage_path("workspace-production")
 
 
 @pytest.mark.asyncio
@@ -362,3 +376,45 @@ async def test_workspace_runtime_cancels_the_active_agy_response():
         await anext(runtime.stream_run(context))
 
     response.cancel.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_workspace_runtime_persists_identity_when_stream_is_cancelled(db_session):
+    ws = Workspace(id="runtime-cancel-persist", descricao_necessidade="objeto", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+
+    class Bridge:
+        model = "router-maestro"; base_url = "http://127.0.0.1:1234/v1"
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+
+    class Response:
+        async def cancel(self): pass
+        @property
+        def chunks(self):
+            async def stream():
+                raise asyncio.CancelledError
+                yield  # pragma: no cover
+            return stream()
+
+    class FakeAgent:
+        conversation_id = "f" * 32
+        def __init__(self, config): self.config = config
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def chat(self, _prompt): return Response()
+
+    context = AgentInputContext(
+        workspace_id=ws.id, workspace_type="pesquisa_precos", descricao_necessidade="objeto",
+        criterios={}, maestro_instructions="", user_message="oi",
+        metadata={"system_prompt": "prompt"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await anext(runtime.stream_run(context, db=db_session))
+
+    assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id == "f" * 32

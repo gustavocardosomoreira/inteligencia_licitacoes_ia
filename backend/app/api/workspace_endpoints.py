@@ -1,6 +1,5 @@
 import logging
 import json
-import uuid
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -10,6 +9,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.db.session import get_db
 from app.services.workspace_service import WorkspaceService
+from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 
 logger = logging.getLogger(__name__)
 
@@ -285,25 +285,16 @@ async def workspace_chat(
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
 
     from app.domain.agent_contract import AgentEventType
-    from app.services.maestro_agent import (
-        InvalidSavedAgentConversationError,
-        MaestroAgentService,
-        validate_saved_agent_conversation_id,
-    )
+    from app.services.maestro_agent import MaestroAgentService
 
     try:
-        validate_saved_agent_conversation_id(ws.sdk_conversation_id)
-    except InvalidSavedAgentConversationError as exc:
+        lease = acquire_workspace_lease(service, db, workspace_id, ws.sdk_conversation_id)
+    except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    lease_token = uuid.uuid4().hex
-    if not service.acquire_conversation_lease(
-        db, workspace_id, lease_token, ws.sdk_conversation_id
-    ):
-        raise HTTPException(status_code=409, detail="Já existe um turno ativo nesta conversa.")
 
     text = []
     try:
+        await lease.start()
         async for event in MaestroAgentService().stream_run(
             _workspace_agent_context(ws, req.message, req.candidate_id), db=db
         ):
@@ -313,7 +304,7 @@ async def workspace_chat(
                 text.append(event.payload.get("text", ""))
         return {"response": "".join(text)}
     finally:
-        service.release_conversation_lease(db, workspace_id, lease_token)
+        await lease.close()
 
 @router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
 async def workspace_chat_stream(
@@ -330,35 +321,24 @@ async def workspace_chat_stream(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
 
-    from app.services.maestro_agent import (
-        InvalidSavedAgentConversationError,
-        validate_saved_agent_conversation_id,
-    )
-
     try:
-        validate_saved_agent_conversation_id(ws.sdk_conversation_id)
-    except InvalidSavedAgentConversationError as exc:
+        lease = acquire_workspace_lease(service, db, workspace_id, ws.sdk_conversation_id)
+    except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    lease_token = uuid.uuid4().hex
-    if not service.acquire_conversation_lease(
-        db, workspace_id, lease_token, ws.sdk_conversation_id
-    ):
-        raise HTTPException(status_code=409, detail="Já existe um turno ativo nesta conversa.")
-
     async def chat_event_generator() -> AsyncGenerator[dict, None]:
-        try:
-            from app.services.maestro_agent import MaestroAgentService
+        from app.services.maestro_agent import MaestroAgentService
 
-            async for event in MaestroAgentService().stream_run(
-                _workspace_agent_context(ws, req.message, req.candidate_id), db=db
-            ):
-                yield {"event": event.event_type.value,
-                       "data": json.dumps(event.payload, ensure_ascii=False)}
-        finally:
-            service.release_conversation_lease(db, workspace_id, lease_token)
+        async for event in MaestroAgentService().stream_run(
+            _workspace_agent_context(ws, req.message, req.candidate_id), db=db
+        ):
+            yield {"event": event.event_type.value,
+                   "data": json.dumps(event.payload, ensure_ascii=False)}
 
-    return EventSourceResponse(chat_event_generator(), media_type="text/event-stream")
+    return EventSourceResponse(
+        leased_event_stream(lease, chat_event_generator()),
+        media_type="text/event-stream",
+    )
 
 @router.get("/{workspace_id}/chat", summary="Obter histórico de mensagens e sdk_conversation_id do chat do workspace")
 def get_workspace_chat(

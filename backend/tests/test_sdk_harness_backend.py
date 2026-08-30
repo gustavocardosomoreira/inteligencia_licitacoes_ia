@@ -87,3 +87,18 @@ def test_workspace_conversation_lease_is_exclusive_and_refreshable(db_session):
     lease.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
     db_session.commit()
     assert service.acquire_conversation_lease(db_session, ws.id, "turn-b")
+
+
+def test_workspace_conversation_lease_can_be_renewed_by_owner(db_session):
+    ws = Workspace(descricao_necessidade="Teste renewal", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+    service = WorkspaceService()
+
+    assert service.acquire_conversation_lease(db_session, ws.id, "turn-renew", ttl_seconds=1)
+    before = db_session.query(WorkspaceConversationLease).filter_by(workspace_id=ws.id).one().expires_at
+
+    assert service.renew_conversation_lease(db_session, ws.id, "turn-renew", ttl_seconds=300)
+    after = db_session.query(WorkspaceConversationLease).filter_by(workspace_id=ws.id).one().expires_at
+    assert after > before
+    assert not service.renew_conversation_lease(db_session, ws.id, "other-turn")

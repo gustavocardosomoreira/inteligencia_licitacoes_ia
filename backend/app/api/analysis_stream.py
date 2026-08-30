@@ -15,6 +15,9 @@ from app.db.session import get_db
 from app.db.workspace_models import Workspace
 from app.domain.agent_contract import AgentInputContext
 from app.services.maestro_agent import MaestroAgentService
+from app.services.workspace_service import WorkspaceService
+from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
+from app.api.workspace_endpoints import get_workspace_service
 
 logger = logging.getLogger(__name__)
 
@@ -85,10 +88,18 @@ async def _analysis_event_generator(
 async def deep_analysis_stream(
     workspace_id: str,
     prompt: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
 ):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    try:
+        lease = acquire_workspace_lease(service, db, workspace_id, ws.sdk_conversation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return EventSourceResponse(
-        _analysis_event_generator(workspace_id, db, user_prompt=prompt),
+        leased_event_stream(lease, _analysis_event_generator(workspace_id, db, user_prompt=prompt)),
         media_type="text/event-stream"
     )
 
@@ -120,9 +131,17 @@ async def iniciar_analise(
 async def resume_analise(
     workspace_id: str,
     req: ResumeCheckpointRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
 ):
     agent_service = MaestroAgentService()
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    try:
+        lease = acquire_workspace_lease(service, db, workspace_id, ws.sdk_conversation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     try:
         history = agent_service.build_resume_history(
             db=db,
@@ -130,10 +149,14 @@ async def resume_analise(
             user_answer=req.resposta
         )
     except ValueError as e:
+        await lease.close()
         raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
+        await lease.close()
+        raise
 
     return EventSourceResponse(
-        _analysis_event_generator(workspace_id, db, resume_history=history),
+        leased_event_stream(lease, _analysis_event_generator(workspace_id, db, resume_history=history)),
         media_type="text/event-stream"
     )
 
@@ -308,18 +331,23 @@ async def deep_mode_stream(
 async def start_single_candidate_analysis(
     workspace_id: str,
     candidate_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
 ):
     """
     Inicia uma análise profunda para um único candidato (deep mode SSE streaming).
     Usado quando o usuário clica em "Iniciar Análise Profunda" num candidato específico.
     """
-    ws = db.query(Workspace).filter_by(id=workspace_id).first()
+    ws = service.get_workspace(db, workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
         
+    try:
+        lease = acquire_workspace_lease(service, db, workspace_id, ws.sdk_conversation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return EventSourceResponse(
-        _deep_mode_event_generator(workspace_id, candidate_id, db),
+        leased_event_stream(lease, _deep_mode_event_generator(workspace_id, candidate_id, db)),
         media_type="text/event-stream",
         ping=15,
     )

@@ -290,6 +290,7 @@ class WorkspaceService:
             if existing_expiry.tzinfo is None:
                 existing_expiry = existing_expiry.replace(tzinfo=timezone.utc)
             if existing_expiry > now and lease.lease_token != lease_token:
+                db.rollback()
                 return False
             lease.conversation_id = conversation_id
             lease.lease_token = lease_token
@@ -322,6 +323,21 @@ class WorkspaceService:
             .delete(synchronize_session=False)
         )
         db.commit()
+
+    def renew_conversation_lease(
+        self, db: Session, workspace_id: str, lease_token: str, ttl_seconds: int = 300
+    ) -> bool:
+        """Extend an owned lease without allowing another turn to claim it."""
+        lease = (
+            db.query(WorkspaceConversationLease)
+            .filter_by(workspace_id=workspace_id, lease_token=lease_token)
+            .first()
+        )
+        if lease is None:
+            return False
+        lease.expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+        db.commit()
+        return True
 
     def get_workspace_stats(self, db: Session, workspace_id: str) -> Dict[str, Any]:
         """

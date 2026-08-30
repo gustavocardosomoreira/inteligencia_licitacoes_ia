@@ -33,12 +33,21 @@ def validate_saved_agent_conversation_id(conversation_id: Optional[str]) -> None
         )
 
 
+class AgentStorageConfigurationError(ValueError):
+    """Production cannot safely resume AGY without shared persistent storage."""
+
+
 def default_sdk_storage_path(workspace_id: str) -> str:
     """Returns the stable AGY trajectory directory for one workspace."""
     configured_root = settings.AGY_STORAGE_DIR
     if configured_root:
         root = Path(configured_root).expanduser()
     else:
+        database_url = settings.DATABASE_URL or ""
+        if database_url.startswith(("postgresql://", "postgres://", "postgresql+")):
+            raise AgentStorageConfigurationError(
+                "AGY_STORAGE_DIR deve apontar para um volume persistente compartilhado em produção."
+            )
         root = Path(__file__).resolve().parents[2] / "storage" / "agy"
     return str((root / workspace_id).resolve())
 
@@ -118,16 +127,23 @@ class WorkspaceAgentRuntime:
                     ),
                 )
                 async with self._agent_factory(config) as agent:
-                    response = await agent.chat(context.user_message)
-                    async for chunk in response.chunks:
-                        yield self._event_for(chunk)
-                    # The SDK assigns/updates the canonical ID while the turn
-                    # is consumed, so persist only after the stream drains.
-                    active_id = getattr(agent, "conversation_id", None)
-                    if active_id and db is not None:
-                        if db_ws:
+                    def persist_active_identity():
+                        active_id = getattr(agent, "conversation_id", None)
+                        if active_id and db_ws and db_ws.sdk_conversation_id != active_id:
                             db_ws.sdk_conversation_id = active_id
                             db.commit()
+
+                    try:
+                        response = await agent.chat(context.user_message)
+                    except BaseException:
+                        persist_active_identity()
+                        raise
+                    persist_active_identity()
+                    try:
+                        async for chunk in response.chunks:
+                            yield self._event_for(chunk)
+                    finally:
+                        persist_active_identity()
                     yield AgentEvent(
                         AgentEventType.PIPELINE_STEP,
                         {"step": "agent_run", "status": "completed"},
