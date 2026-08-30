@@ -79,6 +79,51 @@ O deploy usa dois serviços e um PostgreSQL no mesmo projeto:
 Após o deploy, estes três endereços devem responder antes de configurar um
 modelo pela interface:
 
+### Runtime AGY e cutover
+
+O runtime de produção usa `google-antigravity==0.1.8`, fixado em
+`backend/requirements.txt`. O contrato do harness está coberto pelo teste
+hermético `backend/tests/test_railway_agy_runtime.py`; qualquer atualização do
+SDK deve atualizar esse contrato e passar a suíte de backend antes do deploy.
+
+O volume do serviço backend deve permanecer montado em `/app/data`, com
+`AGY_STORAGE_DIR=/app/data/agy`. O processo cria um diretório por workspace e
+persiste o diretório de cada conversa junto do identificador AGY. O startup
+executa uma verificação de criação e gravação antes de abrir o scheduler; com
+PostgreSQL, a ausência de `AGY_STORAGE_DIR`, caminho relativo, arquivo no lugar
+do diretório ou volume sem permissão faz o processo falhar com uma mensagem
+explícita. Não use o filesystem efêmero para retomadas.
+
+O ciclo de cutover é: (1) executar o `preDeployCommand` de Alembic; (2) esperar
+`/health` com banco e storage prontos; (3) validar `/api/config/llm`; e (4)
+executar o smoke abaixo no frontend Railway. Regular chat e análise profunda
+entram pelo `WorkspaceAgentRuntime`; o bridge loopback apenas encaminha a
+inferência ao `RouterLLM`. A activity enviada ao navegador é somente a
+projeção segura; credenciais, argumentos/resultados de ferramentas, payloads
+de provider, assinaturas e raciocínio privado não são persistidos nem enviados.
+O antigo endpoint de lote `deep_mode` e o subagente Cross-Examiner não fazem
+parte da superfície de produção; comparações devem ser solicitadas ao loop
+principal AGY, que mantém a mesma conversa e a mesma trilha segura.
+
+Smoke mínimo pós-deploy:
+
+- iniciar um chat, recarregar/trocar a conversa e enviar o segundo turno;
+- abrir `/api/workspace/{id}/activity`, conferir hidratação segura e excluir a
+  conversa, confirmando que sua pasta AGY também foi removida;
+- iniciar análise profunda, conferir o filho estático na atividade, cancelar um
+  turno e responder um checkpoint de entrada;
+- redimensionar o painel flutuante e o painel lateral, verificando que o layout
+  é restaurado após recarregar;
+- confirmar nos logs que não há payloads de provider ou pensamentos privados.
+
+As interações ao vivo (cancelamento e entrada) usam handles em memória do
+processo. Após reinício, um turno suspenso não pode ser respondido; deve-se
+iniciar um novo turno, embora o contexto da conversa AGY possa ser retomado.
+Subagentes suportados são de um nível, com a trajetória profunda declarada
+estaticamente; subagentes aninhados e retomada de um HITL vivo entre réplicas
+não são suportados. O volume deve seguir o ciclo de vida do workspace e ser
+copiado/retido conforme a política operacional antes de sua exclusão.
+
 ```text
 https://<dominio-backend>/health
 https://<dominio-backend>/api/config/llm

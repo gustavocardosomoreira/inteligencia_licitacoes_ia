@@ -844,27 +844,6 @@ def create_domain_tools(
             "analise_cot": parsed.get("analise_item_a_item", "")
         }
 
-    def comparar_multiplos_candidatos(
-        candidate_ids: List[int],
-        criterios_atuais: Optional[Union[Dict[str, Any], List[Dict[str, Any]], str]] = None
-    ) -> Dict[str, Any]:
-        from app.services.cross_examiner import CrossExaminerSubagent
-        if len(candidate_ids) != 2:
-            return {"status": "erro", "erro": "comparar_multiplos_candidatos suporta apenas exatamente 2 candidatos no momento."}
-        criterios = criterios_atuais or {}
-        if not criterios_atuais:
-            ws = db.query(Workspace).filter_by(id=workspace_id).first()
-            if ws and ws.criterios_json:
-                try:
-                    criterios = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json
-                except Exception:
-                    pass
-        try:
-            subagent = CrossExaminerSubagent(workspace_id=workspace_id, db_session=db)
-            return subagent.comparar_pares(candidate_ids[0], candidate_ids[1], criterios)
-        except Exception as e:
-            return {"status": "erro", "erro": f"Erro na comparação de candidatos: {e}"}
-
     return [
         solicitar_decisao_usuario,
         listar_candidatos,
@@ -876,5 +855,4 @@ def create_domain_tools(
         buscar_pncp,
         extrair_tabela_de_precos,
         comparar_candidato,
-        comparar_multiplos_candidatos
     ]

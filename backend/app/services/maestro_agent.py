@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import re
+import tempfile
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
@@ -46,9 +47,20 @@ class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
         elif isinstance(self.model, str):
             model_name = self.model
 
-        from google.antigravity.connections.local import litert_connection
+        # AGY 0.1.8 shipped the OpenAI strategy through the LiteRT module in
+        # some distributions; newer local harness packages expose the same
+        # class in ``local_openai_connection``.  Keep the pinned contract
+        # working while making this seam explicit for local smoke runners.
+        try:
+            from google.antigravity.connections.local import local_openai_connection
 
-        return litert_connection.LocalOpenAIConnectionStrategy(
+            strategy_class = local_openai_connection.LocalOpenAIConnectionStrategy
+        except (ImportError, AttributeError):
+            from google.antigravity.connections.local import litert_connection
+
+            strategy_class = litert_connection.LocalOpenAIConnectionStrategy
+
+        return strategy_class(
             base_url=resolved_base_url or "",
             model_name=model_name,
             tool_runner=tool_runner,
@@ -87,19 +99,57 @@ class AgentStorageConfigurationError(ValueError):
     """Production cannot safely resume AGY without shared persistent storage."""
 
 
-def default_sdk_storage_path(workspace_id: str) -> str:
-    """Returns the stable AGY trajectory directory for one workspace."""
+def _configured_sdk_storage_root() -> Path:
+    """Resolve the application-owned AGY storage root.
+
+    A PostgreSQL deployment must opt into a mounted volume explicitly.  The
+    local fallback is intentionally available only for SQLite/development,
+    where the process-local directory is an appropriate test default.
+    """
     configured_root = settings.AGY_STORAGE_DIR
     if configured_root:
         root = Path(configured_root).expanduser()
-    else:
-        database_url = settings.DATABASE_URL or ""
-        if database_url.startswith(("postgresql://", "postgres://", "postgresql+")):
+        if not root.is_absolute():
             raise AgentStorageConfigurationError(
-                "AGY_STORAGE_DIR deve apontar para um volume persistente compartilhado em produção."
+                "AGY_STORAGE_DIR deve ser um caminho absoluto para garantir a retomada durável."
             )
-        root = Path(__file__).resolve().parents[2] / "storage" / "agy"
-    return str((root / workspace_id).resolve())
+        return root.resolve()
+
+    database_url = (settings.DATABASE_URL or "").lower()
+    if database_url.startswith(("postgresql://", "postgres://", "postgresql+")):
+        raise AgentStorageConfigurationError(
+            "AGY_STORAGE_DIR deve apontar para um volume persistente compartilhado em produção."
+        )
+    return (Path(__file__).resolve().parents[2] / "storage" / "agy").resolve()
+
+
+def default_sdk_storage_path(workspace_id: str) -> str:
+    """Returns the stable AGY trajectory directory for one workspace."""
+    return str((_configured_sdk_storage_root() / workspace_id).resolve())
+
+
+def validate_agy_storage_configuration() -> str:
+    """Validate and provision the AGY root before accepting application traffic.
+
+    The write probe is deliberately performed once during startup.  It catches
+    missing Railway volume mounts, file paths, and permission failures before a
+    user starts a conversation that could not be resumed after a restart.
+    """
+    root = _configured_sdk_storage_root()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        if not root.is_dir():
+            raise NotADirectoryError(str(root))
+        with tempfile.NamedTemporaryFile(
+            prefix=".agy-storage-check-", dir=root, delete=True
+        ):
+            pass
+    except (OSError, ValueError) as exc:
+        raise AgentStorageConfigurationError(
+            "O armazenamento AGY não está disponível para gravação; "
+            "configure um volume persistente e gravável em AGY_STORAGE_DIR."
+        ) from exc
+    return str(root)
 
 
 class WorkspaceAgentRuntime:

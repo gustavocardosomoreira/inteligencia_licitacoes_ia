@@ -917,19 +917,118 @@ router.add_api_route(
 )
 
 @router.post("/{workspace_id}/agent-task", summary="Executar instrução em linguagem natural pelo Agente")
-def run_agent_task(
+async def run_agent_task(
     workspace_id: str,
     req: AgentTaskRequest,
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
-    from app.services.workspace_agent import WorkspaceAgent
-    agent = WorkspaceAgent(workspace_service=service)
-    
-    events = []
-    for event in agent.run_task(db, workspace_id, req.instruction):
-        events.append(event)
-    return {"events": events}
+    """Compatibility endpoint backed by the same AGY runtime as regular chat.
+
+    The prototype's endpoint is retained for clients that still render its
+    ``step``/``message`` log shape, but it no longer bypasses conversation
+    leases, durable turns, safe activity projection, or AGY continuation.
+    """
+    ws = service.get_workspace(db, workspace_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    conversation = service.get_conversation(db, workspace_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    try:
+        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    activity = TurnActivityService(db)
+    turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
+    turn_execution_registry.register(workspace_id, turn_id)
+    events: list[dict[str, Any]] = []
+    response_text: list[str] = []
+    turn_status = "completed"
+
+    def append_compat_event(agent_event, activity_row) -> None:
+        nonlocal turn_status
+        safe = public_agent_event_payload(agent_event)
+        if activity_row.turn_id == turn_id:
+            if agent_event.event_type is AgentEventType.ERROR:
+                turn_status = "failed"
+            elif agent_event.event_type is AgentEventType.CHECKPOINT:
+                turn_status = "awaiting_input"
+            elif (
+                agent_event.event_type is AgentEventType.PIPELINE_STEP
+                and agent_event.payload.get("status") in {"cancelled", "stopped"}
+            ):
+                turn_status = "stopped"
+
+        if agent_event.event_type is AgentEventType.MESSAGE:
+            message = safe.get("text") or ""
+            if message:
+                response_text.append(message)
+        elif agent_event.event_type is AgentEventType.CHECKPOINT:
+            message = safe.get("pergunta") or "O agente aguarda uma decisão."
+        elif agent_event.event_type is AgentEventType.ERROR:
+            message = "A execução encontrou um erro."
+        elif agent_event.event_type is AgentEventType.TOOL_CALL:
+            message = f"Executando {safe.get('tool_name', 'ferramenta')}."
+        elif agent_event.event_type is AgentEventType.TOOL_RESULT:
+            message = f"{safe.get('tool_name', 'Ferramenta')} concluída."
+        elif agent_event.event_type is AgentEventType.PIPELINE_STEP:
+            message = f"Etapa {safe.get('step', 'pipeline')}: {safe.get('status', 'progress')}."
+        else:
+            message = "O agente atualizou o raciocínio."
+        events.append({
+            "step": agent_event.event_type.value,
+            "message": message,
+            "activity": {
+                **safe,
+                "turn_id": activity_row.turn_id,
+                "activity_id": activity_row.id,
+                "sequence": activity_row.sequence,
+            },
+        })
+
+    try:
+        await lease.start()
+        from app.services.maestro_agent import MaestroAgentService
+
+        async for agent_event in MaestroAgentService().stream_run(
+            _workspace_agent_context(
+                ws,
+                req.instruction,
+                conversation=conversation,
+                db=db,
+                service=service,
+                turn_id=turn_id,
+            ),
+            db=db,
+        ):
+            activity_row = activity.record_event(
+                workspace_id,
+                turn_id,
+                agent_event,
+                conversation_id=conversation.id,
+            )
+            append_compat_event(agent_event, activity_row)
+        if response_text:
+            events.append({
+                "step": "completed",
+                "message": "Execução concluída.",
+                "result": "".join(response_text),
+            })
+        return {"events": events}
+    finally:
+        control = turn_execution_registry.get(turn_id)
+        if control is not None and control.cancel_requested:
+            turn_status = "stopped"
+        activity.finish_turn(
+            workspace_id,
+            turn_id,
+            status=turn_status,
+            conversation_id=conversation.id,
+        )
+        turn_execution_registry.unregister(turn_id)
+        await lease.close()
 
 def _workspace_agent_context(
     ws,
@@ -1373,42 +1472,6 @@ def download_candidate_files_zip(
             "Content-Disposition": f'attachment; filename="{filename}"'
         }
     )
-
-
-class DeepAnalysisSampleRequest(BaseModel):
-    limit: int = Field(default=10, ge=1, le=50)
-    potencial: Optional[str] = Field(default="ALTO", description="ALTO, MÉDIO, BAIXO ou null")
-
-@router.post("/{workspace_id}/deep_analysis/scan", summary="Executar Fase 1: Varredura Rápida de documentos do workspace")
-def deep_analysis_scan(
-    workspace_id: str,
-    db: Session = Depends(get_db)
-):
-    from app.services.maestro_agent import MaestroAgentService
-    agent = MaestroAgentService()
-    res = agent.executar_varredura_rapida(db, workspace_id)
-    return res
-
-@router.post("/{workspace_id}/deep_analysis/sample", summary="Executar Fase 2: Análise Profunda em lote/amostra dos PDFs")
-async def deep_analysis_sample(
-    workspace_id: str,
-    req: DeepAnalysisSampleRequest,
-    db: Session = Depends(get_db)
-):
-    from app.services.maestro_agent import MaestroAgentService
-    from app.services.notebooklm_service import NotebookLMService
-    agent = MaestroAgentService(notebooklm_service=NotebookLMService(db))
-    resultados = await agent.executar_analise_profunda_amostra(
-        db=db,
-        workspace_id=workspace_id,
-        limit=req.limit,
-        apenas_potencial=req.potencial
-    )
-    return {
-        "workspace_id": workspace_id,
-        "analisados": len(resultados),
-        "resultados": resultados
-    }
 
 
 # Schemas para Relatório de Síntese Consolidado (Fase 3 - Art. 23)
