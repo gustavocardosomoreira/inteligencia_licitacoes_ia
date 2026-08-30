@@ -19,6 +19,18 @@ from app.llm.router_bridge import RouterLLMBridge
 logger = logging.getLogger(__name__)
 
 
+class InvalidSavedAgentConversationError(ValueError):
+    """A persisted AGY conversation identifier cannot be resumed safely."""
+
+
+def validate_saved_agent_conversation_id(conversation_id: Optional[str]) -> None:
+    """Reject legacy IDs that AGY would otherwise turn into a fresh session."""
+    if conversation_id and len(conversation_id) < 32:
+        raise InvalidSavedAgentConversationError(
+            "A conversa salva do agente é inválida e não pode ser retomada."
+        )
+
+
 class WorkspaceAgentRuntime:
     """AGY-backed runtime for one workspace turn.
 
@@ -59,10 +71,7 @@ class WorkspaceAgentRuntime:
         if not tools and db is not None:
             tools = create_domain_tools(db=db, workspace_id=context.workspace_id)
         saved_id = conversation_id or context.session_id
-        # AGY validates IDs (minimum 32 chars); malformed legacy values cannot
-        # be used as a resume token and should result in a fresh session.
-        if saved_id and len(saved_id) < 32:
-            saved_id = None
+        validate_saved_agent_conversation_id(saved_id)
         bridge = self._bridge_factory(router=self.llm, model="router-maestro")
         response = None
         try:

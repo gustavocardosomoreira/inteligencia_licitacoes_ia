@@ -284,7 +284,16 @@ async def workspace_chat(
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
 
     from app.domain.agent_contract import AgentEventType
-    from app.services.maestro_agent import MaestroAgentService
+    from app.services.maestro_agent import (
+        InvalidSavedAgentConversationError,
+        MaestroAgentService,
+        validate_saved_agent_conversation_id,
+    )
+
+    try:
+        validate_saved_agent_conversation_id(ws.sdk_conversation_id)
+    except InvalidSavedAgentConversationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     text = []
     async for event in MaestroAgentService().stream_run(
@@ -310,6 +319,16 @@ async def workspace_chat_stream(
     ws = service.get_workspace(db, workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
+
+    from app.services.maestro_agent import (
+        InvalidSavedAgentConversationError,
+        validate_saved_agent_conversation_id,
+    )
+
+    try:
+        validate_saved_agent_conversation_id(ws.sdk_conversation_id)
+    except InvalidSavedAgentConversationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     async def chat_event_generator() -> AsyncGenerator[dict, None]:
         from app.services.maestro_agent import MaestroAgentService

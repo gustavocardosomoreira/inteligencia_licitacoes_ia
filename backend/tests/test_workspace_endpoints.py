@@ -451,3 +451,47 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
     assert '"status": "completed"' in response.text
 
 
+def test_workspace_chat_rejects_an_invalid_saved_agent_conversation(client):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.put(
+        f"/api/workspace/{workspace_id}/chat",
+        json={"sdk_conversation_id": "legacy-id", "messages": []},
+    )
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/chat",
+        json={"message": "Pesquise"},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "A conversa salva do agente é inválida e não pode ser retomada."
+    }
+
+
+def test_workspace_chat_stream_rejects_an_invalid_saved_agent_conversation(client):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.put(
+        f"/api/workspace/{workspace_id}/chat",
+        json={"sdk_conversation_id": "legacy-id", "messages": []},
+    )
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/chat/stream",
+        json={"message": "Pesquise"},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "A conversa salva do agente é inválida e não pode ser retomada."
+    }
+
+
