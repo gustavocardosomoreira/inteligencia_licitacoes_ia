@@ -4,6 +4,7 @@ FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     poppler-utils \
     tesseract-ocr \
+    gosu \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -21,10 +22,15 @@ RUN addgroup --system app \
 # Copy application code
 COPY --chown=app:app . .
 
-USER app
+# Railway volumes are mounted after image creation and may be root-owned. The
+# entrypoint repairs only the application-owned writable paths, then drops
+# privileges before starting the server.
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
 
 # Railway injects $PORT at runtime
 EXPOSE 8080
 
 # Migrations run via preDeployCommand in railway.toml
-CMD uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port \"${PORT:-8080}\""]
