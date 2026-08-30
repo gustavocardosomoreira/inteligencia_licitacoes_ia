@@ -176,6 +176,21 @@ export function createSSEEventParser(onEvent) {
   };
 }
 
+/**
+ * Normalize the visible text field emitted by the backend and legacy SSE
+ * payloads. AGY events use `text`; older OpenAI-shaped events use `content`.
+ */
+export function extractChatEventText(data) {
+  if (!data || typeof data !== 'object') return '';
+  if (typeof data.text === 'string') return data.text;
+  return typeof data.content === 'string' ? data.content : '';
+}
+
+/** Normalize reasoning/thought text across backend and legacy payloads. */
+export function extractChatEventReasoning(data) {
+  return extractChatEventText(data);
+}
+
 export function resolveCompletedChatText(accumulatedText, completedContent) {
   return accumulatedText || (typeof completedContent === 'string' ? completedContent : '');
 }
@@ -690,21 +705,22 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             try {
               const data = JSON.parse(eventData);
 
-              if (eventType === 'message' && data.delta) {
-                accumulatedText += data.content;
-                updateRegularAssistantMessage();
-              } else if (eventType === 'thought' && typeof data.content === 'string' && data.content.trim()) {
-                accumulatedReasoning += data.content;
-                updateThreadThoughts(streamThreadId, (prev) => [
-                  ...prev,
-                  { id: `reasoning-${Date.now()}-${prev.length}`, text: data.content, timestamp: Date.now() }
-                ]);
-                updateRegularAssistantMessage();
-              } else if (eventType === 'message' && data.complete) {
+              if (eventType === 'message' && data.complete) {
                 // Final complete message
-                const finalText = resolveCompletedChatText(accumulatedText, data.content);
+                const finalText = resolveCompletedChatText(accumulatedText, extractChatEventText(data));
                 accumulatedText = finalText;
                 updateRegularAssistantMessage(true);
+              } else if (eventType === 'message' && (data.delta || typeof data.text === 'string')) {
+                accumulatedText += extractChatEventText(data);
+                updateRegularAssistantMessage();
+              } else if (eventType === 'thought' && extractChatEventReasoning(data).trim()) {
+                const thoughtText = extractChatEventReasoning(data);
+                accumulatedReasoning += thoughtText;
+                updateThreadThoughts(streamThreadId, (prev) => [
+                  ...prev,
+                  { id: `reasoning-${Date.now()}-${prev.length}`, text: thoughtText, timestamp: Date.now() }
+                ]);
+                updateRegularAssistantMessage();
               } else if (eventType === 'pipeline_step') {
                 // Update annotation with pipeline step info
                 updateThreadMessages(streamThreadId, (prev) =>

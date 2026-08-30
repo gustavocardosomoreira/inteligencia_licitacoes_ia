@@ -5,6 +5,8 @@ import {
   useMaestroRuntimeAdapter,
   isDeepAnalysisIntent,
   extractUserText,
+  extractChatEventText,
+  extractChatEventReasoning,
   resolveCompletedChatText,
   serializeWorkspaceChatMessage,
   hydrateWorkspaceChatMessage,
@@ -99,6 +101,16 @@ describe('isDeepAnalysisIntent - prompt intent detection', () => {
 });
 
 describe('Maestro chat SSE parsing', () => {
+  it('reads the backend AGY text payload used by message events', () => {
+    expect(extractChatEventText({ text: 'Resposta do Maestro' })).toBe('Resposta do Maestro');
+    expect(extractChatEventText({ content: 'Resposta legada' })).toBe('Resposta legada');
+  });
+
+  it('reads reasoning from both backend and legacy payload fields', () => {
+    expect(extractChatEventReasoning({ text: 'Pensamento' })).toBe('Pensamento');
+    expect(extractChatEventReasoning({ content: 'Pensamento legado' })).toBe('Pensamento legado');
+  });
+
   it('emits an event framed with the CRLF line endings used by EventSourceResponse', () => {
     const events = [];
     const parser = createSSEEventParser((event) => events.push(event));
