@@ -132,6 +132,23 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.getByTestId('active-chat-window').style.height).toBe('500px');
   });
 
+  it('preserves desktop panel preferences while loading on mobile and restores them on desktop', () => {
+    window.localStorage.setItem('maestro_agent_panel_bounds_v1', JSON.stringify({
+      floating: { width: 700, height: 500 },
+      drawer: { width: 560, height: null },
+    }));
+    window.innerWidth = 500;
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('100vw');
+
+    window.innerWidth = 1024;
+    fireEvent(window, new Event('resize'));
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('700px');
+    expect(screen.getByTestId('active-chat-window').style.height).toBe('500px');
+  });
+
   it('supports keyboard resizing without coupling the floating and drawer layouts', () => {
     render(<AgentChatWindow isOpen={true} displayMode="drawer" />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));

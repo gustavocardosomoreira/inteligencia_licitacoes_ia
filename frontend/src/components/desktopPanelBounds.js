@@ -26,6 +26,18 @@ export function getViewportSize() {
   };
 }
 
+export function getMaxPanelWidth(layoutMode, viewport = getViewportSize()) {
+  const normalizedLayoutMode = normalizeLayoutMode(layoutMode);
+  return Math.max(
+    AGENT_PANEL_LIMITS.minWidth,
+    Math.floor(viewport.width * (
+      normalizedLayoutMode === 'drawer'
+        ? AGENT_PANEL_LIMITS.drawerMaxWidthRatio
+        : AGENT_PANEL_LIMITS.floatingMaxWidthRatio
+    ))
+  );
+}
+
 function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
 }
@@ -40,14 +52,7 @@ function normalizeLayoutMode(layoutMode) {
 
 export function clampAgentPanelBounds(layoutMode, bounds, viewport = getViewportSize()) {
   const normalizedLayoutMode = normalizeLayoutMode(layoutMode);
-  const maxWidth = Math.max(
-    AGENT_PANEL_LIMITS.minWidth,
-    Math.floor(viewport.width * (
-      normalizedLayoutMode === 'drawer'
-        ? AGENT_PANEL_LIMITS.drawerMaxWidthRatio
-        : AGENT_PANEL_LIMITS.floatingMaxWidthRatio
-    ))
-  );
+  const maxWidth = getMaxPanelWidth(normalizedLayoutMode, viewport);
 
   const nextBounds = {
     width: clamp(
@@ -92,16 +97,22 @@ function readStoredBounds() {
 function getInitialBoundsByLayout() {
   const stored = readStoredBounds();
   const viewport = getViewportSize();
+  // Mobile uses a bottom sheet and must not rewrite a desktop preference using
+  // the narrow mobile viewport. Desktop bounds are clamped when the viewport
+  // returns to desktop, while valid stored values remain intact in the interim.
+  const preferenceViewport = viewport.width < 768
+    ? { width: Number.MAX_SAFE_INTEGER, height: Number.MAX_SAFE_INTEGER }
+    : viewport;
 
   return {
     floating: clampAgentPanelBounds('floating', {
       ...DEFAULT_AGENT_PANEL_BOUNDS.floating,
       ...(stored.floating || {})
-    }, viewport),
+    }, preferenceViewport),
     drawer: clampAgentPanelBounds('drawer', {
       ...DEFAULT_AGENT_PANEL_BOUNDS.drawer,
       ...(stored.drawer || {})
-    }, viewport)
+    }, preferenceViewport)
   };
 }
 

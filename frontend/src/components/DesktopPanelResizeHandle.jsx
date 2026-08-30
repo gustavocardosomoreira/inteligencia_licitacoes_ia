@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AGENT_PANEL_LIMITS, getViewportSize } from './desktopPanelBounds';
+import { AGENT_PANEL_LIMITS, getMaxPanelWidth, getViewportSize } from './desktopPanelBounds';
 
 function getKeyboardBounds(layoutMode, bounds, key, step) {
   const next = { ...bounds };
@@ -107,7 +107,7 @@ export function DesktopPanelResizeHandle({ layoutMode, bounds, onResize }) {
       aria-valuemin={AGENT_PANEL_LIMITS.minWidth}
       aria-valuemax={Math.max(
         AGENT_PANEL_LIMITS.minWidth,
-        Math.floor(getViewportSize().width * (isDrawer ? AGENT_PANEL_LIMITS.drawerMaxWidthRatio : AGENT_PANEL_LIMITS.floatingMaxWidthRatio))
+        getMaxPanelWidth(layoutMode)
       )}
       aria-valuenow={Math.round(bounds.width)}
       aria-valuetext={isDrawer ? `${Math.round(bounds.width)} pixels de largura` : `${Math.round(bounds.width)} por ${Math.round(bounds.height)} pixels`}

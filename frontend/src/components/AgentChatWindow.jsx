@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { useMaestroRuntimeAdapter } from '../adapters/MaestroRuntimeAdapter';
 import { AssistantRuntimeProvider } from '@assistant-ui/react';
@@ -704,10 +704,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   }, [messages, thoughts, analysisStatus]);
 
   const isDrawer = layoutMode === 'drawer' && !isMobile;
-  const handleDesktopPanelResize = useCallback((nextBounds) => {
-    resizePanel(nextBounds);
-  }, [resizePanel]);
-
   if (!currentWorkspace || !isOpen) return null;
 
   const handleSendMessage = async (submittedText) => {
@@ -875,7 +871,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           <DesktopPanelResizeHandle
             layoutMode={isDrawer ? 'drawer' : 'floating'}
             bounds={desktopPanelBounds}
-            onResize={handleDesktopPanelResize}
+            onResize={resizePanel}
           />
         )}
 
