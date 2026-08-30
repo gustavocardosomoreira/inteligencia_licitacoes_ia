@@ -8,9 +8,11 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.agent_contract import AgentInputContext, AgentEventType
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
-from app.services.maestro_agent import MaestroAgentService, WorkspaceAgentRuntime
 from app.services.maestro_agent import (
     AgentStorageConfigurationError,
+    MaestroAgentService,
+    WorkspaceAgentRuntime,
+    PersistentLocalOpenAIAgentConfig,
     default_sdk_storage_path,
 )
 from google.antigravity import types as agy_types
@@ -24,6 +26,19 @@ def db_session():
     session = Session()
     yield session
     session.close()
+
+
+def test_persistent_config_passes_session_continuation_mode_to_agy_strategy(tmp_path):
+    config = PersistentLocalOpenAIAgentConfig(
+        model="router-maestro",
+        base_url="http://127.0.0.1:1234",
+        conversation_id="c" * 32,
+        save_dir=str(tmp_path / "agy"),
+        session_continuation_mode=agy_types.SessionContinuationMode.RESUME,
+    )
+
+    strategy = config.create_strategy(tool_runner=None, hook_runner=None)
+    assert strategy._session_continuation_mode is agy_types.SessionContinuationMode.RESUME
 
 
 def test_build_system_prompt(db_session):

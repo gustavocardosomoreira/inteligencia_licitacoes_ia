@@ -11,6 +11,7 @@ import {
   serializeWorkspaceChatMessage,
   hydrateWorkspaceChatMessage,
   hydrateWorkspaceChatHistory,
+  completeWorkspaceChatSnapshot,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
 
@@ -44,6 +45,27 @@ describe('extractUserText - content serialization (regression: [object Object] b
 });
 
 describe('workspace chat persistence', () => {
+  it('completes a stale stream snapshot before persisting after a backend restart', () => {
+    const userMessage = {
+      id: 'user-1', role: 'user', content: [{ type: 'text', text: 'Qual foi a primeira mensagem?' }],
+    };
+    const staleSnapshot = [
+      { id: 'assistant-1', role: 'assistant', status: { type: 'in_progress' }, content: [{ type: 'text', text: '' }] },
+    ];
+
+    const persisted = completeWorkspaceChatSnapshot(
+      staleSnapshot,
+      userMessage,
+      'assistant-1',
+      'Você perguntou sobre a primeira mensagem.',
+    );
+
+    expect(persisted.map(serializeWorkspaceChatMessage)).toEqual([
+      { role: 'user', content: 'Qual foi a primeira mensagem?', reasoning: null },
+      { role: 'assistant', content: 'Você perguntou sobre a primeira mensagem.', reasoning: null },
+    ]);
+  });
+
   it('serializes assistant reasoning separately from visible text', () => {
     expect(serializeWorkspaceChatMessage({
       role: 'assistant',

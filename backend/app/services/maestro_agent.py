@@ -21,6 +21,46 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
+class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
+    """AGY config that preserves the requested continuation mode.
+
+    google-antigravity 0.1.8 accepts ``session_continuation_mode`` on the
+    config, but its LocalOpenAIAgentConfig.create_strategy() omits it when
+    constructing LocalOpenAIConnectionStrategy.  That silently turns RESUME
+    into the strategy default and loses context after a process restart.
+    """
+
+    def create_strategy(self, *, tool_runner, hook_runner):
+        model_name = ""
+        resolved_base_url = self.base_url
+        if isinstance(self.model, agy_types.ModelTarget):
+            model_name = self.model.name or ""
+            if not resolved_base_url and self.model.endpoint:
+                resolved_base_url = self.model.endpoint.base_url
+        elif isinstance(self.model, str):
+            model_name = self.model
+
+        from google.antigravity.connections.local import litert_connection
+
+        return litert_connection.LocalOpenAIConnectionStrategy(
+            base_url=resolved_base_url or "",
+            model_name=model_name,
+            tool_runner=tool_runner,
+            hook_runner=hook_runner,
+            system_instructions=self._get_system_instructions(),
+            capabilities_config=self.capabilities,
+            conversation_id=self.conversation_id,
+            session_continuation_mode=self.session_continuation_mode,
+            save_dir=self._get_or_create_save_dir(),
+            workspaces=self.workspaces,
+            app_data_dir=self.app_data_dir,
+            skills_paths=self.skills_paths,
+            mcp_servers=self.mcp_servers,
+            subagents=self.subagents,
+            env=self.env,
+        )
+
+
 class InvalidSavedAgentConversationError(ValueError):
     """A persisted AGY conversation identifier cannot be resumed safely."""
 
@@ -113,7 +153,7 @@ class WorkspaceAgentRuntime:
                 harness_base_url = getattr(bridge, "harness_base_url", None)
                 if not harness_base_url:
                     harness_base_url = bridge.base_url.removesuffix("/v1")
-                config = LocalOpenAIAgentConfig(
+                config = PersistentLocalOpenAIAgentConfig(
                     model=bridge.model,
                     # AGY's Go harness appends /v1 to GemmaEndpoint URLs.
                     # Passing the conventional OpenAI URL here would produce

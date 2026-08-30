@@ -69,6 +69,46 @@ export function serializeWorkspaceChatMessage(message) {
   };
 }
 
+/**
+ * Build the durable chat snapshot after a streamed turn.
+ *
+ * React/Zustand updates are asynchronous, so the store can still expose the
+ * placeholder assistant message (or omit the just-added user message) when
+ * the ReadableStream resolves.  Complete the snapshot from the stream's
+ * authoritative accumulated text before sending it to the backend.
+ */
+export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMessageId, text, reasoning = '') {
+  const snapshot = Array.isArray(messages) ? [...messages] : [];
+  const assistantIndex = snapshot.findIndex((message) => message.id === assistantMessageId);
+  if (userMessage && !snapshot.some((message) => message.id === userMessage.id)) {
+    // Preserve the conversational order even when React has committed only
+    // the assistant placeholder by the time the stream ends.
+    snapshot.splice(assistantIndex >= 0 ? assistantIndex : snapshot.length, 0, userMessage);
+  }
+
+  const assistantContent = [];
+  if (reasoning) assistantContent.push({ type: 'reasoning', reasoning });
+  assistantContent.push({ type: 'text', text: text || '' });
+
+  const completedAssistant = {
+    id: assistantMessageId,
+    role: 'assistant',
+    status: { type: 'complete' },
+    content: assistantContent,
+    metadata: {
+      unstable_state: null,
+      unstable_annotations: [],
+      unstable_data: [],
+      custom: {},
+      steps: [],
+    },
+  };
+  const currentAssistantIndex = snapshot.findIndex((message) => message.id === assistantMessageId);
+  if (currentAssistantIndex >= 0) snapshot[currentAssistantIndex] = { ...snapshot[currentAssistantIndex], ...completedAssistant };
+  else snapshot.push(completedAssistant);
+  return snapshot;
+}
+
 export function hydrateWorkspaceChatMessage(item, index) {
   const textParts = typeof item.content === 'string'
     ? [{ type: 'text', text: item.content }]
@@ -309,12 +349,13 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       const formattedMessages = msgsToSave.map(serializeWorkspaceChatMessage);
 
       try {
+        const currentThread = useWorkspaceStore.getState().threads.find(t => t.id === currentTid);
         await fetch(`${apiBase}/workspace/${workspaceId}/chat`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             messages: formattedMessages,
-            sdk_conversation_id: sdkConversationId
+            sdk_conversation_id: currentThread?.sdkConversationId || sdkConversationId
           })
         });
       } catch (err) {
@@ -770,8 +811,16 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           );
         } finally {
           setIsRunning(false);
-          // Save chat history after stream completes
-          const finalMessages = useWorkspaceStore.getState().threads.find(t => t.id === streamThreadId)?.messages || [];
+          // The stream may finish before React commits the latest store update.
+          // Complete the persisted snapshot from the authoritative stream text.
+          const currentMessages = useWorkspaceStore.getState().threads.find(t => t.id === streamThreadId)?.messages || [];
+          const finalMessages = completeWorkspaceChatSnapshot(
+            currentMessages,
+            userMsg,
+            assistantMsgId,
+            accumulatedText,
+            accumulatedReasoning,
+          );
           saveChatHistory(finalMessages);
         }
       }
