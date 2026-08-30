@@ -2,6 +2,7 @@
 
 import json
 import os
+import zipfile
 from types import SimpleNamespace
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
@@ -90,11 +91,21 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
     )
     assert agent_context.metadata["workspace_context"].focus_packet.candidate["candidate_id"] == "1"
 
-    autonomous = _workspace_agent_context(
+    ordinary = _workspace_agent_context(
         workspace,
         "continue a pesquisa",
         db=db,
         service=WorkspaceService(),
+    )
+    ordinary_packet = ordinary.metadata["workspace_context"].focus_packet
+    assert ordinary_packet is None
+
+    autonomous = _workspace_agent_context(
+        workspace,
+        "execute the selected autonomous focus",
+        db=db,
+        service=WorkspaceService(),
+        autonomous_candidate_id=2,
     )
     autonomous_packet = autonomous.metadata["workspace_context"].focus_packet
     assert autonomous_packet is not None
@@ -291,6 +302,135 @@ def test_focus_packet_hydrates_cached_extractions_and_uncached_files():
     assert packet.extractions == [{"item": "CPU", "confidence": 0.9}]
     assert packet.files[0]["name"] == "edital.pdf"
     assert packet.files[0]["page_count"] == 4
+
+
+def test_focus_packet_materializes_remote_archive_and_exposes_deferred_state(tmp_path):
+    db = _database()
+    workspace = Workspace(
+        id="workspace-focus-remote-archive",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-focus-remote-archive-1",
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    archive_path = tmp_path / "anexos.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("edital.pdf", b"%PDF-1.4")
+
+    class StubIngestion:
+        def buscar_arquivos_com_cache(self, _pncp):
+            return [
+                {
+                    "id": 7,
+                    "name": "anexos.zip",
+                    "url": "https://example.test/anexos.zip",
+                    "type": "application/zip",
+                }
+            ]
+
+        def download_e_armazenar_arquivo(self, **kwargs):
+            assert kwargs["url_direta"] == "https://example.test/anexos.zip"
+            return str(archive_path)
+
+    packet = WorkspaceService(ingestion_service=StubIngestion()).build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert packet.files[0]["cache_state"] == "downloaded"
+    assert packet.files[0]["archive_status"] == "ok"
+    assert packet.archive_manifest["status"] == "ok"
+    assert packet.archive_manifest["source_url"] == "https://example.test/anexos.zip"
+    assert packet.archive_manifest["members"][0]["path"] == "edital.pdf"
+
+
+def test_focus_packet_marks_unavailable_remote_archive_deferred():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-focus-remote-archive-deferred",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-focus-remote-archive-deferred-1",
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    class StubIngestion:
+        def buscar_arquivos_com_cache(self, _pncp):
+            return [
+                {
+                    "id": 8,
+                    "name": "anexos.7z",
+                    "url": "https://example.test/anexos.7z",
+                    "type": "application/x-7z-compressed",
+                }
+            ]
+
+        def download_e_armazenar_arquivo(self, **_kwargs):
+            return None
+
+    packet = WorkspaceService(ingestion_service=StubIngestion()).build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert packet.files[0]["cache_state"] == "deferred"
+    assert packet.files[0]["archive_status"] == "deferred"
+    assert packet.archive_manifest["status"] == "deferred"
+    assert packet.archive_manifest["archive_type"] == "7z"
+    assert packet.archive_manifest["source_url"] == "https://example.test/anexos.7z"
+
+
+def test_workspace_agent_context_hydrates_only_explicit_autonomous_candidate():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-explicit-autonomous",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    db.add_all(
+        [
+            workspace,
+            WorkspaceCandidate(
+                id=1,
+                workspace_id=workspace.id,
+                numero_controle_pncp="pncp-explicit-1",
+            ),
+        ]
+    )
+    db.commit()
+    service = WorkspaceService()
+
+    ordinary = _workspace_agent_context(
+        workspace,
+        "mostre o panorama",
+        db=db,
+        service=service,
+    )
+    assert ordinary.metadata["workspace_context"].focus_packet is None
+
+    autonomous = _workspace_agent_context(
+        workspace,
+        "continue pelo candidato escolhido",
+        db=db,
+        service=service,
+        autonomous_candidate_id=1,
+    )
+    assert autonomous.metadata["workspace_context"].focus_packet is not None
+    assert (
+        autonomous.metadata["workspace_context"].focus_packet.candidate["candidate_id"]
+        == "1"
+    )
 
 
 def test_maestro_prompt_receives_one_safe_workspace_context_projection():

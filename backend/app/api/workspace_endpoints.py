@@ -787,9 +787,11 @@ def rerank_workspace(
 
 class AgentTaskRequest(BaseModel):
     instruction: str
+    autonomous_candidate_id: Optional[int] = None
 
 class WorkspaceChatRequest(BaseModel):
     candidate_id: Optional[int] = None
+    autonomous_candidate_id: Optional[int] = None
     message: str
     conversation_id: Optional[str] = None
 
@@ -1000,6 +1002,7 @@ async def run_agent_task(
                 db=db,
                 service=service,
                 turn_id=turn_id,
+                autonomous_candidate_id=req.autonomous_candidate_id,
             ),
             db=db,
         ):
@@ -1039,6 +1042,7 @@ def _workspace_agent_context(
     *,
     db: Optional[Session] = None,
     service: Optional[WorkspaceService] = None,
+    autonomous_candidate_id: Optional[int] = None,
 ):
     from app.domain.agent_contract import AgentInputContext
 
@@ -1049,11 +1053,6 @@ def _workspace_agent_context(
     metadata = {"conversation_id": conversation.id} if conversation else {}
     if db is not None and service is not None:
         at_reference = _candidate_reference_from_message(message)
-        autonomous_candidate_id = None
-        if at_reference is None and candidate_id is None:
-            autonomous_candidate_id = service.choose_autonomous_candidate_id(
-                db, ws.id
-            )
         workspace_context = service.build_workspace_turn_context(
             db,
             ws.id,
@@ -1125,6 +1124,7 @@ async def workspace_chat(
                 db=db,
                 service=service,
                 turn_id=turn_id,
+                autonomous_candidate_id=req.autonomous_candidate_id,
             ),
             db=db,
         ):
@@ -1216,6 +1216,7 @@ async def workspace_chat_stream(
                     db=db,
                     service=service,
                     turn_id=turn_id,
+                    autonomous_candidate_id=req.autonomous_candidate_id,
                 ),
                 db=db,
             ):

@@ -5,6 +5,7 @@ import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Dict, Any, Mapping, Optional, Sequence
+from urllib.parse import urlsplit
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
@@ -173,6 +174,193 @@ class WorkspaceService:
             return manifests[0]
         return {"archives": manifests}
 
+    @staticmethod
+    def _archive_type_for_file(item: Mapping[str, Any]) -> Optional[str]:
+        """Infer an archive type from a safe file name or MIME type."""
+        names = (
+            item.get("name"),
+            item.get("filename"),
+            item.get("nome"),
+            item.get("nome_arquivo"),
+            item.get("titulo"),
+            item.get("nomeArquivo"),
+            item.get("tipoDocumentoNome"),
+            item.get("url"),
+            item.get("uri"),
+        )
+        for raw_name in names:
+            if not raw_name:
+                continue
+            suffix = Path(urlsplit(str(raw_name)).path).suffix.lower()
+            archive_type = {".zip": "zip", ".7z": "7z", ".rar": "rar"}.get(suffix)
+            if archive_type:
+                return archive_type
+        mime = str(item.get("type") or item.get("mime_type") or "").lower()
+        return {
+            "application/zip": "zip",
+            "application/x-7z-compressed": "7z",
+            "application/vnd.rar": "rar",
+            "application/x-rar-compressed": "rar",
+        }.get(mime)
+
+    @staticmethod
+    def _archive_source_url(item: Mapping[str, Any]) -> Optional[str]:
+        for key in ("url", "uri", "download_url", "link"):
+            value = item.get(key)
+            if value and str(value).lower().startswith(("http://", "https://")):
+                return str(value)
+        return None
+
+    @staticmethod
+    def _deferred_archive_manifest(
+        item: Mapping[str, Any], archive_type: str, reason: str
+    ) -> Dict[str, Any]:
+        name = (
+            item.get("name")
+            or item.get("filename")
+            or item.get("nome")
+            or item.get("nome_arquivo")
+            or item.get("titulo")
+            or item.get("nomeArquivo")
+            or item.get("tipoDocumentoNome")
+            or "archive"
+        )
+        manifest = {
+            "source_name": str(name),
+            "archive_type": archive_type,
+            "status": "deferred",
+            "members": [],
+            "expanded_bytes": 0,
+            "warnings": [reason],
+            "truncated": False,
+        }
+        url = WorkspaceService._archive_source_url(item)
+        if url:
+            manifest["source_url"] = url
+        return manifest
+
+    def _materialize_remote_archive_manifests(
+        self,
+        db: Session,
+        candidate: Optional[WorkspaceCandidate],
+        files: list[Any],
+    ) -> list[Dict[str, Any]]:
+        """Download and inspect focused remote archives, or mark them deferred.
+
+        URL-only file metadata has no local path for the lazy archive
+        inspector. On explicit focus, use the normal bounded ingestion cache
+        to materialize it. A failed/missing download remains visible as a
+        deferred manifest instead of silently disappearing from the packet.
+        """
+        if candidate is None:
+            return []
+        ingestion = self.get_ingestion_service(db)
+        manifests: list[Dict[str, Any]] = []
+        for index, raw_item in enumerate(files):
+            if not isinstance(raw_item, Mapping):
+                continue
+            archive_type = self._archive_type_for_file(raw_item)
+            url = self._archive_source_url(raw_item)
+            if not archive_type or not url:
+                continue
+            item = dict(raw_item)
+            files[index] = item
+            source_name = (
+                item.get("name")
+                or item.get("filename")
+                or item.get("nome")
+                or item.get("nome_arquivo")
+                or item.get("titulo")
+                or item.get("nomeArquivo")
+                or item.get("tipoDocumentoNome")
+                or Path(urlsplit(url).path).name
+                or "archive"
+            )
+            document_id = (
+                item.get("id")
+                or item.get("sequencial_documento")
+                or item.get("sequencialDocumento")
+                or item.get("document_id")
+                or item.get("idDocumento")
+            )
+            if document_id is None:
+                item["cache_state"] = "deferred"
+                item["archive_status"] = "deferred"
+                manifests.append(
+                    self._deferred_archive_manifest(
+                        item,
+                        archive_type,
+                        "archive download deferred: document id is missing",
+                    )
+                )
+                continue
+            try:
+                local_path = ingestion.download_e_armazenar_arquivo(
+                    numero_controle_pncp=candidate.numero_controle_pncp,
+                    id_documento=int(document_id),
+                    nome_arquivo=str(source_name),
+                    url_direta=url,
+                    source_type=str(item.get("source_type") or "contratacao"),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Unable to materialize focused remote archive %s: %s", url, exc
+                )
+                local_path = None
+            if not local_path:
+                item["cache_state"] = "deferred"
+                item["archive_status"] = "deferred"
+                manifests.append(
+                    self._deferred_archive_manifest(
+                        item, archive_type, "archive download deferred"
+                    )
+                )
+                continue
+            try:
+                manifest = self._archive_inspector.inspect(
+                    local_path, name=str(source_name)
+                )
+                item["cache_state"] = "downloaded"
+                item["archive_status"] = manifest.status
+                manifest_payload = manifest.to_dict()
+                url = self._archive_source_url(item)
+                if url:
+                    manifest_payload["source_url"] = url
+                manifests.append(manifest_payload)
+            except (ArchiveMemberRejected, OSError, ValueError) as exc:
+                item["cache_state"] = "deferred"
+                item["archive_status"] = "deferred"
+                manifests.append(
+                    self._deferred_archive_manifest(
+                        item, archive_type, f"archive inspection deferred: {exc}"
+                    )
+                )
+        return manifests
+
+    @staticmethod
+    def _combine_archive_manifests(
+        *groups: Any,
+    ) -> Dict[str, Any]:
+        manifests: list[Dict[str, Any]] = []
+        for group in groups:
+            if not group:
+                continue
+            if isinstance(group, (list, tuple)):
+                manifests.extend(
+                    item for item in group if isinstance(item, Mapping)
+                )
+            elif isinstance(group, Mapping) and isinstance(group.get("archives"), list):
+                manifests.extend(
+                    item for item in group["archives"] if isinstance(item, Mapping)
+                )
+            elif isinstance(group, Mapping):
+                manifests.append(dict(group))
+        if not manifests:
+            return {}
+        if len(manifests) == 1:
+            return manifests[0]
+        return {"archives": manifests}
+
     def build_workspace_turn_context(
         self,
         db: Session,
@@ -263,12 +451,25 @@ class WorkspaceService:
                 ) or []
             for source_name in ("atas_json", "contratos_json"):
                 files.extend(
-                    self._cached_records(
-                        getattr(candidate, source_name, None),
-                        ("files", "arquivos", "documents"),
-                    )
-                    or []
+                    [
+                        {**record, "source_type": source_name[:-5]}
+                        if isinstance(record, Mapping) and "source_type" not in record
+                        else record
+                        for record in (
+                            self._cached_records(
+                                getattr(candidate, source_name, None),
+                                ("files", "arquivos", "documents"),
+                            )
+                            or []
+                        )
+                    ]
                 )
+            files = [
+                {**record, "source_type": "contratacao"}
+                if isinstance(record, Mapping) and "source_type" not in record
+                else record
+                for record in files
+            ]
             extractions = self._cached_extractions(candidate, detail, metadata)
             loaded: Dict[str, Any] = {
                 "candidate": detail.get("candidate", {}),
@@ -293,6 +494,13 @@ class WorkspaceService:
                 except (TypeError, json.JSONDecodeError):
                     analysis = {}
                 loaded["analyses"] = [analysis] if isinstance(analysis, dict) else analysis
+            local_archives = self._load_archive_manifests(str(numeric_id), loaded)
+            remote_archives = self._materialize_remote_archive_manifests(
+                db, candidate, files
+            )
+            loaded["archive_manifest"] = self._combine_archive_manifests(
+                local_archives, remote_archives
+            )
             return loaded
 
         return self._context_assembler.build_turn_context(
@@ -1051,9 +1259,21 @@ class WorkspaceService:
                 query_text=descricao_necessidade,
             )
             if evaluation.discard:
-                cand.triagem_resultado = "DISCARD"
-                cand.triagem_justificativa = evaluation.justification
+                self._decision_service.record_quick_discard(
+                    db,
+                    workspace.id,
+                    cand.id,
+                    discarded=True,
+                    reason=evaluation.justification,
+                )
                 discarded_count += 1
+            else:
+                self._decision_service.record_quick_discard(
+                    db,
+                    workspace.id,
+                    cand.id,
+                    discarded=False,
+                )
 
         if discarded_count > 0:
             logger.info(f"Quick Discard: {discarded_count}/{total_candidates} candidatos descartados deterministicamente")

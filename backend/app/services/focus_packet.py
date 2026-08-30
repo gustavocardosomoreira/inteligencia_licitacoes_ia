@@ -312,11 +312,9 @@ def _active_revision(loaded: Mapping[str, Any]) -> Optional[str]:
 def _stale_evidence(items: Sequence[Any], active_revision: Optional[str]) -> list[Any]:
     """Mark evidence from a previous referential revision as stale."""
 
-    result = []
-    for item in items:
+    def mark_item(item: Any) -> Any:
         if not isinstance(item, Mapping):
-            result.append(item)
-            continue
+            return item
         projected = dict(item)
         evidence_revision = projected.get(
             "referential_revision", projected.get("revision_id")
@@ -328,7 +326,18 @@ def _stale_evidence(items: Sequence[Any], active_revision: Optional[str]) -> lis
         ):
             projected["freshness"] = "stale"
             projected["stale"] = True
-        result.append(projected)
+
+        # Observations carry their revisioned comparability assessments as a
+        # nested list. Apply the same freshness contract at both levels so a
+        # current observation cannot make an old assessment look current.
+        for key in ("assessments", "avaliacoes", "comparability_assessments"):
+            if key in projected and isinstance(projected[key], (list, tuple)):
+                projected[key] = [mark_item(assessment) for assessment in projected[key]]
+        return projected
+
+    result = []
+    for item in items:
+        result.append(mark_item(item))
     return result
 
 
