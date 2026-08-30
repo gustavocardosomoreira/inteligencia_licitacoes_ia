@@ -499,6 +499,34 @@ def test_workspace_chat_releases_its_lease_after_completion(client, db_session):
     ).one_or_none() is None
 
 
+def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.put(
+        f"/api/workspace/{workspace_id}/chat",
+        json={"sdk_conversation_id": "f" * 32, "messages": []},
+    )
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(AgentEventType.ERROR, {"mensagem": "Sessão AGY não encontrada."})
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat",
+            json={"message": "Retome"},
+        )
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Sessão AGY não encontrada."}
+    assert db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=workspace_id
+    ).one_or_none() is None
+
+
 def test_workspace_chat_rejects_an_invalid_saved_agent_conversation(client):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",
