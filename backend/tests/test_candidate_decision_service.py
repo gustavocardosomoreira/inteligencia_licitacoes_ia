@@ -1,7 +1,6 @@
 import io
 import json
 import zipfile
-from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
@@ -11,11 +10,6 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.db.candidate_decision_models import (
     CandidateDecisionEvent,
-    CandidateDecisionState,
-    FrozenReport,
-    FrozenReportEntry,
-    ResearchCohort,
-    ResearchCohortMember,
 )
 from app.services.candidate_decision_service import CandidateDecisionService
 

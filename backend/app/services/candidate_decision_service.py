@@ -132,6 +132,13 @@ class CandidateDecisionService:
     # ------------------------------------------------------------------
     # Candidate state and transition ledger
     # ------------------------------------------------------------------
+    @staticmethod
+    def _workspace(db: Session, workspace_id: str) -> Workspace:
+        workspace = db.query(Workspace).filter_by(id=workspace_id).first()
+        if workspace is None:
+            raise ValueError(f"Workspace {workspace_id} não encontrado")
+        return workspace
+
     def _candidate(self, db: Session, workspace_id: str, candidate_id: int) -> WorkspaceCandidate:
         candidate = (
             db.query(WorkspaceCandidate)
@@ -222,8 +229,7 @@ class CandidateDecisionService:
 
     def list_states(self, db: Session, workspace_id: str) -> list[CandidateDecisionState]:
         """Return current projections without collapsing their dimensions."""
-        if db.query(Workspace).filter_by(id=workspace_id).first() is None:
-            raise ValueError(f"Workspace {workspace_id} não encontrado")
+        self._workspace(db, workspace_id)
         return (
             db.query(CandidateDecisionState)
             .filter_by(workspace_id=workspace_id)
@@ -544,8 +550,7 @@ class CandidateDecisionService:
         intent can focus one intentionally selected candidate.  No candidate
         is deleted or made ineligible by this scheduling projection.
         """
-        if db.query(Workspace).filter_by(id=workspace_id).first() is None:
-            raise ValueError(f"Workspace {workspace_id} não encontrado")
+        self._workspace(db, workspace_id)
         candidates = (
             db.query(WorkspaceCandidate)
             .filter_by(workspace_id=workspace_id)
@@ -597,8 +602,7 @@ class CandidateDecisionService:
         self, db: Session, workspace_id: str
     ) -> list[WorkspaceCandidate]:
         """Return the evidence set independently from queue and cohorts."""
-        if db.query(Workspace).filter_by(id=workspace_id).first() is None:
-            raise ValueError(f"Workspace {workspace_id} não encontrado")
+        self._workspace(db, workspace_id)
         eligible_ids = [
             state.candidate_id
             for state in db.query(CandidateDecisionState)
@@ -626,8 +630,7 @@ class CandidateDecisionService:
         created_by: Optional[str] = None,
         referential_revision: Optional[str] = None,
     ) -> ResearchCohort:
-        if db.query(Workspace).filter_by(id=workspace_id).first() is None:
-            raise ValueError(f"Workspace {workspace_id} não encontrado")
+        self._workspace(db, workspace_id)
         clean_name = _clean_text(name)
         if not clean_name:
             raise ValueError("cohort exige um nome")
@@ -859,8 +862,7 @@ class CandidateDecisionService:
         created_by: Optional[str] = None,
         metric: Optional[str] = None,
     ) -> FrozenReport:
-        if db.query(Workspace).filter_by(id=workspace_id).first() is None:
-            raise ValueError(f"Workspace {workspace_id} não encontrado")
+        self._workspace(db, workspace_id)
         ordered_ids: list[int] = []
         seen: set[int] = set()
         for candidate_id in candidate_ids:
