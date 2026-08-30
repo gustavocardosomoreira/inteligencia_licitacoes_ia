@@ -499,8 +499,16 @@ class WorkspaceService:
                 },
             }
             state = states.get(numeric_id)
+            active_revision = (
+                state.current_referential_revision
+                if state is not None and state.current_referential_revision
+                else self._price_evidence_service.latest_referential_revision(
+                    db, workspace_id
+                )
+            )
+            if active_revision is not None:
+                loaded["active_referential_revision"] = active_revision
             if state is not None:
-                loaded["active_referential_revision"] = state.current_referential_revision
                 loaded["decision_state"] = self._decision_service.state_payload(state)
             loaded["evidence"] = self._focus_evidence(db, workspace_id, numeric_id)
             loaded["memory"] = self._relevant_memory(workspace, candidate)

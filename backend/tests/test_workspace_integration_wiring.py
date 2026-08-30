@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.db.price_evidence_models import PriceComparabilityAssessment, PriceObservation
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.workspace_service import WorkspaceService
 from app.domain.agent_contract import AgentInputContext
@@ -616,6 +617,59 @@ def test_focus_packet_projects_persisted_child_findings_with_citations():
             "citations": [{"file": "tr.pdf", "page": 4}],
         }
     ]
+
+
+def test_focus_packet_uses_evidence_revision_without_decision_state():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-evidence-revision-fallback",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-evidence-revision-fallback-1",
+        metadata_json=json.dumps({"itens": []}),
+        arquivos_json=json.dumps([]),
+    )
+    observation = PriceObservation(
+        id="observation-evidence-revision-fallback",
+        workspace_id=workspace.id,
+        candidate_id=candidate.id,
+        source_identity="source-1",
+        item_key="item-1",
+        description="Computador",
+        unit="un",
+        total_price=100.0,
+        price_basis="homologated",
+        evidence_quote="Preço comprovado",
+        verification_state="verified",
+    )
+    assessment = PriceComparabilityAssessment(
+        id="assessment-evidence-revision-fallback",
+        workspace_id=workspace.id,
+        observation_id=observation.id,
+        referential_revision="rev-evidence-1",
+        score=90.0,
+        comparability_status="direct",
+        report_visibility="primary",
+        eligible_for_statistics=True,
+        evidence_satisfied=True,
+        unit_understood=True,
+        price_basis_accepted=True,
+        rationale="Comparável",
+    )
+    db.add_all([workspace, candidate, observation, assessment])
+    db.commit()
+
+    packet = WorkspaceService().build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert packet.active_referential_revision == "rev-evidence-1"
+    assert packet.evidence[0]["assessments"][0]["referential_revision"] == "rev-evidence-1"
 
 
 def test_focus_packet_marks_unavailable_remote_archive_deferred():
