@@ -20,10 +20,19 @@ from app.services.conversation_lease import acquire_workspace_lease, leased_even
 from app.api.workspace_endpoints import get_workspace_service
 from app.services.turn_activity import TurnActivityService, public_agent_event_payload
 from app.services.workspace_trajectory import normalize_sdk_trajectory_id
+from app.services.turn_control import turn_execution_registry
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/workspace", tags=["Análise Profunda SSE"])
+
+
+def _turn_event_data(payload: dict, turn_id: Optional[str]) -> str:
+    """Attach the application turn handle to an already-safe SSE payload."""
+    safe_payload = dict(payload)
+    if turn_id:
+        safe_payload["turn_id"] = turn_id
+    return json.dumps(safe_payload, ensure_ascii=False)
 
 
 class ResumeCheckpointRequest(BaseModel):
@@ -69,7 +78,7 @@ async def _analysis_event_generator(
         maestro_instructions=ws.maestro_instructions or "",
         user_message=user_prompt or "Iniciar Pesquisa Completa de Preços conforme Art. 23.",
         chat_history=resume_history or [],
-        metadata=metadata,
+        metadata={**metadata, **({"turn_id": turn_id} if turn_id else {})},
     )
 
     agent_service = MaestroAgentService()
@@ -81,10 +90,27 @@ async def _analysis_event_generator(
             activity_row = None
             if activity is not None:
                 activity_row = activity.record_event(workspace_id, turn_id, agent_event)
-            if agent_event.event_type.value == "checkpoint":
+            parent_event = activity_row is None or activity_row.turn_id == turn_id
+            if parent_event and agent_event.event_type.value == "checkpoint":
                 turn_status = "awaiting_input"
-            elif agent_event.event_type.value == "error":
+                if activity is not None:
+                    activity.mark_awaiting_input(
+                        workspace_id,
+                        turn_id,
+                    )
+            elif parent_event and agent_event.event_type.value == "error":
                 turn_status = "failed"
+            elif parent_event and (
+                agent_event.event_type.value == "pipeline_step"
+                and agent_event.payload.get("status") in {"cancelled", "stopped"}
+            ):
+                turn_status = "stopped"
+            elif parent_event and (
+                agent_event.event_type.value == "pipeline_step"
+                and agent_event.payload.get("step") == "agent_run"
+                and agent_event.payload.get("status") == "completed"
+            ):
+                turn_status = "completed"
             payload = public_agent_event_payload(agent_event)
             if turn_id:
                 if activity_row is not None:
@@ -111,6 +137,9 @@ async def _analysis_event_generator(
                 "data": json.dumps(payload, ensure_ascii=False)
             }
             await asyncio.sleep(0)
+    except asyncio.CancelledError:
+        turn_status = "stopped"
+        raise
     except Exception as e:
         turn_status = "failed"
         logger.exception(f"Erro no streaming SSE do workspace {workspace_id}: {e}")
@@ -120,7 +149,11 @@ async def _analysis_event_generator(
         }
     finally:
         if activity is not None:
+            control = turn_execution_registry.get(turn_id)
+            if control is not None and control.cancel_requested:
+                turn_status = "stopped"
             activity.finish_turn(workspace_id, turn_id, status=turn_status)
+        turn_execution_registry.unregister(turn_id)
 
 
 # ─────────────────────────────────────────────
@@ -149,6 +182,7 @@ async def deep_analysis_stream(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     activity = TurnActivityService(db)
     turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
+    turn_execution_registry.register(workspace_id, turn_id)
     return EventSourceResponse(
         leased_event_stream(
             lease,
@@ -204,6 +238,46 @@ async def resume_analise(
     conversation = service.get_conversation(db, workspace_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
+
+    # A supported AGY interaction remains live on the original turn. Answering
+    # it must not create a second session or expose AGY protocol fields.
+    live_control = turn_execution_registry.find_for_workspace(
+        workspace_id, req.checkpoint_id
+    )
+    if live_control is not None:
+        accepted = await live_control.answer(req.checkpoint_id, req.resposta)
+        if not accepted:
+            raise HTTPException(
+                status_code=409,
+                detail="A interação não está mais aguardando esta resposta.",
+            )
+        return {"turn_id": live_control.turn_id, "status": "accepted"}
+
+    # Persisted checkpoints are intentionally not resumed after a process
+    # restart: the installed AGY SDK has no supported answer-injection API.
+    if ws.hitl_state_json:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Esta interação não pode ser retomada após o reinício do processo; "
+                "o estado vivo do agente não está disponível. Inicie um novo turno."
+            ),
+        )
+    if any(
+        turn.outcome_status == "awaiting_input"
+        for turn in TurnActivityService(db).list_turns(
+            workspace_id,
+            conversation_id=conversation.id,
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Esta interação não pode ser retomada após o reinício do processo; "
+                "o estado vivo do agente não está disponível. Inicie um novo turno."
+            ),
+        )
+
     try:
         lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
     except ValueError as exc:
@@ -223,6 +297,7 @@ async def resume_analise(
 
     activity = TurnActivityService(db)
     turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
+    turn_execution_registry.register(workspace_id, turn_id)
     return EventSourceResponse(
         leased_event_stream(
             lease,
@@ -285,10 +360,10 @@ async def _deep_mode_batch_event_generator(
             )
         yield {
             "event": "deep_mode_start",
-            "data": json.dumps({
+            "data": _turn_event_data({
                 "total_candidatos": len(candidate_ids),
                 "candidatos": candidate_ids,
-            }, ensure_ascii=False)
+            }, turn_id)
         }
         await asyncio.sleep(0)
 
@@ -302,6 +377,20 @@ async def _deep_mode_batch_event_generator(
 
         avaliacoes = []
         for i, cid in enumerate(candidate_ids, 1):
+            control = turn_execution_registry.get(turn_id)
+            if control is not None and control.cancel_requested:
+                turn_status = "stopped"
+                cancellation = AgentEvent(
+                    AgentEventType.PIPELINE_STEP,
+                    {"step": "turn", "status": "stopped"},
+                )
+                if activity is not None:
+                    activity.record_event(workspace_id, turn_id, cancellation)
+                yield {
+                    "event": cancellation.event_type.value,
+                    "data": _turn_event_data(public_agent_event_payload(cancellation), turn_id),
+                }
+                return
             if activity is not None:
                 activity.record_event(
                     workspace_id,
@@ -313,11 +402,11 @@ async def _deep_mode_batch_event_generator(
                 )
             yield {
                 "event": "candidate_evaluating",
-                "data": json.dumps({
+                "data": _turn_event_data({
                     "candidate_id": cid,
                     "progresso": f"{i}/{len(candidate_ids)}",
                     "status": "avaliando",
-                }, ensure_ascii=False)
+                }, turn_id)
             }
             await asyncio.sleep(0)
 
@@ -340,34 +429,48 @@ async def _deep_mode_batch_event_generator(
 
                     yield {
                         "event": "candidate_evaluated",
-                        "data": json.dumps({
+                        "data": _turn_event_data({
                             "candidate_id": cid,
                             "score": result.get("score", 0),
                             "title": result.get("candidate_title", f"Candidato {cid}"),
                             "especificacoes_atendidas": result.get("especificacoes_atendidas", []),
                             "especificacoes_nao_atendidas": result.get("especificacoes_nao_atendidas", []),
                             "justificativa": result.get("justificativa", ""),
-                        }, ensure_ascii=False)
+                        }, turn_id)
                     }
                     await asyncio.sleep(0)
                 except Exception as e:
                     logger.warning(f"Erro ao avaliar candidato {cid}: {e}")
                     yield {
                         "event": "candidate_error",
-                        "data": json.dumps({
+                        "data": _turn_event_data({
                             "candidate_id": cid,
                             "erro": "A execução encontrou um erro.",
-                        }, ensure_ascii=False)
+                        }, turn_id)
                     }
                     await asyncio.sleep(0)
 
         # Step 3: Aggregate report
+        control = turn_execution_registry.get(turn_id)
+        if control is not None and control.cancel_requested:
+            turn_status = "stopped"
+            cancellation = AgentEvent(
+                AgentEventType.PIPELINE_STEP,
+                {"step": "turn", "status": "stopped"},
+            )
+            if activity is not None:
+                activity.record_event(workspace_id, turn_id, cancellation)
+            yield {
+                "event": cancellation.event_type.value,
+                "data": _turn_event_data(public_agent_event_payload(cancellation), turn_id),
+            }
+            return
         strategy = HITLAggregateStrategy(llm=agent_service.llm)
         report = strategy.calcular_agregado(avaliacoes, criterios=criterios)
 
         yield {
             "event": "deep_mode_complete",
-            "data": json.dumps({
+            "data": _turn_event_data({
                 "total_avaliados": report.total_avaliados,
                 "ranking": [
                     {
@@ -391,10 +494,13 @@ async def _deep_mode_batch_event_generator(
                     "score": report.recomendacao.score,
                     "justificativa": report.recomendacao.justificativa,
                 } if report.recomendacao else None,
-            }, ensure_ascii=False)
+            }, turn_id)
         }
         await asyncio.sleep(0)
 
+    except asyncio.CancelledError:
+        turn_status = "stopped"
+        raise
     except Exception as e:
         turn_status = "failed"
         logger.exception(f"Erro no deep mode SSE do workspace {workspace_id}: {e}")
@@ -404,7 +510,11 @@ async def _deep_mode_batch_event_generator(
         }
     finally:
         if activity is not None:
+            control = turn_execution_registry.get(turn_id)
+            if control is not None and control.cancel_requested:
+                turn_status = "stopped"
             activity.finish_turn(workspace_id, turn_id, status=turn_status)
+        turn_execution_registry.unregister(turn_id)
 
 
 @router.post(
@@ -431,6 +541,7 @@ async def deep_mode_stream(
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     activity = TurnActivityService(db)
     turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
+    turn_execution_registry.register(workspace_id, turn_id)
 
     return EventSourceResponse(
         _deep_mode_batch_event_generator(
@@ -467,6 +578,7 @@ async def start_single_candidate_analysis(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     activity = TurnActivityService(db)
     turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
+    turn_execution_registry.register(workspace_id, turn_id)
     return EventSourceResponse(
         leased_event_stream(
             lease,
@@ -511,7 +623,20 @@ def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, Optional[str]
     elif event_type is AgentEventType.CHECKPOINT:
         args = getattr(event, "tool_args", None)
         args = args if isinstance(args, dict) else payload
-        safe_payload = {"pergunta": args.get("pergunta") or args.get("mensagem"), "opcoes": args.get("opcoes")}
+        safe_payload = {
+            "pergunta": (
+                args.get("pergunta")
+                or args.get("mensagem")
+                or args.get("question")
+            ),
+            "opcoes": args.get("opcoes") or args.get("options"),
+        }
+        checkpoint_id = args.get("checkpoint_id")
+        if isinstance(checkpoint_id, str) and len(checkpoint_id) <= 200:
+            # The public activity/SSE projector applies the identifier
+            # allow-list; this only carries the application-owned handle
+            # forward from the live generic interaction.
+            safe_payload["checkpoint_id"] = checkpoint_id
     elif event_type is AgentEventType.MESSAGE:
         text = payload.get("text") or payload.get("content")
         if isinstance(text, str):
@@ -564,7 +689,7 @@ async def _deep_mode_event_generator(
             "O Maestro deve apenas coordenar e apresentar o resultado seguro do filho."
         ),
         chat_history=[],
-        metadata=metadata,
+        metadata={**metadata, **({"turn_id": turn_id} if turn_id else {})},
     )
     
     agent = MaestroAgentService()
@@ -576,7 +701,10 @@ async def _deep_mode_event_generator(
     initial_event = AgentEvent(AgentEventType.THOUGHT, {})
     if activity is not None:
         activity.record_event(workspace_id, turn_id, initial_event)
-    yield {"event": "thought", "data": json.dumps({"summary": "O agente atualizou o raciocínio."})}
+    yield {
+        "event": "thought",
+        "data": _turn_event_data({"summary": "O agente atualizou o raciocínio."}, turn_id),
+    }
     
     try:
         async for raw_agent_event in agent.stream_run(context, db):
@@ -584,6 +712,7 @@ async def _deep_mode_event_generator(
             activity_row = None
             if activity is not None:
                 activity_row = activity.record_event(workspace_id, turn_id, safe_event)
+            parent_event = activity_row is None or activity_row.turn_id == turn_id
             public_payload = public_agent_event_payload(safe_event)
             if activity_row is not None:
                 target_turn = activity_row.turn
@@ -593,42 +722,83 @@ async def _deep_mode_event_generator(
                     "trajectory_kind": target_turn.trajectory_kind,
                     "trajectory_label": target_turn.trajectory_label,
                 })
+                if parent_event and safe_event.event_type is AgentEventType.CHECKPOINT:
+                    turn_status = "awaiting_input"
+                    activity.mark_awaiting_input(workspace_id, turn_id)
+                elif parent_event and (
+                    safe_event.event_type is AgentEventType.PIPELINE_STEP
+                    and safe_event.payload.get("status") in {"cancelled", "stopped"}
+                ):
+                    turn_status = "stopped"
+                elif parent_event and (
+                    safe_event.event_type is AgentEventType.PIPELINE_STEP
+                    and safe_event.payload.get("step") == "agent_run"
+                    and safe_event.payload.get("status") == "completed"
+                ):
+                    turn_status = "completed"
 
             tool_name = safe_event.payload.get("tool_name")
             if safe_event.event_type is AgentEventType.TOOL_CALL and tool_name == "solicitar_decisao_usuario":
-                # Emite evento checkpoint
+                # Legacy domain-tool HITL uses an exception rather than the
+                # generic AGY interaction hook. Project the same safe
+                # checkpoint and persist its awaiting lifecycle so reloads do
+                # not turn this path into a completed turn.
+                checkpoint_event = AgentEvent(
+                    AgentEventType.CHECKPOINT,
+                    {
+                        **safe_event.payload,
+                        "checkpoint_id": "checkpoint_" + str(candidate_id),
+                    },
+                )
+                checkpoint_row = None
+                if activity is not None:
+                    checkpoint_row = activity.record_event(
+                        workspace_id, turn_id, checkpoint_event
+                    )
+                    if checkpoint_row is not None:
+                        turn_status = "awaiting_input"
+                        activity.mark_awaiting_input(workspace_id, turn_id)
+                checkpoint_payload = public_agent_event_payload(checkpoint_event)
+                if checkpoint_row is not None:
+                    checkpoint_target = checkpoint_row.turn
+                    checkpoint_payload.update({
+                        "trajectory_id": checkpoint_target.trajectory_id,
+                        "parent_turn_id": checkpoint_target.parent_turn_id,
+                        "trajectory_kind": checkpoint_target.trajectory_kind,
+                        "trajectory_label": checkpoint_target.trajectory_label,
+                    })
                 yield {
                     "event": "checkpoint",
-                    "data": json.dumps({
-                        **public_agent_event_payload(AgentEvent(AgentEventType.CHECKPOINT, safe_event.payload)),
-                        **{
-                            key: public_payload[key]
-                            for key in ("trajectory_id", "parent_turn_id", "trajectory_kind", "trajectory_label")
-                            if public_payload.get(key) is not None
+                    "data": _turn_event_data(
+                        {
+                            **checkpoint_payload,
                         },
-                        "checkpoint_id": "checkpoint_" + str(candidate_id),
-                    })
+                        turn_id,
+                    )
                 }
             elif safe_event.event_type is AgentEventType.TOOL_RESULT and tool_name == "extrair_tabela_de_precos":
                 # Emit standard tool result first
                 yield {
                     "event": safe_event.event_type.value,
-                    "data": json.dumps(public_payload)
+                    "data": _turn_event_data(public_payload, turn_id)
                 }
                 # Item contents are tool results; expose only an ordinal marker.
                 for idx in range(int(getattr(raw_agent_event, "item_count", 0) or 0)):
                     yield {
                         "event": "maestro:item_extraido",
-                        "data": json.dumps({
+                        "data": _turn_event_data({
                             **({"trajectory_id": public_payload["trajectory_id"]} if public_payload.get("trajectory_id") else {}),
                             "item_index": idx,
-                        })
+                        }, turn_id)
                     }
             else:
                 yield {
                     "event": safe_event.event_type.value,
-                    "data": json.dumps(public_payload)
+                    "data": _turn_event_data(public_payload, turn_id)
                 }
+    except asyncio.CancelledError:
+        turn_status = "stopped"
+        raise
     except Exception as e:
         logger.exception(f"Exception during subagent execution for candidate {candidate_id}: {e}")
         turn_status = "failed"
@@ -637,16 +807,16 @@ async def _deep_mode_event_generator(
             activity.record_event(workspace_id, turn_id, safe_error)
         yield {
             "event": "thought",
-            "data": json.dumps({
-                "summary": "A execução encontrou um erro.",
-            })
+            "data": _turn_event_data({"summary": "A execução encontrou um erro."}, turn_id)
         }
         yield {
             "event": "error",
-            "data": json.dumps({
-                "mensagem": "A execução encontrou um erro.",
-            })
+            "data": _turn_event_data({"mensagem": "A execução encontrou um erro."}, turn_id)
         }
     finally:
         if activity is not None:
+            control = turn_execution_registry.get(turn_id)
+            if control is not None and control.cancel_requested:
+                turn_status = "stopped"
             activity.finish_turn(workspace_id, turn_id, status=turn_status)
+        turn_execution_registry.unregister(turn_id)

@@ -49,4 +49,30 @@ describe('GroupedReasoning safe activity visibility', () => {
     expect(view.getByText('buscar_pncp concluída.')).toBeTruthy();
     expect(view.queryByText('O agente atualizou o raciocínio.')).toBeNull();
   });
+
+  it('labels a cancelled turn as Stopped with its elapsed duration', () => {
+    render(
+      <GroupedReasoning
+        activity={[
+          { id: 1, turn_id: 'turn-1', event_type: 'progress', status: 'cancelled', summary: 'Etapa turn: cancelled.', metadata: { step: 'turn', status: 'cancelled' }, created_at: '2026-08-30T10:00:00Z' },
+        ]}
+        turn={{ id: 'turn-1', outcome_status: 'cancelled', started_at: '2026-08-30T10:00:00Z', completed_at: '2026-08-30T10:00:02Z' }}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /Stopped · 2s/i })).toBeTruthy();
+  });
+
+  it('labels a live checkpoint as Needs your input', () => {
+    render(
+      <GroupedReasoning
+        activity={[
+          { id: 1, turn_id: 'turn-2', event_type: 'checkpoint', status: 'awaiting_input', summary: 'Escolha uma opção.', created_at: '2026-08-30T10:00:00Z' },
+        ]}
+        turn={{ id: 'turn-2', outcome_status: 'awaiting_input', started_at: '2026-08-30T10:00:00Z' }}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /Needs your input/i })).toBeTruthy();
+  });
 });

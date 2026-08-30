@@ -117,6 +117,13 @@ def _safe_activity_metadata(metadata: Any) -> dict[str, Any]:
     if not isinstance(metadata, dict):
         return {}
     safe: dict[str, Any] = {}
+    checkpoint_id = _safe_identifier(metadata.get("checkpoint_id"), limit=200)
+    if checkpoint_id:
+        safe["checkpoint_id"] = checkpoint_id
+    if isinstance(metadata.get("options"), list):
+        options = _safe_checkpoint_options(metadata["options"])
+        if options:
+            safe["options"] = options
     for key in ("tool_name", "step", "status"):
         value = _safe_identifier(metadata.get(key), limit=120)
         if value:
@@ -232,12 +239,19 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
             payload.get("pergunta") or payload.get("mensagem"),
             fallback="O agente aguarda uma decisão.",
         )
+        metadata: dict[str, Any] = {}
+        checkpoint_id = _safe_identifier(payload.get("checkpoint_id"), limit=200)
+        if checkpoint_id:
+            metadata["checkpoint_id"] = checkpoint_id
+        options = _safe_checkpoint_options(payload.get("opcoes"))
+        if options:
+            metadata["options"] = options
         return _with_trajectory(payload, {
             "event_type": "checkpoint",
             "step_id": "checkpoint",
             "status": "awaiting_input",
             "summary": question,
-            "metadata": {},
+            "metadata": metadata,
         })
 
     if kind is AgentEventType.ERROR:
@@ -304,13 +318,20 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
     if kind is AgentEventType.PIPELINE_STEP:
         return _with_trajectory(payload, _safe_progress_metadata(payload))
     if kind is AgentEventType.CHECKPOINT:
-        return _with_trajectory(payload, {
+        result = {
             "pergunta": _bounded_text(
                 payload.get("pergunta") or payload.get("mensagem"),
                 fallback="O agente aguarda uma decisão.",
             ),
             "opcoes": _safe_checkpoint_options(payload.get("opcoes")),
-        })
+        }
+        checkpoint_id = _safe_identifier(payload.get("checkpoint_id"), limit=200)
+        if checkpoint_id:
+            # This is the application checkpoint handle needed to submit a
+            # response. It is safe to expose; provider interaction objects
+            # and their payloads remain excluded from the projection.
+            result["checkpoint_id"] = checkpoint_id
+        return _with_trajectory(payload, result)
     if kind is AgentEventType.ERROR:
         return _with_trajectory(payload, {"mensagem": "A execução encontrou um erro."})
     if kind is AgentEventType.MESSAGE:
@@ -464,15 +485,45 @@ class TurnActivityService:
             workspace_id=workspace_id,
         ).one_or_none()
         if turn is not None:
-            turn.completed_at = datetime.now(timezone.utc)
+            # An input-required turn remains live until the answer or a
+            # cancellation arrives.  Do not make a resumable-looking row
+            # appear terminal merely because its current stream iteration
+            # yielded a checkpoint.
+            turn.completed_at = (
+                None
+                if safe_status == "awaiting_input"
+                else datetime.now(timezone.utc)
+            )
             turn.outcome_status = safe_status
             turn.conversation_id = self._conversation_id(workspace_id, conversation_id) or turn.conversation_id
             self.db.commit()
-            WorkspaceTrajectoryService(self.db).finish_children(
-                workspace_id,
-                turn.id,
-                status=safe_status,
+            if safe_status != "awaiting_input":
+                WorkspaceTrajectoryService(self.db).finish_children(
+                    workspace_id,
+                    turn.id,
+                    status=safe_status,
+                )
+        return turn
+
+    def mark_awaiting_input(
+        self,
+        workspace_id: str,
+        turn_id: str,
+        *,
+        conversation_id: Optional[str] = None,
+    ) -> Optional[WorkspaceTurn]:
+        """Persist a live checkpoint without closing the turn lifecycle."""
+        turn = self.db.query(WorkspaceTurn).filter_by(
+            id=turn_id,
+            workspace_id=workspace_id,
+        ).one_or_none()
+        if turn is not None and turn.outcome_status == "running":
+            turn.outcome_status = "awaiting_input"
+            turn.conversation_id = (
+                self._conversation_id(workspace_id, conversation_id)
+                or turn.conversation_id
             )
+            self.db.commit()
         return turn
 
     def list_activity(

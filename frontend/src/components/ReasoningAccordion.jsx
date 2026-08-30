@@ -22,6 +22,9 @@ export default function ReasoningAccordion({
   subagentId = null,
   defaultExpanded = false,
   isStreaming = false,
+  outcomeStatus = null,
+  startedAt = null,
+  completedAt = null,
   onCitationClick,
   onInspectSubagent
 }) {
@@ -86,11 +89,18 @@ export default function ReasoningAccordion({
 
   if (filteredThoughts.length === 0) return null;
 
-  const firstThoughtAt = new Date(filteredThoughts[0].timestamp || Date.now()).getTime();
-  const elapsed = formatElapsed((isStreaming ? now : (completedAtRef.current || now)) - firstThoughtAt);
-  const statusLabel = isStreaming
+  const firstThoughtAt = new Date(startedAt || filteredThoughts[0].timestamp || Date.now()).getTime();
+  const completedAtValue = completedAt ? new Date(completedAt).getTime() : completedAtRef.current;
+  const elapsed = formatElapsed(Math.max(0, (isStreaming ? now : (completedAtValue || now)) - firstThoughtAt));
+  const statusLabel = isStreaming || outcomeStatus === 'running'
     ? `Pensando · ${filteredThoughts.length} passo${filteredThoughts.length === 1 ? '' : 's'}`
-    : `Trabalhou por ${elapsed}`;
+    : outcomeStatus === 'awaiting_input'
+      ? `Needs your input · ${elapsed}`
+      : outcomeStatus === 'cancelled' || outcomeStatus === 'stopped'
+        ? `Stopped · ${elapsed}`
+        : outcomeStatus === 'failed'
+          ? `Failed · ${elapsed}`
+          : `Trabalhou por ${elapsed}`;
   const trajectory = filteredThoughts.find((thought) => thought.trajectory_id) || {};
   const displayLabel = trajectory.trajectory_label
     || (trajectory.trajectory_id ? 'Trajetória filha' : (subagentId ? `Subagente ${subagentId}` : 'Agente'));
@@ -173,6 +183,7 @@ export default function ReasoningAccordion({
 export function GroupedReasoning({
   thoughts = [],
   activity,
+  turn = null,
   showReasoning = true,
   isStreaming = false,
   onCitationClick,
@@ -201,6 +212,16 @@ export function GroupedReasoning({
   // standalone component's legacy thoughts-only behavior.
   const visibleThoughts = hasActivityProjection ? normalizedActivity : thoughts;
 
+  const outcomeStatus = turn?.outcome_status || (() => {
+    const latest = [...(Array.isArray(activity) ? activity : [])].reverse().find((item) => item);
+    if (!latest) return null;
+    if (latest.event_type === 'checkpoint' || latest.status === 'awaiting_input') return 'awaiting_input';
+    if (latest.event_type === 'error' || latest.status === 'failed') return 'failed';
+    if (latest.status === 'cancelled' || latest.status === 'stopped') return 'stopped';
+    if (latest.event_type === 'progress' && latest.metadata?.step === 'agent_run' && latest.status === 'completed') return 'completed';
+    return null;
+  })();
+
   const subagentIds = useMemo(() => {
     const ids = new Set();
     visibleThoughts.forEach((t) => {
@@ -218,6 +239,9 @@ export function GroupedReasoning({
         thoughts={visibleThoughts}
         subagentId={null}
         isStreaming={isStreaming}
+        outcomeStatus={outcomeStatus}
+        startedAt={turn?.started_at}
+        completedAt={turn?.completed_at}
         onCitationClick={onCitationClick}
         onInspectSubagent={onInspectSubagent}
       />
@@ -229,6 +253,9 @@ export function GroupedReasoning({
           thoughts={visibleThoughts}
           subagentId={id}
           isStreaming={isStreaming}
+          outcomeStatus={outcomeStatus}
+          startedAt={turn?.started_at}
+          completedAt={turn?.completed_at}
           onCitationClick={onCitationClick}
           onInspectSubagent={onInspectSubagent}
         />

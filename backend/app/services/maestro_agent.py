@@ -1,5 +1,6 @@
 import os
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -19,6 +20,9 @@ from app.llm.router import RouterLLM
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
 from app.services.workspace_trajectory import normalize_sdk_trajectory_id
+from app.services.turn_control import TurnControl, turn_execution_registry
+
+from google.antigravity.hooks import hooks as agy_hooks
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +215,8 @@ class WorkspaceAgentRuntime:
 
     async def stream_run(self, context: AgentInputContext, db: Optional[Session] = None,
                          conversation_id: Optional[str] = None,
-                         conversation_record_id: Optional[str] = None) -> AsyncGenerator[AgentEvent, None]:
+                         conversation_record_id: Optional[str] = None,
+                         turn_control: Optional[TurnControl] = None) -> AsyncGenerator[AgentEvent, None]:
         tools = context.tools
         if not tools and db is not None:
             tools = create_domain_tools(db=db, workspace_id=context.workspace_id)
@@ -248,8 +253,11 @@ class WorkspaceAgentRuntime:
                         db.commit()
         saved_id = conversation_id if conversation_id is not None else context.session_id
         validate_saved_agent_conversation_id(saved_id)
+        if turn_control is None:
+            turn_control = turn_execution_registry.get(context.metadata.get("turn_id"))
         bridge = self._bridge_factory(router=self.llm, model="router-maestro")
         response = None
+        response_consumer = None
         try:
             with bridge:
                 harness_base_url = getattr(bridge, "harness_base_url", None)
@@ -264,11 +272,23 @@ class WorkspaceAgentRuntime:
                     system_instructions=context.metadata.get("system_prompt", ""),
                     capabilities=CapabilitiesConfig(
                         enable_subagents=True,
-                        enabled_tools=[agy_types.BuiltinTools.START_SUBAGENT],
+                        enabled_tools=(
+                            [agy_types.BuiltinTools.START_SUBAGENT]
+                            + (
+                                [agy_types.BuiltinTools.ASK_QUESTION]
+                                if turn_control is not None
+                                else []
+                            )
+                        ),
                         compaction_threshold=50000,
                     ),
                     tools=tools,
                     subagents=[self._deep_analysis_subagent()],
+                    hooks=(
+                        [agy_hooks.on_interaction(turn_control.handle_interaction)]
+                        if turn_control is not None
+                        else []
+                    ),
                     conversation_id=saved_id,
                     save_dir=storage_path,
                     session_continuation_mode=(
@@ -300,6 +320,8 @@ class WorkspaceAgentRuntime:
                     persist_active_identity()
                     try:
                         response = await agent.chat(context.user_message)
+                        if turn_control is not None:
+                            await turn_control.attach_response(response)
                     except BaseException:
                         persist_active_identity()
                         raise
@@ -307,26 +329,73 @@ class WorkspaceAgentRuntime:
                     try:
                         conversation = getattr(agent, "conversation", None)
                         receive_steps = getattr(conversation, "receive_steps", None)
-                        if callable(receive_steps):
-                            async for step in receive_steps():
-                                persist_active_identity()
-                                for event in self._events_for_step(step):
-                                    yield event
+                        if turn_control is None:
+                            if callable(receive_steps):
+                                async for step in receive_steps():
+                                    persist_active_identity()
+                                    for event in self._events_for_step(step):
+                                        yield event
+                            else:
+                                async for chunk in response.chunks:
+                                    persist_active_identity()
+                                    yield self._event_for(chunk)
                         else:
-                            async for chunk in response.chunks:
-                                persist_active_identity()
-                                yield self._event_for(chunk)
+                            async def consume_response():
+                                try:
+                                    if callable(receive_steps):
+                                        async for step in receive_steps():
+                                            persist_active_identity()
+                                            for event in self._events_for_step(step):
+                                                await turn_control.publish_event(event)
+                                    else:
+                                        async for chunk in response.chunks:
+                                            persist_active_identity()
+                                            await turn_control.publish_event(self._event_for(chunk))
+                                except asyncio.CancelledError as exc:
+                                    await turn_control.publish_error(exc)
+                                except Exception as exc:
+                                    await turn_control.publish_error(exc)
+                                finally:
+                                    await turn_control.publish_done()
+
+                            response_consumer = asyncio.create_task(consume_response())
+                            while True:
+                                item_type, item = await turn_control.next_event()
+                                if item_type == "event":
+                                    yield item
+                                    continue
+                                if item_type == "done":
+                                    break
+                                if turn_control.cancel_requested:
+                                    yield AgentEvent(
+                                        AgentEventType.PIPELINE_STEP,
+                                        {"step": "turn", "status": "stopped"},
+                                    )
+                                    break
+                                if isinstance(item, asyncio.CancelledError):
+                                    raise item
+                                raise item
+                            if not turn_control.cancel_requested:
+                                yield AgentEvent(
+                                    AgentEventType.PIPELINE_STEP,
+                                    {"step": "agent_run", "status": "completed"},
+                                )
                     finally:
+                        if response_consumer is not None and not response_consumer.done():
+                            response_consumer.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await response_consumer
                         persist_active_identity()
-                    yield AgentEvent(
-                        AgentEventType.PIPELINE_STEP,
-                        {"step": "agent_run", "status": "completed"},
-                    )
+                    if turn_control is None:
+                        yield AgentEvent(
+                            AgentEventType.PIPELINE_STEP,
+                            {"step": "agent_run", "status": "completed"},
+                        )
         except asyncio.CancelledError:
             if response is not None:
                 try:
-                    await response.cancel()
-                except Exception:
+                    await asyncio.shield(response.cancel())
+                except BaseException:
                     logger.debug("Unable to cancel AGY response cleanly", exc_info=True)
             raise
         except HitlCheckpointInterrupt:

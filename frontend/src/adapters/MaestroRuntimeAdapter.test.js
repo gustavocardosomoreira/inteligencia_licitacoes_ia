@@ -233,6 +233,36 @@ describe('workspace chat persistence', () => {
       { id: 'persisted-reasoning-7', text: 'Raciocínio salvo.' },
     ]);
   });
+
+  it('hydrates only the durable turn lifecycle fields', () => {
+    expect(hydrateWorkspaceTurns([
+      {
+        id: 'turn-1',
+        outcome_status: 'cancelled',
+        started_at: '2026-08-30T10:00:00Z',
+        completed_at: '2026-08-30T10:00:02Z',
+        provider_payload: 'must not reach the UI',
+      },
+      { id: 'turn-2', outcome_status: 'unknown' },
+    ])).toEqual([
+      {
+        id: 'turn-1',
+        workspace_id: undefined,
+        conversation_id: undefined,
+        started_at: '2026-08-30T10:00:00Z',
+        completed_at: '2026-08-30T10:00:02Z',
+        outcome_status: 'cancelled',
+      },
+      {
+        id: 'turn-2',
+        workspace_id: undefined,
+        conversation_id: undefined,
+        started_at: null,
+        completed_at: null,
+        outcome_status: 'failed',
+      },
+    ]);
+  });
 });
 
 describe('isDeepAnalysisIntent - prompt intent detection', () => {

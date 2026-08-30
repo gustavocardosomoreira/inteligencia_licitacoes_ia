@@ -11,8 +11,9 @@ from app.domain.models import ContratacaoPNCP
 from app.services.workspace_service import WorkspaceService
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
-from app.db.workspace_models import Workspace, WorkspaceConversationLease
+from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease, WorkspaceTurn
 from app.services.turn_activity import TurnActivityService
+from app.services.turn_control import turn_execution_registry
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.pool import StaticPool
@@ -675,5 +676,58 @@ def test_workspace_chat_stream_rejects_an_invalid_saved_agent_conversation(clien
     assert response.json() == {
         "detail": "A conversa salva do agente é inválida e não pode ser retomada."
     }
+
+
+def test_turn_cancel_endpoint_invokes_live_control(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn_id = TurnActivityService(db_session).start_turn(
+        workspace_id, conversation_id=conversation.id
+    )
+    control = turn_execution_registry.register(workspace_id, turn_id)
+
+    response = client.post(f"/api/workspace/{workspace_id}/turns/{turn_id}/cancel")
+
+    assert response.status_code == 200
+    assert response.json() == {"turn_id": turn_id, "status": "stopped"}
+    assert control.cancel_requested is True
+    assert db_session.query(WorkspaceTurn).filter_by(id=turn_id).one().outcome_status == "stopped"
+    turn_execution_registry.unregister(turn_id)
+
+
+def test_turn_input_endpoint_explains_process_restart_limitation(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn = WorkspaceTurn(
+        id="turn-awaiting-restart",
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        outcome_status="awaiting_input",
+        started_at=datetime.now(timezone.utc),
+    )
+    db_session.add(turn)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/turns/{turn.id}/input",
+        json={"checkpoint_id": "input-checkpoint", "answer": "continuar"},
+    )
+
+    assert response.status_code == 409
+    assert "reinício" in response.json()["detail"]
 
 

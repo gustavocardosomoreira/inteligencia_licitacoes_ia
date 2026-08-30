@@ -9,8 +9,10 @@ from unittest.mock import MagicMock, patch
 from sqlalchemy.pool import StaticPool
 from app.db.session import get_db
 from app.db.models import Base
-from app.db.workspace_models import Base as WorkspaceBase, Workspace, WorkspaceCandidate
+from app.db.workspace_models import Base as WorkspaceBase, Workspace, WorkspaceCandidate, WorkspaceConversation
 from app.domain.agent_contract import AgentEvent, AgentEventType
+from app.services.turn_activity import TurnActivityService
+from app.services.turn_control import turn_execution_registry
 
 engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
 TestingSessionLocal = sessionmaker(bind=engine)
@@ -150,3 +152,83 @@ def test_maestro_agent_yields_raciocinio_and_tool_call():
     event_types = [e.event_type.value for e in events]
     assert "thought" in event_types
     assert "tool_call" in event_types
+
+
+def test_analysis_disconnect_persists_stopped_turn():
+    from app.api.analysis_stream import _analysis_event_generator
+
+    db = TestingSessionLocal()
+    workspace_id = "ws-disconnect-turn"
+    db.add(Workspace(id=workspace_id, descricao_necessidade="WS", criterios_json="{}", status="ready"))
+    db.add(WorkspaceConversation(id="conversation-disconnect", workspace_id=workspace_id))
+    db.commit()
+    turn_id = TurnActivityService(db).start_turn(
+        workspace_id,
+        conversation_id="conversation-disconnect",
+    )
+    turn_execution_registry.register(workspace_id, turn_id)
+
+    async def fake_stream_run(context, db=None):
+        raise asyncio.CancelledError()
+        yield  # pragma: no cover - keeps this an async generator
+
+    async def run_gen():
+        with patch("app.api.analysis_stream.MaestroAgentService") as mock_agent_cls:
+            mock_agent_cls.return_value.stream_run.side_effect = fake_stream_run
+            async for _event in _analysis_event_generator(workspace_id, db, turn_id=turn_id):
+                pass
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run_gen())
+
+    assert db.query(WorkspaceCandidate).count() == 0
+    turn = TurnActivityService(db).list_turns(workspace_id, turn_id=turn_id)[0]
+    assert turn.outcome_status == "stopped"
+    assert turn.completed_at is not None
+    assert turn_execution_registry.get(turn_id) is None
+    db.close()
+
+
+def test_live_checkpoint_answer_finishes_the_same_turn_as_completed():
+    from app.api.analysis_stream import _analysis_event_generator
+
+    db = TestingSessionLocal()
+    workspace_id = "ws-live-checkpoint-complete"
+    conversation_id = "conversation-live-checkpoint"
+    db.add(Workspace(id=workspace_id, descricao_necessidade="WS", criterios_json="{}", status="ready"))
+    db.add(WorkspaceConversation(id=conversation_id, workspace_id=workspace_id))
+    db.commit()
+    turn_id = TurnActivityService(db).start_turn(
+        workspace_id,
+        conversation_id=conversation_id,
+    )
+    turn_execution_registry.register(workspace_id, turn_id)
+
+    async def fake_stream_run(context, db=None):
+        yield AgentEvent(
+            AgentEventType.CHECKPOINT,
+            {"pergunta": "Continuar?", "opcoes": []},
+        )
+        yield AgentEvent(
+            AgentEventType.PIPELINE_STEP,
+            {"step": "agent_run", "status": "completed"},
+        )
+
+    async def run_gen():
+        with patch("app.api.analysis_stream.MaestroAgentService") as mock_agent_cls:
+            mock_agent_cls.return_value.stream_run = fake_stream_run
+            return [
+                event
+                async for event in _analysis_event_generator(
+                    workspace_id,
+                    db,
+                    turn_id=turn_id,
+                )
+            ]
+
+    events = asyncio.run(run_gen())
+    turn = TurnActivityService(db).list_turns(workspace_id, turn_id=turn_id)[0]
+    assert [event["event"] for event in events] == ["checkpoint", "pipeline_step"]
+    assert turn.outcome_status == "completed"
+    assert turn.completed_at is not None
+    db.close()

@@ -16,6 +16,7 @@ from app.db.models import Base
 from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.services.turn_activity import (
     TurnActivityService,
+    public_agent_event_payload,
     project_agent_event,
     serialize_activity,
     serialize_turn,
@@ -68,6 +69,66 @@ def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload
     assert "secret" not in json.dumps(thought)
     assert "private query" not in json.dumps(tool_call)
     assert "provider-signature" not in json.dumps(tool_call)
+
+
+def test_live_checkpoint_projection_keeps_only_safe_application_handle():
+    safe = public_agent_event_payload(
+        AgentEvent(
+            AgentEventType.CHECKPOINT,
+            {
+                "checkpoint_id": "input-abc123",
+                "pergunta": "Qual escopo?",
+                "opcoes": [{"id": "full", "label": "Completo", "secret": "x"}],
+                "interaction": {"provider_payload": "must not leak"},
+            },
+        )
+    )
+    assert safe == {
+        "checkpoint_id": "input-abc123",
+        "pergunta": "Qual escopo?",
+        "opcoes": [{"id": "full", "label": "Completo"}],
+    }
+    assert "provider_payload" not in json.dumps(safe)
+    assert public_agent_event_payload(
+        AgentEvent(AgentEventType.CHECKPOINT, {"checkpoint_id": "unsafe/id"})
+    ) == {
+        "pergunta": "O agente aguarda uma decisão.",
+        "opcoes": [],
+    }
+
+
+def test_checkpoint_activity_keeps_safe_resume_handle_and_options(db_session):
+    workspace = Workspace(
+        id="checkpoint-activity-workspace",
+        descricao_necessidade="notebooks",
+        criterios_json="{}",
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn("checkpoint-activity-workspace")
+
+    row = service.record_event(
+        "checkpoint-activity-workspace",
+        turn_id,
+        AgentEvent(
+            AgentEventType.CHECKPOINT,
+            {
+                "checkpoint_id": "input-safe-1",
+                "pergunta": "Qual escopo?",
+                "opcoes": [{"id": "full", "label": "Completo", "secret": "omit"}],
+                "interaction": {"provider_payload": "omit"},
+            },
+        ),
+    )
+
+    assert json.loads(row.metadata_json) == {
+        "checkpoint_id": "input-safe-1",
+        "options": [{"id": "full", "label": "Completo"}],
+    }
+    serialized = serialize_activity(row)
+    assert serialized["metadata"] == json.loads(row.metadata_json)
+    assert "provider_payload" not in json.dumps(serialized, default=str)
 
 
 def test_activity_service_assigns_ordered_turn_events_and_safe_metadata(db_session):
@@ -177,6 +238,28 @@ def test_activity_turns_are_owned_by_conversation_and_cascade_on_delete(db_sessi
     db_session.commit()
     assert db_session.query(WorkspaceTurn).filter_by(id=turn_id).one_or_none() is None
     assert db_session.query(WorkspaceTurnActivity).filter_by(turn_id=turn_id).one_or_none() is None
+
+
+def test_mark_awaiting_input_keeps_turn_open_until_answered(db_session):
+    workspace = Workspace(
+        id="awaiting-input-workspace",
+        descricao_necessidade="objeto",
+        criterios_json="{}",
+    )
+    conversation = WorkspaceConversation(id="awaiting-input-conversation", workspace=workspace)
+    db_session.add_all([workspace, conversation])
+    db_session.commit()
+
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn(workspace.id, conversation_id=conversation.id)
+    service.mark_awaiting_input(workspace.id, turn_id, conversation_id=conversation.id)
+
+    turn = db_session.query(WorkspaceTurn).filter_by(id=turn_id).one()
+    assert turn.outcome_status == "awaiting_input"
+    assert turn.completed_at is None
+
+    service.finish_turn(workspace.id, turn_id, status="completed")
+    assert db_session.query(WorkspaceTurn).filter_by(id=turn_id).one().outcome_status == "completed"
 
 
 def test_activity_serialization_is_defensive_against_unsafe_legacy_rows(db_session):

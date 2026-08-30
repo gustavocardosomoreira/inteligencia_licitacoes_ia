@@ -273,13 +273,24 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
     { id: 'apenas_100', label: 'Manter Apenas MATCH 100%', desc: 'Descarta parciais e restringe a candidatos idênticos' },
     { id: 'redirecionar', label: 'Redirecionar Foco da Pesquisa', desc: 'Especificar critérios ou filtros adicionais por texto livre' },
   ];
-
   const dynamicOptions = checkpointData?.opcoes && Array.isArray(checkpointData.opcoes) && checkpointData.opcoes.length > 0
-    ? checkpointData.opcoes
+    ? checkpointData.opcoes.map((option, index) => {
+        if (typeof option === 'string') return { id: option, label: option };
+        return {
+          ...option,
+          id: option?.id || option?.value || `option-${index}`,
+          label: option?.label || option?.text || option?.value || option?.id || `Opção ${index + 1}`,
+        };
+      })
     : defaultOptions;
 
   const [selectedOption, setSelectedOption] = useState(dynamicOptions[0]?.id || 'expandir');
   const [customText, setCustomText] = useState('');
+
+  useEffect(() => {
+    setSelectedOption(dynamicOptions[0]?.id || 'expandir');
+    setCustomText('');
+  }, [checkpointData?.checkpoint_id]);
 
   if (!isOpen) return null;
 
@@ -328,7 +339,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
 
         <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div style={{ fontSize: '12px', fontWeight: '600', color: '#f8fafc', lineHeight: '1.45' }}>
-            {checkpointData?.mensagem || 'Há dúvidas de compatibilidade em itens parciais para fechar o quórum legal. Como deseja prosseguir?'}
+            {checkpointData?.mensagem || checkpointData?.pergunta || checkpointData?.question || 'Há dúvidas de compatibilidade em itens parciais para fechar o quórum legal. Como deseja prosseguir?'}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -358,7 +369,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
                 />
                 <div>
                   <div style={{ fontSize: '11.5px', fontWeight: '700', color: selectedOption === opt.id ? '#38bdf8' : '#ffffff' }}>
-                    {opt.label}
+                    {opt.label || opt.text || opt.value || opt.id}
                   </div>
                   {opt.desc && <div style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '2px' }}>{opt.desc}</div>}
                 </div>
@@ -629,7 +640,25 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
 
   const adapter = useMaestroRuntimeAdapter({ workspaceId: currentWorkspace?.id });
-  const { runtime, messages, activity, thoughts, turns, isRunning, onNewMessage } = adapter;
+  const {
+    runtime,
+    messages,
+    activity,
+    thoughts,
+    turns,
+    isRunning,
+    activeTurn,
+    onNewMessage,
+    cancelTurn,
+  } = adapter;
+
+  const handleCancelTurn = () => {
+    if (typeof cancelTurn === 'function') {
+      void cancelTurn();
+    } else {
+      void cancelDeepAnalysis();
+    }
+  };
 
   const [isMinimized, setIsMinimized] = useState(true);
   const draftRef = useRef('');
@@ -782,6 +811,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
       case 'checkpoint': return '#eab308';
       case 'concluido': return '#22c55e';
       case 'erro': return '#ef4444';
+      case 'parado': return '#f97316';
       default: return '#0284c7';
     }
   };
@@ -1002,6 +1032,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                   <><Sparkles size={11} color="#eab308" /> Checkpoint</>
                 ) : analysisStatus === 'concluido' ? (
                   <><CheckCircle2 size={11} color="#22c55e" /> Concluído</>
+                ) : analysisStatus === 'parado' ? (
+                  <><AlertCircle size={11} color="#f97316" /> Stopped</>
                 ) : (
                   <><AlertCircle size={11} color="#ef4444" /> Erro</>
                 )}
@@ -1010,10 +1042,10 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            {(isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando') && (
+            {(isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando' || analysisStatus === 'checkpoint') && (
               <button
                 type="button"
-                onClick={cancelDeepAnalysis}
+                onClick={handleCancelTurn}
                 className="codex-pill-btn codex-pill-btn-secondary interactive-btn"
                 style={{ padding: '6px 12px', minHeight: '36px', fontSize: '11px', fontWeight: '600', color: '#ef4444', borderColor: '#ef4444' }}
               >
@@ -1112,6 +1144,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           {(activity?.length > 0 || (!Array.isArray(activity) && showThinking && thoughts.length > 0)) && (
             <GroupedReasoning
               activity={activity}
+              turn={activeTurn}
               showReasoning={showThinking}
               thoughts={thoughts.map((t, i) =>
                 typeof t === 'string'

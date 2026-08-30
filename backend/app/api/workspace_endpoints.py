@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 
 from app.db.session import get_db
+from app.db.workspace_models import WorkspaceTurn
 from app.domain.agent_contract import AgentEventType
 from app.services.workspace_service import WorkspaceService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
@@ -20,6 +21,7 @@ from app.services.turn_activity import (
     serialize_activity,
     serialize_turn,
 )
+from app.services.turn_control import turn_execution_registry
 
 logger = logging.getLogger(__name__)
 
@@ -800,6 +802,120 @@ def _candidate_reference_from_message(message: str) -> Optional[str]:
     match = _CANDIDATE_REFERENCE.search(message or "")
     return match.group(0) if match else None
 
+class TurnInputRequest(BaseModel):
+    """Generic answer for a live supported agent interaction."""
+
+    checkpoint_id: str = Field(..., min_length=1, max_length=200)
+    answer: Optional[str] = Field(default=None, max_length=2_000)
+    resposta: Optional[str] = Field(default=None, max_length=2_000)
+    freeform_response: Optional[str] = Field(default=None, max_length=2_000)
+    selected_option_ids: Optional[List[str]] = Field(default=None, max_length=20)
+
+    def resolved_answer(self) -> Optional[str]:
+        if self.answer is not None:
+            return self.answer
+        return self.resposta if self.resposta is not None else self.freeform_response
+
+
+def _workspace_turn_or_404(db: Session, workspace_id: str, turn_id: str) -> WorkspaceTurn:
+    turn = db.query(WorkspaceTurn).filter_by(
+        id=turn_id,
+        workspace_id=workspace_id,
+    ).one_or_none()
+    if turn is None:
+        raise HTTPException(status_code=404, detail="Turn não encontrado")
+    return turn
+
+
+def _restart_limited_detail() -> str:
+    return (
+        "Esta interação não pode ser retomada após o reinício do processo; "
+        "o estado vivo do agente não está disponível. Inicie um novo turno."
+    )
+
+
+async def _cancel_workspace_turn(
+    workspace_id: str,
+    turn_id: str,
+    db: Session,
+):
+    turn = _workspace_turn_or_404(db, workspace_id, turn_id)
+    if turn.outcome_status not in {"running", "awaiting_input"}:
+        raise HTTPException(status_code=409, detail="O turno já foi finalizado.")
+    control = turn_execution_registry.get(turn_id)
+    if control is None:
+        raise HTTPException(status_code=409, detail=_restart_limited_detail())
+    await control.cancel()
+    TurnActivityService(db).finish_turn(
+        workspace_id,
+        turn_id,
+        status="stopped",
+        conversation_id=turn.conversation_id,
+    )
+    return {"turn_id": turn_id, "status": "stopped"}
+
+
+async def _answer_workspace_turn(
+    workspace_id: str,
+    turn_id: str,
+    req: TurnInputRequest,
+    db: Session,
+):
+    turn = _workspace_turn_or_404(db, workspace_id, turn_id)
+    control = turn_execution_registry.get(turn_id)
+    if control is None:
+        if turn.outcome_status in {"running", "awaiting_input"}:
+            raise HTTPException(status_code=409, detail=_restart_limited_detail())
+        raise HTTPException(status_code=409, detail="O turno não está aguardando entrada.")
+    if turn.outcome_status not in {"running", "awaiting_input"}:
+        raise HTTPException(status_code=409, detail="O turno não está aguardando entrada.")
+    accepted = await control.answer(
+        req.checkpoint_id,
+        req.resolved_answer(),
+        selected_option_ids=req.selected_option_ids,
+        freeform_response=req.freeform_response,
+    )
+    if not accepted:
+        raise HTTPException(
+            status_code=409,
+            detail="A interação não está mais aguardando esta resposta.",
+        )
+    return {"turn_id": turn_id, "status": "accepted"}
+
+
+@router.post("/{workspace_id}/turns/{turn_id}/cancel", summary="Cancelar um turno ativo")
+async def cancel_workspace_turn(
+    workspace_id: str,
+    turn_id: str,
+    db: Session = Depends(get_db),
+):
+    return await _cancel_workspace_turn(workspace_id, turn_id, db)
+
+
+@router.post("/{workspace_id}/turns/{turn_id}/input", summary="Responder a uma interação ativa")
+async def answer_workspace_turn(
+    workspace_id: str,
+    turn_id: str,
+    req: TurnInputRequest,
+    db: Session = Depends(get_db),
+):
+    return await _answer_workspace_turn(workspace_id, turn_id, req, db)
+
+
+# Short aliases keep the generic turn controls usable by older clients.
+router.add_api_route(
+    "/{workspace_id}/turn/{turn_id}/cancel",
+    cancel_workspace_turn,
+    methods=["POST"],
+    include_in_schema=False,
+)
+router.add_api_route(
+    "/{workspace_id}/turn/{turn_id}/input",
+    answer_workspace_turn,
+    methods=["POST"],
+    include_in_schema=False,
+)
+
 @router.post("/{workspace_id}/agent-task", summary="Executar instrução em linguagem natural pelo Agente")
 def run_agent_task(
     workspace_id: str,
@@ -820,6 +936,7 @@ def _workspace_agent_context(
     message: str,
     candidate_id: Optional[int] = None,
     conversation=None,
+    turn_id: Optional[str] = None,
     *,
     db: Optional[Session] = None,
     service: Optional[WorkspaceService] = None,
@@ -851,7 +968,7 @@ def _workspace_agent_context(
             if candidate_id is not None else message
         ),
         session_id=conversation.sdk_conversation_id if conversation else ws.sdk_conversation_id,
-        metadata=metadata,
+        metadata={**metadata, **({"turn_id": turn_id} if turn_id else {})},
     )
 
 
@@ -889,6 +1006,7 @@ async def workspace_chat(
         workspace_id,
         conversation_id=conversation.id,
     )
+    turn_execution_registry.register(workspace_id, turn_id)
     turn_status = "completed"
     text = []
     try:
@@ -901,6 +1019,7 @@ async def workspace_chat(
                 conversation,
                 db=db,
                 service=service,
+                turn_id=turn_id,
             ),
             db=db,
         ):
@@ -911,11 +1030,34 @@ async def workspace_chat(
                     status_code=502,
                     detail=public_runtime_error_message(event.payload.get("mensagem")),
                 )
+            if (
+                event.event_type is AgentEventType.PIPELINE_STEP
+                and event.payload.get("status") in {"cancelled", "stopped"}
+            ):
+                turn_status = "stopped"
+            elif event.event_type is AgentEventType.CHECKPOINT:
+                turn_status = "awaiting_input"
+            elif (
+                event.event_type is AgentEventType.PIPELINE_STEP
+                and event.payload.get("step") == "agent_run"
+                and event.payload.get("status") == "completed"
+            ):
+                turn_status = "completed"
+            if event.event_type is AgentEventType.CHECKPOINT:
+                activity.mark_awaiting_input(
+                    workspace_id,
+                    turn_id,
+                    conversation_id=conversation.id,
+                )
             if event.event_type is AgentEventType.MESSAGE:
                 text.append(event.payload.get("text", ""))
         return {"response": "".join(text)}
     finally:
+        control = turn_execution_registry.get(turn_id)
+        if control is not None and control.cancel_requested:
+            turn_status = "stopped"
         activity.finish_turn(workspace_id, turn_id, status=turn_status)
+        turn_execution_registry.unregister(turn_id)
         await lease.close()
 
 @router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
@@ -953,6 +1095,7 @@ async def workspace_chat_stream(
         workspace_id,
         conversation_id=conversation.id,
     )
+    turn_execution_registry.register(workspace_id, turn_id)
 
     async def chat_event_generator() -> AsyncGenerator[dict, None]:
         from app.services.maestro_agent import MaestroAgentService
@@ -967,12 +1110,32 @@ async def workspace_chat_stream(
                     conversation,
                     db=db,
                     service=service,
+                    turn_id=turn_id,
                 ),
                 db=db,
             ):
                 activity_row = activity.record_event(workspace_id, turn_id, event)
-                if event.event_type is AgentEventType.ERROR:
+                parent_event = activity_row.turn_id == turn_id
+                if parent_event and event.event_type is AgentEventType.ERROR:
                     turn_status = "failed"
+                elif parent_event and event.event_type is AgentEventType.CHECKPOINT:
+                    turn_status = "awaiting_input"
+                    activity.mark_awaiting_input(
+                        workspace_id,
+                        turn_id,
+                        conversation_id=conversation.id,
+                    )
+                elif parent_event and (
+                    event.event_type is AgentEventType.PIPELINE_STEP
+                    and event.payload.get("status") in {"cancelled", "stopped"}
+                ):
+                    turn_status = "stopped"
+                elif parent_event and (
+                    event.event_type is AgentEventType.PIPELINE_STEP
+                    and event.payload.get("step") == "agent_run"
+                    and event.payload.get("status") == "completed"
+                ):
+                    turn_status = "completed"
                 payload = public_agent_event_payload(event)
                 payload.update({
                     "turn_id": turn_id,
@@ -991,10 +1154,14 @@ async def workspace_chat_stream(
                 yield {"event": event.event_type.value,
                        "data": json.dumps(payload, ensure_ascii=False)}
         except asyncio.CancelledError:
-            turn_status = "cancelled"
+            turn_status = "stopped"
             raise
         finally:
+            control = turn_execution_registry.get(turn_id)
+            if control is not None and control.cancel_requested:
+                turn_status = "stopped"
             activity.finish_turn(workspace_id, turn_id, status=turn_status)
+            turn_execution_registry.unregister(turn_id)
 
     return EventSourceResponse(
         leased_event_stream(lease, chat_event_generator()),
