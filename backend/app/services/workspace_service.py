@@ -5,9 +5,9 @@ import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Dict, Any, Mapping, Optional, Sequence
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.db.workspace_models import (
     Workspace,
@@ -121,6 +121,30 @@ class WorkspaceService:
 
         candidates = (
             db.query(WorkspaceCandidate)
+            .options(
+                load_only(
+                    WorkspaceCandidate.id,
+                    WorkspaceCandidate.workspace_id,
+                    WorkspaceCandidate.numero_controle_pncp,
+                    WorkspaceCandidate.title,
+                    WorkspaceCandidate.description,
+                    WorkspaceCandidate.orgao_nome,
+                    WorkspaceCandidate.uf,
+                    WorkspaceCandidate.tipo_documento,
+                    WorkspaceCandidate.data_publicacao,
+                    WorkspaceCandidate.data_encerramento_proposta,
+                    WorkspaceCandidate.valor_estimado,
+                    WorkspaceCandidate.valor_homologado,
+                    WorkspaceCandidate.situacao,
+                    WorkspaceCandidate.triagem_resultado,
+                    WorkspaceCandidate.user_flag,
+                    WorkspaceCandidate.es_rank,
+                    WorkspaceCandidate.metadata_fetched_at,
+                    WorkspaceCandidate.arquivos_fetched_at,
+                    WorkspaceCandidate.analise_profunda_status,
+                    WorkspaceCandidate.analise_profunda_updated_at,
+                )
+            )
             .filter_by(workspace_id=workspace_id)
             .order_by(WorkspaceCandidate.es_rank.asc(), WorkspaceCandidate.id.asc())
             .all()
@@ -141,8 +165,10 @@ class WorkspaceService:
                 numeric_id = int(candidate_id)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"candidate reference is not a persisted candidate: {candidate_id}") from exc
+            # File/archive manifests are focused detail. Fetch their metadata
+            # only here, never while assembling the all-candidate directory.
             detail = self.get_candidate_detail(
-                db, workspace_id, numeric_id, fetch_files=False
+                db, workspace_id, numeric_id, fetch_files=True
             )
             if detail is None:
                 raise KeyError(f"candidate reference not found: {candidate_id}")
@@ -155,11 +181,28 @@ class WorkspaceService:
             metadata = metadata if isinstance(metadata, dict) else {}
             items = metadata.get("itens", metadata.get("items", []))
             files = detail.get("arquivos", detail.get("files", []))
+            if not isinstance(files, list):
+                files = []
+            if not files and candidate is not None:
+                files = self._cached_records(
+                    getattr(candidate, "arquivos_json", None),
+                    ("files", "arquivos", "documents"),
+                ) or []
+            for source_name in ("atas_json", "contratos_json"):
+                files.extend(
+                    self._cached_records(
+                        getattr(candidate, source_name, None),
+                        ("files", "arquivos", "documents"),
+                    )
+                    or []
+                )
+            extractions = self._cached_extractions(candidate, detail, metadata)
             loaded: Dict[str, Any] = {
                 "candidate": detail.get("candidate", {}),
                 "metadata": metadata,
                 "items": items if isinstance(items, list) else [],
-                "files": files if isinstance(files, list) else [],
+                "files": files,
+                "extractions": extractions,
                 "freshness": {
                     "metadata": candidate.metadata_fetched_at if candidate else None,
                     "files": candidate.arquivos_fetched_at if candidate else None,
@@ -170,12 +213,6 @@ class WorkspaceService:
                 loaded["active_referential_revision"] = state.current_referential_revision
                 loaded["decision_state"] = self._decision_service.state_payload(state)
             loaded["evidence"] = self._focus_evidence(db, workspace_id, numeric_id)
-            if loaded.get("active_referential_revision") is None:
-                loaded["active_referential_revision"] = (
-                    self._price_evidence_service.latest_referential_revision(
-                        db, workspace_id
-                    )
-                )
             loaded["memory"] = self._relevant_memory(workspace, candidate)
             if candidate is not None and candidate.analise_profunda_json:
                 try:
@@ -310,6 +347,32 @@ class WorkspaceService:
             return None
 
     @classmethod
+    def _cached_extractions(
+        cls,
+        candidate: Optional[WorkspaceCandidate],
+        detail: Mapping[str, Any],
+        metadata: Mapping[str, Any],
+    ) -> list[Any]:
+        """Load cached structured extraction only for a focused candidate."""
+        value = detail.get(
+            "extractions",
+            detail.get("cached_extractions", detail.get("extracoes")),
+        )
+        if value is None and candidate is not None:
+            # ``extracoes_json`` is present in older/deployed schemas even
+            # though some installations predate that optional column.
+            value = getattr(candidate, "extracoes_json", None)
+        if value is None:
+            value = metadata.get(
+                "extractions",
+                metadata.get("cached_extractions", metadata.get("extracoes")),
+            )
+        payload = cls._json_payload(value)
+        if payload is None:
+            return []
+        return payload if isinstance(payload, list) else [payload]
+
+    @classmethod
     def _cached_records(cls, value: Any, keys: Sequence[str]) -> Optional[list[Any]]:
         payload = cls._json_payload(value)
         if isinstance(payload, list):
@@ -332,85 +395,251 @@ class WorkspaceService:
         return number if number >= 0 else None
 
     @classmethod
-    def _cached_counts(cls, candidate: WorkspaceCandidate) -> Dict[str, Optional[int]]:
-        """Read only cached JSON shapes to project compact item/file counts."""
-        metadata = cls._json_payload(candidate.metadata_json)
-        item_count: Optional[int] = None
-        if isinstance(metadata, list):
-            item_count = len(metadata)
-        elif isinstance(metadata, Mapping):
-            for key in ("itens", "items", "line_items"):
-                if key in metadata and isinstance(metadata[key], list):
-                    item_count = len(metadata[key])
-                    break
+    def _sqlite_cached_counts(
+        cls, db: Session, workspace_id: str
+    ) -> Dict[int, Dict[str, Optional[int]]]:
+        """Project counts in SQL without deserializing ORM JSON columns.
 
-        file_count: Optional[int] = None
-        file_size_bytes: Optional[int] = None
-        seen: set[tuple[str, str]] = set()
-        saw_cache = False
-        saw_valid_cache = False
-        saw_size = False
-        for source_name in ("arquivos_json", "atas_json", "contratos_json"):
-            raw = getattr(candidate, source_name, None)
-            if raw is None:
-                continue
-            saw_cache = True
-            records = cls._cached_records(raw, ("files", "arquivos", "documents"))
-            if records is None:
-                continue
-            saw_valid_cache = True
-            if file_count is None:
-                file_count = 0
-            for index, record in enumerate(records):
-                if isinstance(record, Mapping):
-                    identity = (
-                        record.get("source_identity")
-                        or record.get("id_documento")
-                        or record.get("document_id")
-                        or record.get("id")
-                        or record.get("hash")
-                        or record.get("url")
+        SQLite is the local test/development backend. Other backends may add
+        denormalized scalar count columns; those are read by
+        ``_directory_counts`` below without touching JSON payloads.
+        """
+        bind = db.get_bind()
+        if bind is None or bind.dialect.name != "sqlite":
+            return {}
+        try:
+            rows = db.execute(
+                text(
+                    """
+                    WITH normalized AS (
+                        SELECT id, metadata_json,
+                            CASE
+                                WHEN arquivos_json IS NULL OR json_valid(arquivos_json) = 0 THEN NULL
+                                WHEN json_type(arquivos_json) = 'array' THEN arquivos_json
+                                ELSE COALESCE(
+                                    json_extract(arquivos_json, '$.files'),
+                                    json_extract(arquivos_json, '$.arquivos'),
+                                    json_extract(arquivos_json, '$.documents')
+                                )
+                            END AS arquivos,
+                            CASE
+                                WHEN atas_json IS NULL OR json_valid(atas_json) = 0 THEN NULL
+                                WHEN json_type(atas_json) = 'array' THEN atas_json
+                                ELSE COALESCE(
+                                    json_extract(atas_json, '$.files'),
+                                    json_extract(atas_json, '$.arquivos'),
+                                    json_extract(atas_json, '$.documents')
+                                )
+                            END AS atas,
+                            CASE
+                                WHEN contratos_json IS NULL OR json_valid(contratos_json) = 0 THEN NULL
+                                WHEN json_type(contratos_json) = 'array' THEN contratos_json
+                                ELSE COALESCE(
+                                    json_extract(contratos_json, '$.files'),
+                                    json_extract(contratos_json, '$.arquivos'),
+                                    json_extract(contratos_json, '$.documents')
+                                )
+                            END AS contratos
+                        FROM workspace_candidates
+                        WHERE workspace_id = :workspace_id
                     )
-                    kind = (
-                        record.get("source_kind")
-                        or record.get("tipo_documento")
-                        or record.get("tipo_documento_nome")
-                        or source_name
+                    SELECT id,
+                        CASE
+                            WHEN metadata_json IS NULL OR json_valid(metadata_json) = 0 THEN NULL
+                            WHEN json_type(metadata_json) = 'array' THEN json_array_length(metadata_json)
+                            ELSE COALESCE(
+                                json_array_length(json_extract(metadata_json, '$.itens')),
+                                json_array_length(json_extract(metadata_json, '$.items')),
+                                json_array_length(json_extract(metadata_json, '$.line_items'))
+                            )
+                        END AS item_count,
+                        CASE
+                            WHEN arquivos IS NULL AND atas IS NULL AND contratos IS NULL THEN NULL
+                            ELSE COALESCE(json_array_length(arquivos), 0)
+                               + COALESCE(json_array_length(atas), 0)
+                               + COALESCE(json_array_length(contratos), 0)
+                        END AS file_count,
+                        CASE
+                            WHEN arquivos IS NULL AND atas IS NULL AND contratos IS NULL THEN NULL
+                            ELSE COALESCE((SELECT SUM(CASE
+                                WHEN json_type(value) IN ('integer', 'real') THEN CAST(value AS INTEGER)
+                                ELSE COALESCE(
+                                    CAST(json_extract(value, '$.size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.original_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho_original') AS INTEGER),
+                                    CAST(json_extract(value, '$.size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho') AS INTEGER)
+                                )
+                            END) FROM json_each(arquivos)), 0)
+                            + COALESCE((SELECT SUM(CASE
+                                WHEN json_type(value) IN ('integer', 'real') THEN CAST(value AS INTEGER)
+                                ELSE COALESCE(
+                                    CAST(json_extract(value, '$.size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.original_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho_original') AS INTEGER),
+                                    CAST(json_extract(value, '$.size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho') AS INTEGER)
+                                )
+                            END) FROM json_each(atas)), 0)
+                            + COALESCE((SELECT SUM(CASE
+                                WHEN json_type(value) IN ('integer', 'real') THEN CAST(value AS INTEGER)
+                                ELSE COALESCE(
+                                    CAST(json_extract(value, '$.size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.original_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho_original') AS INTEGER),
+                                    CAST(json_extract(value, '$.size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho') AS INTEGER)
+                                )
+                            END) FROM json_each(contratos)), 0)
+                        END AS file_size_bytes
+                    FROM normalized
+                    """
+                ),
+                {"workspace_id": workspace_id},
+            ).mappings()
+            return {
+                int(row["id"]): {
+                    "item_count": row["item_count"],
+                    "file_count": row["file_count"],
+                    "file_size_bytes": row["file_size_bytes"],
+                }
+                for row in rows
+            }
+        except Exception as exc:
+            logger.warning("Unable to project cached directory counts: %s", exc)
+            return {}
+
+    @classmethod
+    def _postgres_cached_counts(
+        cls, db: Session, workspace_id: str
+    ) -> Dict[int, Dict[str, Optional[int]]]:
+        """Project the same compact counts with PostgreSQL JSONB functions."""
+        bind = db.get_bind()
+        if bind is None or bind.dialect.name != "postgresql":
+            return {}
+        try:
+            rows = db.execute(
+                text(
+                    """
+                    WITH source AS (
+                        SELECT id,
+                            NULLIF(metadata_json, '')::jsonb AS metadata,
+                            NULLIF(arquivos_json, '')::jsonb AS arquivos_raw,
+                            NULLIF(atas_json, '')::jsonb AS atas_raw,
+                            NULLIF(contratos_json, '')::jsonb AS contratos_raw
+                        FROM workspace_candidates
+                        WHERE workspace_id = :workspace_id
+                    ), normalized AS (
+                        SELECT id, metadata,
+                            CASE
+                                WHEN arquivos_raw IS NULL THEN NULL
+                                WHEN jsonb_typeof(arquivos_raw) = 'array' THEN arquivos_raw
+                                ELSE COALESCE(
+                                    arquivos_raw -> 'files',
+                                    arquivos_raw -> 'arquivos',
+                                    arquivos_raw -> 'documents'
+                                )
+                            END AS arquivos,
+                            CASE
+                                WHEN atas_raw IS NULL THEN NULL
+                                WHEN jsonb_typeof(atas_raw) = 'array' THEN atas_raw
+                                ELSE COALESCE(
+                                    atas_raw -> 'files',
+                                    atas_raw -> 'arquivos',
+                                    atas_raw -> 'documents'
+                                )
+                            END AS atas,
+                            CASE
+                                WHEN contratos_raw IS NULL THEN NULL
+                                WHEN jsonb_typeof(contratos_raw) = 'array' THEN contratos_raw
+                                ELSE COALESCE(
+                                    contratos_raw -> 'files',
+                                    contratos_raw -> 'arquivos',
+                                    contratos_raw -> 'documents'
+                                )
+                            END AS contratos
+                        FROM source
                     )
-                    key = (str(kind), str(identity)) if identity is not None else (
-                        source_name,
-                        str(index),
-                    )
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    size = None
-                    for size_key in (
-                        "size_bytes",
-                        "file_size_bytes",
-                        "file_size",
-                        "original_size",
-                        "tamanho_original",
-                        "size",
-                        "tamanho",
-                    ):
-                        size = cls._nonnegative_integer(record.get(size_key))
-                        if size is not None:
-                            break
-                    if size is not None:
-                        file_size_bytes = (file_size_bytes or 0) + size
-                        saw_size = True
-                else:
-                    key = (source_name, str(index))
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                file_count = (file_count or 0) + 1
-        return {
-            "item_count": item_count,
-            "file_count": file_count if saw_cache and saw_valid_cache else None,
-            "file_size_bytes": file_size_bytes if saw_size else None,
-        }
+                    SELECT id,
+                        CASE
+                            WHEN metadata IS NULL THEN NULL
+                            WHEN jsonb_typeof(metadata) = 'array' THEN jsonb_array_length(metadata)
+                            ELSE COALESCE(
+                                CASE WHEN jsonb_typeof(metadata -> 'itens') = 'array'
+                                    THEN jsonb_array_length(metadata -> 'itens') END,
+                                CASE WHEN jsonb_typeof(metadata -> 'items') = 'array'
+                                    THEN jsonb_array_length(metadata -> 'items') END,
+                                CASE WHEN jsonb_typeof(metadata -> 'line_items') = 'array'
+                                    THEN jsonb_array_length(metadata -> 'line_items') END
+                            )
+                        END AS item_count,
+                        CASE
+                            WHEN arquivos IS NULL AND atas IS NULL AND contratos IS NULL THEN NULL
+                            ELSE COALESCE(jsonb_array_length(arquivos), 0)
+                               + COALESCE(jsonb_array_length(atas), 0)
+                               + COALESCE(jsonb_array_length(contratos), 0)
+                        END AS file_count,
+                        CASE
+                            WHEN arquivos IS NULL AND atas IS NULL AND contratos IS NULL THEN NULL
+                            ELSE COALESCE((SELECT SUM(CASE
+                                WHEN jsonb_typeof(value) = 'number' THEN (value #>> '{}')::bigint
+                                ELSE COALESCE(
+                                    NULLIF(value ->> 'size_bytes', '')::bigint,
+                                    NULLIF(value ->> 'file_size_bytes', '')::bigint,
+                                    NULLIF(value ->> 'file_size', '')::bigint,
+                                    NULLIF(value ->> 'original_size', '')::bigint,
+                                    NULLIF(value ->> 'tamanho_original', '')::bigint,
+                                    NULLIF(value ->> 'size', '')::bigint,
+                                    NULLIF(value ->> 'tamanho', '')::bigint
+                                )
+                            END) FROM jsonb_array_elements(arquivos)), 0)
+                            + COALESCE((SELECT SUM(CASE
+                                WHEN jsonb_typeof(value) = 'number' THEN (value #>> '{}')::bigint
+                                ELSE COALESCE(
+                                    NULLIF(value ->> 'size_bytes', '')::bigint,
+                                    NULLIF(value ->> 'file_size_bytes', '')::bigint,
+                                    NULLIF(value ->> 'file_size', '')::bigint,
+                                    NULLIF(value ->> 'original_size', '')::bigint,
+                                    NULLIF(value ->> 'tamanho_original', '')::bigint,
+                                    NULLIF(value ->> 'size', '')::bigint,
+                                    NULLIF(value ->> 'tamanho', '')::bigint
+                                )
+                            END) FROM jsonb_array_elements(atas)), 0)
+                            + COALESCE((SELECT SUM(CASE
+                                WHEN jsonb_typeof(value) = 'number' THEN (value #>> '{}')::bigint
+                                ELSE COALESCE(
+                                    NULLIF(value ->> 'size_bytes', '')::bigint,
+                                    NULLIF(value ->> 'file_size_bytes', '')::bigint,
+                                    NULLIF(value ->> 'file_size', '')::bigint,
+                                    NULLIF(value ->> 'original_size', '')::bigint,
+                                    NULLIF(value ->> 'tamanho_original', '')::bigint,
+                                    NULLIF(value ->> 'size', '')::bigint,
+                                    NULLIF(value ->> 'tamanho', '')::bigint
+                                )
+                            END) FROM jsonb_array_elements(contratos)), 0)
+                        END AS file_size_bytes
+                    FROM normalized
+                    """
+                ),
+                {"workspace_id": workspace_id},
+            ).mappings()
+            return {
+                int(row["id"]): {
+                    "item_count": row["item_count"],
+                    "file_count": row["file_count"],
+                    "file_size_bytes": row["file_size_bytes"],
+                }
+                for row in rows
+            }
+        except Exception as exc:
+            logger.warning("Unable to project PostgreSQL directory counts: %s", exc)
+            return {}
 
     @classmethod
     def _directory_counts(
@@ -428,9 +657,19 @@ class WorkspaceService:
         evidence_by_candidate = {
             candidate_id: int(count) for candidate_id, count in evidence_rows
         }
+        sql_counts = cls._sqlite_cached_counts(db, workspace_id)
+        if not sql_counts:
+            sql_counts = cls._postgres_cached_counts(db, workspace_id)
         return {
             candidate.id: {
-                **cls._cached_counts(candidate),
+                **sql_counts.get(
+                    candidate.id,
+                    {
+                        "item_count": getattr(candidate, "item_count", None),
+                        "file_count": getattr(candidate, "file_count", None),
+                        "file_size_bytes": getattr(candidate, "file_size_bytes", None),
+                    },
+                ),
                 "evidence_count": evidence_by_candidate.get(candidate.id, 0),
             }
             for candidate in candidates
@@ -459,34 +698,35 @@ class WorkspaceService:
     @staticmethod
     def _relevant_memory(
         workspace: Workspace, candidate: Optional[WorkspaceCandidate]
-    ) -> list[dict[str, str]]:
+    ) -> list[dict[str, Any]]:
+        """Read only a future dedicated experiential-memory projection.
+
+        ``maestro_instructions`` and ``duvidas_pendentes`` are case/workflow
+        state, not experiential memory, so they must not be replayed here.
+        """
+        raw = getattr(workspace, "experiential_memory_json", None)
+        payload = WorkspaceService._json_payload(raw)
+        if payload is None:
+            return []
+        entries = payload if isinstance(payload, list) else [payload]
         candidate_id = str(candidate.id) if candidate is not None else None
-        entries: list[dict[str, str]] = []
-        instructions = workspace.maestro_instructions or ""
-        marker = re.compile(r"^\[CANDIDATO\s+([^\]]+)\]", re.IGNORECASE)
-        for raw_line in instructions.splitlines():
-            line = raw_line.strip()
-            if not line:
+        result: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, Mapping):
                 continue
-            match = marker.match(line)
-            if match is not None and match.group(1).strip() != candidate_id:
+            entry_candidate = entry.get("candidate_id")
+            if entry_candidate is not None and str(entry_candidate) != candidate_id:
                 continue
-            entries.append(
-                {
-                    "scope": "candidate" if match is not None else "workspace",
-                    "instruction": line[:800],
-                }
-            )
-            if len(entries) >= 32:
+            projected = {
+                key: value
+                for key, value in entry.items()
+                if key not in {"raw", "text", "reasoning", "content"}
+            }
+            if projected:
+                result.append(projected)
+            if len(result) >= 32:
                 break
-        if candidate is not None and candidate.duvidas_pendentes:
-            for raw_line in str(candidate.duvidas_pendentes).splitlines():
-                line = raw_line.strip()
-                if line:
-                    entries.append({"scope": "candidate", "pending_question": line[:800]})
-                if len(entries) >= 36:
-                    break
-        return entries
+        return result
 
     @property
     def embedding_provider(self) -> HelBERTAEmbeddingProvider:

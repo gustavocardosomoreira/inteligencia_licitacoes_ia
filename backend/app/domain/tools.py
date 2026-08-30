@@ -2,10 +2,22 @@ import os
 import json
 import uuid
 import logging
+from datetime import date, datetime
 from typing import List, Dict, Any, Optional, Union
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
+
+
+def _json_safe(value: Any) -> Any:
+    """Project domain values into the JSON-safe public tool boundary."""
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value
 
 
 from app.db.workspace_models import Workspace, WorkspaceCandidate
@@ -82,13 +94,20 @@ def create_domain_tools(
             query = query.filter_by(situacao=situacao)
         candidates = query.all()
         states = {
-            state.candidate_id: decision_svc.state_payload(state)
+            state.candidate_id: _json_safe(decision_svc.state_payload(state))
             for state in decision_svc.list_states(db, workspace_id)
         }
         result = []
         for candidate in candidates:
             state = states.get(candidate.id, {})
-            if exclude_descartados and state.get("user_disposition") == "excluded":
+            legacy_disposition = {
+                "applicable": "prioritized",
+                "prioritized": "prioritized",
+                "unapplicable": "excluded",
+                "excluded": "excluded",
+            }.get((candidate.user_flag or "").strip().lower(), "neutral")
+            effective_disposition = state.get("user_disposition", legacy_disposition)
+            if exclude_descartados and effective_disposition == "excluded":
                 continue
             result.append(
                 {
@@ -112,10 +131,14 @@ def create_domain_tools(
                     "semantic_triage_referential_revision": state.get(
                         "semantic_triage_referential_revision"
                     ),
-                    "user_disposition": state.get("user_disposition", "neutral"),
+                    "user_disposition": effective_disposition,
                     "disposition_reason": state.get("disposition_reason"),
                     "disposition_actor": state.get("disposition_actor"),
-                    "disposition_at": state.get("disposition_at"),
+                    "disposition_at": state.get("disposition_at") or (
+                        candidate.user_flag_at.isoformat()
+                        if candidate.user_flag_at is not None and not state
+                        else None
+                    ),
                     "disposition_referential_revision": state.get(
                         "disposition_referential_revision"
                     ),

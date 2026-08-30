@@ -94,6 +94,7 @@ class FocusPacket:
     files: list[Any] = field(default_factory=list)
     archive_manifest: Mapping[str, Any] = field(default_factory=dict)
     active_referential_revision: Optional[str] = None
+    extractions: list[Any] = field(default_factory=list)
     evidence: list[Any] = field(default_factory=list)
     analyses: list[Any] = field(default_factory=list)
     findings: list[Any] = field(default_factory=list)
@@ -108,6 +109,7 @@ class FocusPacket:
             "files": list(self.files),
             "archive_manifest": dict(self.archive_manifest),
             "active_referential_revision": self.active_referential_revision,
+            "extractions": list(self.extractions),
             "evidence": list(self.evidence),
             "analyses": list(self.analyses),
             "findings": list(self.findings),
@@ -258,6 +260,12 @@ class FocusPacketService:
             ),
             archive_manifest=_as_mapping(archive_manifest),
             active_referential_revision=active_revision,
+            extractions=_as_list(
+                loaded.get(
+                    "extractions",
+                    loaded.get("cached_extractions", loaded.get("extracoes", [])),
+                )
+            ),
             evidence=evidence,
             analyses=_as_list(loaded.get("analyses", loaded.get("analises", []))),
             findings=_as_list(

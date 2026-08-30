@@ -71,6 +71,7 @@ def test_listar_candidatos_exposes_separate_decisions_without_legacy_discard_hid
         workspace_id=ws.id,
         numero_controle_pncp="discarded-legacy",
         triagem_resultado="DISCARD",
+        user_flag="unapplicable",
     )
     reviewed = WorkspaceCandidate(
         id=2,
@@ -128,12 +129,16 @@ def test_listar_candidatos_exposes_separate_decisions_without_legacy_discard_hid
     assert set(listed) == {discarded.id, reviewed.id}
     assert listed[discarded.id]["triagem_resultado"] == "DISCARD"
     assert listed[discarded.id]["quick_viability"] == "unknown"
-    assert listed[discarded.id]["user_disposition"] == "neutral"
+    assert listed[discarded.id]["user_disposition"] == "excluded"
     assert listed[reviewed.id]["quick_viability"] == "viable"
     assert listed[reviewed.id]["semantic_triage"] == "PARTIAL"
     assert listed[reviewed.id]["user_disposition"] == "prioritized"
     assert listed[reviewed.id]["analysis_lifecycle"] == "running"
     assert listed[reviewed.id]["evidence_eligibility"] == "partial"
+    filtered = tools["listar_candidatos"](exclude_descartados=True)
+    assert [candidate["id"] for candidate in filtered] == [reviewed.id]
+    # Domain tools are consumed by Maestro and API serializers.
+    json.dumps(listed, ensure_ascii=False)
 
 
 def test_obter_detalhes_candidato(db_session):

@@ -2,6 +2,7 @@
 
 import json
 import os
+from types import SimpleNamespace
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
@@ -182,6 +183,15 @@ def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_mem
     )
     db.add_all([workspace, candidate])
     db.commit()
+    # The dedicated experiential-memory field is optional on older schemas;
+    # the service must not reinterpret maestro instructions as memory.
+    workspace.experiential_memory_json = json.dumps(
+        [
+            {"scope": "workspace", "instruction": "Regra global: preserve fontes oficiais."},
+            {"candidate_id": 1, "scope": "candidate", "instruction": "CANDIDATO 1"},
+            {"candidate_id": 2, "scope": "candidate", "instruction": "CANDIDATO 2"},
+        ]
+    )
 
     evidence = PriceEvidenceService().create_observation(
         db,
@@ -219,6 +229,51 @@ def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_mem
     assert "Regra global" in memory
     assert "CANDIDATO 1" in memory
     assert "CANDIDATO 2" not in memory
+
+
+def test_focus_packet_hydrates_cached_extractions_and_uncached_files():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-focus-cache",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-focus-cache-1",
+        metadata_json=json.dumps(
+            {
+                "itens": [{"descricao": "CPU"}],
+                "extractions": [{"item": "CPU", "confidence": 0.9}],
+            }
+        ),
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    ingestion = SimpleNamespace(
+        buscar_arquivos_com_cache=lambda _pncp: [
+            {
+                "name": "edital.pdf",
+                "type": "application/pdf",
+                "cache_state": "fetched",
+                "page_count": 4,
+            }
+        ]
+    )
+    service = WorkspaceService(ingestion_service=ingestion)
+    context = service.build_workspace_turn_context(
+        db,
+        workspace.id,
+        selected_candidate_id=candidate.id,
+    )
+
+    packet = context.focus_packet
+    assert packet is not None
+    assert packet.extractions == [{"item": "CPU", "confidence": 0.9}]
+    assert packet.files[0]["name"] == "edital.pdf"
+    assert packet.files[0]["page_count"] == 4
 
 
 def test_maestro_prompt_receives_one_safe_workspace_context_projection():
