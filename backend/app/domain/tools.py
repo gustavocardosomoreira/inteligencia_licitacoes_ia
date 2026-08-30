@@ -2,7 +2,7 @@ import os
 import json
 import uuid
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import List, Dict, Any, Optional, Union
 from sqlalchemy.orm import Session
 
@@ -56,6 +56,13 @@ def create_domain_tools(
     price_evidence_svc = PriceEvidenceService()
     decision_svc = CandidateDecisionService()
 
+    memory_categories = {
+        "especificacao",
+        "modelagem",
+        "modalidade",
+        "geral",
+    }
+
     def solicitar_decisao_usuario(
         pergunta: str,
         opcoes: List[str]
@@ -71,6 +78,55 @@ def create_domain_tools(
             conversation_history=[],
             pending_tool_call_id=""
         )
+
+    def salvar_aprendizado(insight: str, categoria: str) -> Dict[str, Any]:
+        """Persist a bounded, reusable workspace-memory entry.
+
+        This projection is intentionally separate from Maestro instructions,
+        candidate decisions, and pending case questions.  The envelope is
+        versioned so future memory migrations can remain additive.
+        """
+        text = str(insight or "").strip()
+        category = str(categoria or "").strip().lower()
+        if not text:
+            return {"status": "erro", "erro": "insight é obrigatório"}
+        if category not in memory_categories:
+            return {
+                "status": "erro",
+                "erro": "categoria inválida",
+                "categorias": sorted(memory_categories),
+            }
+        workspace = db.query(Workspace).filter_by(id=workspace_id).first()
+        if workspace is None:
+            return {"status": "erro", "erro": "Workspace não encontrado"}
+        payload = workspace.experiential_memory_json
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+        entries = payload.get("entries", []) if isinstance(payload, dict) else []
+        if not isinstance(entries, list):
+            entries = []
+        entries = [entry for entry in entries if isinstance(entry, dict)][-31:]
+        entries.append(
+            {
+                "category": category,
+                "insight": text[:2000],
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        workspace.experiential_memory_json = json.dumps(
+            {"schema_version": 1, "entries": entries},
+            ensure_ascii=False,
+        )
+        db.commit()
+        return {
+            "status": "sucesso",
+            "workspace_id": workspace_id,
+            "categoria": category,
+            "entries": len(entries),
+        }
 
     def listar_candidatos(
         potencial: Optional[str] = None,
@@ -1206,6 +1262,7 @@ def create_domain_tools(
 
     return [
         solicitar_decisao_usuario,
+        salvar_aprendizado,
         listar_candidatos,
         obter_detalhes_candidato,
         ler_documento,

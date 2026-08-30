@@ -141,6 +141,27 @@ def test_listar_candidatos_exposes_separate_decisions_without_legacy_discard_hid
     json.dumps(listed, ensure_ascii=False)
 
 
+def test_salvar_aprendizado_persists_bounded_experiential_memory(db_session):
+    ws = Workspace(id="ws-memory", descricao_necessidade="WS", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+
+    tools = {
+        tool.__name__: tool
+        for tool in create_domain_tools(db=db_session, workspace_id=ws.id)
+    }
+    result = tools["salvar_aprendizado"](
+        "Órgãos costumam publicar a ata após a homologação.", "modalidade"
+    )
+
+    assert result["status"] == "sucesso"
+    db_session.refresh(ws)
+    payload = json.loads(ws.experiential_memory_json)
+    assert payload["schema_version"] == 1
+    assert payload["entries"][0]["category"] == "modalidade"
+    assert payload["entries"][0]["insight"].startswith("Órgãos")
+
+
 def test_obter_detalhes_candidato(db_session):
     """Tool delegates enrichment to FileEnrichmentService."""
     arquivos_mock = [

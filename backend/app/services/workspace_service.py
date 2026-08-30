@@ -67,6 +67,79 @@ class WorkspaceService:
     def context_assembler(self) -> WorkspaceContextAssembler:
         return self._context_assembler
 
+    def choose_autonomous_candidate_id(
+        self, db: Session, workspace_id: str
+    ) -> Optional[int]:
+        """Choose one queue candidate without hydrating document JSON.
+
+        Autonomous focus follows the same priority contract as the transient
+        focus queue: user priority, semantic triage, then natural PNCP rank.
+        Explicitly excluded candidates (including the legacy flag) are not
+        selected, while remaining candidates stay visible in the directory.
+        """
+        candidates = (
+            db.query(WorkspaceCandidate)
+            .options(
+                load_only(
+                    WorkspaceCandidate.id,
+                    WorkspaceCandidate.workspace_id,
+                    WorkspaceCandidate.es_rank,
+                    WorkspaceCandidate.triagem_resultado,
+                    WorkspaceCandidate.user_flag,
+                )
+            )
+            .filter_by(workspace_id=workspace_id)
+            .all()
+        )
+        states = {
+            state.candidate_id: state
+            for state in self._decision_service.list_states(db, workspace_id)
+        }
+        triage_order = {
+            "MATCH": 0,
+            "COMPLETO": 0,
+            "PARTIAL": 1,
+            "PARCIAL": 1,
+            "UNKNOWN": 2,
+            "PENDENTE": 2,
+            "DISCARD": 3,
+        }
+
+        eligible = [
+            candidate
+            for candidate in candidates
+            if (candidate.user_flag or "").strip().lower()
+            not in {"unapplicable", "excluded"}
+            and not (
+                states.get(candidate.id) is not None
+                and states[candidate.id].user_disposition == "excluded"
+            )
+        ]
+
+        def priority_key(candidate: WorkspaceCandidate) -> tuple[int, int, int, int]:
+            state = states.get(candidate.id)
+            disposition_rank = (
+                0 if state and state.user_disposition == "prioritized" else 1
+            )
+            triage = (
+                state.semantic_triage
+                if state and state.semantic_triage != "unknown"
+                else candidate.triagem_resultado or "PENDENTE"
+            )
+            natural_rank = (
+                candidate.es_rank
+                if candidate.es_rank is not None
+                else 2**31 - 1
+            )
+            return (
+                disposition_rank,
+                triage_order.get(str(triage).upper(), 2),
+                natural_rank,
+                candidate.id,
+            )
+
+        return min(eligible, key=priority_key).id if eligible else None
+
     def _load_archive_manifests(
         self, _candidate_id: str, loaded: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -274,6 +347,7 @@ class WorkspaceService:
             "valor_estimado": candidate.valor_estimado,
             "valor_homologado": candidate.valor_homologado,
             "situacao": candidate.situacao,
+            "quick_viability": state.quick_viability if state else "unknown",
             "triagem_resultado": (
                 state.semantic_triage if state and state.semantic_triage != "unknown"
                 else candidate.triagem_resultado or "PENDENTE"
@@ -306,6 +380,7 @@ class WorkspaceService:
         disposition_counts: Dict[str, int] = {}
         lifecycle_counts: Dict[str, int] = {}
         evidence_counts: Dict[str, int] = {}
+        quick_viability_counts: Dict[str, int] = {}
         records: list[Dict[str, Any]] = []
         for candidate in candidates:
             state = state_by_candidate.get(candidate.id)
@@ -316,6 +391,7 @@ class WorkspaceService:
             triage = record["triagem_resultado"]
             triage_counts[triage] = triage_counts.get(triage, 0) + 1
             for target, value in (
+                (quick_viability_counts, record["quick_viability"]),
                 (disposition_counts, record["user_disposition"]),
                 (lifecycle_counts, record["analysis_status"]),
                 (evidence_counts, record["evidence_status"]),
@@ -324,6 +400,7 @@ class WorkspaceService:
         return {
             "total_candidates": len(candidates),
             "triage_counts": triage_counts,
+            "quick_viability_counts": quick_viability_counts,
             "user_disposition_counts": disposition_counts,
             "analysis_lifecycle_counts": lifecycle_counts,
             "evidence_eligibility_counts": evidence_counts,
@@ -529,10 +606,14 @@ class WorkspaceService:
                     """
                     WITH source AS (
                         SELECT id,
-                            NULLIF(metadata_json, '')::jsonb AS metadata,
-                            NULLIF(arquivos_json, '')::jsonb AS arquivos_raw,
-                            NULLIF(atas_json, '')::jsonb AS atas_raw,
-                            NULLIF(contratos_json, '')::jsonb AS contratos_raw
+                            CASE WHEN pg_input_is_valid(NULLIF(metadata_json, ''), 'jsonb')
+                                THEN NULLIF(metadata_json, '')::jsonb END AS metadata,
+                            CASE WHEN pg_input_is_valid(NULLIF(arquivos_json, ''), 'jsonb')
+                                THEN NULLIF(arquivos_json, '')::jsonb END AS arquivos_raw,
+                            CASE WHEN pg_input_is_valid(NULLIF(atas_json, ''), 'jsonb')
+                                THEN NULLIF(atas_json, '')::jsonb END AS atas_raw,
+                            CASE WHEN pg_input_is_valid(NULLIF(contratos_json, ''), 'jsonb')
+                                THEN NULLIF(contratos_json, '')::jsonb END AS contratos_raw
                         FROM workspace_candidates
                         WHERE workspace_id = :workspace_id
                     ), normalized AS (
@@ -541,27 +622,36 @@ class WorkspaceService:
                                 WHEN arquivos_raw IS NULL THEN NULL
                                 WHEN jsonb_typeof(arquivos_raw) = 'array' THEN arquivos_raw
                                 ELSE COALESCE(
-                                    arquivos_raw -> 'files',
-                                    arquivos_raw -> 'arquivos',
-                                    arquivos_raw -> 'documents'
+                                    CASE WHEN jsonb_typeof(arquivos_raw -> 'files') = 'array'
+                                        THEN arquivos_raw -> 'files' END,
+                                    CASE WHEN jsonb_typeof(arquivos_raw -> 'arquivos') = 'array'
+                                        THEN arquivos_raw -> 'arquivos' END,
+                                    CASE WHEN jsonb_typeof(arquivos_raw -> 'documents') = 'array'
+                                        THEN arquivos_raw -> 'documents' END
                                 )
                             END AS arquivos,
                             CASE
                                 WHEN atas_raw IS NULL THEN NULL
                                 WHEN jsonb_typeof(atas_raw) = 'array' THEN atas_raw
                                 ELSE COALESCE(
-                                    atas_raw -> 'files',
-                                    atas_raw -> 'arquivos',
-                                    atas_raw -> 'documents'
+                                    CASE WHEN jsonb_typeof(atas_raw -> 'files') = 'array'
+                                        THEN atas_raw -> 'files' END,
+                                    CASE WHEN jsonb_typeof(atas_raw -> 'arquivos') = 'array'
+                                        THEN atas_raw -> 'arquivos' END,
+                                    CASE WHEN jsonb_typeof(atas_raw -> 'documents') = 'array'
+                                        THEN atas_raw -> 'documents' END
                                 )
                             END AS atas,
                             CASE
                                 WHEN contratos_raw IS NULL THEN NULL
                                 WHEN jsonb_typeof(contratos_raw) = 'array' THEN contratos_raw
                                 ELSE COALESCE(
-                                    contratos_raw -> 'files',
-                                    contratos_raw -> 'arquivos',
-                                    contratos_raw -> 'documents'
+                                    CASE WHEN jsonb_typeof(contratos_raw -> 'files') = 'array'
+                                        THEN contratos_raw -> 'files' END,
+                                    CASE WHEN jsonb_typeof(contratos_raw -> 'arquivos') = 'array'
+                                        THEN contratos_raw -> 'arquivos' END,
+                                    CASE WHEN jsonb_typeof(contratos_raw -> 'documents') = 'array'
+                                        THEN contratos_raw -> 'documents' END
                                 )
                             END AS contratos
                         FROM source
@@ -588,39 +678,66 @@ class WorkspaceService:
                         CASE
                             WHEN arquivos IS NULL AND atas IS NULL AND contratos IS NULL THEN NULL
                             ELSE COALESCE((SELECT SUM(CASE
-                                WHEN jsonb_typeof(value) = 'number' THEN (value #>> '{}')::bigint
+                                WHEN jsonb_typeof(value) = 'number'
+                                    AND pg_input_is_valid(value #>> '{}', 'int8')
+                                    THEN (value #>> '{}')::bigint
                                 ELSE COALESCE(
-                                    NULLIF(value ->> 'size_bytes', '')::bigint,
-                                    NULLIF(value ->> 'file_size_bytes', '')::bigint,
-                                    NULLIF(value ->> 'file_size', '')::bigint,
-                                    NULLIF(value ->> 'original_size', '')::bigint,
-                                    NULLIF(value ->> 'tamanho_original', '')::bigint,
-                                    NULLIF(value ->> 'size', '')::bigint,
-                                    NULLIF(value ->> 'tamanho', '')::bigint
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'original_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'original_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho_original', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho_original', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho', '')::bigint END
                                 )
                             END) FROM jsonb_array_elements(arquivos)), 0)
                             + COALESCE((SELECT SUM(CASE
-                                WHEN jsonb_typeof(value) = 'number' THEN (value #>> '{}')::bigint
+                                WHEN jsonb_typeof(value) = 'number'
+                                    AND pg_input_is_valid(value #>> '{}', 'int8')
+                                    THEN (value #>> '{}')::bigint
                                 ELSE COALESCE(
-                                    NULLIF(value ->> 'size_bytes', '')::bigint,
-                                    NULLIF(value ->> 'file_size_bytes', '')::bigint,
-                                    NULLIF(value ->> 'file_size', '')::bigint,
-                                    NULLIF(value ->> 'original_size', '')::bigint,
-                                    NULLIF(value ->> 'tamanho_original', '')::bigint,
-                                    NULLIF(value ->> 'size', '')::bigint,
-                                    NULLIF(value ->> 'tamanho', '')::bigint
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'original_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'original_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho_original', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho_original', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho', '')::bigint END
                                 )
                             END) FROM jsonb_array_elements(atas)), 0)
                             + COALESCE((SELECT SUM(CASE
-                                WHEN jsonb_typeof(value) = 'number' THEN (value #>> '{}')::bigint
+                                WHEN jsonb_typeof(value) = 'number'
+                                    AND pg_input_is_valid(value #>> '{}', 'int8')
+                                    THEN (value #>> '{}')::bigint
                                 ELSE COALESCE(
-                                    NULLIF(value ->> 'size_bytes', '')::bigint,
-                                    NULLIF(value ->> 'file_size_bytes', '')::bigint,
-                                    NULLIF(value ->> 'file_size', '')::bigint,
-                                    NULLIF(value ->> 'original_size', '')::bigint,
-                                    NULLIF(value ->> 'tamanho_original', '')::bigint,
-                                    NULLIF(value ->> 'size', '')::bigint,
-                                    NULLIF(value ->> 'tamanho', '')::bigint
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'original_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'original_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho_original', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho_original', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho', '')::bigint END
                                 )
                             END) FROM jsonb_array_elements(contratos)), 0)
                         END AS file_size_bytes
@@ -681,17 +798,18 @@ class WorkspaceService:
         observations = self._price_evidence_service.list_observations(
             db, workspace_id, candidate_id=candidate_id
         )
-        assessments_by_observation: Dict[str, list[dict[str, Any]]] = {}
-        for assessment in self._price_evidence_service.list_assessments(db, workspace_id):
-            if assessment.observation_id is None:
-                continue
-            assessments_by_observation.setdefault(assessment.observation_id, []).append(
-                self._price_evidence_service.assessment_payload(assessment)
-            )
         evidence = []
         for observation in observations:
             payload = self._price_evidence_service.observation_payload(observation)
-            payload["assessments"] = assessments_by_observation.get(observation.id, [])
+            # Assessments are revisioned and workspace-wide. Query only the
+            # focused observation so a large workspace cannot inflate a
+            # single candidate's Focus Packet assembly.
+            payload["assessments"] = [
+                self._price_evidence_service.assessment_payload(assessment)
+                for assessment in self._price_evidence_service.list_assessments(
+                    db, workspace_id, observation_id=observation.id
+                )
+            ]
             evidence.append(payload)
         return evidence
 
@@ -708,7 +826,14 @@ class WorkspaceService:
         payload = WorkspaceService._json_payload(raw)
         if payload is None:
             return []
-        entries = payload if isinstance(payload, list) else [payload]
+        if isinstance(payload, Mapping):
+            # Memory is stored as a versioned envelope so future schemas can
+            # evolve without confusing it with a single memory entry.
+            entries = payload.get("entries", payload.get("memories", []))
+        else:
+            entries = payload
+        if not isinstance(entries, list):
+            return []
         candidate_id = str(candidate.id) if candidate is not None else None
         result: list[dict[str, Any]] = []
         for entry in entries:

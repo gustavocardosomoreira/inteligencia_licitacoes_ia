@@ -1049,11 +1049,17 @@ def _workspace_agent_context(
     metadata = {"conversation_id": conversation.id} if conversation else {}
     if db is not None and service is not None:
         at_reference = _candidate_reference_from_message(message)
+        autonomous_candidate_id = None
+        if at_reference is None and candidate_id is None:
+            autonomous_candidate_id = service.choose_autonomous_candidate_id(
+                db, ws.id
+            )
         workspace_context = service.build_workspace_turn_context(
             db,
             ws.id,
             at_reference=at_reference,
             selected_candidate_id=candidate_id,
+            autonomous_candidate_id=autonomous_candidate_id,
         )
         metadata["workspace_context"] = workspace_context
     return AgentInputContext(

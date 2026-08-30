@@ -90,6 +90,16 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
     )
     assert agent_context.metadata["workspace_context"].focus_packet.candidate["candidate_id"] == "1"
 
+    autonomous = _workspace_agent_context(
+        workspace,
+        "continue a pesquisa",
+        db=db,
+        service=WorkspaceService(),
+    )
+    autonomous_packet = autonomous.metadata["workspace_context"].focus_packet
+    assert autonomous_packet is not None
+    assert autonomous_packet.candidate["candidate_id"] == "2"
+
 
 def test_workspace_directory_normalizes_legacy_decision_fields():
     db = _database()
@@ -168,6 +178,16 @@ def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_mem
             "[CANDIDATO 1] Decisão: aprovar — escopo confirmado\n"
             "[CANDIDATO 2] Decisão: rejeitar — fora do escopo"
         ),
+        experiential_memory_json=json.dumps(
+            {
+                "schema_version": 1,
+                "entries": [
+                    {"scope": "workspace", "instruction": "Regra global: preserve fontes oficiais."},
+                    {"candidate_id": 1, "scope": "candidate", "instruction": "CANDIDATO 1"},
+                    {"candidate_id": 2, "scope": "candidate", "instruction": "CANDIDATO 2"},
+                ],
+            }
+        ),
     )
     candidate = WorkspaceCandidate(
         id=1,
@@ -183,16 +203,11 @@ def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_mem
     )
     db.add_all([workspace, candidate])
     db.commit()
-    # The dedicated experiential-memory field is optional on older schemas;
-    # the service must not reinterpret maestro instructions as memory.
-    workspace.experiential_memory_json = json.dumps(
-        [
-            {"scope": "workspace", "instruction": "Regra global: preserve fontes oficiais."},
-            {"candidate_id": 1, "scope": "candidate", "instruction": "CANDIDATO 1"},
-            {"candidate_id": 2, "scope": "candidate", "instruction": "CANDIDATO 2"},
-        ]
-    )
 
+    service = WorkspaceService()
+    service.decision_service.record_quick_viability(
+        db, workspace.id, candidate.id, "viable", "Metadados suficientes"
+    )
     evidence = PriceEvidenceService().create_observation(
         db,
         workspace.id,
@@ -208,12 +223,13 @@ def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_mem
         verification_state="verified",
     )
 
-    context = WorkspaceService().build_workspace_turn_context(
+    context = service.build_workspace_turn_context(
         db,
         workspace.id,
         selected_candidate_id=candidate.id,
     )
     card = context.directory.candidates[0].to_dict()
+    assert card["quick_viability"] == "viable"
     assert card["item_count"] == 2
     assert card["file_count"] == 3
     assert card["file_size_bytes"] == 600
@@ -221,6 +237,7 @@ def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_mem
     assert context.directory.statistics["total_items"] == 2
     assert context.directory.statistics["total_files"] == 3
     assert context.directory.statistics["total_evidence"] == 1
+    assert context.directory.statistics["quick_viability_counts"]["viable"] == 1
 
     packet = context.focus_packet
     assert packet is not None

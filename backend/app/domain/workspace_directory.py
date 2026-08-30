@@ -115,6 +115,7 @@ class DirectoryCard:
     estimated_value: Optional[float] = None
     homologated_value: Optional[float] = None
     status: Optional[str] = None
+    quick_viability: Optional[str] = None
     triage_result: Optional[str] = None
     evidence_status: Optional[str] = None
     user_disposition: Optional[str] = None
@@ -255,6 +256,9 @@ class WorkspaceDirectoryBuilder:
                 record, "homologated_value", "valor_homologado", "valorTotalHomologado"
             ),
             status=status,
+            quick_viability=_text(
+                _value(record, "quick_viability", "quick_viability_status")
+            ),
             triage_result=triage,
             evidence_status=_text(
                 _value(record, "evidence_status", "evidence_state", "report_eligibility"),
