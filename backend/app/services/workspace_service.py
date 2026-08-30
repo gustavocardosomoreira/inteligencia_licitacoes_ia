@@ -453,6 +453,14 @@ class WorkspaceService:
             except Exception as e:
                 logger.error(f"Error fetching metadata for {cand.numero_controle_pncp}: {e}")
 
+        # Keep the homologated-value projection in sync when metadata was already cached.
+        if cand.metadata_json and cand.valor_homologado is None:
+            cached_metadata = json.loads(cand.metadata_json)
+            if isinstance(cached_metadata, dict):
+                cached_val_hom = cached_metadata.get("valorTotalHomologado")
+                if cached_val_hom is not None:
+                    cand.valor_homologado = cached_val_hom
+
 
         # Fetch files only if explicitly requested (e.g. opening file drawer)
         if fetch_files and not cand.arquivos_json:

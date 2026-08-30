@@ -82,3 +82,35 @@ def test_candidate_detail_projects_homologated_value_from_serialized_metadata(
 
     assert detail["metadata"]["valorTotalHomologado"] == 8798.0
     assert detail["candidate"]["valor_homologado"] == 8798.0
+
+
+def test_candidate_detail_backfills_projection_from_existing_metadata_cache(
+    db_session,
+):
+    workspace = Workspace(id="workspace-existing-metadata", descricao_necessidade="objeto", criterios_json="{}")
+    candidate = WorkspaceCandidate(
+        workspace_id=workspace.id,
+        numero_controle_pncp="43052497000102-1-000095/2024",
+        title="Edital",
+        valor_estimado=None,
+        valor_homologado=None,
+        sigiloso=True,
+        metadata_json=(
+            '{"valorTotalEstimado": null, "valorTotalHomologado": 8798.0, '
+            '"sigiloso": false, "itens": []}'
+        ),
+    )
+    db_session.add_all([workspace, candidate])
+    db_session.commit()
+
+    ingestion = MagicMock()
+    service = WorkspaceService(ingestion_service=ingestion)
+
+    detail = service.get_candidate_detail(db_session, workspace.id, candidate.id)
+
+    assert detail["candidate"]["valor_homologado"] == 8798.0
+    assert detail["candidate"]["valor_estimado"] is None
+    assert detail["candidate"]["sigiloso"] is True
+    db_session.refresh(candidate)
+    assert candidate.valor_homologado == 8798.0
+    ingestion.buscar_metadados_com_cache.assert_not_called()
