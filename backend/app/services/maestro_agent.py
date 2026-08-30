@@ -184,10 +184,9 @@ class WorkspaceAgentRuntime:
                             db_ws.sdk_conversation_id = active_id
                             db.commit()
 
-                    # AGY allocates the durable conversation identity when the
-                    # agent enters its context. Persist it before the first
-                    # model call so a crash during that call can still resume
-                    # the same session after restart.
+                    # Persist an identity as soon as AGY exposes it. Some SDK
+                    # versions allocate it when entering the context, while
+                    # others expose it with the first trajectory step.
                     persist_active_identity()
                     try:
                         response = await agent.chat(context.user_message)
@@ -197,6 +196,7 @@ class WorkspaceAgentRuntime:
                     persist_active_identity()
                     try:
                         async for chunk in response.chunks:
+                            persist_active_identity()
                             yield self._event_for(chunk)
                     finally:
                         persist_active_identity()

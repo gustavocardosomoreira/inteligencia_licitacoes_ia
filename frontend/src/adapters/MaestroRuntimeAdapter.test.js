@@ -126,6 +126,7 @@ describe('isDeepAnalysisIntent - prompt intent detection', () => {
 describe('Maestro chat SSE parsing', () => {
   it('adapts a POST SSE response without requiring a second EventSource', async () => {
     const events = [];
+    const errors = [];
     const reader = {
       reads: [
         { value: new TextEncoder().encode('event: message\ndata: {"text":"retomado"}\n\n'), done: false },
@@ -140,10 +141,12 @@ describe('Maestro chat SSE parsing', () => {
       body: { getReader: () => reader },
     }));
     source.addEventListener('message', (event) => events.push(event.data));
+    source.addEventListener('error', () => errors.push(true));
 
     await source.start();
 
     expect(events).toEqual(['{"text":"retomado"}']);
+    expect(errors).toHaveLength(1);
     expect(reader.read).toHaveBeenCalledTimes(2);
   });
 

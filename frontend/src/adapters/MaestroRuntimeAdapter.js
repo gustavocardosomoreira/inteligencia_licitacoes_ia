@@ -666,10 +666,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
       });
 
-      es.onerror = (err) => {
+      const handleStreamError = (err) => {
         console.warn('Conexão SSE de análise encerrada ou com erro:', err);
         stopStream();
       };
+      es.addEventListener('error', handleStreamError);
 
       if (responsePromise) es.start();
     },
