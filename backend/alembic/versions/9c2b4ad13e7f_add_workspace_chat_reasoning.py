@@ -18,7 +18,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column("workspace_chats", sa.Column("reasoning", sa.Text(), nullable=True))
+    if "reasoning" not in {column["name"] for column in sa.inspect(op.get_bind()).get_columns("workspace_chats")}:
+        op.add_column("workspace_chats", sa.Column("reasoning", sa.Text(), nullable=True))
 
 
 def downgrade() -> None:

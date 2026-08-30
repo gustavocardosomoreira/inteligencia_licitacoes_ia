@@ -18,7 +18,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column("workspaces", sa.Column("sdk_storage_path", sa.String(), nullable=True))
+    if "sdk_storage_path" not in {column["name"] for column in sa.inspect(op.get_bind()).get_columns("workspaces")}:
+        op.add_column("workspaces", sa.Column("sdk_storage_path", sa.String(), nullable=True))
 
 
 def downgrade() -> None:

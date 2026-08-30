@@ -9,6 +9,7 @@ import ctypes
 import signal
 import threading
 import subprocess
+import sqlite3
 from pathlib import Path
 
 # Cores ANSI
@@ -35,6 +36,71 @@ def build_backend_environment(root_dir, environ=None):
     database_path = (data_dir / "local.db").resolve().as_posix()
     environment["DATABASE_URL"] = f"sqlite:///{database_path}"
     return environment
+
+
+def _legacy_sqlite_revision(database_path):
+    """Return the highest schema revision implied by an unversioned legacy DB."""
+    if not database_path.exists():
+        return None
+
+    with sqlite3.connect(database_path) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        version = None
+        if "alembic_version" in tables:
+            version = connection.execute("SELECT version_num FROM alembic_version").fetchone()
+        if "workspaces" not in tables:
+            return None
+        workspace_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(workspaces)")
+        }
+        chat_columns = set()
+        if "workspace_chats" in tables:
+            chat_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(workspace_chats)")
+            }
+        schema_complete = (
+            "sdk_storage_path" in workspace_columns
+            and "reasoning" in chat_columns
+            and "workspace_conversation_leases" in tables
+        )
+        if version and schema_complete:
+            return None
+        # Stamp the baseline and let the idempotent project migrations repair
+        # any columns/tables added by a previous create_all or partial startup.
+        return "16deba2d2515"
+
+
+def migrate_local_database(root_dir, environment, venv_python):
+    """Bring a local SQLite database to Alembic head before starting Uvicorn."""
+    database_url = environment.get("DATABASE_URL", "")
+    if not database_url.startswith("sqlite:///"):
+        return
+
+    database_path = Path(database_url.removeprefix("sqlite:///"))
+    if not database_path.is_absolute():
+        database_path = (Path(root_dir) / database_path).resolve()
+    backend_dir = Path(root_dir) / "backend"
+    alembic_command = [venv_python, "-m", "alembic", "-c", "alembic.ini"]
+    command_environment = {**os.environ, **environment}
+    legacy_revision = _legacy_sqlite_revision(database_path)
+    if legacy_revision:
+        subprocess.run(
+            [*alembic_command, "stamp", legacy_revision],
+            cwd=backend_dir,
+            env=command_environment,
+            check=True,
+        )
+    subprocess.run(
+        [*alembic_command, "upgrade", "head"],
+        cwd=backend_dir,
+        env=command_environment,
+        check=True,
+    )
 
 def enable_ansi_support():
     """Habilita o suporte a cores ANSI no console do Windows se necessário."""
@@ -148,6 +214,12 @@ def main():
             "DATABASE_URL não definido; usando data/local.db para desenvolvimento local.",
             YELLOW,
         )
+
+    try:
+        migrate_local_database(root_dir, backend_env, venv_python)
+    except subprocess.CalledProcessError as exc:
+        log("Erro", f"Falha ao atualizar o schema local: {exc}", RED)
+        sys.exit(1)
 
     # 4. Iniciar Backend
     backend_cmd = [venv_python, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(backend_port), "--reload"]
