@@ -27,9 +27,6 @@ class ConversationLease:
         self._renewal_task = None
 
     def acquire(self) -> bool:
-        from app.services.maestro_agent import validate_saved_agent_conversation_id
-
-        validate_saved_agent_conversation_id(self.conversation_id)
         return self.service.acquire_conversation_lease(
             self.db, self.workspace_id, self.token, self.conversation_id
         )

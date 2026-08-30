@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from google.antigravity import Agent, LocalOpenAIAgentConfig, CapabilitiesConfig
 from google.antigravity import types as agy_types
 
-from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.db.workspace_models import Workspace, WorkspaceCandidate, WorkspaceConversation
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext, AgentProtocol
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.domain.tools import create_domain_tools
@@ -132,23 +132,42 @@ class WorkspaceAgentRuntime:
         return AgentEvent(AgentEventType.MESSAGE, {"text": str(chunk)})
 
     async def stream_run(self, context: AgentInputContext, db: Optional[Session] = None,
-                         conversation_id: Optional[str] = None) -> AsyncGenerator[AgentEvent, None]:
+                         conversation_id: Optional[str] = None,
+                         conversation_record_id: Optional[str] = None) -> AsyncGenerator[AgentEvent, None]:
         tools = context.tools
         if not tools and db is not None:
             tools = create_domain_tools(db=db, workspace_id=context.workspace_id)
         db_ws = None
+        db_conversation = None
         storage_path = None
         if db is not None:
             db_ws = db.query(Workspace).filter_by(id=context.workspace_id).first()
             if db_ws is not None:
-                if conversation_id is None and context.session_id is None:
-                    conversation_id = db_ws.sdk_conversation_id
-                storage_path = db_ws.sdk_storage_path or default_sdk_storage_path(
-                    context.workspace_id
-                )
-                if db_ws.sdk_storage_path != storage_path:
-                    db_ws.sdk_storage_path = storage_path
-                    db.commit()
+                if conversation_record_id:
+                    db_conversation = db.query(WorkspaceConversation).filter_by(
+                        id=conversation_record_id, workspace_id=context.workspace_id
+                    ).first()
+                    if db_conversation is None:
+                        raise ValueError("Conversa não encontrada.")
+                    if conversation_id is None and context.session_id is None:
+                        conversation_id = db_conversation.sdk_conversation_id
+                    storage_path = db_conversation.sdk_storage_path
+                    if not storage_path:
+                        storage_path = str(
+                            Path(default_sdk_storage_path(context.workspace_id))
+                            / db_conversation.id
+                        )
+                        db_conversation.sdk_storage_path = storage_path
+                        db.commit()
+                else:
+                    if conversation_id is None and context.session_id is None:
+                        conversation_id = db_ws.sdk_conversation_id
+                    storage_path = db_ws.sdk_storage_path or default_sdk_storage_path(
+                        context.workspace_id
+                    )
+                    if db_ws.sdk_storage_path != storage_path:
+                        db_ws.sdk_storage_path = storage_path
+                        db.commit()
         saved_id = conversation_id if conversation_id is not None else context.session_id
         validate_saved_agent_conversation_id(saved_id)
         bridge = self._bridge_factory(router=self.llm, model="router-maestro")
@@ -180,7 +199,17 @@ class WorkspaceAgentRuntime:
                 async with self._agent_factory(config) as agent:
                     def persist_active_identity():
                         active_id = getattr(agent, "conversation_id", None)
-                        if active_id and db_ws and db_ws.sdk_conversation_id != active_id:
+                        if not active_id:
+                            return
+                        if db_conversation is not None:
+                            db_conversation.sdk_conversation_id = active_id
+                            db.commit()
+                            # Keep legacy workspace fields synchronized for the
+                            # migrated default conversation only.
+                            if db_ws and db_ws.sdk_storage_path == db_conversation.sdk_storage_path:
+                                db_ws.sdk_conversation_id = active_id
+                                db.commit()
+                        elif db_ws and db_ws.sdk_conversation_id != active_id:
                             db_ws.sdk_conversation_id = active_id
                             db.commit()
 
@@ -332,7 +361,12 @@ class MaestroAgentService:
                 async for event in self.runtime.stream_run(
                     runtime_context,
                     db=session,
-                    conversation_id=self.get_sdk_conversation_id(session, context.workspace_id),
+                    conversation_id=(
+                        None
+                        if context.metadata.get("conversation_id")
+                        else self.get_sdk_conversation_id(session, context.workspace_id)
+                    ),
+                    conversation_record_id=context.metadata.get("conversation_id"),
                 ):
                     yield event
 

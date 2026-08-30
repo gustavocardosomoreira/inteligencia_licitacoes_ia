@@ -52,6 +52,7 @@ export const useWorkspaceStore = create((set, get) => ({
   // Multi-Thread State
   threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null }],
   activeThreadId: 'default',
+  conversationsLoadedForWorkspace: null,
 
   isLoadingWorkspace: false,
   isLoadingCandidates: false,
@@ -135,28 +136,144 @@ export const useWorkspaceStore = create((set, get) => ({
       expandedCandidateId: null,
       threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null }],
       activeThreadId: 'default',
+      conversationsLoadedForWorkspace: null,
     });
   },
 
   // Thread Actions
-  createThread: (title) => set(state => {
-    const newThread = { id: `thread-${Date.now()}`, title: title || 'Nova Conversa', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null };
-    return { threads: [...state.threads, newThread], activeThreadId: newThread.id };
-  }),
-  switchThread: (threadId) => set({ activeThreadId: threadId }),
-  deleteThread: (threadId) => set(state => {
-    const newThreads = state.threads.filter(t => t.id !== threadId);
-    if (newThreads.length === 0) {
-      newThreads.push({ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], sdkConversationId: null });
+  loadConversations: async (workspaceId) => {
+    if (!workspaceId) return [];
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/conversations`);
+      if (!res.ok) throw new Error(`Erro ao carregar conversas: ${res.status}`);
+      const data = await res.json();
+      const threads = (Array.isArray(data) ? data : []).map((conversation) => ({
+        id: conversation.id,
+        title: conversation.title,
+        createdAt: conversation.created_at ? new Date(conversation.created_at).getTime() : Date.now(),
+        updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : undefined,
+        messages: [],
+        thoughts: [],
+        sdkConversationId: conversation.sdk_conversation_id || null,
+      }));
+      if (threads.length > 0) {
+        set(state => ({
+          threads,
+          activeThreadId: threads.some(t => t.id === state.activeThreadId)
+            ? state.activeThreadId
+            : threads[0].id,
+          conversationsLoadedForWorkspace: workspaceId,
+        }));
+      }
+      return threads;
+    } catch (err) {
+      console.error('Error loading workspace conversations:', err);
+      set({ error: err.message });
+      return [];
     }
-    return {
-      threads: newThreads,
-      activeThreadId: state.activeThreadId === threadId ? newThreads[0].id : state.activeThreadId
-    };
-  }),
-  renameThread: (threadId, newTitle) => set(state => ({
-    threads: state.threads.map(t => t.id === threadId ? { ...t, title: newTitle } : t)
-  })),
+  },
+  createThread: async (title) => {
+    const workspaceId = get().currentWorkspace?.id;
+    if (!workspaceId) return null;
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/conversations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: title || 'Nova Conversa' }),
+      });
+      if (!res.ok) throw new Error(`Erro ao criar conversa: ${res.status}`);
+      const conversation = await res.json();
+      const newThread = {
+        id: conversation.id,
+        title: conversation.title,
+        createdAt: conversation.created_at ? new Date(conversation.created_at).getTime() : Date.now(),
+        updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : undefined,
+        messages: [],
+        thoughts: [],
+        sdkConversationId: conversation.sdk_conversation_id || null,
+      };
+      set(state => ({
+        threads: [...state.threads, newThread],
+        activeThreadId: newThread.id,
+      }));
+      return newThread;
+    } catch (err) {
+      console.error('Error creating workspace conversation:', err);
+      set({ error: err.message });
+      return null;
+    }
+  },
+  switchThread: (threadId) => set(state => (
+    state.threads.some(t => t.id === threadId) ? { activeThreadId: threadId } : state
+  )),
+  deleteThread: async (threadId) => {
+    const workspaceId = get().currentWorkspace?.id;
+    if (!workspaceId || !threadId) return false;
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/conversations/${threadId}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const detail = await res.json().catch(() => ({}));
+        throw new Error(detail.detail || `Erro ao excluir conversa: ${res.status}`);
+      }
+      const data = await res.json();
+      const replacement = data.replacement_conversation;
+      set(state => {
+        const remaining = state.threads.filter(t => t.id !== threadId);
+        if (replacement && !remaining.some(t => t.id === replacement.id)) {
+          remaining.push({
+            id: replacement.id,
+            title: replacement.title,
+            createdAt: replacement.created_at ? new Date(replacement.created_at).getTime() : Date.now(),
+            updatedAt: replacement.updated_at ? new Date(replacement.updated_at).getTime() : undefined,
+            messages: [],
+            thoughts: [],
+            sdkConversationId: replacement.sdk_conversation_id || null,
+          });
+        }
+        return {
+          threads: remaining,
+          activeThreadId: state.activeThreadId === threadId
+            ? (replacement?.id || remaining[0]?.id || null)
+            : state.activeThreadId,
+        };
+      });
+      return true;
+    } catch (err) {
+      console.error('Error deleting workspace conversation:', err);
+      set({ error: err.message });
+      return false;
+    }
+  },
+  renameThread: async (threadId, newTitle) => {
+    const workspaceId = get().currentWorkspace?.id;
+    if (!workspaceId || !threadId) return false;
+    try {
+      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/conversations/${threadId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: newTitle }),
+      });
+      if (!res.ok) {
+        const detail = await res.json().catch(() => ({}));
+        throw new Error(detail.detail || `Erro ao renomear conversa: ${res.status}`);
+      }
+      const conversation = await res.json();
+      set(state => ({
+        threads: state.threads.map(t => t.id === threadId ? {
+          ...t,
+          title: conversation.title,
+          updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : t.updatedAt,
+        } : t),
+      }));
+      return true;
+    } catch (err) {
+      console.error('Error renaming workspace conversation:', err);
+      set({ error: err.message });
+      return false;
+    }
+  },
   updateThreadState: (threadId, updates) => set(state => ({
     threads: state.threads.map(t => t.id === threadId ? { ...t, ...updates } : t)
   })),
@@ -261,7 +378,15 @@ export const useWorkspaceStore = create((set, get) => ({
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}`);
       if (!res.ok) throw new Error("Workspace não encontrado");
       const ws = await res.json();
-      set({ currentWorkspace: ws, isLoadingWorkspace: false, activeTab: 'workspace' });
+      set({
+        currentWorkspace: ws,
+        isLoadingWorkspace: false,
+        activeTab: 'workspace',
+        threads: [],
+        activeThreadId: null,
+        conversationsLoadedForWorkspace: null,
+      });
+      await get().loadConversations(workspaceId);
       await get().loadCandidates(workspaceId);
     } catch (err) {
       set({ error: err.message, isLoadingWorkspace: false });

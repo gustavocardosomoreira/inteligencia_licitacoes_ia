@@ -1,0 +1,261 @@
+import json
+import shutil
+import uuid
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.api.workspace_endpoints import get_workspace_service
+from app.db.session import Base, get_db
+from app.domain.models import ContratacaoPNCP
+from app.services.conversation_lease import acquire_workspace_lease
+from app.services.workspace_service import WorkspaceService
+
+
+@pytest.fixture
+def db_session():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    session = sessionmaker(autocommit=False, autoflush=False, bind=engine)()
+    yield session
+    session.close()
+
+
+@pytest.fixture
+def client(db_session):
+    ingestion = MagicMock()
+    ingestion.buscar_lista_contratacoes.return_value = [
+        ContratacaoPNCP(
+            numero_controle_pncp="00000000000191-1-000001/2026",
+            orgao_nome="Prefeitura de SP",
+            title="Aquisição de Água",
+            description="Fornecimento de água mineral 20L",
+            valorTotalEstimado=50000.0,
+            data_publicacao_pncp="2026-01-01",
+            modalidade_id=1,
+            uf="SP",
+        )
+    ]
+    triage = MagicMock()
+    triage.gerar_criterios_de_busca.return_value = None
+    service = WorkspaceService(ingestion_service=ingestion, triage_service=triage)
+
+    def override_get_db():
+        yield db_session
+
+    def override_get_service():
+        return service
+
+    from main import app
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_workspace_service] = override_get_service
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def create_workspace(client):
+    response = client.post(
+        "/api/workspace",
+        json={
+            "descricao_necessidade": "Água mineral",
+            "criterios": {"objeto": "água mineral"},
+            "max_pncp_results": 10,
+        },
+    )
+    assert response.status_code == 200
+    return response.json()["id"]
+
+
+def test_conversation_resources_are_durable_and_titles_are_validated(client):
+    workspace_id = create_workspace(client)
+
+    listed = client.get(f"/api/workspace/{workspace_id}/conversations")
+    assert listed.status_code == 200
+    default = listed.json()[0]
+    assert default["title"] == "Conversa Principal"
+    assert default["workspace_id"] == workspace_id
+
+    created = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "  Pesquisa homologados  "},
+    )
+    assert created.status_code == 201
+    conversation = created.json()
+    assert conversation["title"] == "Pesquisa homologados"
+    assert conversation["id"] != default["id"]
+    assert conversation["sdk_conversation_id"] is None
+
+    invalid = client.patch(
+        f"/api/workspace/{workspace_id}/conversations/{conversation['id']}",
+        json={"title": "   "},
+    )
+    assert invalid.status_code == 422
+
+    renamed = client.patch(
+        f"/api/workspace/{workspace_id}/conversations/{conversation['id']}",
+        json={"title": "Pesquisa concluída"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["title"] == "Pesquisa concluída"
+
+    listed_again = client.get(f"/api/workspace/{workspace_id}/conversations")
+    assert [item["title"] for item in listed_again.json()] == [
+        "Conversa Principal",
+        "Pesquisa concluída",
+    ]
+
+
+def test_non_default_chat_and_identity_are_isolated_per_conversation(client):
+    workspace_id = create_workspace(client)
+    default = client.get(f"/api/workspace/{workspace_id}/conversations").json()[0]
+    created = client.post(
+        f"/api/workspace/{workspace_id}/conversations", json={"title": "Outra"}
+    ).json()
+
+    saved = client.put(
+        f"/api/workspace/{workspace_id}/conversations/{created['id']}/chat",
+        json={
+            "sdk_conversation_id": "b" * 32,
+            "messages": [{"role": "user", "content": "Mensagem isolada"}],
+        },
+    )
+    assert saved.status_code == 200
+    assert saved.json()["sdk_conversation_id"] == "b" * 32
+
+    isolated = client.get(
+        f"/api/workspace/{workspace_id}/conversations/{created['id']}/chat"
+    )
+    assert [message["content"] for message in isolated.json()["messages"]] == [
+        "Mensagem isolada"
+    ]
+    default_chat = client.get(f"/api/workspace/{workspace_id}/chat")
+    assert default_chat.status_code == 200
+    assert default_chat.json()["messages"] == []
+    assert default_chat.json()["sdk_conversation_id"] is None
+
+
+def test_delete_cascades_selected_chat_preserves_workspace_and_returns_replacement(
+    client,
+):
+    workspace_id = create_workspace(client)
+    candidates_before = client.get(f"/api/workspace/{workspace_id}/candidates").json()
+    created = client.post(
+        f"/api/workspace/{workspace_id}/conversations", json={"title": "Excluir"}
+    ).json()
+    client.put(
+        f"/api/workspace/{workspace_id}/conversations/{created['id']}/chat",
+        json={"messages": [{"role": "user", "content": "Apagar apenas isto"}]},
+    )
+
+    deleted = client.delete(
+        f"/api/workspace/{workspace_id}/conversations/{created['id']}"
+    )
+    assert deleted.status_code == 200
+    body = deleted.json()
+    assert body["deleted_conversation_id"] == created["id"]
+    assert body["replacement_conversation"]["id"] != created["id"]
+
+    assert client.get(
+        f"/api/workspace/{workspace_id}/conversations/{created['id']}/chat"
+    ).status_code == 404
+    workspace = client.get(f"/api/workspace/{workspace_id}")
+    assert workspace.status_code == 200
+    assert workspace.json()["id"] == workspace_id
+    assert client.get(f"/api/workspace/{workspace_id}/candidates").json() == candidates_before
+
+
+def test_delete_removes_only_selected_agy_storage_target(db_session):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-storage",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    storage_root = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-storage-{uuid.uuid4().hex}"
+        / workspace.id
+    )
+    storage_root.mkdir(parents=True)
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    db_session.commit()
+    other = service.create_conversation(db_session, workspace.id, "Outra")
+    selected_target = Path(other.sdk_storage_path)
+    selected_target.mkdir(parents=True)
+    (selected_target / "trajectory.json").write_text("private", encoding="utf-8")
+    (storage_root / "keep.txt").write_text("keep", encoding="utf-8")
+
+    try:
+        result = service.delete_conversation(db_session, workspace.id, other.id)
+
+        assert result["deleted_conversation_id"] == other.id
+        assert not selected_target.exists()
+        assert (storage_root / "keep.txt").read_text(encoding="utf-8") == "keep"
+    finally:
+        shutil.rmtree(storage_root.parent, ignore_errors=True)
+
+
+def test_deleting_final_conversation_creates_empty_default(client):
+    workspace_id = create_workspace(client)
+    default = client.get(f"/api/workspace/{workspace_id}/conversations").json()[0]
+    client.put(
+        f"/api/workspace/{workspace_id}/conversations/{default['id']}/chat",
+        json={"messages": [{"role": "user", "content": "Histórico antigo"}]},
+    )
+
+    deleted = client.delete(
+        f"/api/workspace/{workspace_id}/conversations/{default['id']}"
+    )
+    assert deleted.status_code == 200
+    replacement = deleted.json()["replacement_conversation"]
+    assert replacement["id"] != default["id"]
+    assert replacement["title"] == "Conversa Principal"
+    assert client.get(f"/api/workspace/{workspace_id}/conversations").json() == [
+        replacement
+    ]
+    assert client.get(f"/api/workspace/{workspace_id}/chat").json()["messages"] == []
+
+
+def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
+    from app.db.workspace_models import Workspace, WorkspaceConversation
+
+    workspace = Workspace(
+        id="workspace-lease",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    conversation = WorkspaceConversation(
+        id="conversation-lease",
+        workspace_id=workspace.id,
+        title="Conversa Principal",
+    )
+    db_session.add(conversation)
+    db_session.commit()
+
+    service = WorkspaceService()
+    lease = acquire_workspace_lease(
+        service, db_session, workspace.id, conversation.id
+    )
+    try:
+        with pytest.raises(ValueError, match="turno ativo"):
+            service.delete_conversation(db_session, workspace.id, conversation.id)
+    finally:
+        service.release_conversation_lease(db_session, workspace.id, lease.token)

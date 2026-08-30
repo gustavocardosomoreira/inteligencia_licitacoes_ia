@@ -30,6 +30,9 @@ class Workspace(Base):
 
     candidates = relationship("WorkspaceCandidate", back_populates="workspace", cascade="all, delete-orphan")
     chats = relationship("WorkspaceChat", back_populates="workspace", cascade="all, delete-orphan")
+    conversations = relationship(
+        "WorkspaceConversation", back_populates="workspace", cascade="all, delete-orphan"
+    )
 
 class WorkspaceCandidate(Base):
     __tablename__ = "workspace_candidates"
@@ -90,6 +93,9 @@ class WorkspaceChat(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    conversation_id = Column(
+        String, ForeignKey("workspace_conversations.id"), nullable=True, index=True
+    )
     candidate_id = Column(Integer, ForeignKey("workspace_candidates.id"), nullable=True)
     role = Column(String, nullable=False)               # "user", "assistant", "system"
     content = Column(Text, nullable=False)
@@ -97,6 +103,33 @@ class WorkspaceChat(Base):
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
     workspace = relationship("Workspace", back_populates="chats")
+    conversation = relationship("WorkspaceConversation", back_populates="messages")
+
+
+class WorkspaceConversation(Base):
+    """Durable AGY conversation belonging to exactly one workspace.
+
+    A conversation owns its UI message projection and its AGY identity/storage
+    target. Research data remains attached to ``Workspace`` and its candidates.
+    ``conversation_id`` on ``WorkspaceChat`` starts nullable for safe migration
+    of the former workspace-wide history, then is backfilled to the default
+    conversation by the migration.
+    """
+
+    __tablename__ = "workspace_conversations"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    title = Column(String(120), nullable=False, default="Conversa Principal")
+    sdk_conversation_id = Column(String, nullable=True)
+    sdk_storage_path = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    workspace = relationship("Workspace", back_populates="conversations")
+    messages = relationship(
+        "WorkspaceChat", back_populates="conversation", cascade="all, delete-orphan"
+    )
 
 
 class WorkspaceConversationLease(Base):

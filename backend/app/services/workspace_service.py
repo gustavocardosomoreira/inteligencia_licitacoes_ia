@@ -1,6 +1,8 @@
 import json
 import logging
+import shutil
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -9,6 +11,7 @@ from app.db.workspace_models import (
     Workspace,
     WorkspaceCandidate,
     WorkspaceChat,
+    WorkspaceConversation,
     WorkspaceConversationLease,
 )
 from app.domain.models import ContratacaoPNCP, CriteriosBusca
@@ -23,6 +26,9 @@ from app.domain.procurement_repository import PNCPProcurementRepository
 logger = logging.getLogger(__name__)
 
 class WorkspaceService:
+    CONVERSATION_TITLE_MAX_LENGTH = 120
+    DEFAULT_CONVERSATION_TITLE = "Conversa Principal"
+
     def __init__(self, ingestion_service: Optional[IngestionService] = None, triage_service: Optional[TriageService] = None):
         self._ingestion_service = ingestion_service
         self._triage_service = triage_service
@@ -267,6 +273,272 @@ class WorkspaceService:
         Retrieves a workspace by ID.
         """
         return db.query(Workspace).filter_by(id=workspace_id).first()
+
+    @classmethod
+    def validate_conversation_title(cls, title: str) -> str:
+        """Normalize a user-visible conversation title at the domain seam."""
+        if not isinstance(title, str):
+            raise ValueError("O título da conversa deve ser texto.")
+        normalized = " ".join(title.split())
+        if not normalized:
+            raise ValueError("O título da conversa não pode ficar vazio.")
+        if len(normalized) > cls.CONVERSATION_TITLE_MAX_LENGTH:
+            raise ValueError(
+                f"O título da conversa deve ter no máximo {cls.CONVERSATION_TITLE_MAX_LENGTH} caracteres."
+            )
+        return normalized
+
+    def _default_conversation_storage_path(self, workspace_id: str) -> str:
+        from app.services.maestro_agent import default_sdk_storage_path
+
+        return default_sdk_storage_path(workspace_id)
+
+    def _conversation_storage_path(self, workspace_id: str, conversation_id: str) -> str:
+        """Return a dedicated child target for conversations created after migration."""
+        return str(Path(self._default_conversation_storage_path(workspace_id)) / conversation_id)
+
+    def ensure_default_conversation(
+        self, db: Session, workspace_id: str
+    ) -> Optional[WorkspaceConversation]:
+        """Materialize the legacy workspace chat as its default conversation."""
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace is None:
+            return None
+        conversation = (
+            db.query(WorkspaceConversation)
+            .filter_by(workspace_id=workspace_id)
+            .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc())
+            .first()
+        )
+        if conversation is not None:
+            if not conversation.sdk_storage_path:
+                conversation.sdk_storage_path = (
+                    workspace.sdk_storage_path
+                    or self._default_conversation_storage_path(workspace_id)
+                )
+            if conversation.sdk_conversation_id is None and workspace.sdk_conversation_id:
+                conversation.sdk_conversation_id = workspace.sdk_conversation_id
+            workspace.sdk_storage_path = conversation.sdk_storage_path
+            return conversation
+
+        conversation = WorkspaceConversation(
+            workspace_id=workspace_id,
+            title=self.DEFAULT_CONVERSATION_TITLE,
+            sdk_conversation_id=workspace.sdk_conversation_id,
+            sdk_storage_path=workspace.sdk_storage_path
+            or self._default_conversation_storage_path(workspace_id),
+        )
+        db.add(conversation)
+        db.flush()
+
+        # Rows written by versions before #92 have no conversation foreign key.
+        # They belong to this materialized default and must not disappear.
+        (
+            db.query(WorkspaceChat)
+            .filter(
+                WorkspaceChat.workspace_id == workspace_id,
+                WorkspaceChat.conversation_id.is_(None),
+            )
+            .update(
+                {WorkspaceChat.conversation_id: conversation.id},
+                synchronize_session=False,
+            )
+        )
+        workspace.sdk_storage_path = conversation.sdk_storage_path
+        return conversation
+
+    def list_conversations(
+        self, db: Session, workspace_id: str
+    ) -> List[WorkspaceConversation]:
+        if self.ensure_default_conversation(db, workspace_id) is None:
+            return []
+        db.commit()
+        return (
+            db.query(WorkspaceConversation)
+            .filter_by(workspace_id=workspace_id)
+            .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc())
+            .all()
+        )
+
+    def get_conversation(
+        self,
+        db: Session,
+        workspace_id: str,
+        conversation_id: Optional[str] = None,
+        *,
+        create_default: bool = True,
+    ) -> Optional[WorkspaceConversation]:
+        if conversation_id is None:
+            if create_default:
+                conversation = self.ensure_default_conversation(db, workspace_id)
+                if conversation is not None:
+                    # GET /chat is also allowed to materialize a legacy
+                    # workspace history; do not lose that resource on request
+                    # close when no later write happens.
+                    db.commit()
+            else:
+                conversation = (
+                    db.query(WorkspaceConversation)
+                    .filter_by(workspace_id=workspace_id)
+                    .order_by(
+                        WorkspaceConversation.created_at.asc(),
+                        WorkspaceConversation.id.asc(),
+                    )
+                    .first()
+                )
+        else:
+            conversation = (
+                db.query(WorkspaceConversation)
+                .filter_by(workspace_id=workspace_id, id=conversation_id)
+                .first()
+            )
+        return conversation
+
+    def create_conversation(
+        self, db: Session, workspace_id: str, title: Optional[str] = None
+    ) -> Optional[WorkspaceConversation]:
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace is None:
+            return None
+        # Ensure the legacy/default row exists before adding a second resource.
+        self.ensure_default_conversation(db, workspace_id)
+        normalized_title = self.validate_conversation_title(
+            "Nova Conversa" if title is None else title
+        )
+        conversation = WorkspaceConversation(
+            workspace_id=workspace_id,
+            title=normalized_title,
+        )
+        db.add(conversation)
+        db.flush()
+        conversation.sdk_storage_path = self._conversation_storage_path(
+            workspace_id, conversation.id
+        )
+        db.commit()
+        db.refresh(conversation)
+        return conversation
+
+    def rename_conversation(
+        self, db: Session, workspace_id: str, conversation_id: str, title: str
+    ) -> Optional[WorkspaceConversation]:
+        conversation = self.get_conversation(
+            db, workspace_id, conversation_id, create_default=False
+        )
+        if conversation is None:
+            return None
+        conversation.title = self.validate_conversation_title(title)
+        db.commit()
+        db.refresh(conversation)
+        return conversation
+
+    def _conversation_lease_is_active(
+        self, db: Session, workspace_id: str, conversation: WorkspaceConversation
+    ) -> bool:
+        lease = db.query(WorkspaceConversationLease).filter_by(
+            workspace_id=workspace_id
+        ).first()
+        if lease is None:
+            return False
+        expires_at = lease.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= datetime.now(timezone.utc):
+            return False
+        default = self.get_conversation(db, workspace_id, create_default=False)
+        leased_conversation_id = lease.conversation_id or (default.id if default else None)
+        # During a rolling deployment older turns may have stored the SDK
+        # identity here; new turns store the durable resource ID.
+        return leased_conversation_id in {
+            conversation.id,
+            conversation.sdk_conversation_id,
+        }
+
+    def _remove_conversation_storage(
+        self,
+        workspace_id: str,
+        conversation_id: str,
+        storage_path: Optional[str],
+        *,
+        allow_workspace_root: bool = False,
+    ) -> None:
+        """Remove only a target under this workspace's AGY storage root."""
+        target = Path(
+            storage_path
+            or self._conversation_storage_path(workspace_id, conversation_id)
+        ).resolve()
+        workspace_root = Path(
+            self._default_conversation_storage_path(workspace_id)
+        ).resolve()
+        if target == workspace_root and not allow_workspace_root:
+            logger.info(
+                "Preserving legacy workspace AGY root while other conversations remain: %s",
+                target,
+            )
+            return
+        if target != workspace_root and workspace_root not in target.parents:
+            logger.warning(
+                "Skipping unsafe AGY storage cleanup for conversation %s: %s",
+                conversation_id,
+                target,
+            )
+            return
+        if not target.exists():
+            return
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+
+    def delete_conversation(
+        self, db: Session, workspace_id: str, conversation_id: str
+    ) -> Optional[Dict[str, Any]]:
+        conversation = self.get_conversation(
+            db, workspace_id, conversation_id, create_default=False
+        )
+        if conversation is None:
+            return None
+        if self._conversation_lease_is_active(db, workspace_id, conversation):
+            raise ValueError("Não é possível excluir uma conversa com turno ativo.")
+        deleted_conversation_id = conversation.id
+        deleted_storage_path = conversation.sdk_storage_path
+
+        conversations = (
+            db.query(WorkspaceConversation)
+            .filter_by(workspace_id=workspace_id)
+            .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc())
+            .all()
+        )
+        was_only_conversation = len(conversations) == 1
+        was_default_conversation = conversations[0].id == conversation.id
+        replacement = next((item for item in conversations if item.id != conversation.id), None)
+        if replacement is None:
+            replacement = WorkspaceConversation(
+                workspace_id=workspace_id,
+                title=self.DEFAULT_CONVERSATION_TITLE,
+            )
+            db.add(replacement)
+            db.flush()
+            replacement.sdk_storage_path = self._conversation_storage_path(
+                workspace_id, replacement.id
+            )
+
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace and was_default_conversation:
+            workspace.sdk_conversation_id = replacement.sdk_conversation_id
+            workspace.sdk_storage_path = replacement.sdk_storage_path
+        db.delete(conversation)
+        db.commit()
+        self._remove_conversation_storage(
+            workspace_id,
+            deleted_conversation_id,
+            deleted_storage_path,
+            allow_workspace_root=was_only_conversation,
+        )
+        db.refresh(replacement)
+        return {
+            "deleted_conversation_id": deleted_conversation_id,
+            "replacement_conversation": replacement,
+        }
 
     def acquire_conversation_lease(
         self,
@@ -821,34 +1093,62 @@ class WorkspaceService:
         db.commit()
         return evaluated_candidates
 
-    def get_workspace_chat_history(self, db: Session, workspace_id: str) -> List[WorkspaceChat]:
+    def get_workspace_chat_history(
+        self,
+        db: Session,
+        workspace_id: str,
+        conversation_id: Optional[str] = None,
+    ) -> List[WorkspaceChat]:
         """
-        Retrieves workspace chat messages ordered chronologically.
+        Retrieves one conversation's chat messages ordered chronologically.
+
+        Omitting ``conversation_id`` preserves the legacy default-conversation
+        API while allowing callers to address any durable conversation.
         """
-        return db.query(WorkspaceChat).filter_by(workspace_id=workspace_id).order_by(WorkspaceChat.id.asc()).all()
+        conversation = self.get_conversation(db, workspace_id, conversation_id)
+        if conversation is None:
+            return []
+        return (
+            db.query(WorkspaceChat)
+            .filter(
+                WorkspaceChat.workspace_id == workspace_id,
+                WorkspaceChat.conversation_id == conversation.id,
+            )
+            .order_by(WorkspaceChat.id.asc())
+            .all()
+        )
 
     def save_workspace_chat_history(
         self,
         db: Session,
         workspace_id: str,
         messages: List[Any],
-        sdk_conversation_id: Optional[str] = None
+        sdk_conversation_id: Optional[str] = None,
+        conversation_id: Optional[str] = None,
     ) -> Optional[List[WorkspaceChat]]:
         """
-        Replaces workspace chat message history and updates sdk_conversation_id.
+        Replaces one conversation's chat history and updates its SDK identity.
         """
         ws = self.get_workspace(db, workspace_id)
         if not ws:
+            return None
+
+        conversation = self.get_conversation(db, workspace_id, conversation_id)
+        if conversation is None:
             return None
 
         if sdk_conversation_id is not None:
             from app.services.maestro_agent import validate_saved_agent_conversation_id
 
             validate_saved_agent_conversation_id(sdk_conversation_id)
-            ws.sdk_conversation_id = sdk_conversation_id
+            conversation.sdk_conversation_id = sdk_conversation_id
+            if conversation.id == self.get_conversation(db, workspace_id).id:
+                ws.sdk_conversation_id = sdk_conversation_id
 
         # Replace existing messages
-        db.query(WorkspaceChat).filter_by(workspace_id=workspace_id).delete()
+        db.query(WorkspaceChat).filter_by(
+            workspace_id=workspace_id, conversation_id=conversation.id
+        ).delete(synchronize_session=False)
 
         new_chats = []
         for msg in messages:
@@ -859,6 +1159,7 @@ class WorkspaceService:
 
             chat_item = WorkspaceChat(
                 workspace_id=workspace_id,
+                conversation_id=conversation.id,
                 candidate_id=candidate_id,
                 role=role,
                 content=content,

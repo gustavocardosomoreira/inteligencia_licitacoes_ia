@@ -387,21 +387,25 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   }, [workspaceId, stopStream]);
 
   const saveChatHistory = useCallback(
-    async (msgsToSave) => {
-      const currentTid = useWorkspaceStore.getState().activeThreadId;
+    async (msgsToSave, targetThreadId = useWorkspaceStore.getState().activeThreadId) => {
+      const currentTid = targetThreadId;
       if (!workspaceId || !msgsToSave || msgsToSave.length === 0) return;
-      if (currentTid !== 'default') return; // Backend does not support non-default threads yet
+      if (!currentTid) return;
 
       const formattedMessages = msgsToSave.map(serializeWorkspaceChatMessage);
 
       try {
         const currentThread = useWorkspaceStore.getState().threads.find(t => t.id === currentTid);
-        await fetch(`${apiBase}/workspace/${workspaceId}/chat`, {
+        const chatUrl = currentTid === 'default'
+          ? `${apiBase}/workspace/${workspaceId}/chat`
+          : `${apiBase}/workspace/${workspaceId}/conversations/${currentTid}/chat`;
+        await fetch(chatUrl, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             messages: formattedMessages,
-            sdk_conversation_id: currentThread?.sdkConversationId || sdkConversationId
+            sdk_conversation_id: currentThread?.sdkConversationId || sdkConversationId,
+            conversation_id: currentTid,
           })
         });
       } catch (err) {
@@ -411,19 +415,23 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     [workspaceId, apiBase, sdkConversationId]
   );
 
-  // Initial load of default chat history from backend (guard against overwriting in-memory thread changes)
+  // Load the selected conversation's server-backed history after switching.
   useEffect(() => {
     if (!workspaceId) return;
-    if (activeThreadId !== 'default') return;
+    if (!activeThreadId) return;
 
-    const defaultThread = useWorkspaceStore.getState().threads.find(t => t.id === 'default');
-    if (defaultThread && defaultThread.messages && defaultThread.messages.length > 0 && defaultThread.messages[0] !== WELCOME_MESSAGE) {
+    const selectedThread = useWorkspaceStore.getState().threads.find(t => t.id === activeThreadId);
+    if (!selectedThread) return;
+    if (selectedThread.messages && selectedThread.messages.length > 0 && selectedThread.messages[0] !== WELCOME_MESSAGE) {
       // History already loaded into state, preserve it
       return;
     }
 
     let isMounted = true;
-    fetch(`${apiBase}/workspace/${workspaceId}/chat`)
+    const historyUrl = activeThreadId === 'default'
+      ? `${apiBase}/workspace/${workspaceId}/chat`
+      : `${apiBase}/workspace/${workspaceId}/conversations/${activeThreadId}/chat`;
+    fetch(historyUrl)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
         return res.json();
@@ -431,11 +439,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       .then((data) => {
         if (!isMounted) return;
         if (data.sdk_conversation_id) {
-          updateThreadState('default', { sdkConversationId: data.sdk_conversation_id });
+          updateThreadState(activeThreadId, { sdkConversationId: data.sdk_conversation_id });
         }
         if (data.messages && Array.isArray(data.messages) && data.messages.length > 0) {
           const hydrated = hydrateWorkspaceChatHistory(data.messages);
-          updateThreadState('default', hydrated);
+          updateThreadState(activeThreadId, hydrated);
         }
       })
       .catch((err) => {
@@ -788,7 +796,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               'Content-Type': 'application/json',
               'Accept': 'text/event-stream',
             },
-            body: JSON.stringify({ message: text }),
+            body: JSON.stringify({
+              message: text,
+              conversation_id: streamThreadId,
+            }),
           });
 
           if (!response.ok) {
@@ -876,7 +887,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             accumulatedText,
             accumulatedReasoning,
           );
-          saveChatHistory(finalMessages);
+          saveChatHistory(finalMessages, streamThreadId);
         }
       }
     },

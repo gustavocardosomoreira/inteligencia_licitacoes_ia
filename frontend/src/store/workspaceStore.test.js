@@ -37,3 +37,61 @@ describe('workspace candidate metadata hydration', () => {
     });
   });
 });
+
+describe('durable workspace conversation lifecycle', () => {
+  afterEach(() => {
+    useWorkspaceStore.setState({
+      currentWorkspace: null,
+      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'default',
+      error: null,
+    });
+  });
+
+  it('creates and renames a server conversation before selecting it', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'default',
+    });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 'conversation-2', title: 'Nova', created_at: null, sdk_conversation_id: null }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 'conversation-2', title: 'Renomeada', updated_at: null }),
+      }));
+
+    const created = await useWorkspaceStore.getState().createThread('Nova');
+    expect(created.id).toBe('conversation-2');
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
+    await useWorkspaceStore.getState().renameThread('conversation-2', 'Renomeada');
+    expect(useWorkspaceStore.getState().threads[1].title).toBe('Renomeada');
+    expect(fetch).toHaveBeenNthCalledWith(1, '/api/workspace/workspace-1/conversations', expect.objectContaining({ method: 'POST' }));
+    expect(fetch).toHaveBeenNthCalledWith(2, '/api/workspace/workspace-1/conversations/conversation-2', expect.objectContaining({ method: 'PATCH' }));
+  });
+
+  it('uses the server replacement when deleting the final conversation', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      threads: [{ id: 'conversation-1', title: 'Última', messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'conversation-1',
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        deleted_conversation_id: 'conversation-1',
+        replacement_conversation: {
+          id: 'conversation-2', title: 'Conversa Principal', created_at: null, sdk_conversation_id: null,
+        },
+      }),
+    }));
+
+    await useWorkspaceStore.getState().deleteThread('conversation-1');
+    expect(useWorkspaceStore.getState().threads).toHaveLength(1);
+    expect(useWorkspaceStore.getState().threads[0].id).toBe('conversation-2');
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
+  });
+});

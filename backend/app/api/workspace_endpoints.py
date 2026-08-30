@@ -54,6 +54,7 @@ class WorkspaceChatSchema(BaseModel):
         from_attributes = True
 
 class SaveWorkspaceChatRequest(BaseModel):
+    conversation_id: Optional[str] = None
     sdk_conversation_id: Optional[str] = None
     messages: List[WorkspaceChatSchema] = Field(default_factory=list)
 
@@ -69,6 +70,17 @@ class SaveWorkspaceChatRequest(BaseModel):
         except ValueError as exc:
             raise ValueError(str(exc)) from exc
         return value
+
+
+class ConversationTitleRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=120)
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        # Keep the API error as a normal 422 while sharing the same title
+        # normalization rules as direct service callers.
+        return WorkspaceService.validate_conversation_title(value)
 
 # Dependency
 def get_workspace_service(db: Session = Depends(get_db)) -> WorkspaceService:
@@ -154,6 +166,110 @@ def get_workspace(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
     return ws
+
+
+def _conversation_payload(conversation):
+    """Expose only the durable conversation resource fields to the UI."""
+    return {
+        "id": conversation.id,
+        "workspace_id": conversation.workspace_id,
+        "title": conversation.title,
+        "sdk_conversation_id": conversation.sdk_conversation_id,
+        "created_at": conversation.created_at,
+        "updated_at": conversation.updated_at,
+    }
+
+
+@router.get("/{workspace_id}/conversations", summary="Listar conversas duráveis do workspace")
+def list_workspace_conversations(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    if not service.get_workspace(db, workspace_id):
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    return [_conversation_payload(item) for item in service.list_conversations(db, workspace_id)]
+
+
+@router.post(
+    "/{workspace_id}/conversations",
+    status_code=201,
+    summary="Criar conversa durável no workspace",
+)
+def create_workspace_conversation(
+    workspace_id: str,
+    req: ConversationTitleRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    conversation = service.create_conversation(db, workspace_id, req.title)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    return _conversation_payload(conversation)
+
+
+@router.get(
+    "/{workspace_id}/conversations/{conversation_id}",
+    summary="Obter uma conversa durável",
+)
+def get_workspace_conversation(
+    workspace_id: str,
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    conversation = service.get_conversation(
+        db, workspace_id, conversation_id, create_default=False
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    return _conversation_payload(conversation)
+
+
+@router.patch(
+    "/{workspace_id}/conversations/{conversation_id}",
+    summary="Renomear conversa durável",
+)
+def rename_workspace_conversation(
+    workspace_id: str,
+    conversation_id: str,
+    req: ConversationTitleRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        conversation = service.rename_conversation(
+            db, workspace_id, conversation_id, req.title
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    return _conversation_payload(conversation)
+
+
+@router.delete(
+    "/{workspace_id}/conversations/{conversation_id}",
+    summary="Excluir conversa durável",
+)
+def delete_workspace_conversation(
+    workspace_id: str,
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        result = service.delete_conversation(db, workspace_id, conversation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    return {
+        "deleted_conversation_id": result["deleted_conversation_id"],
+        "replacement_conversation": _conversation_payload(
+            result["replacement_conversation"]
+        ),
+    }
 
 @router.get("/{workspace_id}/candidates", summary="Listar candidatos ordenados por Blended Rank")
 def get_workspace_candidates(
@@ -249,6 +365,7 @@ class AgentTaskRequest(BaseModel):
 class WorkspaceChatRequest(BaseModel):
     candidate_id: Optional[int] = None
     message: str
+    conversation_id: Optional[str] = None
 
 @router.post("/{workspace_id}/agent-task", summary="Executar instrução em linguagem natural pelo Agente")
 def run_agent_task(
@@ -265,7 +382,7 @@ def run_agent_task(
         events.append(event)
     return {"events": events}
 
-def _workspace_agent_context(ws, message: str, candidate_id: Optional[int] = None):
+def _workspace_agent_context(ws, message: str, candidate_id: Optional[int] = None, conversation=None):
     from app.domain.agent_contract import AgentInputContext
 
     try:
@@ -282,7 +399,8 @@ def _workspace_agent_context(ws, message: str, candidate_id: Optional[int] = Non
             f"{message}\n\nFoque no candidato selecionado: {candidate_id}."
             if candidate_id is not None else message
         ),
-        session_id=ws.sdk_conversation_id,
+        session_id=conversation.sdk_conversation_id if conversation else ws.sdk_conversation_id,
+        metadata={"conversation_id": conversation.id} if conversation else {},
     )
 
 
@@ -297,11 +415,15 @@ async def workspace_chat(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
 
+    conversation = service.get_conversation(db, workspace_id, req.conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+
     from app.domain.agent_contract import AgentEventType
     from app.services.maestro_agent import MaestroAgentService
 
     try:
-        lease = acquire_workspace_lease(service, db, workspace_id, ws.sdk_conversation_id)
+        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -309,7 +431,7 @@ async def workspace_chat(
     try:
         await lease.start()
         async for event in MaestroAgentService().stream_run(
-            _workspace_agent_context(ws, req.message, req.candidate_id), db=db
+            _workspace_agent_context(ws, req.message, req.candidate_id, conversation), db=db
         ):
             if event.event_type is AgentEventType.ERROR:
                 raise HTTPException(status_code=502, detail=event.payload.get("mensagem", "Falha do agente"))
@@ -334,8 +456,12 @@ async def workspace_chat_stream(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
 
+    conversation = service.get_conversation(db, workspace_id, req.conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+
     try:
-        lease = acquire_workspace_lease(service, db, workspace_id, ws.sdk_conversation_id)
+        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -343,7 +469,7 @@ async def workspace_chat_stream(
         from app.services.maestro_agent import MaestroAgentService
 
         async for event in MaestroAgentService().stream_run(
-            _workspace_agent_context(ws, req.message, req.candidate_id), db=db
+            _workspace_agent_context(ws, req.message, req.candidate_id, conversation), db=db
         ):
             yield {"event": event.event_type.value,
                    "data": json.dumps(event.payload, ensure_ascii=False)}
@@ -356,6 +482,7 @@ async def workspace_chat_stream(
 @router.get("/{workspace_id}/chat", summary="Obter histórico de mensagens e sdk_conversation_id do chat do workspace")
 def get_workspace_chat(
     workspace_id: str,
+    conversation_id: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
@@ -363,9 +490,13 @@ def get_workspace_chat(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
     
-    chats = service.get_workspace_chat_history(db, workspace_id)
+    conversation = service.get_conversation(db, workspace_id, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    chats = service.get_workspace_chat_history(db, workspace_id, conversation.id)
     return {
-        "sdk_conversation_id": ws.sdk_conversation_id,
+        "conversation_id": conversation.id,
+        "sdk_conversation_id": conversation.sdk_conversation_id,
         "messages": chats
     }
 
@@ -384,12 +515,76 @@ def save_workspace_chat(
         db=db,
         workspace_id=workspace_id,
         messages=req.messages,
-        sdk_conversation_id=req.sdk_conversation_id
+        sdk_conversation_id=req.sdk_conversation_id,
+        conversation_id=req.conversation_id,
     )
 
+    if saved_chats is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+
+    conversation = service.get_conversation(db, workspace_id, req.conversation_id)
+
     return {
-        "sdk_conversation_id": ws.sdk_conversation_id,
+        "conversation_id": conversation.id,
+        "sdk_conversation_id": conversation.sdk_conversation_id,
         "messages": saved_chats
+    }
+
+
+@router.get(
+    "/{workspace_id}/conversations/{conversation_id}/chat",
+    summary="Obter o histórico de uma conversa",
+)
+def get_conversation_chat(
+    workspace_id: str,
+    conversation_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    conversation = service.get_conversation(
+        db, workspace_id, conversation_id, create_default=False
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    return {
+        "conversation_id": conversation.id,
+        "sdk_conversation_id": conversation.sdk_conversation_id,
+        "messages": service.get_workspace_chat_history(
+            db, workspace_id, conversation.id
+        ),
+    }
+
+
+@router.put(
+    "/{workspace_id}/conversations/{conversation_id}/chat",
+    summary="Salvar o histórico de uma conversa",
+)
+def save_conversation_chat(
+    workspace_id: str,
+    conversation_id: str,
+    req: SaveWorkspaceChatRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    conversation = service.get_conversation(
+        db, workspace_id, conversation_id, create_default=False
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    saved_chats = service.save_workspace_chat_history(
+        db=db,
+        workspace_id=workspace_id,
+        messages=req.messages,
+        sdk_conversation_id=req.sdk_conversation_id,
+        conversation_id=conversation_id,
+    )
+    conversation = service.get_conversation(
+        db, workspace_id, conversation_id, create_default=False
+    )
+    return {
+        "conversation_id": conversation.id,
+        "sdk_conversation_id": conversation.sdk_conversation_id,
+        "messages": saved_chats,
     }
 
 

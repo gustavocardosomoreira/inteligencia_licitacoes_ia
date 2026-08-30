@@ -14,7 +14,7 @@ import {
   Send, Loader2, Sparkles,
   CheckCircle2, AlertCircle,
   X, Minimize2, PanelRight, Terminal, ArrowLeft,
-  HelpCircle, Code2, ListOrdered
+  HelpCircle, Code2, ListOrdered, Pencil, Trash2, Check
 } from 'lucide-react';
 import '../styles/reasoning.css';
 
@@ -455,6 +455,9 @@ function ThreadSwitcher() {
   
   const [isOpen, setIsOpen] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState(0);
+  const [editingThreadId, setEditingThreadId] = useState(null);
+  const [draftTitle, setDraftTitle] = useState('');
+  const [titleError, setTitleError] = useState('');
   const containerRef = useRef(null);
 
   const activeThread = threads.find(t => t.id === activeThreadId);
@@ -505,6 +508,36 @@ function ThreadSwitcher() {
 
   const activeDescendantId = isOpen && threads[focusedIndex] ? `thread-opt-${threads[focusedIndex].id}` : undefined;
 
+  const beginRename = (thread) => {
+    setEditingThreadId(thread.id);
+    setDraftTitle(thread.title || '');
+    setTitleError('');
+  };
+
+  const commitRename = async (threadId) => {
+    const normalized = draftTitle.trim().replace(/\s+/g, ' ');
+    if (!normalized) {
+      setTitleError('Digite um título para a conversa.');
+      return;
+    }
+    if (normalized.length > 120) {
+      setTitleError('O título deve ter no máximo 120 caracteres.');
+      return;
+    }
+    const saved = await useWorkspaceStore.getState().renameThread(threadId, normalized);
+    if (saved) {
+      setEditingThreadId(null);
+      setTitleError('');
+    }
+  };
+
+  const confirmDelete = async (thread) => {
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function' &&
+        !window.confirm(`Excluir a conversa "${thread.title}"? As mensagens e a atividade serão removidas.`)) return;
+    const deleted = await useWorkspaceStore.getState().deleteThread(thread.id);
+    return deleted;
+  };
+
   return (
     <div style={{ position: 'relative' }} ref={containerRef}>
       <button
@@ -544,25 +577,54 @@ function ThreadSwitcher() {
           }}
         >
           {threads.map((thread, idx) => (
-            <button
+            <div
               key={thread.id}
               id={`thread-opt-${thread.id}`}
               role="option"
               aria-selected={thread.id === activeThreadId}
-              onClick={() => { switchThread(thread.id); setIsOpen(false); }}
               onMouseEnter={() => setFocusedIndex(idx)}
               style={{
-                width: '100%', textAlign: 'left', padding: '8px 10px', minHeight: '36px',
+                width: '100%', textAlign: 'left', padding: '4px', minHeight: '36px',
                 backgroundColor: (idx === focusedIndex || thread.id === activeThreadId) ? 'rgba(56, 189, 248, 0.15)' : 'transparent',
                 color: thread.id === activeThreadId ? '#38bdf8' : '#e2e8f0',
-                border: 'none', borderRadius: '4px', fontSize: '12px', cursor: 'pointer',
-                marginBottom: '2px', display: 'flex', alignItems: 'center', justifyContent: 'space-between'
+                borderRadius: '4px', fontSize: '12px',
+                marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '2px'
               }}
               className="interactive-btn"
             >
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{thread.title}</span>
+              {editingThreadId === thread.id ? (
+                <div style={{ flex: 1 }}>
+                  <input
+                    autoFocus
+                    aria-label="Título da conversa"
+                    value={draftTitle}
+                    maxLength={120}
+                    onChange={(event) => { setDraftTitle(event.target.value); setTitleError(''); }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') { event.preventDefault(); commitRename(thread.id); }
+                      if (event.key === 'Escape') setEditingThreadId(null);
+                    }}
+                    style={{ width: '100%', boxSizing: 'border-box', background: '#1e293b', color: '#fff', border: '1px solid #38bdf8', borderRadius: '4px', padding: '6px 7px', fontSize: '12px' }}
+                  />
+                  {titleError && <div role="alert" style={{ color: '#fca5a5', fontSize: '10px', marginTop: '3px' }}>{titleError}</div>}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => { switchThread(thread.id); setIsOpen(false); }}
+                  style={{ flex: 1, minWidth: 0, textAlign: 'left', padding: '6px', background: 'transparent', color: 'inherit', border: 'none', cursor: 'pointer', fontSize: '12px' }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{thread.title}</span>
+                </button>
+              )}
+              {editingThreadId === thread.id ? (
+                <button type="button" aria-label="Salvar título" onClick={() => commitRename(thread.id)} style={{ background: 'transparent', color: '#38bdf8', border: 'none', cursor: 'pointer', padding: '5px' }}><Check size={13} /></button>
+              ) : (
+                <button type="button" aria-label={`Renomear ${thread.title}`} onClick={() => beginRename(thread)} style={{ background: 'transparent', color: '#94a3b8', border: 'none', cursor: 'pointer', padding: '5px' }}><Pencil size={12} /></button>
+              )}
+              <button type="button" aria-label={`Excluir ${thread.title}`} onClick={() => confirmDelete(thread)} style={{ background: 'transparent', color: '#94a3b8', border: 'none', cursor: 'pointer', padding: '5px' }}><Trash2 size={12} /></button>
               {thread.id === activeThreadId && <CheckCircle2 size={12} />}
-            </button>
+            </div>
           ))}
           <div style={{ height: '1px', backgroundColor: 'rgba(255, 255, 255, 0.1)', margin: '4px 0' }} />
           <button

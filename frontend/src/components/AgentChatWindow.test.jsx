@@ -68,6 +68,26 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.getByText('R$ 685.000')).toBeDefined();
   });
 
+  it('exposes rename/delete controls and confirms deletion before calling the server', () => {
+    useWorkspaceStore.setState({
+      threads: [
+        { id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null },
+        { id: 'conversation-2', title: 'Análise extra', messages: [], thoughts: [], sdkConversationId: null },
+      ],
+      activeThreadId: 'default',
+    });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Selecionar ou criar conversa' }));
+
+    expect(screen.getByLabelText('Renomear Análise extra')).toBeDefined();
+    fireEvent.click(screen.getByLabelText('Excluir Análise extra'));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Análise extra'));
+    expect(useWorkspaceStore.getState().threads).toHaveLength(2);
+    confirmSpy.mockRestore();
+  });
+
   it('collapses back to resting FAB when minimize button is clicked', () => {
     render(<AgentChatWindow isOpen={true} />);
 
