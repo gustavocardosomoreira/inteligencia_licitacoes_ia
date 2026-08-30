@@ -13,7 +13,7 @@ import json
 import math
 import statistics
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, Sequence
 
 from sqlalchemy.orm import Session
@@ -198,6 +198,34 @@ class PriceEvidenceService:
     ) -> None:
         self.policy = policy or PriceEvidencePolicy()
         self.clock = clock
+        self._last_timestamp: Optional[datetime] = None
+
+    def _timestamp(self, *, after: Optional[datetime] = None) -> datetime:
+        """Return a strictly increasing timestamp for append-only records.
+
+        A monotonic tie-breaker is important when a deterministic clock is
+        injected by a worker or test: assessment recency must follow append
+        order, rather than a random UUID when two rows share a timestamp.
+        """
+        current = self.clock()
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        else:
+            current = current.astimezone(timezone.utc)
+        floor = self._last_timestamp
+        if floor is not None and floor.tzinfo is None:
+            floor = floor.replace(tzinfo=timezone.utc)
+        if after is not None:
+            if after.tzinfo is None:
+                after = after.replace(tzinfo=timezone.utc)
+            else:
+                after = after.astimezone(timezone.utc)
+            if floor is None or after > floor:
+                floor = after
+        if floor is not None and current <= floor:
+            current = floor + timedelta(microseconds=1)
+        self._last_timestamp = current
+        return current
 
     @staticmethod
     def _workspace(db: Session, workspace_id: str) -> Workspace:
@@ -434,6 +462,17 @@ class PriceEvidenceService:
         if not 0 <= numeric_score <= 100:
             raise ValueError("score deve estar entre 0 e 100")
         clean_rationale = _clean_text(rationale, required=True, field="rationale")
+        previous = (
+            db.query(PriceComparabilityAssessment.created_at)
+            .filter(
+                PriceComparabilityAssessment.workspace_id == workspace_id,
+                PriceComparabilityAssessment.observation_id == observation.id,
+                PriceComparabilityAssessment.referential_revision == revision,
+            )
+            .order_by(PriceComparabilityAssessment.created_at.desc())
+            .first()
+        )
+        previous_timestamp = previous[0] if previous else None
         verified = observation.verification_state == "verified"
         has_evidence = verified if evidence_satisfied is None else bool(evidence_satisfied) and verified
         basis_ok = bool(price_basis_accepted)
@@ -482,7 +521,7 @@ class PriceEvidenceService:
             rationale=clean_rationale,
             promotion_actor=_clean_text(promotion_actor),
             promotion_rationale=_clean_text(promotion_rationale),
-            created_at=self.clock(),
+            created_at=self._timestamp(after=previous_timestamp),
         )
         db.add(assessment)
         db.commit()
@@ -896,11 +935,13 @@ class PriceEvidenceService:
         referential_revision: str,
         *,
         homologated_search_exhausted: bool = False,
+        candidate_ids: Optional[set[int]] = None,
     ) -> list[tuple[PriceObservation, PriceComparabilityAssessment]]:
         latest = self._latest_assessments(db, workspace_id, referential_revision)
         observations = {
             observation.id: observation
             for observation in self.list_observations(db, workspace_id)
+            if candidate_ids is None or observation.candidate_id in candidate_ids
         }
         pairs = [
             (observations[observation_id], assessment)
@@ -944,6 +985,7 @@ class PriceEvidenceService:
         *,
         homologated_search_exhausted: bool = False,
         objective: str = "neutral",
+        candidate_ids: Optional[set[int]] = None,
     ) -> list[PriceObservation]:
         # Validate the objective at the boundary even though objective does
         # not alter primary eligibility or source deduplication.
@@ -955,6 +997,7 @@ class PriceEvidenceService:
                 workspace_id,
                 referential_revision,
                 homologated_search_exhausted=homologated_search_exhausted,
+                candidate_ids=candidate_ids,
             )
         ][: self.policy.target_direct_observations]
 
@@ -968,6 +1011,7 @@ class PriceEvidenceService:
         objective: str = "neutral",
         objective_threshold: Any = None,
         objective_referential_revision: Optional[str] = None,
+        candidate_ids: Optional[set[int]] = None,
     ) -> dict[str, Any]:
         normalized_objective = _normalize_objective(objective)
         threshold = None
@@ -981,6 +1025,7 @@ class PriceEvidenceService:
             workspace_id,
             referential_revision,
             homologated_search_exhausted=homologated_search_exhausted,
+            candidate_ids=candidate_ids,
         )
         homologated = [pair for pair in selected if pair[0].price_basis == "homologated"]
         estimated = [pair for pair in selected if pair[0].price_basis == "estimated"]
@@ -1101,6 +1146,7 @@ class PriceEvidenceService:
         objective_threshold: Any = None,
         objective_referential_revision: Optional[str] = None,
         metric: Optional[str] = None,
+        candidate_ids: Optional[set[int]] = None,
     ) -> dict[str, Any]:
         """Return report-safe rows and policy status without legacy promotion."""
         self._workspace(db, workspace_id)
@@ -1114,15 +1160,21 @@ class PriceEvidenceService:
             objective=normalized_objective,
             objective_threshold=objective_threshold,
             objective_referential_revision=objective_referential_revision,
+            candidate_ids=candidate_ids,
         )
         selected_pairs = self._direct_observations(
             db,
             workspace_id,
             referential_revision,
             homologated_search_exhausted=homologated_search_exhausted,
+            candidate_ids=candidate_ids,
         )[: self.policy.target_direct_observations]
         latest = self._latest_assessments(db, workspace_id, referential_revision)
-        observations = {row.id: row for row in self.list_observations(db, workspace_id)}
+        observations = {
+            row.id: row
+            for row in self.list_observations(db, workspace_id)
+            if candidate_ids is None or row.candidate_id in candidate_ids
+        }
         visible: list[tuple[PriceObservation, PriceComparabilityAssessment]] = []
         for observation_id, assessment in latest.items():
             observation = observations.get(observation_id)

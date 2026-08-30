@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -180,6 +181,35 @@ def test_partial_promotion_is_explicit_and_append_only(db):
     assert promoted.eligible_for_statistics is True
     assert promoted.promotion_actor == "user-1"
     assert len(service.list_assessments(session, workspace.id, observation.id)) == 2
+
+
+def test_promoted_assessment_remains_latest_when_clock_precision_is_coarse(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService(clock=lambda: datetime(2026, 8, 30))
+    observation = record(service, session, workspace, candidates[0], source="authority-fixed-clock")
+    partial = service.assess_comparability(
+        session,
+        workspace.id,
+        observation.id,
+        referential_revision="rev-fixed-clock",
+        score=65,
+        rationale="Divergência documentada antes de promoção.",
+    )
+    promoted = service.promote_partial_assessment(
+        session,
+        workspace.id,
+        partial.id,
+        actor="user-1",
+        rationale="A divergência foi aprovada explicitamente.",
+    )
+
+    projection = service.report_projection(
+        session, workspace.id, referential_revision="rev-fixed-clock"
+    )
+
+    assert promoted.id != partial.id
+    assert projection["primary_statistics"]["quantidade_amostras"] == 1
+    assert projection["observations"][0]["assessment"]["id"] == promoted.id
 
 
 def test_collection_requires_five_distinct_sources_and_reports_minimum_limitation(db):
@@ -537,6 +567,48 @@ def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visi
     assert all(row["is_legacy_candidate_value"] is False for row in compiled["itens_tabela"])
 
 
+def test_report_adapter_preserves_distinct_source_primary_sample_after_candidate_filter(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    first = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source="authority-shared",
+        item_key="item-1",
+    )
+    second = record(
+        service,
+        session,
+        workspace,
+        candidates[1],
+        source="authority-shared",
+        item_key="item-2",
+    )
+    for observation in (first, second):
+        service.assess_comparability(
+            session,
+            workspace.id,
+            observation.id,
+            referential_revision="rev-shared-source",
+            score=95,
+            rationale="Mesma fonte, itens distintos; apenas uma observação pode compor a amostra.",
+        )
+
+    compiled = ReportService().compilar_dados_candidatos(
+        session,
+        workspace.id,
+        candidate_ids=[candidates[0].id, candidates[1].id],
+        referential_revision="rev-shared-source",
+    )
+
+    assert compiled["price_evidence"]["collection"]["direct_observations"] == 1
+    assert compiled["price_evidence"]["collection"]["distinct_sources"] == 1
+    assert compiled["price_evidence"]["primary_statistics"]["quantidade_amostras"] == 1
+    assert sum(row["primary_sample"] for row in compiled["itens_tabela"]) == 1
+
+
 def test_report_adapter_reads_frozen_observation_snapshot(db):
     session, workspace, candidates = db
     service = PriceEvidenceService()
@@ -569,6 +641,48 @@ def test_report_adapter_reads_frozen_observation_snapshot(db):
     assert compiled["itens_tabela"][0]["valor_total"] == 4500
     assert compiled["itens_tabela"][0]["source_identity"] == "authority-frozen"
     assert compiled["valores_para_estatistica"] == [4500]
+
+
+def test_frozen_report_keeps_distinct_source_primary_sample(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observations = [
+        record(
+            service,
+            session,
+            workspace,
+            candidates[index],
+            source="authority-frozen-shared",
+            item_key=f"item-{index}",
+        )
+        for index in range(2)
+    ]
+    assessments = [
+        service.assess_comparability(
+            session,
+            workspace.id,
+            observation.id,
+            referential_revision="rev-frozen-shared",
+            score=95,
+            rationale="Itens da mesma fonte; a amostra primária deduplica a fonte.",
+        )
+        for observation in observations
+    ]
+    frozen = service.freeze_sample(
+        session,
+        workspace.id,
+        [assessment.id for assessment in assessments],
+        referential_revision="rev-frozen-shared",
+        created_by="user-1",
+    )
+
+    compiled = ReportService().compilar_dados_candidatos(
+        session, workspace.id, frozen_report_id=frozen.id
+    )
+
+    assert compiled["price_evidence"]["collection"]["direct_observations"] == 1
+    assert compiled["price_evidence"]["primary_statistics"]["quantidade_amostras"] == 1
+    assert sum(row["primary_sample"] for row in compiled["itens_tabela"]) == 1
 
 
 def test_price_evidence_migration_has_forward_and_rollback_paths():

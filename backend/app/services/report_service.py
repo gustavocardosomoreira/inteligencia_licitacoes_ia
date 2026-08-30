@@ -231,13 +231,27 @@ class ReportService:
                 if entry["included"]
                 and entry["assessment"].get("report_visibility") in {"primary", "partial"}
             ]
+            # A frozen report may retain several item rows from one source
+            # for auditability, but its primary statistics still follow the
+            # distinct-source rule used by the live projection.
+            primary_entries = []
+            primary_sources = set()
+            for entry in evidence_entries:
+                if not entry["assessment"].get("eligible_for_statistics"):
+                    entry["primary_sample"] = False
+                    continue
+                source_identity = entry["observation"].get("source_identity")
+                if source_identity in primary_sources:
+                    entry["primary_sample"] = False
+                    continue
+                primary_sources.add(source_identity)
+                entry["primary_sample"] = True
+                primary_entries.append(entry)
             frozen_values_by_basis = {
                 "homologated": [],
                 "estimated": [],
             }
-            for entry in evidence_entries:
-                if not entry["assessment"].get("eligible_for_statistics"):
-                    continue
+            for entry in primary_entries:
                 observation = entry["observation"]
                 value = (
                     observation.get("total_price")
@@ -254,9 +268,8 @@ class ReportService:
                         if entry["observation"].get("total_price") is not None
                         else entry["observation"].get("unit_price")
                     )
-                    for entry in evidence_entries
-                    if entry["assessment"].get("eligible_for_statistics")
-                    and (
+                    for entry in primary_entries
+                    if (
                         entry["observation"].get("total_price") is not None
                         or entry["observation"].get("unit_price") is not None
                     )
@@ -268,9 +281,8 @@ class ReportService:
                             if entry["observation"].get("total_price") is not None
                             else entry["observation"].get("unit_price")
                         )
-                        for entry in evidence_entries
-                        if entry["assessment"].get("eligible_for_statistics")
-                        and (
+                        for entry in primary_entries
+                        if (
                             entry["observation"].get("total_price") is not None
                             or entry["observation"].get("unit_price") is not None
                         )
@@ -279,7 +291,14 @@ class ReportService:
                 "collection": {
                     "referential_revision": frozen_price_report["referential_revision"],
                     "frozen": True,
-                    "direct_observations": len(evidence_entries),
+                    "direct_observations": len(primary_entries),
+                    "distinct_sources": len(primary_sources),
+                    "minimum_direct_observations": self.price_evidence_service.policy.minimum_direct_observations,
+                    "target_direct_observations": self.price_evidence_service.policy.target_direct_observations,
+                    "minimum_met": len(primary_entries)
+                    >= self.price_evidence_service.policy.minimum_direct_observations,
+                    "target_met": len(primary_entries)
+                    >= self.price_evidence_service.policy.target_direct_observations,
                 },
                 "primary_values_by_basis": frozen_values_by_basis,
                 "primary_statistics_by_basis": {
@@ -314,104 +333,8 @@ class ReportService:
                 objective_threshold=objective_threshold,
                 objective_referential_revision=objective_referential_revision,
                 metric=evidence_metric,
+                candidate_ids=allowed_candidates,
             )
-            allowed_candidates = (
-                set(candidate_ids)
-                if candidate_ids is not None
-                else {candidate.id for candidate in candidatos}
-            )
-            if allowed_candidates:
-                evidence_projection["observations"] = [
-                    item
-                    for item in evidence_projection["observations"]
-                    if item.get("candidate_id") in allowed_candidates
-                ]
-                evidence_projection["primary_values"] = [
-                    float(
-                        item.get("observation", item).get("total_price")
-                        if item.get("observation", item).get("total_price") is not None
-                        else item.get("observation", item).get("unit_price")
-                    )
-                    for item in evidence_projection["observations"]
-                    if item.get("primary_sample")
-                    and item.get("assessment", {}).get("eligible_for_statistics")
-                    and (
-                        item.get("observation", item).get("total_price") is not None
-                        or item.get("observation", item).get("unit_price") is not None
-                    )
-                ]
-                evidence_projection["primary_values_by_basis"] = {
-                    basis: [
-                        float(
-                            item.get("observation", item).get("total_price")
-                            if item.get("observation", item).get("total_price") is not None
-                            else item.get("observation", item).get("unit_price")
-                        )
-                        for item in evidence_projection["observations"]
-                        if item.get("primary_sample")
-                        and item.get("assessment", {}).get("eligible_for_statistics")
-                        and item.get("observation", item).get("price_basis") == basis
-                        and (
-                            item.get("observation", item).get("total_price") is not None
-                            or item.get("observation", item).get("unit_price") is not None
-                        )
-                    ]
-                    for basis in ("homologated", "estimated")
-                }
-                filtered_direct = [
-                    item
-                    for item in evidence_projection["observations"]
-                    if item.get("assessment", {}).get("comparability_status") == "direct"
-                    and item.get("assessment", {}).get("eligible_for_statistics")
-                ]
-                filtered_sources = {
-                    item.get("source_identity")
-                    for item in filtered_direct
-                    if item.get("source_identity")
-                }
-                collection = dict(evidence_projection.get("collection") or {})
-                collection.update(
-                    {
-                        "direct_observations": len(filtered_direct),
-                        "distinct_sources": len(filtered_sources),
-                        "homologated_observations": sum(
-                            item.get("price_basis") == "homologated"
-                            for item in filtered_direct
-                        ),
-                        "estimated_observations": sum(
-                            item.get("price_basis") == "estimated"
-                            for item in filtered_direct
-                        ),
-                    }
-                )
-                collection["minimum_met"] = (
-                    collection["direct_observations"]
-                    >= self.price_evidence_service.policy.minimum_direct_observations
-                )
-                collection["target_met"] = (
-                    collection["direct_observations"]
-                    >= self.price_evidence_service.policy.target_direct_observations
-                )
-                collection["limitation_required"] = (
-                    collection["minimum_met"] and not collection["target_met"]
-                )
-                collection["below_minimum"] = not collection["minimum_met"]
-                collection["continue_bounded_search"] = (
-                    collection["below_minimum"]
-                    and not collection.get("homologated_search_exhausted")
-                )
-                collection["request_direction"] = bool(
-                    collection["below_minimum"]
-                    and collection.get("homologated_search_exhausted")
-                )
-                collection["input_required"] = bool(
-                    collection["below_minimum"]
-                    and collection.get("homologated_search_exhausted")
-                )
-                collection["estimated_fallback_used"] = bool(
-                    collection["estimated_observations"]
-                )
-                evidence_projection["collection"] = collection
             return self._compile_price_evidence_report(
                 candidatos,
                 evidence_projection,
@@ -565,8 +488,17 @@ class ReportService:
                 "report_visibility": assessment.get("report_visibility", "hidden"),
                 "comparability_score": assessment.get("score"),
                 "mismatches": assessment.get("mismatches", []),
-                "primary_sample": bool(item.get("primary_sample")) or bool(
-                    assessment.get("eligible_for_statistics")
+                # Regular projections explicitly mark the source-deduped
+                # primary sample.  Do not infer primary membership from
+                # eligibility: a second item from the same source is eligible
+                # but must remain outside the distinct-source sample.
+                "primary_sample": (
+                    bool(item["primary_sample"])
+                    if "primary_sample" in item
+                    else bool(
+                        frozen_price_report
+                        and assessment.get("eligible_for_statistics")
+                    )
                 ),
                 "is_legacy_candidate_value": False,
             }
