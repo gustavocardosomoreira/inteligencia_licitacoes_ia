@@ -97,3 +97,31 @@ def test_checkpoint_reload_hydration(db_session):
     assert payload["checkpoint_question"] == "Proceed?"
     assert payload["checkpoint_options"] == [{"id": "y", "label": "Yes"}]
 
+def test_legacy_awaiting_input_normalization(db_session):
+    workspace = Workspace(id="cp-legacy", descricao_necessidade="obj", criterios_json="{}")
+    turn = WorkspaceTurn(
+        id="turn-legacy", 
+        workspace_id="cp-legacy", 
+        outcome_status="awaiting_input",
+        checkpoint_id="chk-leg",
+        checkpoint_question="Legacy?",
+        checkpoint_options_json="[]"
+    )
+    db_session.add(workspace)
+    db_session.add(turn)
+    db_session.commit()
+    
+    payload = serialize_turn(turn)
+    assert payload["outcome_status"] == "waiting_for_input"
+
+    service = TurnActivityService(db_session)
+    with pytest.raises(ValueError, match="já possui"):
+        service.start_turn("cp-legacy")
+
+    workspace2 = Workspace(id="cp-legacy-2", descricao_necessidade="obj", criterios_json="{}")
+    db_session.add(workspace2)
+    db_session.commit()
+    t2 = service.start_turn("cp-legacy-2")
+    service.finish_turn("cp-legacy-2", t2, status="awaiting_input", checkpoint_id="chk")
+    turn2 = db_session.query(WorkspaceTurn).filter_by(id=t2).one()
+    assert turn2.outcome_status == "waiting_for_input"

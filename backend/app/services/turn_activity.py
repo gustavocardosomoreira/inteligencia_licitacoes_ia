@@ -218,7 +218,7 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
         return {
             "event_type": "checkpoint",
             "step_id": "checkpoint",
-            "status": "awaiting_input",
+            "status": "waiting_for_input",
             "summary": question,
             "metadata": {},
         }
@@ -378,7 +378,7 @@ class TurnActivityService:
     ) -> str:
         active_turn = self.db.query(WorkspaceTurn).filter(
             WorkspaceTurn.workspace_id == workspace_id,
-            WorkspaceTurn.outcome_status.in_(["running", "waiting_for_input"])
+            WorkspaceTurn.outcome_status.in_(["running", "waiting_for_input", "awaiting_input"])
         ).first()
         if active_turn:
             raise ValueError("O workspace já possui um turn ativo.")
@@ -425,7 +425,9 @@ class TurnActivityService:
         checkpoint_question: Optional[str] = None,
         checkpoint_options: Optional[list[Any]] = None,
     ) -> Optional[WorkspaceTurn]:
-        safe_status = status if status in {"completed", "failed", "cancelled", "waiting_for_input"} else "completed"
+        safe_status = status if status in {"completed", "failed", "cancelled", "waiting_for_input", "awaiting_input"} else "completed"
+        if safe_status == "awaiting_input":
+            safe_status = "waiting_for_input"
         if safe_status == "waiting_for_input" and not checkpoint_id:
             raise ValueError("checkpoint_id is required when status is waiting_for_input")
             
@@ -498,6 +500,8 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         else "message"
     )
     status = _safe_identifier(row.status, limit=40) or "updated"
+    if status == "awaiting_input":
+        status = "waiting_for_input"
     step_id = _safe_identifier(row.step_id, limit=180) or f"{event_type}:activity"
     summary = _safe_activity_summary(event_type, status, metadata, row.summary)
     return {
@@ -527,6 +531,8 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
         and turn.outcome_status in {"running", "completed", "failed", "cancelled", "waiting_for_input", "awaiting_input"}
         else "failed"
     )
+    if outcome_status == "awaiting_input":
+        outcome_status = "waiting_for_input"
     payload = {
         "id": turn.id,
         "workspace_id": turn.workspace_id,

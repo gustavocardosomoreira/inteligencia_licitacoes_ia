@@ -66,13 +66,18 @@ async def _analysis_event_generator(
 
     activity = TurnActivityService(db) if turn_id else None
     turn_status = "completed"
+    checkpoint_kwargs = {}
     try:
         async for agent_event in agent_service.stream_run(context, db=db):
             activity_row = None
             if activity is not None:
                 activity_row = activity.record_event(workspace_id, turn_id, agent_event)
             if agent_event.event_type.value == "checkpoint":
-                turn_status = "awaiting_input"
+                turn_status = "waiting_for_input"
+                payload_dict = agent_event.payload if isinstance(agent_event.payload, dict) else {}
+                checkpoint_kwargs["checkpoint_id"] = payload_dict.get("id") or "checkpoint"
+                checkpoint_kwargs["checkpoint_question"] = payload_dict.get("pergunta") or payload_dict.get("mensagem")
+                checkpoint_kwargs["checkpoint_options"] = payload_dict.get("opcoes")
             elif agent_event.event_type.value == "error":
                 turn_status = "failed"
             payload = public_agent_event_payload(agent_event)
@@ -102,7 +107,7 @@ async def _analysis_event_generator(
         }
     finally:
         if activity is not None:
-            activity.finish_turn(workspace_id, turn_id, status=turn_status)
+            activity.finish_turn(workspace_id, turn_id, status=turn_status, **checkpoint_kwargs)
 
 
 # ─────────────────────────────────────────────
@@ -511,6 +516,8 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
         activity.record_event(workspace_id, turn_id, initial_event, subagent_id=subagent_id)
     yield {"event": "thought", "data": json.dumps({"summary": "O agente atualizou o raciocínio.", "subagent_id": subagent_id})}
     
+    checkpoint_kwargs = {}
+    
     try:
         async for raw_agent_event in agent.stream_run(context, db):
             safe_event, current_subagent_id = _coerce_legacy_agent_event(raw_agent_event)
@@ -520,11 +527,17 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
 
             tool_name = safe_event.payload.get("tool_name")
             if safe_event.event_type is AgentEventType.TOOL_CALL and tool_name == "solicitar_decisao_usuario":
+                turn_status = "waiting_for_input"
+                checkpoint_id = "checkpoint_" + str(candidate_id)
+                checkpoint_kwargs["checkpoint_id"] = checkpoint_id
+                checkpoint_kwargs["checkpoint_question"] = safe_event.payload.get("pergunta") or safe_event.payload.get("mensagem")
+                checkpoint_kwargs["checkpoint_options"] = safe_event.payload.get("opcoes")
                 # Emite evento checkpoint
                 yield {
                     "event": "checkpoint",
-                    "data": json.dumps({**public_agent_event_payload(AgentEvent(AgentEventType.CHECKPOINT, safe_event.payload)), "checkpoint_id": "checkpoint_" + str(candidate_id), "subagent_id": current_subagent_id})
+                    "data": json.dumps({**public_agent_event_payload(AgentEvent(AgentEventType.CHECKPOINT, safe_event.payload)), "checkpoint_id": checkpoint_id, "subagent_id": current_subagent_id})
                 }
+                break
             elif safe_event.event_type is AgentEventType.TOOL_RESULT and tool_name == "extrair_tabela_de_precos":
                 # Emit standard tool result first
                 yield {
@@ -567,4 +580,4 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
         }
     finally:
         if activity is not None:
-            activity.finish_turn(workspace_id, turn_id, status=turn_status)
+            activity.finish_turn(workspace_id, turn_id, status=turn_status, **checkpoint_kwargs)
