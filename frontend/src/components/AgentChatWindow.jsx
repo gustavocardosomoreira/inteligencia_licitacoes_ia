@@ -34,6 +34,18 @@ function extractMessageText(content) {
   return String(content);
 }
 
+export function activityForAssistantMessage(messages, message, activity) {
+  if (message?.role !== 'assistant' || !Array.isArray(activity)) return [];
+  const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id;
+  if (turnId) return activity.filter((item) => item.turn_id === turnId);
+
+  const assistantMessages = messages.filter((item) => item.role === 'assistant');
+  const isLastAssistant = assistantMessages.at(-1)?.id === message.id;
+  // Live events are associated as soon as the backend supplies a turn id.
+  // Until then, only a truly unassigned event can belong to the live tail.
+  return isLastAssistant ? activity.filter((item) => !item.turn_id) : [];
+}
+
 /**
  * Message Markdown renderer supporting clean tables via remarkGfm and ReactMarkdown.
  */
@@ -1104,7 +1116,23 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           aria-live="polite"
           style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
         >
-          {messages.map((msg) => (
+          {messages.map((msg) => {
+            let msgActivity = [];
+            let msgThoughts = [];
+            let isLastAssistant = false;
+            
+            if (msg.role === 'assistant') {
+              const assistantMsgs = messages.filter(m => m.role === 'assistant');
+              const assistantIndex = assistantMsgs.findIndex(m => m.id === msg.id);
+              isLastAssistant = assistantIndex === assistantMsgs.length - 1;
+              msgActivity = activityForAssistantMessage(messages, msg, activity);
+              
+              if (!Array.isArray(activity) && isLastAssistant) {
+                msgThoughts = thoughts;
+              }
+            }
+            
+            return (
             <div
               key={msg.id}
               style={{
@@ -1129,23 +1157,22 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               >
                 <MessageMarkdown content={msg.content} />
               </div>
-            </div>
-          ))}
-
-          {/* Reasoning / Thinking Accordion (Controlled by Settings showThinking) */}
-          {(activity?.length > 0 || (!Array.isArray(activity) && showThinking && thoughts.length > 0)) && (
-            <GroupedReasoning
-              activity={activity}
-              showReasoning={showThinking}
-              thoughts={thoughts.map((t, i) =>
-                typeof t === 'string'
-                  ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }
-                  : t
+              
+              {msg.role === 'assistant' && (msgActivity?.length > 0 || (!Array.isArray(activity) && showThinking && msgThoughts?.length > 0)) && (
+                <GroupedReasoning
+                  activity={Array.isArray(activity) ? msgActivity : undefined}
+                  showReasoning={showThinking}
+                  thoughts={msgThoughts.map((t, i) =>
+                    typeof t === 'string'
+                      ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (msgThoughts.length - i) * 1000 }
+                      : t
+                  )}
+                  isStreaming={isLastAssistant && (isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando')}
+                  onInspectSubagent={setInspectingSubagent}
+                />
               )}
-              isStreaming={isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
-              onInspectSubagent={setInspectingSubagent}
-            />
-          )}
+            </div>
+          )})}
 
           {/* AGY 2.0 Question Trigger Pill inside stream if checkpoint active */}
           {analysisStatus === 'checkpoint' && (

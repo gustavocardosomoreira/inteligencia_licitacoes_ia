@@ -11,6 +11,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass
+import hashlib
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -113,6 +114,8 @@ def _safe_activity_metadata(metadata: Any) -> dict[str, Any]:
         value = _safe_identifier(metadata.get(key), limit=120)
         if value:
             safe[key] = value
+    if "opcoes" in metadata:
+        safe["opcoes"] = _safe_checkpoint_options(metadata["opcoes"])
     for key in ("current", "total", "completed", "count"):
         value = metadata.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1_000_000:
@@ -144,7 +147,14 @@ def _safe_activity_summary(
 
 def _safe_step_id(payload: dict[str, Any], fallback: str) -> str:
     """Use an application-provided stable step id when one is available."""
-    return _safe_identifier(payload.get("step_id"), limit=180) or fallback
+    explicit = payload.get("step_id")
+    if explicit:
+        return _safe_identifier(explicit, limit=180) or fallback
+    call_id = payload.get("tool_call_id") or payload.get("call_id")
+    if call_id:
+        digest = hashlib.md5(str(call_id).encode()).hexdigest()[:8]
+        return f"{fallback}:{digest}"
+    return fallback
 
 
 def project_agent_event(event: AgentEvent) -> dict[str, Any]:
@@ -163,7 +173,7 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
             "step_id": "reasoning",
             "status": "progress",
             "summary": "O agente atualizou o raciocínio.",
-            "metadata": {},
+            "metadata": {"opcoes": dto.opcoes} if dto.opcoes else {},
         }
 
     if kind is AgentEventType.TOOL_CALL:
@@ -320,7 +330,10 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
         dto = CheckpointDTO.from_payload(payload)
         return dto.public_payload()
     if kind is AgentEventType.ERROR:
-        return {"mensagem": "A execução encontrou um erro."}
+        return {
+            "mensagem": public_runtime_error_message(payload.get("mensagem")),
+            "summary": "A execução encontrou um erro.",
+        }
     if kind is AgentEventType.MESSAGE:
         text = payload.get("text")
         if not isinstance(text, str):
@@ -340,23 +353,12 @@ class TurnActivityService:
     def __init__(self, db: Session):
         self.db = db
 
-    def _conversation_id(self, workspace_id: str, explicit: Optional[str]) -> Optional[str]:
-        workspace = self.db.query(Workspace).filter_by(id=workspace_id).first()
-        if explicit:
-            conversation = self.db.query(WorkspaceConversation).filter_by(
-                id=explicit, workspace_id=workspace_id
-            ).first()
-            if conversation is not None:
-                return conversation.id
-            # The activity foreign keys point to durable conversations, never
-            # to the legacy SDK identity. Production routes pass an existing
-            # durable conversation id; pre-conversation fixtures remain
-            # unscoped by returning None rather than violating that FK.
-        if workspace is None:
+    def _conversation_id(self, workspace_id: str, conversation_id: Optional[str]) -> Optional[str]:
+        if not conversation_id:
             return None
         conversation = self.db.query(WorkspaceConversation).filter_by(
-            workspace_id=workspace_id
-        ).order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc()).first()
+            id=conversation_id, workspace_id=workspace_id
+        ).first()
         return conversation.id if conversation is not None else None
 
     def _next_sequence(self, turn_id: str) -> int:
@@ -379,10 +381,15 @@ class TurnActivityService:
             step_id=step_id,
         ).one_or_none()
         now = datetime.now(timezone.utc)
+        effective_conversation_id = self._conversation_id(workspace_id, conversation_id)
+        if effective_conversation_id is None and conversation_id is None:
+            turn = self.db.query(WorkspaceTurn).filter_by(id=turn_id).first()
+            if turn is not None:
+                effective_conversation_id = turn.conversation_id
         if row is None:
             row = WorkspaceTurnActivity(
                 workspace_id=workspace_id,
-                conversation_id=self._conversation_id(workspace_id, conversation_id),
+                conversation_id=effective_conversation_id,
                 turn_id=turn_id,
                 sequence=self._next_sequence(turn_id),
                 step_id=step_id,
@@ -390,7 +397,7 @@ class TurnActivityService:
             )
             self.db.add(row)
         else:
-            row.conversation_id = self._conversation_id(workspace_id, conversation_id) or row.conversation_id
+            row.conversation_id = effective_conversation_id or row.conversation_id
         row.event_type = projection["event_type"]
         row.status = projection["status"]
         row.summary = _bounded_text(projection.get("summary"), fallback="Atividade do agente.")
@@ -578,7 +585,7 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
     status = _safe_identifier(row.status, limit=40) or "updated"
     if status == "awaiting_input":
         status = "waiting_for_input"
-    step_id = _safe_identifier(row.step_id, limit=180) or f"{event_type}:activity"
+    step_id = f"step-{row.sequence}"
     summary = _safe_activity_summary(event_type, status, metadata, row.summary)
     return {
         "id": row.id,

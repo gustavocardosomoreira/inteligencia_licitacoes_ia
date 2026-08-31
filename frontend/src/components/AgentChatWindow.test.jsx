@@ -2,7 +2,20 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
-import { AgentChatWindow } from './AgentChatWindow';
+import { AgentChatWindow, activityForAssistantMessage } from './AgentChatWindow';
+
+describe('activityForAssistantMessage', () => {
+  it('never positional-maps activity when an earlier assistant turn has none', () => {
+    const messages = [
+      { id: 'assistant-empty', role: 'assistant', metadata: { custom: {} } },
+      { id: 'assistant-with-turn', role: 'assistant', metadata: { custom: { turn_id: 'turn-2' } } },
+    ];
+    const activity = [{ id: 'activity-2', turn_id: 'turn-2', event_type: 'tool' }];
+
+    expect(activityForAssistantMessage(messages, messages[0], activity)).toEqual([]);
+    expect(activityForAssistantMessage(messages, messages[1], activity)).toEqual(activity);
+  });
+});
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 // Mock the adapter

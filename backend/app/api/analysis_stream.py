@@ -605,36 +605,63 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
                     # Do not persist a waiting state or invent an ID for it.
                     turn_status = "failed"
                     safe_error = AgentEvent(AgentEventType.ERROR, {})
+                    activity_row = None
                     if activity is not None:
-                        activity.record_event(workspace_id, turn_id, safe_error, subagent_id=current_subagent_id)
+                        activity_row = activity.record_event(workspace_id, turn_id, safe_error, subagent_id=current_subagent_id)
+                    error_payload = public_agent_event_payload(safe_error)
+                    if turn_id:
+                        error_payload.update({
+                            "turn_id": turn_id,
+                            "activity_id": activity_row.id if activity_row is not None else None,
+                            "step_id": activity_row.step_id if activity_row is not None else None,
+                            "sequence": activity_row.sequence if activity_row is not None else None,
+                        })
                     yield {
                         "event": "error",
-                        "data": json.dumps({
+                        "data": json.dumps({**error_payload, **{
                             "mensagem": "O checkpoint não possui um identificador seguro para retomar.",
                             "subagent_id": current_subagent_id,
-                        }),
+                        }}),
                     }
                     break
 
                 checkpoint_event = AgentEvent(AgentEventType.CHECKPOINT, dto.public_payload())
+                activity_row = None
                 if activity is not None:
-                    activity.record_event(workspace_id, turn_id, checkpoint_event, subagent_id=current_subagent_id)
+                    activity_row = activity.record_event(workspace_id, turn_id, checkpoint_event, subagent_id=current_subagent_id)
                 turn_status = "waiting_for_input"
                 checkpoint_kwargs["checkpoint_id"] = dto.checkpoint_id
                 checkpoint_kwargs["checkpoint_question"] = dto.pergunta
                 checkpoint_kwargs["checkpoint_options"] = dto.opcoes
+                checkpoint_payload = public_agent_event_payload(checkpoint_event)
+                if turn_id:
+                    checkpoint_payload.update({
+                        "turn_id": turn_id,
+                        "activity_id": activity_row.id if activity_row is not None else None,
+                        "step_id": activity_row.step_id if activity_row is not None else None,
+                        "sequence": activity_row.sequence if activity_row is not None else None,
+                    })
                 yield {
                     "event": "checkpoint",
-                    "data": json.dumps({**public_agent_event_payload(checkpoint_event), "subagent_id": current_subagent_id})
+                    "data": json.dumps({**checkpoint_payload, "subagent_id": current_subagent_id})
                 }
                 break
+            activity_row = None
             if activity is not None:
-                activity.record_event(workspace_id, turn_id, safe_event, subagent_id=current_subagent_id)
+                activity_row = activity.record_event(workspace_id, turn_id, safe_event, subagent_id=current_subagent_id)
+            payload = public_agent_event_payload(safe_event)
+            if turn_id:
+                payload.update({
+                    "turn_id": turn_id,
+                    "activity_id": activity_row.id if activity_row is not None else None,
+                    "step_id": activity_row.step_id if activity_row is not None else None,
+                    "sequence": activity_row.sequence if activity_row is not None else None,
+                })
             if safe_event.event_type is AgentEventType.TOOL_RESULT and tool_name == "extrair_tabela_de_precos":
                 # Emit standard tool result first
                 yield {
                     "event": safe_event.event_type.value,
-                    "data": json.dumps({**public_agent_event_payload(safe_event), "subagent_id": current_subagent_id})
+                    "data": json.dumps({**payload, "subagent_id": current_subagent_id})
                 }
                 # Item contents are tool results; expose only an ordinal marker.
                 for idx in range(int(getattr(raw_agent_event, "item_count", 0) or 0)):
@@ -648,14 +675,23 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
             else:
                 yield {
                     "event": safe_event.event_type.value,
-                    "data": json.dumps({**public_agent_event_payload(safe_event), "subagent_id": current_subagent_id})
+                    "data": json.dumps({**payload, "subagent_id": current_subagent_id})
                 }
     except Exception as e:
         logger.exception(f"Exception during subagent execution for candidate {candidate_id}: {e}")
         turn_status = "failed"
         safe_error = AgentEvent(AgentEventType.ERROR, {})
+        activity_row = None
         if activity is not None:
-            activity.record_event(workspace_id, turn_id, safe_error, subagent_id=subagent_id)
+            activity_row = activity.record_event(workspace_id, turn_id, safe_error, subagent_id=subagent_id)
+        error_payload = public_agent_event_payload(safe_error)
+        if turn_id:
+            error_payload.update({
+                "turn_id": turn_id,
+                "activity_id": activity_row.id if activity_row is not None else None,
+                "step_id": activity_row.step_id if activity_row is not None else None,
+                "sequence": activity_row.sequence if activity_row is not None else None,
+            })
         yield {
             "event": "thought",
             "data": json.dumps({
@@ -665,10 +701,7 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
         }
         yield {
             "event": "error",
-            "data": json.dumps({
-                "mensagem": "A execução encontrou um erro.",
-                "subagent_id": subagent_id,
-            })
+            "data": json.dumps({**error_payload, "subagent_id": subagent_id})
         }
     finally:
         if activity is not None:

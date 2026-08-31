@@ -16,6 +16,7 @@ from app.db.models import Base
 from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.services.turn_activity import (
     TurnActivityService,
+    public_agent_event_payload,
     project_agent_event,
     serialize_activity,
     serialize_turn,
@@ -68,6 +69,24 @@ def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload
     assert "secret" not in json.dumps(thought)
     assert "private query" not in json.dumps(tool_call)
     assert "provider-signature" not in json.dumps(tool_call)
+
+
+def test_live_error_preserves_only_a_canonical_message_with_safe_summary():
+    known = public_agent_event_payload(AgentEvent(AgentEventType.ERROR, {
+        "mensagem": "Sessão AGY não encontrada.",
+    }))
+    unknown = public_agent_event_payload(AgentEvent(AgentEventType.ERROR, {
+        "mensagem": "provider failure includes a token",
+    }))
+
+    assert known == {
+        "mensagem": "Sessão AGY não encontrada.",
+        "summary": "A execução encontrou um erro.",
+    }
+    assert unknown == {
+        "mensagem": "A execução encontrou um erro.",
+        "summary": "A execução encontrou um erro.",
+    }
 
 
 def test_activity_service_assigns_ordered_turn_events_and_safe_metadata(db_session):
@@ -215,3 +234,64 @@ def test_activity_serialization_is_defensive_against_unsafe_legacy_rows(db_sessi
     legacy_turn = db_session.query(WorkspaceTurn).filter_by(id="legacy-turn").one()
     assert serialize_turn(legacy_turn)["outcome_status"] == "failed"
     assert "secret" not in json.dumps(payload, default=str)
+
+def test_repeated_same_tool_step_ids(db_session):
+    workspace = Workspace(id="workspace-tool-test", descricao_necessidade="test", criterios_json="{}")
+    db_session.add(workspace)
+    db_session.commit()
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn("workspace-tool-test")
+
+    service.record_event(
+        "workspace-tool-test", turn_id,
+        AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": "my_tool", "call_id": "call_1"})
+    )
+    service.record_event(
+        "workspace-tool-test", turn_id,
+        AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": "my_tool", "call_id": "call_2"})
+    )
+
+    rows = service.list_activity("workspace-tool-test", turn_id=turn_id)
+    assert len(rows) == 2
+    assert rows[0].sequence == 0
+    assert rows[1].sequence == 1
+    
+    serialized_0 = serialize_activity(rows[0])
+    serialized_1 = serialize_activity(rows[1])
+    assert serialized_0["step_id"] == "step-0"
+    assert serialized_1["step_id"] == "step-1"
+    assert "call_1" not in str(serialized_0)
+    assert "call_2" not in str(serialized_1)
+
+def test_checkpoint_payload_preservation(db_session):
+    workspace = Workspace(id="workspace-cp-test", descricao_necessidade="test", criterios_json="{}")
+    db_session.add(workspace)
+    db_session.commit()
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn("workspace-cp-test")
+
+    service.record_event(
+        "workspace-cp-test", turn_id,
+        AgentEvent(AgentEventType.CHECKPOINT, {"pergunta": "Continue?", "opcoes": [{"id": "yes", "label": "Yes"}]})
+    )
+
+    rows = service.list_activity("workspace-cp-test", turn_id=turn_id)
+    assert len(rows) == 1
+    serialized = serialize_activity(rows[0])
+    assert serialized["summary"] == "Continue?"
+    assert serialized["metadata"]["opcoes"][0]["id"] == "yes"
+
+def test_derive_conversation_id_fallback(db_session):
+    workspace = Workspace(id="workspace-conv-test", descricao_necessidade="test", criterios_json="{}")
+    conv = WorkspaceConversation(id="conv-1", workspace_id="workspace-conv-test")
+    db_session.add_all([workspace, conv])
+    db_session.commit()
+    service = TurnActivityService(db_session)
+    
+    turn_id = service.start_turn("workspace-conv-test", conversation_id="conv-1")
+    # record_event without explicit conversation_id
+    service.record_event("workspace-conv-test", turn_id, AgentEvent(AgentEventType.MESSAGE, {"text": "Hello"}))
+    
+    rows = service.list_activity("workspace-conv-test", turn_id=turn_id)
+    assert rows[0].conversation_id == "conv-1"
+

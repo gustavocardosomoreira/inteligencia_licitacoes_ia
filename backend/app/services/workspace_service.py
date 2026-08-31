@@ -1331,7 +1331,9 @@ class WorkspaceService:
                 role=role,
                 content=content,
                 reasoning=reasoning if role == "assistant" else None,
-                turn_id=turn_id if role == "assistant" else None,
+                turn_id=(turn_id if role == "assistant" and isinstance(turn_id, str) and db.query(WorkspaceTurn).filter_by(
+                    id=turn_id, workspace_id=workspace_id, conversation_id=conversation.id
+                ).first() is not None else None),
             )
             db.add(chat_item)
             new_chats.append(chat_item)
