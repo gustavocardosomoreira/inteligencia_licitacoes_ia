@@ -231,7 +231,8 @@ class IngestionService:
 
         # 1. Verifica no SQLite
         cache_entry = self.db.query(CacheContratacao).filter(
-            CacheContratacao.numero_controle_pncp == numero_controle_pncp
+            CacheContratacao.numero_controle_pncp == numero_controle_pncp,
+            CacheContratacao.source_type == "metadata",
         ).first()
 
         if (

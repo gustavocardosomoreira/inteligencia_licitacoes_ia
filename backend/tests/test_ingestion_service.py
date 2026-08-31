@@ -217,6 +217,45 @@ def test_buscar_metadados_com_cache_hit_accepts_postgresql_aware_timestamp():
     assert result.valorTotalEstimado == 80000.0
 
 
+def test_metadata_cache_ignores_ata_cache_with_same_pncp_key(db_session):
+    """Metadata reads must not deserialize a same-key Ata document cache."""
+    numero_controle = "metadata-and-ata-2026"
+    db_session.add_all(
+        [
+            CacheContratacao(
+                numero_controle_pncp=numero_controle,
+                source_type="atas",
+                dados_json=json.dumps([{"id": 12, "titulo": "ata.pdf"}]),
+            ),
+            CacheContratacao(
+                numero_controle_pncp=numero_controle,
+                source_type="metadata",
+                dados_json=json.dumps(
+                    {
+                        "numero_controle_pncp": numero_controle,
+                        "orgao_nome": "Órgão correto",
+                        "modalidade_id": 1,
+                        "data_publicacao_pncp": "2026-07-12",
+                        "valorTotalEstimado": 80000.0,
+                        "title": "Metadado correto",
+                        "description": "Não é uma lista de arquivos",
+                    }
+                ),
+            ),
+        ]
+    )
+    db_session.commit()
+    pncp_client = MagicMock()
+
+    result = IngestionService(
+        db_session=db_session, pncp_client=pncp_client
+    ).buscar_metadados_com_cache(numero_controle)
+
+    pncp_client.buscar_metadados_contratacao.assert_not_called()
+    assert result.orgao_nome == "Órgão correto"
+    assert result.valorTotalEstimado == 80000.0
+
+
 def test_document_cache_hit_accepts_postgresql_aware_timestamp():
     """The Ata/Contrato cache path shares the PostgreSQL TTL contract."""
     cached_files = [{"id": 12, "titulo": "ata.pdf"}]
