@@ -408,3 +408,87 @@ def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
             service.delete_conversation(db_session, workspace.id, conversation.id)
     finally:
         service.release_conversation_lease(db_session, workspace.id, lease.token)
+def test_delete_cleans_legacy_root_agy_files_preserves_artifacts_and_siblings(
+    db_session,
+):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-legacy-storage",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    storage_root = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-legacy-storage-{uuid.uuid4().hex}"
+        / workspace.id
+    )
+    storage_root.mkdir(parents=True)
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    other = service.create_conversation(db_session, workspace.id, "Outra")
+    
+    # Simulate legacy conversation storage directly at the root
+    default.sdk_storage_path = str(storage_root)
+    db_session.commit()
+    
+    (storage_root / "trajectory.json").write_text("default trajectory", encoding="utf-8")
+    (storage_root / ".system_generated").mkdir()
+    (storage_root / ".system_generated" / "transcripts.jsonl").write_text("logs", encoding="utf-8")
+    (storage_root / "keep_artifact.md").write_text("keep this user artifact", encoding="utf-8")
+    
+    # Simulate other conversation's storage
+    other_dir = storage_root / other.id
+    other_dir.mkdir()
+    (other_dir / "trajectory.json").write_text("other trajectory", encoding="utf-8")
+
+    try:
+        result = service.delete_conversation(db_session, workspace.id, default.id)
+
+        assert result["deleted_conversation_id"] == default.id
+        assert not (storage_root / "trajectory.json").exists()
+        assert not (storage_root / ".system_generated").exists()
+        
+        # Must preserve artifacts and sibling storage
+        assert (storage_root / "keep_artifact.md").read_text(encoding="utf-8") == "keep this user artifact"
+        assert (other_dir / "trajectory.json").read_text(encoding="utf-8") == "other trajectory"
+    finally:
+        shutil.rmtree(storage_root.parent, ignore_errors=True)
+
+def test_delete_refuses_path_traversal_foreign_paths(db_session):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-traversal",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    
+    service = WorkspaceService()
+    storage_root = Path(__file__).resolve().parents[1] / ".pytest-tmp" / f"safe-root-{uuid.uuid4().hex}" / workspace.id
+    storage_root.mkdir(parents=True)
+    service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
+    
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    other = service.create_conversation(db_session, workspace.id, "Malicious")
+    
+    # Set a malicious foreign path
+    foreign_path = storage_root.parent / "foreign_dir"
+    foreign_path.mkdir(parents=True)
+    (foreign_path / "sensitive.txt").write_text("do not delete", encoding="utf-8")
+    
+    other.sdk_storage_path = str(foreign_path)
+    db_session.commit()
+
+    try:
+        service.delete_conversation(db_session, workspace.id, other.id)
+        # Should refuse to delete the foreign path
+        assert (foreign_path / "sensitive.txt").exists()
+    finally:
+        shutil.rmtree(storage_root.parent, ignore_errors=True)

@@ -469,12 +469,7 @@ class WorkspaceService:
         workspace_root = Path(
             self._default_conversation_storage_path(workspace_id)
         ).resolve()
-        if target == workspace_root and not allow_workspace_root:
-            logger.info(
-                "Preserving legacy workspace AGY root while other conversations remain: %s",
-                target,
-            )
-            return
+
         if target != workspace_root and workspace_root not in target.parents:
             logger.warning(
                 "Skipping unsafe AGY storage cleanup for conversation %s: %s",
@@ -482,6 +477,31 @@ class WorkspaceService:
                 target,
             )
             return
+
+        if target == workspace_root and not allow_workspace_root:
+            logger.info(
+                "Preserving legacy workspace AGY root while cleaning up conversation state: %s",
+                target,
+            )
+            # Establish explicit safe ownership/containment boundary
+            # Only remove identified AGY outputs directly at the root.
+            if target.exists() and target.is_dir():
+                agy_assets = [
+                    ".system_generated",
+                    ".scratch",
+                    "trajectory.json",
+                    "trajectory.jsonl",
+                    "checkpoint.sqlite3",
+                ]
+                for asset in agy_assets:
+                    asset_path = target / asset
+                    if asset_path.exists():
+                        if asset_path.is_dir():
+                            shutil.rmtree(asset_path)
+                        else:
+                            asset_path.unlink()
+            return
+            
         if not target.exists():
             return
         if target.is_dir():
