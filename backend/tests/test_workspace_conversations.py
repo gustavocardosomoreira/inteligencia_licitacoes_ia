@@ -147,6 +147,23 @@ def test_non_default_chat_and_identity_are_isolated_per_conversation(client):
     assert default_chat.json()["sdk_conversation_id"] is None
 
 
+def test_default_sentinel_resolves_to_durable_default_chat(client):
+    workspace_id = create_workspace(client)
+
+    response = client.put(
+        f"/api/workspace/{workspace_id}/chat",
+        json={
+            "conversation_id": "default",
+            "messages": [{"role": "user", "content": "Mensagem legada"}],
+        },
+    )
+
+    assert response.status_code == 200
+    saved = client.get(f"/api/workspace/{workspace_id}/chat")
+    assert saved.status_code == 200
+    assert saved.json()["messages"][0]["content"] == "Mensagem legada"
+
+
 def test_delete_cascades_selected_chat_preserves_workspace_and_returns_replacement(
     client,
 ):

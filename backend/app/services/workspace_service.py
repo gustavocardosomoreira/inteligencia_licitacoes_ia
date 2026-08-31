@@ -372,6 +372,11 @@ class WorkspaceService:
         *,
         create_default: bool = True,
     ) -> Optional[WorkspaceConversation]:
+        # Older clients used the UI sentinel ``default`` instead of the
+        # durable conversation UUID. Treat it as an omitted identifier so
+        # streaming and history writes remain backward-compatible.
+        if conversation_id == "default":
+            conversation_id = None
         if conversation_id is None:
             if create_default:
                 conversation = self.ensure_default_conversation(db, workspace_id)
