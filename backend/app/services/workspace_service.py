@@ -460,10 +460,20 @@ class WorkspaceService:
         storage_path: Optional[str],
     ) -> None:
         """Remove only a target under this workspace's AGY storage root."""
-        target = Path(
+        raw_target = Path(
             storage_path
             or self._conversation_storage_path(workspace_id, conversation_id)
-        ).resolve()
+        )
+        
+        # Check if the unresolved path is a symlink first
+        if raw_target.is_symlink():
+            raw_target.unlink()
+            return
+            
+        if not raw_target.exists():
+            return
+
+        target = raw_target.resolve()
         workspace_root = Path(
             self._default_conversation_storage_path(workspace_id)
         ).resolve()
@@ -493,20 +503,16 @@ class WorkspaceService:
                 ]
                 for asset in agy_assets:
                     asset_path = target / asset
-                    if asset_path.exists() or asset_path.is_symlink():
-                        if asset_path.is_symlink():
-                            asset_path.unlink()
-                        elif asset_path.is_dir():
+                    if asset_path.is_symlink():
+                        asset_path.unlink()
+                    elif asset_path.exists():
+                        if asset_path.is_dir():
                             shutil.rmtree(asset_path)
                         else:
                             asset_path.unlink()
             return
             
-        if not target.exists() and not target.is_symlink():
-            return
-        if target.is_symlink():
-            target.unlink()
-        elif target.is_dir():
+        if target.is_dir():
             shutil.rmtree(target)
         else:
             target.unlink()

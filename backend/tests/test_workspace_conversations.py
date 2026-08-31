@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import uuid
 from importlib import import_module
@@ -492,12 +493,10 @@ def test_delete_refuses_path_traversal_foreign_paths(db_session):
         assert (foreign_path / "sensitive.txt").exists()
     finally:
         shutil.rmtree(storage_root.parent, ignore_errors=True)
-import os
 def test_delete_final_conversation_preserves_workspace_data_and_replacement_storage(
     db_session,
 ):
     from app.db.workspace_models import Workspace
-    import uuid
 
     workspace = Workspace(
         id="workspace-final-legacy-storage",
@@ -539,7 +538,6 @@ def test_delete_final_conversation_preserves_workspace_data_and_replacement_stor
 
 def test_delete_cleans_up_symlinks_safely_without_traversal(db_session):
     from app.db.workspace_models import Workspace
-    import uuid
 
     workspace = Workspace(
         id="workspace-symlink-storage",
@@ -577,6 +575,53 @@ def test_delete_cleans_up_symlinks_safely_without_traversal(db_session):
         service.delete_conversation(db_session, workspace.id, default.id)
         
         assert not scratch_link.exists() or not scratch_link.is_symlink()
+        assert outside_dir.exists()
+        assert (outside_dir / "safe.txt").exists()
+    finally:
+        shutil.rmtree(tmp_parent, ignore_errors=True)
+def test_delete_conversation_with_symlink_storage_path(db_session):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-symlink-storage-path",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    
+    tmp_parent = Path(__file__).resolve().parents[1] / ".pytest-tmp" / f"issue92-symlink-path-{uuid.uuid4().hex}"
+    
+    # We create a valid workspace root
+    workspace_root = tmp_parent / workspace.id
+    workspace_root.mkdir(parents=True)
+    
+    outside_dir = tmp_parent / "outside_dir"
+    outside_dir.mkdir(parents=True)
+    (outside_dir / "safe.txt").write_text("must survive", encoding="utf-8")
+    
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+    
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    
+    # Symlink storage path pointing outside
+    symlink_path = workspace_root / "conversation_symlink"
+    if hasattr(os, 'symlink'):
+        try:
+            os.symlink(str(outside_dir), str(symlink_path), target_is_directory=True)
+        except OSError:
+            pytest.skip("Symlink creation not permitted")
+    else:
+        pytest.skip("Symlinks not supported")
+        
+    default.sdk_storage_path = str(symlink_path)
+    db_session.commit()
+    
+    try:
+        service.delete_conversation(db_session, workspace.id, default.id)
+        
+        assert not symlink_path.exists() or not symlink_path.is_symlink()
         assert outside_dir.exists()
         assert (outside_dir / "safe.txt").exists()
     finally:
