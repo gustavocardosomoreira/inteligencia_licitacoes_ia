@@ -34,6 +34,18 @@ function hydrateCandidateFromDetail(candidate, detail) {
   };
 }
 
+function createThreadStateFromConversation(conversation) {
+  return {
+    id: conversation.id,
+    title: conversation.title,
+    createdAt: conversation.created_at ? new Date(conversation.created_at).getTime() : Date.now(),
+    updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : undefined,
+    messages: [],
+    thoughts: [],
+    sdkConversationId: conversation.sdk_conversation_id || null,
+  };
+}
+
 /**
  * useWorkspaceStore
  * Zustand store managing the global workspace state.
@@ -147,15 +159,7 @@ export const useWorkspaceStore = create((set, get) => ({
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}/conversations`);
       if (!res.ok) throw new Error(`Erro ao carregar conversas: ${res.status}`);
       const data = await res.json();
-      const threads = (Array.isArray(data) ? data : []).map((conversation) => ({
-        id: conversation.id,
-        title: conversation.title,
-        createdAt: conversation.created_at ? new Date(conversation.created_at).getTime() : Date.now(),
-        updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : undefined,
-        messages: [],
-        thoughts: [],
-        sdkConversationId: conversation.sdk_conversation_id || null,
-      }));
+      const threads = (Array.isArray(data) ? data : []).map(createThreadStateFromConversation);
       if (threads.length > 0) {
         set(state => ({
           threads,
@@ -183,15 +187,7 @@ export const useWorkspaceStore = create((set, get) => ({
       });
       if (!res.ok) throw new Error(`Erro ao criar conversa: ${res.status}`);
       const conversation = await res.json();
-      const newThread = {
-        id: conversation.id,
-        title: conversation.title,
-        createdAt: conversation.created_at ? new Date(conversation.created_at).getTime() : Date.now(),
-        updatedAt: conversation.updated_at ? new Date(conversation.updated_at).getTime() : undefined,
-        messages: [],
-        thoughts: [],
-        sdkConversationId: conversation.sdk_conversation_id || null,
-      };
+      const newThread = createThreadStateFromConversation(conversation);
       set(state => ({
         threads: [...state.threads, newThread],
         activeThreadId: newThread.id,
@@ -222,15 +218,7 @@ export const useWorkspaceStore = create((set, get) => ({
       set(state => {
         const remaining = state.threads.filter(t => t.id !== threadId);
         if (replacement && !remaining.some(t => t.id === replacement.id)) {
-          remaining.push({
-            id: replacement.id,
-            title: replacement.title,
-            createdAt: replacement.created_at ? new Date(replacement.created_at).getTime() : Date.now(),
-            updatedAt: replacement.updated_at ? new Date(replacement.updated_at).getTime() : undefined,
-            messages: [],
-            thoughts: [],
-            sdkConversationId: replacement.sdk_conversation_id || null,
-          });
+          remaining.push(createThreadStateFromConversation(replacement));
         }
         return {
           threads: remaining,
@@ -309,7 +297,15 @@ export const useWorkspaceStore = create((set, get) => ({
       }
 
       const ws = await res.json();
-      set({ currentWorkspace: ws, isLoadingWorkspace: false, activeTab: 'workspace' });
+      set({
+        currentWorkspace: ws,
+        isLoadingWorkspace: false,
+        activeTab: 'workspace',
+        threads: [],
+        activeThreadId: null,
+        conversationsLoadedForWorkspace: null,
+      });
+      await get().loadConversations(ws.id);
       await get().loadCandidates(ws.id);
       get().fetchWorkspacesHistory();
       return ws;

@@ -13,6 +13,7 @@ import {
   hydrateWorkspaceChatMessage,
   hydrateWorkspaceChatHistory,
   completeWorkspaceChatSnapshot,
+  resolveDurableConversationId,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
 
@@ -107,6 +108,22 @@ describe('workspace chat persistence', () => {
     ]).thoughts).toEqual([
       { id: 'persisted-reasoning-7', text: 'Raciocínio salvo.' },
     ]);
+  });
+
+  it('never treats the literal default placeholder as a durable conversation id', () => {
+    expect(resolveDurableConversationId([
+      { id: 'default', title: 'Conversa Principal' },
+    ], 'default')).toBeNull();
+
+    expect(resolveDurableConversationId([
+      { id: 'conversation-1', title: 'Conversa Principal' },
+      { id: 'conversation-2', title: 'Extra' },
+    ], 'default')).toBe('conversation-1');
+
+    expect(resolveDurableConversationId([
+      { id: 'conversation-1', title: 'Conversa Principal' },
+      { id: 'conversation-2', title: 'Extra' },
+    ], 'conversation-2')).toBe('conversation-2');
   });
 });
 

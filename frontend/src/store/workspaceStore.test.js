@@ -94,4 +94,53 @@ describe('durable workspace conversation lifecycle', () => {
     expect(useWorkspaceStore.getState().threads[0].id).toBe('conversation-2');
     expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
   });
+
+  it('hydrates the durable default conversation when creating a workspace', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: null,
+      candidates: [],
+      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'default',
+      conversationsLoadedForWorkspace: null,
+    });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 'workspace-1' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ([
+          {
+            id: 'conversation-1',
+            title: 'Conversa Principal',
+            created_at: null,
+            updated_at: null,
+            sdk_conversation_id: null,
+          },
+        ]),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ([]),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ([]),
+      }));
+
+    const workspace = await useWorkspaceStore.getState().createWorkspace(
+      'Água mineral',
+      { objeto: 'água mineral' },
+      10,
+      'editais',
+    );
+
+    expect(workspace.id).toBe('workspace-1');
+    expect(useWorkspaceStore.getState().threads).toEqual([
+      expect.objectContaining({ id: 'conversation-1', title: 'Conversa Principal' }),
+    ]);
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-1');
+    expect(fetch).toHaveBeenNthCalledWith(2, '/api/workspace/workspace-1/conversations');
+  });
 });

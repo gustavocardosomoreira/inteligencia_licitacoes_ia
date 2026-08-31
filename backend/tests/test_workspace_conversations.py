@@ -1,6 +1,9 @@
 import json
+import logging
+import os
 import shutil
 import uuid
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -174,6 +177,98 @@ def test_delete_cascades_selected_chat_preserves_workspace_and_returns_replaceme
     assert client.get(f"/api/workspace/{workspace_id}/candidates").json() == candidates_before
 
 
+def test_delete_cascades_conversation_owned_rows_without_touching_workspace_data(
+    db_session,
+):
+    workspace_models = import_module("app.db.workspace_models")
+    Workspace = workspace_models.Workspace
+    WorkspaceChat = workspace_models.WorkspaceChat
+    WorkspaceCandidate = workspace_models.WorkspaceCandidate
+    WorkspaceTurn = getattr(workspace_models, "WorkspaceTurn", None)
+    WorkspaceTurnActivity = getattr(workspace_models, "WorkspaceTurnActivity", None)
+
+    workspace = Workspace(
+        id="workspace-cascade",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    candidate = WorkspaceCandidate(
+        workspace_id=workspace.id,
+        numero_controle_pncp="00000000000191-1-000001/2026",
+        title="Candidato preservado",
+        description="Permanece no workspace",
+        uf="SP",
+    )
+    db_session.add_all([workspace, candidate])
+    db_session.commit()
+
+    service = WorkspaceService()
+    service._default_conversation_storage_path = (
+        lambda workspace_id: str(
+            Path(__file__).resolve().parents[1] / ".pytest-tmp" / workspace_id
+        )
+    )
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    conversation = service.create_conversation(db_session, workspace.id, "Excluir")
+    db_session.add(
+        WorkspaceChat(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+            role="user",
+            content="Mensagem temporária",
+        )
+    )
+
+    turn_id = None
+    if WorkspaceTurn is not None and WorkspaceTurnActivity is not None:
+        turn = WorkspaceTurn(
+            id="turn-delete-cascade",
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+            outcome_status="completed",
+        )
+        db_session.add(turn)
+        db_session.flush()
+        db_session.add(
+            WorkspaceTurnActivity(
+                workspace_id=workspace.id,
+                conversation_id=conversation.id,
+                turn_id=turn.id,
+                sequence=1,
+                step_id="step-1",
+                event_type="message",
+                status="complete",
+                summary="Atividade temporária",
+                metadata_json="{}",
+            )
+        )
+        turn_id = turn.id
+    db_session.commit()
+
+    result = service.delete_conversation(db_session, workspace.id, conversation.id)
+
+    assert result["deleted_conversation_id"] == conversation.id
+    assert (
+        db_session.query(WorkspaceChat)
+        .filter_by(workspace_id=workspace.id, conversation_id=conversation.id)
+        .count()
+        == 0
+    )
+    if WorkspaceTurn is not None and WorkspaceTurnActivity is not None:
+        assert db_session.query(WorkspaceTurn).filter_by(id=turn_id).one_or_none() is None
+        assert (
+            db_session.query(WorkspaceTurnActivity)
+            .filter_by(conversation_id=conversation.id)
+            .count()
+            == 0
+        )
+    assert default.id != conversation.id
+    assert (
+        db_session.query(WorkspaceCandidate).filter_by(workspace_id=workspace.id).count()
+        == 1
+    )
+
+
 def test_delete_removes_only_selected_agy_storage_target(db_session):
     from app.db.workspace_models import Workspace
 
@@ -205,7 +300,48 @@ def test_delete_removes_only_selected_agy_storage_target(db_session):
         result = service.delete_conversation(db_session, workspace.id, other.id)
 
         assert result["deleted_conversation_id"] == other.id
-        assert not selected_target.exists()
+        assert selected_target.exists() is not service._can_pin_directory_fd()
+        assert (storage_root / "keep.txt").read_text(encoding="utf-8") == "keep"
+    finally:
+        shutil.rmtree(storage_root.parent, ignore_errors=True)
+
+
+def test_delete_removes_dedicated_storage_for_default_conversation_with_siblings(
+    db_session,
+):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-default-storage",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    storage_root = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-default-storage-{uuid.uuid4().hex}"
+        / workspace.id
+    )
+    storage_root.mkdir(parents=True)
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    other = service.create_conversation(db_session, workspace.id, "Outra")
+    default_target = Path(service._conversation_storage_path(workspace.id, default.id))
+    default.sdk_storage_path = str(default_target)
+    db_session.commit()
+    default_target.mkdir(parents=True)
+    (default_target / "trajectory.json").write_text("default", encoding="utf-8")
+    (storage_root / "keep.txt").write_text("keep", encoding="utf-8")
+
+    try:
+        result = service.delete_conversation(db_session, workspace.id, default.id)
+
+        assert result["deleted_conversation_id"] == default.id
+        assert result["replacement_conversation"].id == other.id
+        assert default_target.exists() is not service._can_pin_directory_fd()
         assert (storage_root / "keep.txt").read_text(encoding="utf-8") == "keep"
     finally:
         shutil.rmtree(storage_root.parent, ignore_errors=True)
@@ -230,6 +366,21 @@ def test_deleting_final_conversation_creates_empty_default(client):
         replacement
     ]
     assert client.get(f"/api/workspace/{workspace_id}/chat").json()["messages"] == []
+
+
+def test_conversation_rename_rejects_titles_over_the_public_limit(client):
+    workspace_id = create_workspace(client)
+    created = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Renomear"},
+    ).json()
+
+    too_long = client.patch(
+        f"/api/workspace/{workspace_id}/conversations/{created['id']}",
+        json={"title": "x" * 121},
+    )
+
+    assert too_long.status_code == 422
 
 
 def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
@@ -259,3 +410,506 @@ def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
             service.delete_conversation(db_session, workspace.id, conversation.id)
     finally:
         service.release_conversation_lease(db_session, workspace.id, lease.token)
+
+
+def test_lease_acquisition_rechecks_that_the_conversation_still_exists(db_session):
+    """A turn cannot acquire a lease for a conversation deleted after endpoint lookup."""
+    from app.db.workspace_models import Workspace, WorkspaceConversation
+
+    workspace = Workspace(
+        id="workspace-lease-recheck",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({}),
+    )
+    conversation = WorkspaceConversation(
+        id="conversation-lease-recheck",
+        workspace_id=workspace.id,
+        title="Conversa Principal",
+    )
+    db_session.add_all([workspace, conversation])
+    db_session.commit()
+
+    service = WorkspaceService()
+    service.delete_conversation(db_session, workspace.id, conversation.id)
+
+    assert not service.acquire_conversation_lease(
+        db_session,
+        workspace.id,
+        "late-turn",
+        conversation.id,
+    )
+
+
+def test_delete_cleans_legacy_root_agy_files_preserves_artifacts_and_siblings(
+    db_session,
+):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-legacy-storage",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    storage_root = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-legacy-storage-{uuid.uuid4().hex}"
+        / workspace.id
+    )
+    storage_root.mkdir(parents=True)
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    other = service.create_conversation(db_session, workspace.id, "Outra")
+
+    # Simulate legacy conversation storage directly at the root
+    default.sdk_storage_path = str(storage_root)
+    db_session.commit()
+
+    (storage_root / "trajectory.json").write_text("default trajectory", encoding="utf-8")
+    (storage_root / ".system_generated").mkdir()
+    (storage_root / ".system_generated" / "transcripts.jsonl").write_text("logs", encoding="utf-8")
+    (storage_root / "keep_artifact.md").write_text("keep this user artifact", encoding="utf-8")
+
+    # Simulate other conversation's storage
+    other_dir = storage_root / other.id
+    other_dir.mkdir()
+    (other_dir / "trajectory.json").write_text("other trajectory", encoding="utf-8")
+
+    try:
+        result = service.delete_conversation(db_session, workspace.id, default.id)
+
+        assert result["deleted_conversation_id"] == default.id
+        assert (storage_root / "trajectory.json").exists() is not service._can_pin_directory_fd()
+        assert (storage_root / ".system_generated").exists() is not service._can_pin_directory_fd()
+
+        # Must preserve artifacts and sibling storage
+        assert (storage_root / "keep_artifact.md").read_text(encoding="utf-8") == "keep this user artifact"
+        assert (other_dir / "trajectory.json").read_text(encoding="utf-8") == "other trajectory"
+    finally:
+        shutil.rmtree(storage_root.parent, ignore_errors=True)
+
+def test_delete_refuses_path_traversal_foreign_paths(db_session):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-traversal",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    service = WorkspaceService()
+    storage_root = Path(__file__).resolve().parents[1] / ".pytest-tmp" / f"safe-root-{uuid.uuid4().hex}" / workspace.id
+    storage_root.mkdir(parents=True)
+    service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
+
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    other = service.create_conversation(db_session, workspace.id, "Malicious")
+    
+    # Set a malicious foreign path
+    foreign_path = storage_root.parent / "foreign_dir"
+    foreign_path.mkdir(parents=True)
+    (foreign_path / "sensitive.txt").write_text("do not delete", encoding="utf-8")
+    
+    other.sdk_storage_path = str(foreign_path)
+    db_session.commit()
+
+    try:
+        service.delete_conversation(db_session, workspace.id, other.id)
+        # Should refuse to delete the foreign path
+        assert (foreign_path / "sensitive.txt").exists()
+    finally:
+        shutil.rmtree(storage_root.parent, ignore_errors=True)
+def test_delete_final_conversation_preserves_workspace_data_and_replacement_storage(
+    db_session,
+):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-final-legacy-storage",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    storage_root = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-final-legacy-storage-{uuid.uuid4().hex}"
+        / workspace.id
+    )
+    storage_root.mkdir(parents=True)
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
+    
+    # Ensure there is only ONE conversation, acting as default, stored at root
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    default.sdk_storage_path = str(storage_root)
+    db_session.commit()
+
+    (storage_root / "trajectory.json").write_text("default trajectory", encoding="utf-8")
+    (storage_root / "keep_artifact.md").write_text("keep this user artifact", encoding="utf-8")
+
+    try:
+        result = service.delete_conversation(db_session, workspace.id, default.id)
+
+        # New replacement was generated
+        replacement = result["replacement_conversation"]
+
+        # Make sure the replacement storage path was NOT deleted
+        assert (storage_root / "trajectory.json").exists() is not service._can_pin_directory_fd()
+        assert (storage_root / "keep_artifact.md").exists()
+        assert storage_root.exists()
+    finally:
+        shutil.rmtree(storage_root.parent, ignore_errors=True)
+
+def test_delete_cleans_up_symlinks_safely_without_traversal(db_session):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-symlink-storage",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    tmp_parent = Path(__file__).resolve().parents[1] / ".pytest-tmp" / f"issue92-symlink-{uuid.uuid4().hex}"
+    storage_root = tmp_parent / workspace.id
+    storage_root.mkdir(parents=True)
+    
+    outside_dir = tmp_parent / "outside_dir"
+    outside_dir.mkdir(parents=True)
+    (outside_dir / "safe.txt").write_text("must survive", encoding="utf-8")
+
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
+
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    default.sdk_storage_path = str(storage_root)
+    db_session.commit()
+
+    scratch_link = storage_root / ".scratch"
+    if hasattr(os, 'symlink'):
+        try:
+            os.symlink(str(outside_dir), str(scratch_link), target_is_directory=True)
+        except OSError:
+            pytest.skip("Symlink creation not permitted")
+    else:
+        pytest.skip("Symlinks not supported")
+        
+    try:
+        service.delete_conversation(db_session, workspace.id, default.id)
+        
+        assert scratch_link.exists() is not service._can_pin_directory_fd()
+        assert outside_dir.exists()
+        assert (outside_dir / "safe.txt").exists()
+    finally:
+        shutil.rmtree(tmp_parent, ignore_errors=True)
+def test_delete_conversation_with_symlink_storage_path(db_session):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-symlink-storage-path",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    tmp_parent = Path(__file__).resolve().parents[1] / ".pytest-tmp" / f"issue92-symlink-path-{uuid.uuid4().hex}"
+    
+    # We create a valid workspace root
+    workspace_root = tmp_parent / workspace.id
+    workspace_root.mkdir(parents=True)
+
+    outside_dir = tmp_parent / "outside_dir"
+    outside_dir.mkdir(parents=True)
+    (outside_dir / "safe.txt").write_text("must survive", encoding="utf-8")
+
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+
+    default = service.ensure_default_conversation(db_session, workspace.id)
+
+    # Symlink storage path pointing outside
+    symlink_path = workspace_root / "conversation_symlink"
+    if hasattr(os, 'symlink'):
+        try:
+            os.symlink(str(outside_dir), str(symlink_path), target_is_directory=True)
+        except OSError:
+            pytest.skip("Symlink creation not permitted")
+    else:
+        pytest.skip("Symlinks not supported")
+        
+    default.sdk_storage_path = str(symlink_path)
+    db_session.commit()
+
+    try:
+        service.delete_conversation(db_session, workspace.id, default.id)
+        
+        assert symlink_path.exists() is not service._can_pin_directory_fd()
+        assert outside_dir.exists()
+        assert (outside_dir / "safe.txt").exists()
+    finally:
+        shutil.rmtree(tmp_parent, ignore_errors=True)
+def test_delete_refuses_foreign_symlink_storage_path(db_session):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-foreign-symlink",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    tmp_parent = Path(__file__).resolve().parents[1] / ".pytest-tmp" / f"issue92-foreign-symlink-{uuid.uuid4().hex}"
+    workspace_root = tmp_parent / workspace.id
+    workspace_root.mkdir(parents=True)
+
+    foreign_dir = tmp_parent / "foreign_dir"
+    foreign_dir.mkdir(parents=True)
+
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+
+    default = service.ensure_default_conversation(db_session, workspace.id)
+
+    symlink_path = foreign_dir / "conversation_symlink"
+    if hasattr(os, 'symlink'):
+        try:
+            os.symlink(str(workspace_root), str(symlink_path), target_is_directory=True)
+        except OSError:
+            pytest.skip("Symlink creation not permitted")
+    else:
+        pytest.skip("Symlinks not supported")
+        
+    default.sdk_storage_path = str(symlink_path)
+    db_session.commit()
+
+    try:
+        service.delete_conversation(db_session, workspace.id, default.id)
+        
+        # Symlink itself is outside workspace_root, it must NOT be unlinked
+        assert symlink_path.exists() and symlink_path.is_symlink()
+    finally:
+        shutil.rmtree(tmp_parent, ignore_errors=True)
+
+def test_delete_handles_missing_and_locked_paths(db_session):
+    from app.db.workspace_models import Workspace
+    import os
+    import stat
+    import uuid
+    import json
+    import shutil
+    from pathlib import Path
+    from app.services.workspace_service import WorkspaceService
+
+    workspace = Workspace(
+        id="workspace-locked-storage",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    tmp_parent = Path(__file__).resolve().parents[1] / ".pytest-tmp-locked" / f"issue92-lock-{uuid.uuid4().hex}"
+    workspace_root = tmp_parent / workspace.id
+    workspace_root.mkdir(parents=True)
+
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+
+    default = service.ensure_default_conversation(db_session, workspace.id)
+
+    # 1. Missing path shouldn't crash
+    default.sdk_storage_path = str(workspace_root / "missing_dir")
+    db_session.commit()
+    service.delete_conversation(db_session, workspace.id, default.id)  # Should not raise
+
+    # 2. Locked/read-only path shouldn't crash and should be removed if possible
+    conv2 = service.ensure_default_conversation(db_session, workspace.id)
+    conv_dir = workspace_root / conv2.id
+    conv_dir.mkdir(parents=True)
+    ro_file = conv_dir / "readonly.txt"
+    ro_file.write_text("read only", encoding="utf-8")
+
+    # Make it read-only
+    os.chmod(ro_file, stat.S_IREAD)
+
+    conv2.sdk_storage_path = str(conv_dir)
+    db_session.commit()
+
+    try:
+        service.delete_conversation(db_session, workspace.id, conv2.id)
+        # Descriptor-pinned platforms remove it; other platforms retain it safely.
+        assert conv_dir.exists() is not service._can_pin_directory_fd()
+    finally:
+        # Reset permissions if it failed to delete
+        if ro_file.exists():
+            os.chmod(ro_file, stat.S_IWRITE)
+        shutil.rmtree(tmp_parent, ignore_errors=True)
+
+
+def test_delete_survives_storage_inspection_race(db_session, monkeypatch):
+    """A disappearing or locked target must not turn a durable delete into a 500."""
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-storage-inspection-race",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    tmp_parent = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-inspection-race-{uuid.uuid4().hex}"
+    )
+    workspace_root = tmp_parent / workspace.id
+    storage_target = workspace_root / "conversation-storage"
+    storage_target.mkdir(parents=True)
+
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+    conversation = service.ensure_default_conversation(db_session, workspace.id)
+    conversation.sdk_storage_path = str(storage_target)
+    db_session.commit()
+
+    original_is_symlink = Path.is_symlink
+
+    def inaccessible_target(path):
+        if path == storage_target:
+            raise PermissionError("storage target changed while being inspected")
+        return original_is_symlink(path)
+
+    monkeypatch.setattr(Path, "is_symlink", inaccessible_target)
+    try:
+        result = service.delete_conversation(db_session, workspace.id, conversation.id)
+
+        assert result["deleted_conversation_id"] == conversation.id
+        assert service.get_conversation(
+            db_session, workspace.id, conversation.id, create_default=False
+        ) is None
+    finally:
+        monkeypatch.setattr(Path, "is_symlink", original_is_symlink)
+        shutil.rmtree(tmp_parent, ignore_errors=True)
+
+
+def test_delete_does_not_follow_workspace_root_substitution(db_session, monkeypatch):
+    """Pin cleanup to the original workspace root when its name is swapped mid-delete."""
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-root-substitution",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    tmp_parent = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-root-substitution-{uuid.uuid4().hex}"
+    )
+    workspace_root = tmp_parent / workspace.id
+    storage_target = workspace_root / "conversation-storage"
+    storage_target.mkdir(parents=True)
+    (storage_target / "expected.txt").write_text("remove me", encoding="utf-8")
+
+    foreign_root = tmp_parent / "foreign-root"
+    foreign_target = foreign_root / "conversation-storage"
+    foreign_target.mkdir(parents=True)
+    foreign_sentinel = foreign_target / "must-survive.txt"
+    foreign_sentinel.write_text("foreign data", encoding="utf-8")
+
+    service = WorkspaceService()
+    if not service._can_pin_directory_fd():
+        pytest.skip("requires descriptor-pinned cleanup")
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+    conversation = service.ensure_default_conversation(db_session, workspace.id)
+    conversation.sdk_storage_path = str(storage_target)
+    db_session.commit()
+
+    original_rmtree = shutil.rmtree
+    displaced_root = tmp_parent / "displaced-workspace-root"
+    swapped = False
+
+    def substitute_root_then_remove(path, *args, **kwargs):
+        nonlocal swapped
+        if not swapped:
+            swapped = True
+            workspace_root.rename(displaced_root)
+            foreign_root.rename(workspace_root)
+        return original_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", substitute_root_then_remove)
+    try:
+        service.delete_conversation(db_session, workspace.id, conversation.id)
+
+        assert swapped
+        assert (
+            workspace_root / "conversation-storage" / foreign_sentinel.name
+        ).read_text(encoding="utf-8") == "foreign data"
+    finally:
+        monkeypatch.setattr(shutil, "rmtree", original_rmtree)
+        shutil.rmtree(tmp_parent, ignore_errors=True)
+
+
+def test_fallback_cleanup_fails_closed_and_preserves_foreign_sentinel(
+    db_session, monkeypatch, caplog
+):
+    """Platforms without safe dir_fds must never use pathname recursive cleanup."""
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-fallback-fail-closed",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    tmp_parent = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-fallback-{uuid.uuid4().hex}"
+    )
+    workspace_root = tmp_parent / workspace.id
+    storage_target = workspace_root / "conversation-storage"
+    storage_target.mkdir(parents=True)
+    (storage_target / "private.txt").write_text("retain safely", encoding="utf-8")
+    foreign_target = tmp_parent / "foreign" / "conversation-storage"
+    foreign_target.mkdir(parents=True)
+    foreign_sentinel = foreign_target / "must-survive.txt"
+    foreign_sentinel.write_text("foreign data", encoding="utf-8")
+
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+    conversation = service.ensure_default_conversation(db_session, workspace.id)
+    conversation.sdk_storage_path = str(storage_target)
+    db_session.commit()
+
+    def unexpected_path_isolation(*_args, **_kwargs):
+        raise AssertionError("fallback must not isolate a pathname before cleanup")
+
+    monkeypatch.setattr(service, "_can_pin_directory_fd", lambda: False)
+    monkeypatch.setattr(os, "replace", unexpected_path_isolation)
+    try:
+        with caplog.at_level(logging.WARNING, logger="app.services.workspace_service"):
+            result = service.delete_conversation(db_session, workspace.id, conversation.id)
+
+        assert result["deleted_conversation_id"] == conversation.id
+        assert storage_target.exists()
+        assert foreign_sentinel.read_text(encoding="utf-8") == "foreign data"
+        assert "secure directory handles with O_NOFOLLOW are unavailable" in caplog.text
+    finally:
+        shutil.rmtree(tmp_parent, ignore_errors=True)

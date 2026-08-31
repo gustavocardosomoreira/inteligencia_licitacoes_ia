@@ -152,6 +152,22 @@ export function hydrateWorkspaceChatHistory(items) {
   return { messages, thoughts };
 }
 
+export function resolveDurableConversationId(threads, requestedThreadId) {
+  const durableThreads = Array.isArray(threads)
+    ? threads.filter((thread) => thread?.id && thread.id !== 'default')
+    : [];
+
+  if (
+    requestedThreadId &&
+    requestedThreadId !== 'default' &&
+    durableThreads.some((thread) => thread.id === requestedThreadId)
+  ) {
+    return requestedThreadId;
+  }
+
+  return durableThreads[0]?.id || null;
+}
+
 /**
  * Helper to determine if a message prompt requests deep document scanning vs conversational Q&A.
  */
@@ -395,17 +411,21 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       const formattedMessages = msgsToSave.map(serializeWorkspaceChatMessage);
 
       try {
-        const currentThread = useWorkspaceStore.getState().threads.find(t => t.id === currentTid);
-        const chatUrl = currentTid === 'default'
-          ? `${apiBase}/workspace/${workspaceId}/chat`
-          : `${apiBase}/workspace/${workspaceId}/conversations/${currentTid}/chat`;
+        const threads = useWorkspaceStore.getState().threads;
+        const durableConversationId = resolveDurableConversationId(threads, currentTid);
+        const currentThread = useWorkspaceStore.getState().threads.find(
+          (thread) => thread.id === (durableConversationId || currentTid)
+        );
+        const chatUrl = durableConversationId
+          ? `${apiBase}/workspace/${workspaceId}/conversations/${durableConversationId}/chat`
+          : `${apiBase}/workspace/${workspaceId}/chat`;
         await fetch(chatUrl, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             messages: formattedMessages,
             sdk_conversation_id: currentThread?.sdkConversationId || sdkConversationId,
-            conversation_id: currentTid,
+            ...(durableConversationId ? { conversation_id: durableConversationId } : {}),
           })
         });
       } catch (err) {
@@ -420,7 +440,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     if (!workspaceId) return;
     if (!activeThreadId) return;
 
-    const selectedThread = useWorkspaceStore.getState().threads.find(t => t.id === activeThreadId);
+    const threads = useWorkspaceStore.getState().threads;
+    const selectedThread = threads.find(t => t.id === activeThreadId);
     if (!selectedThread) return;
     if (selectedThread.messages && selectedThread.messages.length > 0 && selectedThread.messages[0] !== WELCOME_MESSAGE) {
       // History already loaded into state, preserve it
@@ -428,9 +449,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     }
 
     let isMounted = true;
-    const historyUrl = activeThreadId === 'default'
-      ? `${apiBase}/workspace/${workspaceId}/chat`
-      : `${apiBase}/workspace/${workspaceId}/conversations/${activeThreadId}/chat`;
+    const durableConversationId = resolveDurableConversationId(threads, activeThreadId);
+    const historyUrl = durableConversationId
+      ? `${apiBase}/workspace/${workspaceId}/conversations/${durableConversationId}/chat`
+      : `${apiBase}/workspace/${workspaceId}/chat`;
     fetch(historyUrl)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
@@ -798,7 +820,15 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             },
             body: JSON.stringify({
               message: text,
-              conversation_id: streamThreadId,
+              ...(() => {
+                const durableConversationId = resolveDurableConversationId(
+                  useWorkspaceStore.getState().threads,
+                  streamThreadId,
+                );
+                return durableConversationId
+                  ? { conversation_id: durableConversationId }
+                  : {};
+              })(),
             }),
           });
 

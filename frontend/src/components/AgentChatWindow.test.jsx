@@ -88,6 +88,55 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     confirmSpy.mockRestore();
   });
 
+  it('calls the store delete action only after the user confirms deletion', () => {
+    const deleteThread = vi.fn().mockResolvedValue(true);
+    useWorkspaceStore.setState({
+      threads: [
+        { id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null },
+        { id: 'conversation-2', title: 'Análise extra', messages: [], thoughts: [], sdkConversationId: null },
+      ],
+      activeThreadId: 'default',
+      deleteThread,
+    });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Selecionar ou criar conversa' }));
+    fireEvent.click(screen.getByLabelText('Excluir Análise extra'));
+
+    expect(deleteThread).toHaveBeenCalledWith('conversation-2');
+    confirmSpy.mockRestore();
+  });
+
+  it('validates rename input locally before calling the store action', () => {
+    const renameThread = vi.fn().mockResolvedValue(true);
+    useWorkspaceStore.setState({
+      threads: [
+        { id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null },
+        { id: 'conversation-2', title: 'Análise extra', messages: [], thoughts: [], sdkConversationId: null },
+      ],
+      activeThreadId: 'default',
+      renameThread,
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Selecionar ou criar conversa' }));
+    fireEvent.click(screen.getByLabelText('Renomear Análise extra'));
+
+    const input = screen.getByLabelText('Título da conversa');
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.click(screen.getByLabelText('Salvar título'));
+    expect(screen.getByRole('alert').textContent).toContain('Digite um título');
+    expect(renameThread).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: 'x'.repeat(121) } });
+    fireEvent.click(screen.getByLabelText('Salvar título'));
+    expect(screen.getByRole('alert').textContent).toContain('no máximo 120 caracteres');
+    expect(renameThread).not.toHaveBeenCalled();
+  });
+
   it('collapses back to resting FAB when minimize button is clicked', () => {
     render(<AgentChatWindow isOpen={true} />);
 
