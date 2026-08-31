@@ -210,6 +210,7 @@ def test_get_and_put_workspace_chat_endpoints(client):
                 "role": "assistant",
                 "content": "A necessidade é Água mineral.",
                 "reasoning": "Comparei a pergunta com o contexto do workspace.",
+                "turn_id": "turn-assistant-1",
             }
         ]
     }
@@ -229,6 +230,7 @@ def test_get_and_put_workspace_chat_endpoints(client):
     assert chat_data2["messages"][0]["content"] == "Olá, qual a necessidade?"
     assert chat_data2["messages"][1]["role"] == "assistant"
     assert chat_data2["messages"][1]["reasoning"] == "Comparei a pergunta com o contexto do workspace."
+    assert chat_data2["messages"][1]["turn_id"] == "turn-assistant-1"
     assert chat_data2["messages"][0]["reasoning"] is None
 
     # 5. PUT replace chat history

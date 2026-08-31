@@ -98,6 +98,42 @@ async def test_resume_analise_generator_uses_checkpoint_dto():
         with pytest.raises(StopAsyncIteration):
             await anext(gen)
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("checkpoint_id", [None, "not a safe checkpoint"])
+async def test_regular_analysis_stream_fails_unresumable_checkpoints(checkpoint_id):
+    """The general SSE path must never persist a waiting turn it cannot resume."""
+    from app.api.analysis_stream import _analysis_event_generator
+    from app.domain.agent_contract import AgentEvent, AgentEventType
+
+    db = MagicMock(spec=Session)
+    ws_mock = MagicMock()
+    ws_mock.criterios_json = "{}"
+    ws_mock.modo_operacao = "pesquisa"
+    ws_mock.descricao_necessidade = "teste"
+    ws_mock.maestro_instructions = ""
+    db.query.return_value.filter_by.return_value.first.return_value = ws_mock
+
+    class FakeAgentService:
+        async def stream_run(self, context, db):
+            payload = {"pergunta": "Continuar?", "opcoes": ["Sim"]}
+            if checkpoint_id is not None:
+                payload["checkpoint_id"] = checkpoint_id
+            yield AgentEvent(AgentEventType.CHECKPOINT, payload)
+
+    with patch("app.api.analysis_stream.MaestroAgentService", return_value=FakeAgentService()), \
+         patch("app.api.analysis_stream.TurnActivityService") as mock_activity:
+        mock_activity.return_value.record_event.return_value = MagicMock(
+            id=1, step_id="checkpoint", sequence=0, created_at=None
+        )
+        events = [event async for event in _analysis_event_generator("ws_1", db, turn_id="turn_1")]
+
+    assert [event["event"] for event in events] == ["error"]
+    assert "identificador seguro" in json.loads(events[0]["data"])["mensagem"]
+    mock_activity.return_value.finish_turn.assert_called_once_with(
+        "ws_1", "turn_1", status="failed"
+    )
+
 @pytest.mark.asyncio
 async def test_deep_mode_event_generator_uses_checkpoint_dto():
     from app.api.analysis_stream import _deep_mode_event_generator
@@ -167,3 +203,31 @@ async def test_deep_mode_checkpoint_without_valid_id_fails_without_inventing_one
     assert "identificador seguro" in error["mensagem"]
     assert "checkpoint_42" not in json.dumps(events)
     mock_activity.return_value.finish_turn.assert_called_with("ws_1", "t_1", status="failed")
+
+
+def test_legacy_hitl_tool_call_reads_user_fields_from_tool_args():
+    """Legacy SDK tool calls keep only their HITL fields from tool_args."""
+    from app.api.analysis_stream import _coerce_legacy_agent_event
+    from app.domain.agent_contract import AgentEventType
+
+    event = MagicMock(
+        event_type="tool_call",
+        tool_name="solicitar_decisao_usuario",
+        tool_args={
+            "checkpoint_id": "checkpoint-legacy",
+            "pergunta": "Qual caminho?",
+            "opcoes": ["A", "B"],
+        },
+        payload={"pergunta": "não usar", "provider_secret": "never-public"},
+        run_id="child-1",
+    )
+
+    safe_event, _ = _coerce_legacy_agent_event(event)
+
+    assert safe_event.event_type is AgentEventType.TOOL_CALL
+    assert safe_event.payload.items() >= {
+        "checkpoint_id": "checkpoint-legacy",
+        "pergunta": "Qual caminho?",
+        "opcoes": ["A", "B"],
+    }.items()
+    assert "provider_secret" not in safe_event.payload

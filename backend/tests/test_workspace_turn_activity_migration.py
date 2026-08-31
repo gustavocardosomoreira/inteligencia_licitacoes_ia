@@ -34,6 +34,14 @@ def test_turn_activity_migration_supports_forward_and_rollback(tmp_path, monkeyp
 
     tables = set(inspect(engine).get_table_names())
     assert {"workspace_turns", "workspace_turn_activities"}.issubset(tables)
+    assert "turn_id" in {
+        column["name"] for column in inspect(engine).get_columns("workspace_chats")
+    }
+
+    command.downgrade(config, "7a0f4e1c2b9a")
+    assert "turn_id" not in {
+        column["name"] for column in inspect(engine).get_columns("workspace_chats")
+    }
 
     command.downgrade(config, "2f4a6e1b9c02")
     assert "workspace_turn_activities" not in inspect(engine).get_table_names()

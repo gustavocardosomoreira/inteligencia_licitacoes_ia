@@ -123,6 +123,9 @@ class WorkspaceChat(Base):
     role = Column(String, nullable=False)               # "user", "assistant", "system"
     content = Column(Text, nullable=False)
     reasoning = Column(Text, nullable=True)
+    # Nullable keeps legacy history valid while new assistant messages retain
+    # the exact durable turn that owns their activity projection.
+    turn_id = Column(String, ForeignKey("workspace_turns.id"), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
     workspace = relationship("Workspace", back_populates="chats")

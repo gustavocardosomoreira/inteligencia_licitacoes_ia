@@ -57,6 +57,7 @@ class WorkspaceChatSchema(BaseModel):
     role: str
     content: str
     reasoning: Optional[str] = None
+    turn_id: Optional[str] = Field(default=None, max_length=120)
     created_at: Optional[datetime] = None
 
     class Config:

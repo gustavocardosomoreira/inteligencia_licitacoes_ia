@@ -405,20 +405,45 @@ class TurnActivityService:
         self,
         workspace_id: str,
         checkpoint_id: str,
+        *,
+        conversation_id: Optional[str] = None,
     ) -> str:
+        active_turn = self.validate_resume_checkpoint(
+            workspace_id,
+            checkpoint_id,
+            conversation_id=conversation_id,
+        )
+        active_turn.outcome_status = "running"
+        self.db.commit()
+        return active_turn.id
+
+    def validate_resume_checkpoint(
+        self,
+        workspace_id: str,
+        checkpoint_id: str,
+        *,
+        conversation_id: Optional[str] = None,
+    ) -> WorkspaceTurn:
+        """Validate checkpoint identity and ownership without changing turn state."""
+        safe_checkpoint_id = _safe_identifier(checkpoint_id, limit=120)
+        if safe_checkpoint_id is None:
+            raise TurnStateError("O checkpoint não possui um identificador seguro para retomar.")
         active_turn = self.db.query(WorkspaceTurn).filter(
             WorkspaceTurn.workspace_id == workspace_id,
             WorkspaceTurn.outcome_status.in_(["waiting_for_input", "awaiting_input"])
-        ).first()
+        )
+        if conversation_id is not None:
+            active_turn = active_turn.filter(
+                WorkspaceTurn.conversation_id == conversation_id
+            )
+        active_turn = active_turn.first()
         if not active_turn:
             raise TurnStateError("Nenhum turn aguardando input.")
         if not active_turn.checkpoint_id:
             raise TurnStateError("O checkpoint legado não possui um identificador seguro para retomar.")
-        if active_turn.checkpoint_id != checkpoint_id:
+        if active_turn.checkpoint_id != safe_checkpoint_id:
             raise TurnStateError("Checkpoint ID mismatch.")
-        active_turn.outcome_status = "running"
-        self.db.commit()
-        return active_turn.id
+        return active_turn
 
     def start_turn(
         self,

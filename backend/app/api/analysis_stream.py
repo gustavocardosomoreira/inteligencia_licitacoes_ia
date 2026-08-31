@@ -69,21 +69,54 @@ async def _analysis_event_generator(
     checkpoint_kwargs = {}
     try:
         async for agent_event in agent_service.stream_run(context, db=db):
-            activity_row = None
-            if activity is not None:
-                activity_row = activity.record_event(workspace_id, turn_id, agent_event)
             if agent_event.event_type.value == "checkpoint":
-                turn_status = "waiting_for_input"
                 payload_dict = agent_event.payload if isinstance(agent_event.payload, dict) else {}
                 dto = CheckpointDTO.from_payload(payload_dict)
+                if dto.checkpoint_id is None:
+                    turn_status = "failed"
+                    safe_error = AgentEvent(AgentEventType.ERROR, {})
+                    activity_row = (
+                        activity.record_event(workspace_id, turn_id, safe_error)
+                        if activity is not None else None
+                    )
+                    error_payload = public_agent_event_payload(safe_error)
+                    if turn_id:
+                        error_payload.update({
+                            "turn_id": turn_id,
+                            "activity_id": activity_row.id if activity_row is not None else None,
+                            "step_id": activity_row.step_id if activity_row is not None else None,
+                            "sequence": activity_row.sequence if activity_row is not None else None,
+                            "created_at": (
+                                activity_row.created_at.isoformat()
+                                if activity_row is not None and activity_row.created_at else None
+                            ),
+                        })
+                    yield {
+                        "event": "error",
+                        "data": json.dumps({
+                            **error_payload,
+                            "mensagem": "O checkpoint não possui um identificador seguro para retomar.",
+                        }, ensure_ascii=False),
+                    }
+                    break
+                checkpoint_event = AgentEvent(AgentEventType.CHECKPOINT, dto.public_payload())
+                activity_row = (
+                    activity.record_event(workspace_id, turn_id, checkpoint_event)
+                    if activity is not None else None
+                )
+                turn_status = "waiting_for_input"
                 checkpoint_kwargs["checkpoint_id"] = dto.checkpoint_id
                 checkpoint_kwargs["checkpoint_question"] = dto.pergunta
                 checkpoint_kwargs["checkpoint_options"] = dto.opcoes
-            elif agent_event.event_type.value == "error":
-                turn_status = "failed"
-            payload = public_agent_event_payload(agent_event)
-            if agent_event.event_type.value == "checkpoint":
-                payload["checkpoint_id"] = checkpoint_kwargs["checkpoint_id"]
+                payload = public_agent_event_payload(checkpoint_event)
+            else:
+                activity_row = (
+                    activity.record_event(workspace_id, turn_id, agent_event)
+                    if activity is not None else None
+                )
+                if agent_event.event_type.value == "error":
+                    turn_status = "failed"
+                payload = public_agent_event_payload(agent_event)
             if turn_id:
                 payload.update({
                     "turn_id": turn_id,
@@ -192,6 +225,14 @@ async def resume_analise(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     try:
+        activity = TurnActivityService(db)
+        # build_resume_history updates persisted HITL state, so checkpoint
+        # identity and ownership must be established before invoking it.
+        activity.validate_resume_checkpoint(
+            workspace_id,
+            req.checkpoint_id,
+            conversation_id=conversation.id,
+        )
         history = agent_service.build_resume_history(
             db=db,
             workspace_id=workspace_id,
@@ -204,9 +245,12 @@ async def resume_analise(
         await lease.close()
         raise
 
-    activity = TurnActivityService(db)
     try:
-        turn_id = activity.resume_turn(workspace_id, req.checkpoint_id)
+        turn_id = activity.resume_turn(
+            workspace_id,
+            req.checkpoint_id,
+            conversation_id=conversation.id,
+        )
     except TurnStateError as e:
         await lease.close()
         raise HTTPException(status_code=400, detail=str(e))
@@ -492,10 +536,12 @@ def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
         # Some older SDK adapters surface the interruption as the tool call
         # itself. Retain only its user-facing checkpoint fields; all other
         # tool arguments remain excluded from this boundary.
+        args = getattr(event, "tool_args", None)
+        args = args if isinstance(args, dict) else payload
         safe_payload.update({
-            "pergunta": payload.get("pergunta") or payload.get("mensagem"),
-            "opcoes": payload.get("opcoes"),
-            "checkpoint_id": payload.get("checkpoint_id") or payload.get("id"),
+            "pergunta": args.get("pergunta") or args.get("mensagem"),
+            "opcoes": args.get("opcoes"),
+            "checkpoint_id": args.get("checkpoint_id") or args.get("id"),
         })
     elif event_type is AgentEventType.MESSAGE:
         text = payload.get("text") or payload.get("content")

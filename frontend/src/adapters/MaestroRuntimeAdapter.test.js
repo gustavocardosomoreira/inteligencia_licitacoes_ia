@@ -48,6 +48,21 @@ describe('extractUserText - content serialization (regression: [object Object] b
 });
 
 describe('workspace chat persistence', () => {
+  it('preserves the exact assistant turn association through snapshot and hydration', () => {
+    const snapshot = completeWorkspaceChatSnapshot([
+      {
+        id: 'assistant-93',
+        role: 'assistant',
+        content: [],
+        metadata: { custom: { turn_id: 'turn-93' } },
+      },
+    ], null, 'assistant-93', 'Resposta');
+
+    expect(serializeWorkspaceChatMessage(snapshot[0])).toMatchObject({ turn_id: 'turn-93' });
+    expect(hydrateWorkspaceChatMessage({ id: 93, role: 'assistant', content: 'Resposta', turn_id: 'turn-93' }, 0)
+      .metadata.custom.turn_id).toBe('turn-93');
+  });
+
   it('hydrates only safe per-turn activity and never exposes tool payloads', () => {
     const hydrated = hydrateWorkspaceTurnActivity([
       {
