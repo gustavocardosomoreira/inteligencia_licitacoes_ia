@@ -11,25 +11,25 @@
 
 The platform exposes the following canonical domain tools created via `create_domain_tools(db: Session, workspace_id: str) -> list[Callable]`:
 
-1. `extrair_tabela_de_precos(alvo: str | int, arquivo: str | int = None) -> dict`: Extracts itemized specs and pricing tables from reference TR or candidate PDF with `_verificar_evidencia` gating.
-2. `comparar_candidato(candidate_id: int, criterios_atuais: dict = None) -> dict`: Compares candidate extractions against the active referential using a structured item-by-item rationale, returning a 0-100 score and `usable_item_filter`; private Chain-of-Thought is neither required nor persisted.
-3. `perguntar_ao_documento(candidate_id: int, pergunta: str, arquivo: str | int) -> dict`: Quick, single-file Q&A returning a concise `resumo_contextual`.
-4. `iniciar_analise_profunda_subagente(candidate_id: int) -> dict`: Spawns dedicated subagent for multi-file deep analysis with real-time SSE streaming.
+1. `extrair_tabela_de_precos(candidate_id: int, arquivo: str | int = None, price_basis: str = None, referential_revision: str = None) -> dict`: Extracts item/lot prices from a candidate document with `_verificar_evidencia` gating and appends only explicitly sourced, verified `PriceObservation` rows. A missing basis or confirmed revision leaves the result visible but does not create evidence.
+2. `comparar_candidato(candidate_id: int, criterios_atuais: dict = None, referential_revision: str = None) -> dict`: Compares candidate observations against the active referential and appends revisioned `PriceComparabilityAssessment` rows; private Chain-of-Thought is neither required nor persisted.
+3. `ler_documento(candidate_id: int, pergunta: str, arquivo: str | int = None, estrategia: str = "auto") -> dict`: Grounded single-file retrieval; `full_context` returns bounded source text to the extraction boundary and never a legacy model answer.
+4. `start_subagent(name="deep-document-analysis")`: AGY's single supported child trajectory for multi-file document analysis. It receives the bounded document/evidence tools and cannot start nested subagents.
 5. `salvar_aprendizado(insight: str, categoria: str) -> dict`: Saves cross-cutting market patterns to workspace DB memory.
-6. `listar_candidatos(potencial, status) -> list[dict]`: Compact candidate summary dictionaries for workspace context.
+6. `listar_candidatos(potencial, status) -> list[dict]`: Candidate summary dictionaries for workspace context, including independent decision dimensions; legacy candidate status remains compatibility metadata and is not a report-evidence count.
 7. `obter_detalhes_candidato(candidate_id) -> dict`: Full candidate metadata, PNCP line items, attachment files with `tipo_documento_nome`, and cached extractions.
 8. `salvar_analise(candidate_id, analise_dict) -> dict`: Persists structured analysis JSON into `WorkspaceCandidate.analise_profunda_json` with evidence quotes and file paths.
 9. `solicitar_decisao_usuario(pergunta, opcoes) -> dict`: Triggers Human-in-the-Loop checkpoint (aggregated after ~15 candidate evaluations per ADR-007).
-10. `gerar_relatorio_art23() -> dict`: Calculates Art. 23 statistical report (Mean, Median, P25, P75) over analyzed candidates.
+10. `gerar_relatorio_art23(referential_revision: str) -> dict`: Calculates the Art. 23 statistical report (Mean, Median, P25, P75) over directly eligible, revisioned item/lot observations from distinct sources. Legacy candidate estimated/deep-analysis values are excluded.
 11. `buscar_pncp(query: str) -> dict`: Domain tool for expanding PNCP candidate search when workspace pool is exhausted.
 12. `buscar_evidencias_preco(query: str, referential_revision: str = None) -> dict`: Executes bounded homologated-first expansion and only then supplements with explicitly labelled published estimates. Search candidates remain subject to document grounding and revisioned evidence assessment.
 13. UI side effect helpers (`destacar_candidato`, `rolar_para_card`, `filtrar_lista`).
 
 ---
 
-## 2. Dual-Payload Data Pipeline (`salvar_analise`)
+## 2. Analysis and Evidence Payloads
 
-All extraction results delivered via `salvar_analise` conform to the dual-payload contract:
+Analysis results delivered via `salvar_analise` retain a compatibility payload for the candidate UI, while report evidence is persisted separately in the immutable observation ledger:
 
 ```json
 {
@@ -60,7 +60,7 @@ All extraction results delivered via `salvar_analise` conform to the dual-payloa
 }
 ```
 
-- **Database Persistence**: Saved directly into `analise_profunda_json`, `raciocinio_comparacao`, and `duvidas_pendentes` columns in SQLite for `.xlsx` / `.pdf` export generation.
+- **Database Persistence**: Candidate analysis remains in `analise_profunda_json`, `raciocinio_comparacao`, and `duvidas_pendentes` for UI/export compatibility. It never promotes candidate-level estimates or analysis values into `PriceObservation` evidence.
 - **Frontend UI Delivery**: Dispatches client DOM event `maestro:candidato_analisado` that populates candidate card accordions in real time.
 
 ---

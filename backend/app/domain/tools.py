@@ -37,6 +37,7 @@ def create_domain_tools(
     workspace_id: str,
     notebooklm_service: Optional[Any] = None,
     router_llm: Optional[Any] = None,
+    referential_revision: Optional[str] = None,
 ) -> List[Any]:
     """
     Factory that returns domain tools bound to a specific database session and workspace_id.
@@ -60,6 +61,35 @@ def create_domain_tools(
         "modalidade",
         "geral",
     }
+
+    def _resolve_referential_revision(
+        candidate_id: Optional[int] = None,
+        requested: Optional[str] = None,
+    ) -> Optional[str]:
+        """Use only an explicit or already-persisted referential revision."""
+        explicit = str(requested or referential_revision or "").strip()
+        if explicit:
+            return explicit
+        if candidate_id is not None:
+            state = (
+                db.query(CandidateDecisionState)
+                .filter_by(workspace_id=workspace_id, candidate_id=candidate_id)
+                .order_by(CandidateDecisionState.updated_at.desc())
+                .first()
+            )
+            state_revision = getattr(state, "current_referential_revision", None)
+            if isinstance(state_revision, str) and state_revision.strip():
+                return state_revision.strip()
+        observations = price_evidence_svc.list_observations(
+            db, workspace_id, candidate_id=candidate_id
+        )
+        revisions = {
+            str(observation.discovery_referential_revision).strip()
+            for observation in observations
+            if isinstance(observation.discovery_referential_revision, str)
+            and observation.discovery_referential_revision.strip()
+        }
+        return next(iter(revisions)) if len(revisions) == 1 else None
 
     def salvar_aprendizado(insight: str, categoria: str) -> Dict[str, Any]:
         """Persist a bounded, reusable workspace-memory entry.
@@ -857,6 +887,14 @@ def create_domain_tools(
             for result in [*homologated_contracts, *homologated_atas]
             if _search_result_basis(result) == "homologated"
         ]
+        homologated_contracts_filtered = [
+            result for result in homologated_contracts
+            if _search_result_basis(result) == "homologated"
+        ]
+        homologated_atas_filtered = [
+            result for result in homologated_atas
+            if _search_result_basis(result) == "homologated"
+        ]
         homologated_candidates, _ = _persist_search_results(
             homologated_results,
             basis="homologated",
@@ -873,8 +911,8 @@ def create_domain_tools(
         ]
         homologated_route_exhausted = (
             not errors
-            and len(homologated_contracts) < limit
-            and len(homologated_atas) < limit
+            and len(homologated_contracts_filtered) < limit
+            and len(homologated_atas_filtered) < limit
         )
         # A discovered homologated candidate still needs extraction and
         # assessment.  Do not supplement it with estimates in the same turn;
@@ -927,6 +965,14 @@ def create_domain_tools(
             for result in [*estimated_contracts, *estimated_atas]
             if _search_result_basis(result) == "estimated"
         ]
+        estimated_contracts_filtered = [
+            result for result in estimated_contracts
+            if _search_result_basis(result) == "estimated"
+        ]
+        estimated_atas_filtered = [
+            result for result in estimated_atas
+            if _search_result_basis(result) == "estimated"
+        ]
         estimated_candidates, _ = _persist_search_results(
             estimated_results,
             basis="estimated",
@@ -937,7 +983,8 @@ def create_domain_tools(
             "results": len(estimated_results),
             "new_candidates": sum(item["new_candidate"] for item in estimated_candidates),
             "route_exhausted": (
-                len(estimated_contracts) < limit and len(estimated_atas) < limit
+                len(estimated_contracts_filtered) < limit
+                and len(estimated_atas_filtered) < limit
             ),
         })
         return {
@@ -954,11 +1001,111 @@ def create_domain_tools(
             "next_action": "extract_and_assess_source_documents",
             "errors": errors,
         }
+    def _source_document_metadata(
+        candidate: WorkspaceCandidate,
+        source_type: Optional[str],
+        file_id: Optional[Any],
+    ) -> tuple[str, Optional[str]]:
+        """Return a stable evidence identity and cached document name."""
+        normalized_source = str(source_type or "contratacao").strip().lower()
+        normalized_file_id = str(file_id).strip() if file_id is not None else "candidate"
+        source_identity = (
+            f"pncp:{candidate.numero_controle_pncp}:"
+            f"{normalized_source}:{normalized_file_id}"
+        )
+        cache_attr = {
+            "contratacao": "arquivos_json",
+            "ata": "atas_json",
+            "contrato": "contratos_json",
+        }.get(normalized_source, "arquivos_json")
+        raw_cache = getattr(candidate, cache_attr, None)
+        if not raw_cache:
+            return source_identity, None
+        try:
+            documents = json.loads(raw_cache) if isinstance(raw_cache, str) else raw_cache
+        except (TypeError, json.JSONDecodeError):
+            return source_identity, None
+        if not isinstance(documents, list):
+            return source_identity, None
+        for document in documents:
+            if not isinstance(document, dict):
+                continue
+            document_id = document.get("id", document.get("id_documento"))
+            if str(document_id) == normalized_file_id:
+                name = document.get("titulo") or document.get("nome") or document.get("title")
+                return source_identity, str(name) if name else None
+        return source_identity, None
+
+    def _persist_extracted_observations(
+        candidate: WorkspaceCandidate,
+        leitura: Dict[str, Any],
+        itens: List[Dict[str, Any]],
+        *,
+        price_basis: Optional[str],
+        referential_revision: Optional[str],
+    ) -> tuple[List[Dict[str, Any]], List[str]]:
+        """Persist only verified, explicitly sourced item/lot prices."""
+        warnings: List[str] = []
+        if not price_basis:
+            return [], ["price_basis explícito é obrigatório para persistir observações."]
+        if not referential_revision:
+            return [], ["referential_revision confirmado é obrigatório para persistir observações."]
+        source_identity, source_name = _source_document_metadata(
+            candidate, leitura.get("source_type"), leitura.get("arquivo_id")
+        )
+        observations: List[Dict[str, Any]] = []
+        for index, item in enumerate(itens):
+            if not item.get("verificado"):
+                continue
+            unit_price = item.get("valor_unitario")
+            total_price = item.get("valor_total")
+            if not (
+                (isinstance(unit_price, (int, float)) and unit_price > 0)
+                or (isinstance(total_price, (int, float)) and total_price > 0)
+            ):
+                continue
+            mode = str(item.get("modo_adjudicacao") or "").lower()
+            observation_level = "lot" if "lote" in mode else "item"
+            item_key = str(item.get("item_key") or item.get("item_num") or f"{observation_level}-{index + 1}")
+            try:
+                observation = price_evidence_svc.create_observation(
+                    db,
+                    workspace_id,
+                    candidate.id,
+                    source_identity=source_identity,
+                    source_kind=leitura.get("source_type"),
+                    source_reference=candidate.numero_controle_pncp,
+                    source_document_id=(str(leitura["arquivo_id"]) if leitura.get("arquivo_id") is not None else None),
+                    source_document_name=source_name,
+                    observation_level=observation_level,
+                    item_key=item_key,
+                    description=str(item.get("descricao") or "").strip(),
+                    quantity=item.get("quantidade"),
+                    unit=str(item.get("unidade") or "").strip(),
+                    unit_price=unit_price,
+                    total_price=total_price,
+                    observed_at=candidate.data_publicacao,
+                    price_basis=price_basis,
+                    price_origin="source_document",
+                    evidence_quote=str(item.get("evidence_quote") or "").strip(),
+                    evidence_page=item.get("pagina"),
+                    evidence_pdf_path=leitura.get("file_path") or leitura.get("raw_text_path"),
+                    verification_state="verified",
+                    discovery_referential_revision=referential_revision,
+                )
+            except (TypeError, ValueError) as exc:
+                warnings.append(f"item {item_key}: observação não persistida ({exc})")
+                continue
+            observations.append(price_evidence_svc.observation_payload(observation))
+        return observations, warnings
+
     def extrair_tabela_de_precos(
         candidate_id: int,
         arquivo: Optional[Union[str, int]] = None,
         criterios_atuais: Optional[Dict[str, Any]] = None,
-        contexto_maestro: Optional[str] = None
+        contexto_maestro: Optional[str] = None,
+        price_basis: Optional[str] = None,
+        referential_revision: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Extrai itens e preços de um documento de licitação usando estruturação avançada
@@ -1069,6 +1216,7 @@ def create_domain_tools(
                     valor_unitario=float(item_raw.get("valor_unitario", 0.0) or 0.0),
                     valor_total=float(item_raw.get("valor_total", 0.0) or 0.0),
                     modo_adjudicacao=item_raw.get("modo_adjudicacao", "Por Item"),
+                    item_key=item_raw.get("item_key"),
                     evidence_quote=item_raw.get("evidence_quote", ""),
                     verificado=is_verified,
                     pagina=pagina,
@@ -1104,13 +1252,29 @@ def create_domain_tools(
             existentes.append(nova_extracao)
             candidate.extracoes_json = json.dumps(existentes, ensure_ascii=False)
             db.commit()
+
+        observation_revision = _resolve_referential_revision(
+            candidate_id, referential_revision
+        )
+        observations, observation_warnings = _persist_extracted_observations(
+            cand or candidate,
+            resultado_leitura,
+            itens_finais,
+            price_basis=price_basis,
+            referential_revision=observation_revision,
+        )
             
         return {
             "status": "sucesso",
             "candidate_id": candidate_id,
             "itens": itens_finais,
             "resumo_contextual": f"Extração concluída. {len(itens_finais)} itens encontrados.",
-            "todos_verificados": not todos_falharam
+            "todos_verificados": not todos_falharam,
+            "observations": observations,
+            "observation_ids": [item["id"] for item in observations],
+            "observations_created": len(observations),
+            "observation_warnings": observation_warnings,
+            "referential_revision": observation_revision,
         }
 
     def comparar_candidato(

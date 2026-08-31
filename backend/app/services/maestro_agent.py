@@ -203,7 +203,10 @@ class WorkspaceAgentRuntime:
                 "Execute a análise profunda solicitada pelo Maestro. "
                 "Use obter_detalhes_candidato e ler_documento para consultar "
                 "cada arquivo necessário, extraia apenas evidências verificáveis "
-                "com extrair_tabela_de_precos/comparar_candidato, e retorne "
+                "com extrair_tabela_de_precos, informando o price_basis explícito "
+                "da fonte e a referential_revision confirmada; depois use "
+                "comparar_candidato com a mesma revisão para registrar a "
+                "avaliação revisionada. Retorne "
                 "achados estruturados e limitações; "
                 "não inicie subagentes adicionais."
             ),
@@ -230,7 +233,12 @@ class WorkspaceAgentRuntime:
             else:
                 payload["status"] = "completed"
             return AgentEvent(AgentEventType.TOOL_RESULT, payload)
-        return AgentEvent(AgentEventType.MESSAGE, {"text": str(chunk)})
+        # Unknown SDK chunks may carry provider-private payloads in their
+        # repr. Never expose that data through the public activity contract.
+        return AgentEvent(
+            AgentEventType.MESSAGE,
+            {"text": "[Evento AGY não reconhecido; conteúdo omitido.]"},
+        )
 
     @classmethod
     def _events_for_step(cls, step: Any) -> list[AgentEvent]:
@@ -313,6 +321,10 @@ class WorkspaceAgentRuntime:
                 db=db,
                 workspace_id=context.workspace_id,
                 router_llm=self.llm,
+                referential_revision=(
+                    context.metadata.get("active_referential_revision")
+                    or context.metadata.get("referential_revision")
+                ),
             )
         db_ws = None
         db_conversation = None
@@ -619,6 +631,10 @@ class MaestroAgentService:
                 db=session,
                 workspace_id=context.workspace_id,
                 router_llm=self.llm,
+                referential_revision=(
+                    context.metadata.get("active_referential_revision")
+                    or context.metadata.get("referential_revision")
+                ),
             )
             system_prompt = self.build_system_prompt(context)
 

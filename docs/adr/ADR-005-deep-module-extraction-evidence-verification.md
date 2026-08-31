@@ -8,7 +8,7 @@ Furthermore, raw PDF extractions and OCR text frequently suffer from minor white
 
 ## Decision
 
-Document extraction is encapsulated inside deep modules (`extrair_tabela_de_precos`, `perguntar_ao_documento`):
+Document extraction is encapsulated inside deep modules (`extrair_tabela_de_precos`, `ler_documento`):
 
 1. **Structured Extraction with Schema Enforcement**:
    - Extraction uses `RouterLLM.with_structured_output(ExtracaoDocumento)` with a Pydantic schema and prompt-based JSON fallback.
@@ -24,11 +24,11 @@ Document extraction is encapsulated inside deep modules (`extrair_tabela_de_prec
    - The extraction populates `pagina` (1-indexed page where evidence was found), `pdf_path` (absolute local storage path so the UI can open the document or render a miniature), and `context_area` (~200–300 chars surrounding text block for hover tooltips).
 
 4. **Persistence & Caching**:
-   - Extractions are cached on `WorkspaceCandidate.extracoes_json` with timestamp `extracoes_fetched_at`.
-   - Raw extracted text is saved to disk under `storage/downloads/{ncp}/extracted/{file_id}.txt` to prevent context pollution.
+   - Extractions may retain a compatibility cache on `WorkspaceCandidate.extracoes_json`, but the auditable price path persists only verified item/lot facts in `PriceObservation` with source identity, citation, basis, and discovery revision.
+   - Raw extracted text is saved to disk under `storage/downloads/{ncp}/extracted/{file_id}.txt`; it remains an internal source for verification and is not copied into the public activity projection.
 
 ## Consequences
 
-- The Maestro is permitted to use `ler_documento` (via its Micro-Skills) **only** for short documents (Fast Path). For large, multi-file analyses (e.g., Editais), the Maestro is strictly required to delegate to `iniciar_analise_profunda_subagente` (Deep Path) to preserve its context window. All text fetching must pass through `ler_documento`'s Document Retrieval Library (RAG/NotebookLM) to prevent raw text pollution. All extractions must pass through the programmatic `_verificar_evidencia` tool.
+- The Maestro is permitted to use `ler_documento` (via its Micro-Skills) **only** for short documents (Fast Path). For large, multi-file analyses (e.g., Editais), the Maestro is strictly required to delegate to AGY's supported `start_subagent(name="deep-document-analysis")` child (Deep Path) to preserve its context window. `ler_documento(full_context)` returns bounded grounded text to the extraction boundary; the compatibility `resposta` marker is not a model answer. Raw text is not emitted through public activity events, and all extractions must pass through the programmatic `_verificar_evidencia` tool.
 - Hallucinated or non-verifiable quotes are caught immediately before database persistence and flagged with `motivo_falha`.
 - The frontend UI can reliably display hover miniatures and link directly to underlying OS PDF files using `pdf_path` and `pagina`.

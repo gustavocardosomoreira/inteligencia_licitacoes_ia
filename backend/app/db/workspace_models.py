@@ -158,6 +158,7 @@ class WorkspaceChat(Base):
         String, ForeignKey("workspace_conversations.id"), nullable=True, index=True
     )
     candidate_id = Column(Integer, ForeignKey("workspace_candidates.id"), nullable=True)
+    turn_id = Column(String, ForeignKey("workspace_turns.id"), nullable=True, index=True)
     role = Column(String, nullable=False)               # "user", "assistant", "system"
     content = Column(Text, nullable=False)
     reasoning = Column(Text, nullable=True)
@@ -168,6 +169,7 @@ class WorkspaceChat(Base):
 
     workspace = relationship("Workspace", back_populates="chats")
     conversation = relationship("WorkspaceConversation", back_populates="messages")
+    turn = relationship("WorkspaceTurn")
 
 
 class WorkspaceConversation(Base):
