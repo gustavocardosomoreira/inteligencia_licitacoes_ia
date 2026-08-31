@@ -1,5 +1,6 @@
 import logging
 import json
+import asyncio
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -8,8 +9,16 @@ from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 
 from app.db.session import get_db
+from app.domain.agent_contract import AgentEventType
 from app.services.workspace_service import WorkspaceService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
+from app.services.turn_activity import (
+    TurnActivityService,
+    public_agent_event_payload,
+    public_runtime_error_message,
+    serialize_activity,
+    serialize_turn,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +57,7 @@ class WorkspaceChatSchema(BaseModel):
     role: str
     content: str
     reasoning: Optional[str] = None
+    turn_id: Optional[str] = Field(default=None, max_length=120)
     created_at: Optional[datetime] = None
 
     class Config:
@@ -424,6 +434,12 @@ async def workspace_chat(
     ws = service.get_workspace(db, workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    if ws.sdk_conversation_id:
+        from app.services.maestro_agent import validate_saved_agent_conversation_id
+        try:
+            validate_saved_agent_conversation_id(ws.sdk_conversation_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     conversation = service.get_conversation(db, workspace_id, req.conversation_id)
     if conversation is None:
@@ -438,18 +454,30 @@ async def workspace_chat(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    activity = TurnActivityService(db)
+    turn_id = activity.start_turn(
+        workspace_id,
+        conversation_id=conversation.id,
+    )
+    turn_status = "completed"
     text = []
     try:
         await lease.start()
         async for event in MaestroAgentService().stream_run(
             _workspace_agent_context(ws, req.message, req.candidate_id, conversation), db=db
         ):
+            activity.record_event(workspace_id, turn_id, event)
             if event.event_type is AgentEventType.ERROR:
-                raise HTTPException(status_code=502, detail=event.payload.get("mensagem", "Falha do agente"))
+                turn_status = "failed"
+                raise HTTPException(
+                    status_code=502,
+                    detail=public_runtime_error_message(event.payload.get("mensagem")),
+                )
             if event.event_type is AgentEventType.MESSAGE:
                 text.append(event.payload.get("text", ""))
         return {"response": "".join(text)}
     finally:
+        activity.finish_turn(workspace_id, turn_id, status=turn_status)
         await lease.close()
 
 @router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
@@ -466,6 +494,12 @@ async def workspace_chat_stream(
     ws = service.get_workspace(db, workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    if ws.sdk_conversation_id:
+        from app.services.maestro_agent import validate_saved_agent_conversation_id
+        try:
+            validate_saved_agent_conversation_id(ws.sdk_conversation_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     conversation = service.get_conversation(db, workspace_id, req.conversation_id)
     if conversation is None:
@@ -477,19 +511,88 @@ async def workspace_chat_stream(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    activity = TurnActivityService(db)
+    turn_id = activity.start_turn(
+        workspace_id,
+        conversation_id=conversation.id,
+    )
+
     async def chat_event_generator() -> AsyncGenerator[dict, None]:
         from app.services.maestro_agent import MaestroAgentService
 
-        async for event in MaestroAgentService().stream_run(
-            _workspace_agent_context(ws, req.message, req.candidate_id, conversation), db=db
-        ):
-            yield {"event": event.event_type.value,
-                   "data": json.dumps(event.payload, ensure_ascii=False)}
+        turn_status = "completed"
+        try:
+            async for event in MaestroAgentService().stream_run(
+                _workspace_agent_context(ws, req.message, req.candidate_id, conversation), db=db
+            ):
+                activity_row = activity.record_event(workspace_id, turn_id, event)
+                if event.event_type is AgentEventType.ERROR:
+                    turn_status = "failed"
+                payload = public_agent_event_payload(event)
+                payload.update({
+                    "turn_id": turn_id,
+                    "activity_id": activity_row.id,
+                    "step_id": activity_row.step_id,
+                    "sequence": activity_row.sequence,
+                    "created_at": activity_row.created_at.isoformat() if activity_row.created_at else None,
+                })
+                yield {"event": event.event_type.value,
+                       "data": json.dumps(payload, ensure_ascii=False)}
+        except asyncio.CancelledError:
+            turn_status = "cancelled"
+            raise
+        finally:
+            activity.finish_turn(workspace_id, turn_id, status=turn_status)
 
     return EventSourceResponse(
         leased_event_stream(lease, chat_event_generator()),
         media_type="text/event-stream",
     )
+
+
+@router.get(
+    "/{workspace_id}/activity",
+    summary="Obter atividade segura persistida dos turns do workspace",
+)
+def get_workspace_activity(
+    workspace_id: str,
+    turn_id: Optional[str] = Query(default=None),
+    conversation_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=500, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    ws = service.get_workspace(db, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    conversation = service.get_conversation(
+        db, workspace_id, conversation_id, create_default=False
+    ) if conversation_id else service.get_conversation(
+        db, workspace_id, None, create_default=False
+    )
+    if conversation_id and conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    resolved_conversation_id = conversation.id if conversation is not None else conversation_id
+    activity_service = TurnActivityService(db)
+    rows = activity_service.list_activity(
+        workspace_id,
+        turn_id=turn_id,
+        conversation_id=resolved_conversation_id,
+        limit=limit,
+    )
+    turns = activity_service.list_turns(
+        workspace_id,
+        turn_id=turn_id,
+        conversation_id=resolved_conversation_id,
+        limit=limit,
+    )
+    return {
+        "workspace_id": workspace_id,
+        "conversation_id": resolved_conversation_id or ws.sdk_conversation_id,
+        "turn_id": turn_id,
+        "turns": [serialize_turn(turn) for turn in turns],
+        "activity": [serialize_activity(row) for row in rows],
+    }
 
 @router.get("/{workspace_id}/chat", summary="Obter histórico de mensagens e sdk_conversation_id do chat do workspace")
 def get_workspace_chat(

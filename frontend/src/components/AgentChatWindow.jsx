@@ -678,7 +678,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
 
   const adapter = useMaestroRuntimeAdapter({ workspaceId: currentWorkspace?.id });
-  const { runtime, messages, thoughts, isRunning, onNewMessage } = adapter;
+  const { runtime, messages, activity, thoughts, isRunning, onNewMessage } = adapter;
 
   const [isMinimized, setIsMinimized] = useState(true);
   const draftRef = useRef('');
@@ -1133,8 +1133,10 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           ))}
 
           {/* Reasoning / Thinking Accordion (Controlled by Settings showThinking) */}
-          {showThinking && thoughts.length > 0 && (
+          {(activity?.length > 0 || (!Array.isArray(activity) && showThinking && thoughts.length > 0)) && (
             <GroupedReasoning
+              activity={activity}
+              showReasoning={showThinking}
               thoughts={thoughts.map((t, i) =>
                 typeof t === 'string'
                   ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }

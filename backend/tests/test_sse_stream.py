@@ -4,7 +4,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 import asyncio
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from sqlalchemy.pool import StaticPool
 from app.db.session import get_db
@@ -46,6 +46,18 @@ def test_responder_checkpoint_endpoint(client):
     ws = Workspace(id="ws_test_123", descricao_necessidade="WS", criterios_json=json.dumps({}), status="ready")
     db.merge(ws)
     db.commit()
+    from app.services.workspace_service import WorkspaceService
+    from app.services.turn_activity import TurnActivityService
+    WorkspaceService().get_conversation(db, ws.id)
+    activity = TurnActivityService(db)
+    turn_id = activity.start_turn(ws.id)
+    activity.finish_turn(
+        ws.id,
+        turn_id,
+        status="waiting_for_input",
+        checkpoint_id="chk_1",
+        checkpoint_question="Continuar?",
+    )
     db.close()
 
     with patch("app.api.analysis_stream.MaestroAgentService") as mock_agent_cls:
@@ -59,6 +71,39 @@ def test_responder_checkpoint_endpoint(client):
         )
         assert response.status_code == 200
         assert "text/event-stream" in response.headers["content-type"]
+
+
+@pytest.mark.asyncio
+async def test_resume_validates_checkpoint_before_building_mutating_history():
+    """A foreign checkpoint must fail before the AGY resume history is touched."""
+    from fastapi import HTTPException
+    from app.api.analysis_stream import ResumeCheckpointRequest, resume_analise
+    from app.services.turn_activity import TurnStateError
+
+    workspace = MagicMock()
+    conversation = MagicMock(id="conversation-1")
+    service = MagicMock()
+    service.get_workspace.return_value = workspace
+    service.get_conversation.return_value = conversation
+    lease = MagicMock()
+    lease.close = AsyncMock()
+
+    with patch("app.api.analysis_stream.MaestroAgentService") as agent_cls, \
+         patch("app.api.analysis_stream.TurnActivityService") as activity_cls, \
+         patch("app.api.analysis_stream.acquire_workspace_lease", return_value=lease):
+        activity_cls.return_value.validate_resume_checkpoint.side_effect = TurnStateError("Checkpoint ID mismatch.")
+
+        with pytest.raises(HTTPException) as exc:
+            await resume_analise(
+                "workspace-1",
+                ResumeCheckpointRequest(checkpoint_id="foreign-checkpoint", resposta="seguir"),
+                db=MagicMock(),
+                service=service,
+            )
+
+    assert exc.value.status_code == 400
+    agent_cls.return_value.build_resume_history.assert_not_called()
+    lease.close.assert_awaited_once()
 
 def test_analysis_event_generator_auto_approval():
     from app.api.analysis_stream import _analysis_event_generator

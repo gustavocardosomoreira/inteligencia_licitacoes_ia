@@ -1,4 +1,15 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime, Text, ForeignKey, Boolean
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import relationship
 import uuid
 
@@ -32,6 +43,18 @@ class Workspace(Base):
     chats = relationship("WorkspaceChat", back_populates="workspace", cascade="all, delete-orphan")
     conversations = relationship(
         "WorkspaceConversation", back_populates="workspace", cascade="all, delete-orphan"
+    )
+    turn_activities = relationship(
+        "WorkspaceTurnActivity",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        order_by="WorkspaceTurnActivity.sequence",
+    )
+    turns = relationship(
+        "WorkspaceTurn",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        order_by="WorkspaceTurn.started_at",
     )
 
 class WorkspaceCandidate(Base):
@@ -100,6 +123,9 @@ class WorkspaceChat(Base):
     role = Column(String, nullable=False)               # "user", "assistant", "system"
     content = Column(Text, nullable=False)
     reasoning = Column(Text, nullable=True)
+    # Nullable keeps legacy history valid while new assistant messages retain
+    # the exact durable turn that owns their activity projection.
+    turn_id = Column(String, ForeignKey("workspace_turns.id"), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
     workspace = relationship("Workspace", back_populates="chats")
@@ -130,6 +156,14 @@ class WorkspaceConversation(Base):
     messages = relationship(
         "WorkspaceChat", back_populates="conversation", cascade="all, delete-orphan"
     )
+    turns = relationship(
+        "WorkspaceTurn", back_populates="conversation", cascade="all, delete-orphan",
+        order_by="WorkspaceTurn.started_at",
+    )
+    activities = relationship(
+        "WorkspaceTurnActivity", back_populates="conversation", cascade="all, delete-orphan",
+        order_by="WorkspaceTurnActivity.sequence",
+    )
 
 
 class WorkspaceConversationLease(Base):
@@ -142,3 +176,85 @@ class WorkspaceConversationLease(Base):
     lease_token = Column(String, nullable=False, index=True)
     acquired_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class WorkspaceTurn(Base):
+    """Durable lifecycle envelope for one assistant turn."""
+
+    __tablename__ = "workspace_turns"
+    __table_args__ = (
+        Index("ix_workspace_turns_workspace_started", "workspace_id", "started_at"),
+        Index("ix_workspace_turns_conversation", "workspace_id", "conversation_id"),
+    )
+
+    id = Column(String, primary_key=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    conversation_id = Column(
+        String, ForeignKey("workspace_conversations.id"), nullable=True, index=True
+    )
+    started_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    outcome_status = Column(String, nullable=False, default="running")
+
+    checkpoint_id = Column(String, nullable=True)
+    checkpoint_question = Column(String, nullable=True)
+    checkpoint_options_json = Column(Text, nullable=True)
+
+    workspace = relationship("Workspace", back_populates="turns")
+    conversation = relationship("WorkspaceConversation", back_populates="turns")
+    activities = relationship(
+        "WorkspaceTurnActivity",
+        back_populates="turn",
+        cascade="all, delete-orphan",
+        order_by="WorkspaceTurnActivity.sequence",
+    )
+
+
+class WorkspaceTurnActivity(Base):
+    """Safe, ordered UI/audit projection for one AGY workspace turn.
+
+    This table intentionally stores only the normalized projection produced by
+    ``TurnActivityService``.  Raw SDK chunks, tool arguments/results,
+    provider metadata, credentials, and hidden reasoning never belong here.
+    """
+
+    __tablename__ = "workspace_turn_activities"
+    __table_args__ = (
+        UniqueConstraint(
+            "turn_id",
+            "step_id",
+            name="uq_workspace_turn_activity_step",
+        ),
+        Index(
+            "ix_workspace_turn_activities_workspace_turn",
+            "workspace_id",
+            "turn_id",
+            "sequence",
+        ),
+        Index(
+            "ix_workspace_turn_activities_conversation",
+            "workspace_id",
+            "conversation_id",
+            "created_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    conversation_id = Column(
+        String, ForeignKey("workspace_conversations.id"), nullable=True, index=True
+    )
+    turn_id = Column(String, ForeignKey("workspace_turns.id"), nullable=False, index=True)
+    sequence = Column(Integer, nullable=False)
+    step_id = Column(String, nullable=False)
+    event_type = Column(String, nullable=False)
+    status = Column(String, nullable=False)
+    summary = Column(Text, nullable=False)
+    subagent_id = Column(String, nullable=True)
+    metadata_json = Column(Text, nullable=False, default="{}")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    workspace = relationship("Workspace", back_populates="turn_activities")
+    turn = relationship("WorkspaceTurn", back_populates="activities")
+    conversation = relationship("WorkspaceConversation", back_populates="activities")
