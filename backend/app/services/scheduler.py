@@ -12,12 +12,13 @@ import logging
 import random
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
+from app.db.base import as_utc
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 
 logger = logging.getLogger(__name__)
@@ -180,26 +181,26 @@ class MetadataScheduler:
         """Check if a candidate needs a specific type of fetch."""
         from dateutil.relativedelta import relativedelta
 
-        hoje = datetime.utcnow()
+        hoje = datetime.now(timezone.utc)
         limite = hoje - relativedelta(months=self.CACHE_TTL_MESES)
 
         if fetch_type == "metadata":
             return (
                 candidate.metadata_json is None
                 or candidate.metadata_fetched_at is None
-                or candidate.metadata_fetched_at < limite
+                or as_utc(candidate.metadata_fetched_at) < limite
             )
         elif fetch_type == "atas":
             return (
                 candidate.atas_json is None
                 or candidate.atas_fetched_at is None
-                or candidate.atas_fetched_at < limite
+                or as_utc(candidate.atas_fetched_at) < limite
             )
         elif fetch_type == "contratos":
             return (
                 candidate.contratos_json is None
                 or candidate.contratos_fetched_at is None
-                or candidate.contratos_fetched_at < limite
+                or as_utc(candidate.contratos_fetched_at) < limite
             )
         return False
 
@@ -237,14 +238,14 @@ class MetadataScheduler:
             meta = ingestion.buscar_metadados_com_cache(ncp)
             if meta:
                 candidate.metadata_json = json.dumps(meta.model_dump(), ensure_ascii=False)
-                candidate.metadata_fetched_at = datetime.utcnow()
+                candidate.metadata_fetched_at = datetime.now(timezone.utc)
 
         # Fetch file metadata list
         if candidate.arquivos_fetched_at is None:
             arquivos = ingestion.buscar_arquivos_com_cache(ncp)
             if arquivos is not None:
                 candidate.arquivos_json = json.dumps(arquivos, ensure_ascii=False)
-                candidate.arquivos_fetched_at = datetime.utcnow()
+                candidate.arquivos_fetched_at = datetime.now(timezone.utc)
 
     def _fetch_atas(self, db, ingestion, candidate: WorkspaceCandidate):
         """Fetch atas for a candidate from its parsed PNCP key."""
@@ -260,7 +261,7 @@ class MetadataScheduler:
         atas = ingestion.buscar_atas_com_cache(cnpj, ano, seq)
         if atas is not None:
             candidate.atas_json = json.dumps(atas, ensure_ascii=False)
-            candidate.atas_fetched_at = datetime.utcnow()
+            candidate.atas_fetched_at = datetime.now(timezone.utc)
 
     def _fetch_contratos(self, db, ingestion, candidate: WorkspaceCandidate):
         """Fetch contratos for a candidate from its parsed PNCP key."""
@@ -276,7 +277,7 @@ class MetadataScheduler:
         contratos = ingestion.buscar_contratos_com_cache(cnpj, ano, seq)
         if contratos is not None:
             candidate.contratos_json = json.dumps(contratos, ensure_ascii=False)
-            candidate.contratos_fetched_at = datetime.utcnow()
+            candidate.contratos_fetched_at = datetime.now(timezone.utc)
 
 
 # Module-level singleton

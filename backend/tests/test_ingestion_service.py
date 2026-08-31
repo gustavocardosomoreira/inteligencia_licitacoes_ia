@@ -188,6 +188,57 @@ def test_buscar_metadados_com_cache_hit(ingestion_service, db_session):
         assert resultado.numero_controle_pncp == numero_controle
         assert resultado.orgao_nome == "Tribunal de Contas"
 
+
+def test_buscar_metadados_com_cache_hit_accepts_postgresql_aware_timestamp():
+    """A PostgreSQL cache hit must not compare aware and naive datetimes."""
+    numero_controle = "aware-cache-2026"
+    cached_payload = {
+        "numero_controle_pncp": numero_controle,
+        "orgao_nome": "Órgão UTC",
+        "modalidade_id": 1,
+        "data_publicacao_pncp": "2026-07-12",
+        "valorTotalEstimado": 80000.0,
+        "title": "Cache PostgreSQL",
+        "description": "Metadado com timestamp UTC",
+    }
+    cache_entry = MagicMock(
+        updated_at=datetime.now(timezone.utc),
+        dados_json=json.dumps(cached_payload),
+    )
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = cache_entry
+    pncp_client = MagicMock()
+
+    result = IngestionService(
+        db_session=db, pncp_client=pncp_client
+    ).buscar_metadados_com_cache(numero_controle)
+
+    pncp_client.buscar_metadados_contratacao.assert_not_called()
+    assert result.valorTotalEstimado == 80000.0
+
+
+def test_document_cache_hit_accepts_postgresql_aware_timestamp():
+    """The Ata/Contrato cache path shares the PostgreSQL TTL contract."""
+    cached_files = [{"id": 12, "titulo": "ata.pdf"}]
+    cache_entry = MagicMock(
+        updated_at=datetime.now(timezone.utc),
+        dados_json=json.dumps(cached_files),
+    )
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = cache_entry
+    api_fetcher = MagicMock()
+
+    result = IngestionService(
+        db_session=db, pncp_client=MagicMock()
+    )._fetch_with_cache(
+        numero_controle_pncp="aware-ata-cache-2026",
+        source_type="atas",
+        api_fetcher=api_fetcher,
+    )
+
+    api_fetcher.assert_not_called()
+    assert result == cached_files
+
 def test_buscar_metadados_com_cache_expirado(ingestion_service, db_session):
     """Verifica comportamento com Cache Expirado (> 3 meses): bate na API para atualizar."""
     numero_controle = "55555-2026-0005"

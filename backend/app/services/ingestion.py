@@ -1,13 +1,14 @@
 import os
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional, Dict, Any
 from dateutil.relativedelta import relativedelta
 from sqlalchemy.orm import Session
 
 from app.integrations.pncp import PNCPClient, build_pncp_edital_url
 from app.domain.models import ContratacaoPNCP, AtaRegistroPrecoPNCP, ArquivoPNCP
+from app.db.base import as_utc
 from app.db.models import CacheContratacao, CacheArquivo
 
 # Diretório base para armazenamento de downloads no filesystem local
@@ -225,7 +226,7 @@ class IngestionService:
         """
         3. Busca Metadados de uma contratação com Cache SQLite (TTL de 3 meses).
         """
-        hoje = datetime.utcnow()
+        hoje = datetime.now(timezone.utc)
         limite_validade_cache = hoje - relativedelta(months=self.CACHE_TTL_MESES)
 
         # 1. Verifica no SQLite
@@ -233,7 +234,11 @@ class IngestionService:
             CacheContratacao.numero_controle_pncp == numero_controle_pncp
         ).first()
 
-        if cache_entry and cache_entry.updated_at and cache_entry.updated_at >= limite_validade_cache:
+        if (
+            cache_entry
+            and cache_entry.updated_at
+            and as_utc(cache_entry.updated_at) >= limite_validade_cache
+        ):
             try:
                 dados_dict = json.loads(cache_entry.dados_json)
                 return _parse_search_item(dados_dict)
@@ -299,7 +304,7 @@ class IngestionService:
             api_fetcher: Callable that hits the PNCP API and returns raw data.
             normalize_fn: Optional callable to transform raw data into a list of dicts.
         """
-        hoje = datetime.utcnow()
+        hoje = datetime.now(timezone.utc)
         limite_validade = hoje - relativedelta(months=self.CACHE_TTL_MESES)
 
         cache_entry = self.db.query(CacheContratacao).filter(
@@ -307,7 +312,11 @@ class IngestionService:
             CacheContratacao.source_type == source_type,
         ).first()
 
-        if cache_entry and cache_entry.updated_at and cache_entry.updated_at >= limite_validade:
+        if (
+            cache_entry
+            and cache_entry.updated_at
+            and as_utc(cache_entry.updated_at) >= limite_validade
+        ):
             return json.loads(cache_entry.dados_json)
 
         raw = api_fetcher()
