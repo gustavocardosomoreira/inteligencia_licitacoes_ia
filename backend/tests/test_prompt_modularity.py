@@ -63,7 +63,7 @@ class TestLoadSkillPrompt:
         assert "listar_candidatos" in content
         assert "salvar_analise" in content
         assert "buscar_pncp" in content
-        assert "solicitar_decisao_usuario" in content
+        assert "ask_question" in content
 
     def test_load_benchmarking_skill_stub(self):
         """benchmarking_skill.md exists with NOT IMPLEMENTED warning."""

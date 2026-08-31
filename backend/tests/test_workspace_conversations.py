@@ -882,7 +882,7 @@ def test_delete_does_not_follow_workspace_root_substitution(db_session, monkeypa
 
 
 def test_fallback_cleanup_fails_closed_and_preserves_foreign_sentinel(
-    db_session, monkeypatch, caplog
+    db_session, monkeypatch
 ):
     """Platforms without safe dir_fds must never use pathname recursive cleanup."""
     from app.db.workspace_models import Workspace
@@ -920,13 +920,20 @@ def test_fallback_cleanup_fails_closed_and_preserves_foreign_sentinel(
 
     monkeypatch.setattr(service, "_can_pin_directory_fd", lambda: False)
     monkeypatch.setattr(os, "replace", unexpected_path_isolation)
+    warnings = []
+    monkeypatch.setattr(
+        "app.services.workspace_service.logger.warning",
+        lambda message, *args, **_kwargs: warnings.append(message % args),
+    )
     try:
-        with caplog.at_level(logging.WARNING, logger="app.services.workspace_service"):
-            result = service.delete_conversation(db_session, workspace.id, conversation.id)
+        result = service.delete_conversation(db_session, workspace.id, conversation.id)
 
         assert result["deleted_conversation_id"] == conversation.id
         assert storage_target.exists()
         assert foreign_sentinel.read_text(encoding="utf-8") == "foreign data"
-        assert "secure directory handles with O_NOFOLLOW are unavailable" in caplog.text
+        assert any(
+            "secure directory handles with O_NOFOLLOW are unavailable" in message
+            for message in warnings
+        )
     finally:
         shutil.rmtree(tmp_parent, ignore_errors=True)

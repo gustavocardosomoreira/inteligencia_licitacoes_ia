@@ -6,6 +6,7 @@ import {
   useMaestroRuntimeAdapter,
   isDeepAnalysisIntent,
   resolveDurableConversationId,
+  findLiveTurnId,
   extractUserText,
   extractChatEventText,
   extractChatEventReasoning,
@@ -313,6 +314,21 @@ describe('resolveDurableConversationId', () => {
     expect(resolveDurableConversationId(threads, 'default')).toBeNull();
     expect(resolveDurableConversationId(threads, 'conversation-2')).toBe('conversation-2');
     expect(resolveDurableConversationId(threads, 'unknown')).toBeNull();
+  });
+});
+
+describe('findLiveTurnId', () => {
+  it('uses the active persisted turn for a generic checkpoint answer', () => {
+    const threads = [{
+      id: 'conversation-2',
+      turns: [
+        { id: 'finished', outcome_status: 'completed' },
+        { id: 'needs-input', outcome_status: 'waiting_for_input' },
+      ],
+    }];
+
+    expect(findLiveTurnId(threads, 'conversation-2')).toBe('needs-input');
+    expect(findLiveTurnId(threads, 'missing')).toBeNull();
   });
 });
 

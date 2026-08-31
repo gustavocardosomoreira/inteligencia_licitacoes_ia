@@ -1,6 +1,5 @@
 import os
 import json
-import uuid
 import logging
 from typing import List, Dict, Any, Optional, Union
 from sqlalchemy.orm import Session
@@ -9,7 +8,6 @@ logger = logging.getLogger(__name__)
 
 
 from app.db.workspace_models import Workspace, WorkspaceCandidate
-from app.domain.hitl import HitlCheckpointInterrupt
 from app.domain.models import DocumentoLicitatorio
 from app.services.ingestion import IngestionService
 from app.services.pdf_extraction import extrair_texto_pdf
@@ -41,22 +39,6 @@ def create_domain_tools(
     ingestion_svc = IngestionService(db_session=db, pncp_client=pncp_client)
     file_enrichment_svc = FileEnrichmentService(pncp_client=pncp_client, db=db)
     price_evidence_svc = PriceEvidenceService()
-
-    def solicitar_decisao_usuario(
-        pergunta: str,
-        opcoes: List[str]
-    ) -> Dict[str, Any]:
-        """
-        Pausa a execução do agente para solicitar uma decisão ao usuário (HITL Checkpoint).
-        """
-        checkpoint_id = f"cp_{uuid.uuid4().hex[:8]}"
-        raise HitlCheckpointInterrupt(
-            pergunta=pergunta,
-            opcoes=opcoes,
-            checkpoint_id=checkpoint_id,
-            conversation_history=[],
-            pending_tool_call_id=""
-        )
 
     def listar_candidatos(
         potencial: Optional[str] = None,
@@ -1135,7 +1117,6 @@ def create_domain_tools(
         }
 
     return [
-        solicitar_decisao_usuario,
         listar_candidatos,
         obter_detalhes_candidato,
         ler_documento,

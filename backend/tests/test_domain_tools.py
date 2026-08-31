@@ -7,7 +7,6 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
-from app.domain.hitl import HitlCheckpointInterrupt
 from app.domain.tools import create_domain_tools
 from app.services.price_evidence_service import PriceEvidenceService
 
@@ -20,7 +19,7 @@ def db_session():
     yield session
     session.close()
 
-def test_solicitar_decisao_usuario_raises_hitl_interrupt(db_session):
+def test_legacy_stateless_decision_tool_is_not_exposed(db_session):
     ws = Workspace(
         id="ws-test-123",
         descricao_necessidade="Teste HITL Tool",
@@ -30,20 +29,7 @@ def test_solicitar_decisao_usuario_raises_hitl_interrupt(db_session):
     db_session.commit()
 
     tools_dict = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-test-123")}
-    assert "solicitar_decisao_usuario" in tools_dict
-    
-    solicitar_tool = tools_dict["solicitar_decisao_usuario"]
-
-    with pytest.raises(HitlCheckpointInterrupt) as exc_info:
-        solicitar_tool(
-            pergunta="Deseja aceitar o candidato parcial?",
-            opcoes=["aprovar", "rejeitar"]
-        )
-
-    err = exc_info.value
-    assert err.pergunta == "Deseja aceitar o candidato parcial?"
-    assert err.opcoes == ["aprovar", "rejeitar"]
-    assert err.checkpoint_id.startswith("cp_")
+    assert "solicitar_decisao_usuario" not in tools_dict
 
 def test_listar_candidatos_scopes_by_workspace(db_session):
     ws1 = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")

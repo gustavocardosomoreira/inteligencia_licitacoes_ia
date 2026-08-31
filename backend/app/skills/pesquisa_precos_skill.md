@@ -29,7 +29,7 @@ To generate a defensible Art. 23 statistical report, target 5 directly valid ite
 - `salvar_analise` — Save analysis results to DB
 - `gerar_relatorio_art23` — Project the Art. 23 report from revisioned PriceObservations
 - `buscar_evidencias_preco` — Execute bounded homologated-first price-evidence expansion; only then supplement with clearly labelled published estimates
-- `solicitar_decisao_usuario` — HITL checkpoint (pause for user decision)
+- `ask_question` — interaction built-in do agente; use somente quando a expansão bounded retornar `input_required` abaixo do mínimo de 3 observações
 - `buscar_pncp` — Expanded PNCP search (search + dedup + ingest) when candidates are exhausted
 
 ---
@@ -39,7 +39,7 @@ To generate a defensible Art. 23 statistical report, target 5 directly valid ite
 - **NÃO interrompa o usuário para aprovações individuais item a item.**
 - Liste os candidatos disponíveis no workspace (`listar_candidatos`), extraia suas especificações (`extrair_especificacoes` ou `ler_documento`) e compare os itens contra a necessidade do Termo de Referência (`comparar_itens`).
 - Persista os resultados encontrados imediatamente no banco usando `salvar_analise`.
-- Não pause para aprovações durante a expansão bounded. Apenas solicite decisão (`solicitar_decisao_usuario`) quando `buscar_evidencias_preco` retornar `input_required` abaixo do mínimo de 3; com 3 ou 4, reporte a limitação explicitamente e prossiga.
+- Não pause para aprovações durante a expansão bounded. Apenas use `ask_question` quando `buscar_evidencias_preco` retornar `input_required` abaixo do mínimo de 3; com 3 ou 4, reporte a limitação explicitamente e prossiga.
 
 ---
 
@@ -112,7 +112,7 @@ Violations of this rule will trigger automatic verification and potential reject
 - Analise os candidatos homologados encontrados, extraia citações explícitas, persista as observações item/lote e registre a avaliação revisionada antes de repetir a expansão.
 - Se a ferramenta informar que não há mais resultados homologados na rota limitada, ela executará a fase de fallback de estimados publicados separadamente. Nunca passe ou invente uma flag de esgotamento para pular a fase homologada.
 - Estimados devem permanecer identificados como `price_basis=estimated`, com distribuição e metodologia separadas. Não os confunda com valores inferidos pelo modelo.
-- Se ainda houver menos de 3 observações diretamente válidas após o retorno `input_required`, chame `solicitar_decisao_usuario` com o resumo dos caminhos já tentados. Com 3 ou 4, prossiga com limitação explícita; com 5, a meta foi atingida.
+- Se ainda houver menos de 3 observações diretamente válidas após o retorno `input_required`, use `ask_question` com o resumo dos caminhos já tentados e até três opções acionáveis. Com 3 ou 4, prossiga com limitação explícita; com 5, a meta foi atingida.
 
 ---
 

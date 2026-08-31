@@ -1,7 +1,7 @@
 import asyncio
 import json
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -770,5 +770,43 @@ def test_turn_input_endpoint_explains_process_restart_limitation(client, db_sess
 
     assert response.status_code == 409
     assert "reinício" in response.json()["detail"]
+
+
+def test_turn_input_endpoint_answers_the_live_generic_interaction(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn = WorkspaceTurn(
+        id="turn-live-input",
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        outcome_status="awaiting_input",
+        started_at=datetime.now(timezone.utc),
+    )
+    db_session.add(turn)
+    db_session.commit()
+    control = turn_execution_registry.register(workspace_id, turn.id)
+    control.answer = AsyncMock(return_value=True)
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/turns/{turn.id}/input",
+        json={"checkpoint_id": "input-live", "answer": "continuar"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"turn_id": turn.id, "status": "accepted"}
+    control.answer.assert_awaited_once_with(
+        "input-live",
+        "continuar",
+        selected_option_ids=None,
+        freeform_response=None,
+    )
+    turn_execution_registry.unregister(turn.id)
 
 

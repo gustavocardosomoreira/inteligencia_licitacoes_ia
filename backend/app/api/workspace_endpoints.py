@@ -841,7 +841,7 @@ async def _cancel_workspace_turn(
     db: Session,
 ):
     turn = _workspace_turn_or_404(db, workspace_id, turn_id)
-    if turn.outcome_status not in {"running", "awaiting_input"}:
+    if turn.outcome_status not in {"running", "awaiting_input", "waiting_for_input"}:
         raise HTTPException(status_code=409, detail="O turno já foi finalizado.")
     control = turn_execution_registry.get(turn_id)
     if control is None:
@@ -865,10 +865,10 @@ async def _answer_workspace_turn(
     turn = _workspace_turn_or_404(db, workspace_id, turn_id)
     control = turn_execution_registry.get(turn_id)
     if control is None:
-        if turn.outcome_status in {"running", "awaiting_input"}:
+        if turn.outcome_status in {"running", "awaiting_input", "waiting_for_input"}:
             raise HTTPException(status_code=409, detail=_restart_limited_detail())
         raise HTTPException(status_code=409, detail="O turno não está aguardando entrada.")
-    if turn.outcome_status not in {"running", "awaiting_input"}:
+    if turn.outcome_status not in {"running", "awaiting_input", "waiting_for_input"}:
         raise HTTPException(status_code=409, detail="O turno não está aguardando entrada.")
     accepted = await control.answer(
         req.checkpoint_id,

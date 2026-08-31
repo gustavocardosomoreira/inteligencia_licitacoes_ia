@@ -423,6 +423,14 @@ export function resolveDurableConversationId(threads, threadId) {
     : null;
 }
 
+export function findLiveTurnId(threads, threadId) {
+  const thread = (Array.isArray(threads) ? threads : [])
+    .find((candidate) => candidate?.id === threadId);
+  return thread?.turns?.find((turn) => (
+    ['running', 'awaiting_input', 'waiting_for_input'].includes(turn?.outcome_status)
+  ))?.id || null;
+}
+
 /**
  * Incrementally parse SSE frames from a fetch ReadableStream.
  * EventSourceResponse uses CRLF, and arbitrary stream chunks can split an
@@ -1160,22 +1168,21 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
       try {
         setIsRunning(true);
+        const state = useWorkspaceStore.getState();
+        const threadId = state.activeThreadId;
+        const turnId = findLiveTurnId(state.threads, threadId);
+        if (!turnId) {
+          throw new Error(
+            'A interação não está mais ativa. Inicie uma nova análise para continuar.'
+          );
+        }
 
-        const res = await fetch(`${apiBase}/workspace/${workspaceId}/deep_analysis/resume`, {
+        const res = await fetch(`${apiBase}/workspace/${workspaceId}/turns/${turnId}/input`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             checkpoint_id: checkpointId,
-            resposta: typeof userChoice === 'string' ? userChoice : JSON.stringify(userChoice),
-            ...(() => {
-              const durableConversationId = resolveDurableConversationId(
-                useWorkspaceStore.getState().threads,
-                useWorkspaceStore.getState().activeThreadId,
-              );
-              return durableConversationId
-                ? { conversation_id: durableConversationId }
-                : {};
-            })(),
+            answer: typeof userChoice === 'string' ? userChoice : JSON.stringify(userChoice),
           })
         });
 
@@ -1183,10 +1190,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           throw new Error(`Erro ao retomar agent: HTTP ${res.status}`);
         }
 
-        const contentType = res.headers?.get?.('content-type') || '';
-        const payload = contentType.includes('application/json') || !res.body?.getReader
-          ? await res.json().catch(() => null)
-          : null;
+        const payload = await res.json().catch(() => null);
         if (payload?.status === 'accepted') {
           // The live AGY response is still on the original stream. The
           // backend only acknowledges the answer; opening another stream
@@ -1196,19 +1200,21 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           return;
         }
 
-        // Legacy servers returned an SSE body for stateless resume. Keep the
-        // compatibility path until those servers are retired.
-        connectStream(
-          null,
-          useWorkspaceStore.getState().activeThreadId,
-          Promise.resolve(res)
+        throw new Error(
+          'A retomada exige a sessão ativa original do agente; inicie uma nova análise.'
         );
       } catch (err) {
         console.error('Erro ao retomar checkpoint:', err);
+        const threadId = useWorkspaceStore.getState().activeThreadId;
+        updateThreadState(threadId, {
+          analysisStatus: 'erro',
+          checkpointData: null,
+          analysisMessage: err.message || 'Não foi possível retomar a análise.',
+        });
         setIsRunning(false);
       }
     },
-    [workspaceId, apiBase, connectStream, setActiveCheckpoint]
+    [workspaceId, apiBase, setActiveCheckpoint, updateThreadState]
   );
 
   const onNewMessage = useCallback(
