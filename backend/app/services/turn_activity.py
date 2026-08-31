@@ -376,6 +376,13 @@ class TurnActivityService:
         conversation_id: Optional[str] = None,
         turn_id: Optional[str] = None,
     ) -> str:
+        active_turn = self.db.query(WorkspaceTurn).filter(
+            WorkspaceTurn.workspace_id == workspace_id,
+            WorkspaceTurn.outcome_status.in_(["running", "waiting_for_input"])
+        ).first()
+        if active_turn:
+            raise ValueError("O workspace já possui um turn ativo.")
+
         resolved_turn_id = turn_id or uuid.uuid4().hex
         self.db.add(
             WorkspaceTurn(
@@ -414,8 +421,14 @@ class TurnActivityService:
         *,
         status: str = "completed",
         conversation_id: Optional[str] = None,
+        checkpoint_id: Optional[str] = None,
+        checkpoint_question: Optional[str] = None,
+        checkpoint_options: Optional[list[Any]] = None,
     ) -> Optional[WorkspaceTurn]:
-        safe_status = status if status in {"completed", "failed", "cancelled", "awaiting_input"} else "completed"
+        safe_status = status if status in {"completed", "failed", "cancelled", "waiting_for_input"} else "completed"
+        if safe_status == "waiting_for_input" and not checkpoint_id:
+            raise ValueError("checkpoint_id is required when status is waiting_for_input")
+            
         turn = self.db.query(WorkspaceTurn).filter_by(
             id=turn_id,
             workspace_id=workspace_id,
@@ -424,6 +437,9 @@ class TurnActivityService:
             turn.completed_at = datetime.now(timezone.utc)
             turn.outcome_status = safe_status
             turn.conversation_id = self._conversation_id(workspace_id, conversation_id) or turn.conversation_id
+            turn.checkpoint_id = checkpoint_id
+            turn.checkpoint_question = checkpoint_question
+            turn.checkpoint_options_json = json.dumps(checkpoint_options) if checkpoint_options is not None else None
             self.db.commit()
         return turn
 
@@ -508,10 +524,10 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
     outcome_status = (
         turn.outcome_status
         if isinstance(turn.outcome_status, str)
-        and turn.outcome_status in {"running", "completed", "failed", "cancelled", "awaiting_input"}
+        and turn.outcome_status in {"running", "completed", "failed", "cancelled", "waiting_for_input", "awaiting_input"}
         else "failed"
     )
-    return {
+    payload = {
         "id": turn.id,
         "workspace_id": turn.workspace_id,
         "conversation_id": turn.conversation_id,
@@ -519,3 +535,11 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
         "completed_at": turn.completed_at,
         "outcome_status": outcome_status,
     }
+    if turn.checkpoint_id:
+        payload["checkpoint_id"] = turn.checkpoint_id
+        payload["checkpoint_question"] = turn.checkpoint_question
+        try:
+            payload["checkpoint_options"] = json.loads(turn.checkpoint_options_json or "[]")
+        except:
+            payload["checkpoint_options"] = []
+    return payload

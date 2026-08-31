@@ -261,7 +261,7 @@ export function projectLiveTurnActivity(eventType, data = {}, index = 0) {
     : eventType === 'tool_result'
       ? (data.status === 'error' || data.error ? 'failed' : 'completed')
       : eventType === 'checkpoint'
-        ? 'awaiting_input'
+        ? 'waiting_for_input'
         : eventType === 'error' || eventType === 'erro'
           ? 'failed'
           : eventType === 'concluido'

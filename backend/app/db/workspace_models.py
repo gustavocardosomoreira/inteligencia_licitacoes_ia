@@ -193,6 +193,10 @@ class WorkspaceTurn(Base):
     completed_at = Column(DateTime(timezone=True), nullable=True)
     outcome_status = Column(String, nullable=False, default="running")
 
+    checkpoint_id = Column(String, nullable=True)
+    checkpoint_question = Column(String, nullable=True)
+    checkpoint_options_json = Column(Text, nullable=True)
+
     workspace = relationship("Workspace", back_populates="turns")
     conversation = relationship("WorkspaceConversation", back_populates="turns")
     activities = relationship(
