@@ -483,7 +483,20 @@ def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
     elif event_type is AgentEventType.CHECKPOINT:
         args = getattr(event, "tool_args", None)
         args = args if isinstance(args, dict) else payload
-        safe_payload = {"pergunta": args.get("pergunta") or args.get("mensagem"), "opcoes": args.get("opcoes")}
+        safe_payload = {
+            "pergunta": args.get("pergunta") or args.get("mensagem"),
+            "opcoes": args.get("opcoes"),
+            "checkpoint_id": args.get("checkpoint_id") or args.get("id"),
+        }
+    elif event_type is AgentEventType.TOOL_CALL and tool_name == "solicitar_decisao_usuario":
+        # Some older SDK adapters surface the interruption as the tool call
+        # itself. Retain only its user-facing checkpoint fields; all other
+        # tool arguments remain excluded from this boundary.
+        safe_payload.update({
+            "pergunta": payload.get("pergunta") or payload.get("mensagem"),
+            "opcoes": payload.get("opcoes"),
+            "checkpoint_id": payload.get("checkpoint_id") or payload.get("id"),
+        })
     elif event_type is AgentEventType.MESSAGE:
         text = payload.get("text") or payload.get("content")
         if isinstance(text, str):
@@ -499,7 +512,6 @@ def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
 
 async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: Session, turn_id: Optional[str] = None):
     """Gera eventos SSE para análise de um único candidato, incluindo checkpoints e thoughts."""
-    from app.services.maestro_agent import MaestroAgentService
     from app.domain.agent_contract import AgentInputContext
     
     ws = db.query(Workspace).filter_by(id=workspace_id).first()
@@ -532,23 +544,47 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
         async for raw_agent_event in agent.stream_run(context, db):
             safe_event, current_subagent_id = _coerce_legacy_agent_event(raw_agent_event)
             current_subagent_id = _safe_subagent_identifier(current_subagent_id, subagent_id)
-            if activity is not None:
-                activity.record_event(workspace_id, turn_id, safe_event, subagent_id=current_subagent_id)
-
             tool_name = safe_event.payload.get("tool_name")
-            if safe_event.event_type is AgentEventType.TOOL_CALL and tool_name == "solicitar_decisao_usuario":
+            is_checkpoint = (
+                safe_event.event_type is AgentEventType.CHECKPOINT
+                or (
+                    safe_event.event_type is AgentEventType.TOOL_CALL
+                    and tool_name == "solicitar_decisao_usuario"
+                )
+            )
+            if is_checkpoint:
+                dto = CheckpointDTO.from_payload(safe_event.payload)
+                if dto.checkpoint_id is None:
+                    # A legacy nullable checkpoint cannot be resumed safely.
+                    # Do not persist a waiting state or invent an ID for it.
+                    turn_status = "failed"
+                    safe_error = AgentEvent(AgentEventType.ERROR, {})
+                    if activity is not None:
+                        activity.record_event(workspace_id, turn_id, safe_error, subagent_id=current_subagent_id)
+                    yield {
+                        "event": "error",
+                        "data": json.dumps({
+                            "mensagem": "O checkpoint não possui um identificador seguro para retomar.",
+                            "subagent_id": current_subagent_id,
+                        }),
+                    }
+                    break
+
+                checkpoint_event = AgentEvent(AgentEventType.CHECKPOINT, dto.public_payload())
+                if activity is not None:
+                    activity.record_event(workspace_id, turn_id, checkpoint_event, subagent_id=current_subagent_id)
                 turn_status = "waiting_for_input"
-                checkpoint_id = "checkpoint_" + str(candidate_id)
-                checkpoint_kwargs["checkpoint_id"] = checkpoint_id
-                checkpoint_kwargs["checkpoint_question"] = safe_event.payload.get("pergunta") or safe_event.payload.get("mensagem")
-                checkpoint_kwargs["checkpoint_options"] = safe_event.payload.get("opcoes")
-                # Emite evento checkpoint
+                checkpoint_kwargs["checkpoint_id"] = dto.checkpoint_id
+                checkpoint_kwargs["checkpoint_question"] = dto.pergunta
+                checkpoint_kwargs["checkpoint_options"] = dto.opcoes
                 yield {
                     "event": "checkpoint",
-                    "data": json.dumps({**public_agent_event_payload(AgentEvent(AgentEventType.CHECKPOINT, safe_event.payload)), "checkpoint_id": checkpoint_id, "subagent_id": current_subagent_id})
+                    "data": json.dumps({**public_agent_event_payload(checkpoint_event), "subagent_id": current_subagent_id})
                 }
                 break
-            elif safe_event.event_type is AgentEventType.TOOL_RESULT and tool_name == "extrair_tabela_de_precos":
+            if activity is not None:
+                activity.record_event(workspace_id, turn_id, safe_event, subagent_id=current_subagent_id)
+            if safe_event.event_type is AgentEventType.TOOL_RESULT and tool_name == "extrair_tabela_de_precos":
                 # Emit standard tool result first
                 yield {
                     "event": safe_event.event_type.value,

@@ -185,6 +185,49 @@ function safeActivityMetadata(metadata) {
   return safe;
 }
 
+function safeCheckpointOptions(options) {
+  if (!Array.isArray(options)) return [];
+  return options.slice(0, 20).flatMap((option) => {
+    if (typeof option === 'string') {
+      const value = option.trim().slice(0, 200);
+      return value ? [value] : [];
+    }
+    if (!option || typeof option !== 'object' || Array.isArray(option)) return [];
+    const safe = {};
+    for (const key of ['id', 'value', 'label']) {
+      const identifier = safeActivityIdentifier(option[key]);
+      if (identifier) safe[key] = identifier;
+      else if (key === 'label' && typeof option[key] === 'string' && option[key].trim()) {
+        safe[key] = option[key].trim().slice(0, 200);
+      }
+    }
+    return Object.keys(safe).length ? [safe] : [];
+  });
+}
+
+/**
+ * Extract a resumable checkpoint only when the server persisted a valid ID.
+ * Legacy rows with nullable checkpoint columns deliberately remain visible as
+ * waiting turns, but cannot cause the UI to invent an ID and attempt resume.
+ */
+export function hydrateWaitingCheckpoint(turns) {
+  if (!Array.isArray(turns)) return null;
+  const turn = turns.find((item) => item?.outcome_status === 'waiting_for_input');
+  if (!turn) return null;
+  const checkpointId = safeActivityIdentifier(turn.checkpoint_id);
+  if (!checkpointId) return null;
+  const pergunta = typeof turn.checkpoint_question === 'string' && turn.checkpoint_question.trim()
+    ? turn.checkpoint_question.trim().slice(0, 1000)
+    : 'O agente aguarda uma decisão.';
+  return {
+    checkpoint_id: checkpointId,
+    pergunta,
+    mensagem: pergunta,
+    opcoes: safeCheckpointOptions(turn.checkpoint_options),
+    turn_id: safeActivityIdentifier(turn.id, 200),
+  };
+}
+
 function safeActivitySummary(eventType, status, metadata, suppliedSummary) {
   const tool = metadata.tool_name || 'ferramenta';
   if (eventType === 'turn') return status === 'running' ? 'Turn iniciado.' : 'Turn atualizado.';
@@ -653,7 +696,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       .then((data) => {
         if (!isMounted || !data || !Array.isArray(data.activity)) return;
         const hydrated = hydrateWorkspaceTurnActivity(data.activity);
-        updateThreadState(activeThreadId, hydrated);
+        const checkpointData = hydrateWaitingCheckpoint(data.turns);
+        updateThreadState(activeThreadId, {
+          ...hydrated,
+          checkpointData,
+          analysisStatus: checkpointData ? 'checkpoint' : 'idle',
+        });
       })
       .catch((err) => {
         console.warn('Aviso ao carregar atividade do workspace:', err);

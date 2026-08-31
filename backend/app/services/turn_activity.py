@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -211,15 +212,12 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
     if kind is AgentEventType.CHECKPOINT:
         # The question/options are user-facing HITL content, unlike tool
         # payloads. Keep only the bounded question in the durable projection.
-        question = _bounded_text(
-            payload.get("pergunta") or payload.get("mensagem"),
-            fallback="O agente aguarda uma decisão.",
-        )
+        dto = CheckpointDTO.from_payload(payload)
         return {
             "event_type": "checkpoint",
             "step_id": "checkpoint",
             "status": "waiting_for_input",
-            "summary": question,
+            "summary": dto.pergunta,
             "metadata": {},
         }
 
@@ -254,23 +252,39 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
 
 
 
-import dataclasses
-
-@dataclasses.dataclass
+@dataclass(frozen=True)
 class CheckpointDTO:
+    """The complete, allow-listed representation of a resumable checkpoint."""
+
     pergunta: str
-    opcoes: list
-    checkpoint_id: str = "checkpoint"
+    opcoes: list[Any]
+    checkpoint_id: Optional[str]
 
     @classmethod
-    def from_payload(cls, payload: dict) -> "CheckpointDTO":
+    def from_payload(cls, payload: Any) -> "CheckpointDTO":
+        payload = payload if isinstance(payload, dict) else {}
         pergunta = _bounded_text(
             payload.get("pergunta") or payload.get("mensagem"),
             fallback="O agente aguarda uma decisão.",
         )
         opcoes = _safe_checkpoint_options(payload.get("opcoes"))
-        checkpoint_id = str(payload.get("id") or payload.get("checkpoint_id") or "checkpoint")
+        checkpoint_id = _safe_identifier(
+            payload.get("checkpoint_id") or payload.get("id"),
+            limit=120,
+        )
         return cls(pergunta=pergunta, opcoes=opcoes, checkpoint_id=checkpoint_id)
+
+    def public_payload(self) -> dict[str, Any]:
+        """Return precisely the user-visible checkpoint fields.
+
+        A missing or malformed identifier is intentionally omitted.  Callers
+        that need to persist a resumable wait must reject it rather than
+        manufacture a replacement ID.
+        """
+        payload: dict[str, Any] = {"pergunta": self.pergunta, "opcoes": self.opcoes}
+        if self.checkpoint_id is not None:
+            payload["checkpoint_id"] = self.checkpoint_id
+        return payload
 
 
 def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
@@ -304,10 +318,7 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
         return _safe_progress_metadata(payload)
     if kind is AgentEventType.CHECKPOINT:
         dto = CheckpointDTO.from_payload(payload)
-        return {
-            "pergunta": dto.pergunta,
-            "opcoes": dto.opcoes,
-        }
+        return dto.public_payload()
     if kind is AgentEventType.ERROR:
         return {"mensagem": "A execução encontrou um erro."}
     if kind is AgentEventType.MESSAGE:
@@ -401,6 +412,8 @@ class TurnActivityService:
         ).first()
         if not active_turn:
             raise TurnStateError("Nenhum turn aguardando input.")
+        if not active_turn.checkpoint_id:
+            raise TurnStateError("O checkpoint legado não possui um identificador seguro para retomar.")
         if active_turn.checkpoint_id != checkpoint_id:
             raise TurnStateError("Checkpoint ID mismatch.")
         active_turn.outcome_status = "running"

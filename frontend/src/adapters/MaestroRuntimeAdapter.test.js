@@ -13,6 +13,7 @@ import {
   hydrateWorkspaceChatMessage,
   hydrateWorkspaceChatHistory,
   hydrateWorkspaceTurnActivity,
+  hydrateWaitingCheckpoint,
   completeWorkspaceChatSnapshot,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
@@ -82,6 +83,30 @@ describe('workspace chat persistence', () => {
       },
     ]);
     expect(JSON.stringify(hydrated)).not.toContain('secret');
+  });
+
+  it('hydrates a persisted waiting checkpoint for the selected conversation', () => {
+    expect(hydrateWaitingCheckpoint([
+      {
+        id: 'turn-waiting',
+        outcome_status: 'waiting_for_input',
+        checkpoint_id: 'checkpoint-99',
+        checkpoint_question: 'Como deseja prosseguir?',
+        checkpoint_options: [{ id: 'expandir', label: 'Expandir busca' }],
+      },
+    ])).toEqual({
+      turn_id: 'turn-waiting',
+      checkpoint_id: 'checkpoint-99',
+      pergunta: 'Como deseja prosseguir?',
+      mensagem: 'Como deseja prosseguir?',
+      opcoes: [{ id: 'expandir', label: 'Expandir busca' }],
+    });
+  });
+
+  it('does not invent a resumable ID for a legacy nullable checkpoint', () => {
+    expect(hydrateWaitingCheckpoint([
+      { id: 'turn-legacy', outcome_status: 'waiting_for_input', checkpoint_question: 'Registro antigo' },
+    ])).toBeNull();
   });
 
   it('completes a stale stream snapshot before persisting after a backend restart', () => {
@@ -271,6 +296,36 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith('http://test-api/workspace/ws-999/chat');
       expect(result.current.sdkConversationId).toBe('conv-ws-999');
+    });
+  });
+
+  it('restores a persisted waiting checkpoint after activity hydration', async () => {
+    global.fetch.mockImplementation((url) => {
+      if (url.includes('/activity?')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            activity: [],
+            turns: [{
+              id: 'turn-persisted',
+              outcome_status: 'waiting_for_input',
+              checkpoint_id: 'checkpoint-persisted',
+              checkpoint_question: 'Continuar a análise?',
+              checkpoint_options: ['Continuar'],
+            }],
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ messages: [] }) });
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-checkpoint', apiBase: 'http://test-api' }));
+
+    await waitFor(() => {
+      expect(result.current.activeCheckpoint).toMatchObject({
+        checkpoint_id: 'checkpoint-persisted',
+        pergunta: 'Continuar a análise?',
+      });
     });
   });
 

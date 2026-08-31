@@ -24,7 +24,7 @@ async def test_deep_mode_event_generator_exception_handling():
             self.tool_name = "test_tool"
         def model_dump(self):
             return {"tipo": "tool_result", "mensagem": "Test"}
-    
+
     class FailingAgentStream:
         async def __aiter__(self):
             yield FakeEvent()  # Before exception
@@ -38,7 +38,7 @@ async def test_deep_mode_event_generator_exception_handling():
         mock_agent_cls2.return_value = agent_inst
 
         generator = _deep_mode_event_generator("ws-123", 42, db)
-        
+
         events = []
         try:
             async for ev in generator:
@@ -49,7 +49,7 @@ async def test_deep_mode_event_generator_exception_handling():
         # The generator yields an initial thought before iterating
         assert len(events) >= 2
         assert events[0]["event"] == "thought"
-        
+
         # Then the iterator raises exception, generator catches it without
         # forwarding provider exception details to the browser.
         thought_err = events[-2]
@@ -78,7 +78,11 @@ async def test_resume_analise_generator_uses_checkpoint_dto():
 
     class FakeAgentService:
         async def stream_run(self, context, db):
-            yield AgentEvent(AgentEventType.CHECKPOINT, {"pergunta": "Qual cor?", "opcoes": ["Azul"]})
+            yield AgentEvent(AgentEventType.CHECKPOINT, {
+                "checkpoint_id": "checkpoint-color",
+                "pergunta": "Qual cor?",
+                "opcoes": ["Azul"],
+            })
             yield AgentEvent(AgentEventType.MESSAGE, {"text": "Finalizado"})
     
     with patch("app.api.analysis_stream.MaestroAgentService", return_value=FakeAgentService()):
@@ -87,9 +91,79 @@ async def test_resume_analise_generator_uses_checkpoint_dto():
         event1 = await anext(gen)
         assert event1["event"] == "checkpoint"
         data1 = json.loads(event1["data"])
-        assert data1["checkpoint_id"] == "checkpoint"
+        assert data1["checkpoint_id"] == "checkpoint-color"
         assert data1["pergunta"] == "Qual cor?"
         
         # Generator should break after yielding checkpoint
         with pytest.raises(StopAsyncIteration):
             await anext(gen)
+
+@pytest.mark.asyncio
+async def test_deep_mode_event_generator_uses_checkpoint_dto():
+    from app.api.analysis_stream import _deep_mode_event_generator
+    from app.domain.agent_contract import AgentEvent, AgentEventType
+
+    db = MagicMock(spec=Session)
+    ws_mock = MagicMock()
+    ws_mock.criterios_json = "{}"
+    ws_mock.modo_operacao = "pesquisa"
+    ws_mock.descricao_necessidade = "teste"
+    ws_mock.maestro_instructions = ""
+    db.query.return_value.filter_by.return_value.first.return_value = ws_mock
+
+    class FakeAgentService:
+        async def stream_run(self, context, db):
+            yield AgentEvent(AgentEventType.CHECKPOINT, {
+                "checkpoint_id": "deep-checkpoint-42",
+                "pergunta": "Deep cor?",
+                "opcoes": ["Vermelho"],
+                "provider_payload": {"secret": "never-public"},
+            })
+
+    with patch("app.api.analysis_stream.MaestroAgentService", return_value=FakeAgentService()), \
+         patch("app.api.analysis_stream.TurnActivityService") as mock_activity:
+        mock_activity_inst = mock_activity.return_value
+        gen = _deep_mode_event_generator("ws_1", 42, db, turn_id="t_1")
+        event1 = await anext(gen)
+        assert event1["event"] == "thought"
+        event2 = await anext(gen)
+        assert event2["event"] == "checkpoint"
+        data2 = json.loads(event2["data"])
+        assert data2["checkpoint_id"] == "deep-checkpoint-42"
+        assert data2["pergunta"] == "Deep cor?"
+        assert "provider_payload" not in data2
+        await gen.aclose()
+        mock_activity_inst.finish_turn.assert_called_with(
+            "ws_1", "t_1", status="waiting_for_input",
+            checkpoint_id="deep-checkpoint-42",
+            checkpoint_question="Deep cor?",
+            checkpoint_options=["Vermelho"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_deep_mode_checkpoint_without_valid_id_fails_without_inventing_one():
+    from app.api.analysis_stream import _deep_mode_event_generator
+    from app.domain.agent_contract import AgentEvent, AgentEventType
+
+    db = MagicMock(spec=Session)
+    ws_mock = MagicMock()
+    ws_mock.criterios_json = "{}"
+    ws_mock.modo_operacao = "pesquisa"
+    ws_mock.descricao_necessidade = "teste"
+    ws_mock.maestro_instructions = ""
+    db.query.return_value.filter_by.return_value.first.return_value = ws_mock
+
+    class FakeAgentService:
+        async def stream_run(self, context, db):
+            yield AgentEvent(AgentEventType.CHECKPOINT, {"pergunta": "Sem ID", "opcoes": ["Continuar"]})
+
+    with patch("app.api.analysis_stream.MaestroAgentService", return_value=FakeAgentService()), \
+         patch("app.api.analysis_stream.TurnActivityService") as mock_activity:
+        events = [event async for event in _deep_mode_event_generator("ws_1", 42, db, turn_id="t_1")]
+
+    error = json.loads(events[-1]["data"])
+    assert events[-1]["event"] == "error"
+    assert "identificador seguro" in error["mensagem"]
+    assert "checkpoint_42" not in json.dumps(events)
+    mock_activity.return_value.finish_turn.assert_called_with("ws_1", "t_1", status="failed")
