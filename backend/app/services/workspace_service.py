@@ -458,8 +458,6 @@ class WorkspaceService:
         workspace_id: str,
         conversation_id: str,
         storage_path: Optional[str],
-        *,
-        allow_workspace_root: bool = False,
     ) -> None:
         """Remove only a target under this workspace's AGY storage root."""
         target = Path(
@@ -478,7 +476,7 @@ class WorkspaceService:
             )
             return
 
-        if target == workspace_root and not allow_workspace_root:
+        if target == workspace_root:
             logger.info(
                 "Preserving legacy workspace AGY root while cleaning up conversation state: %s",
                 target,
@@ -495,16 +493,20 @@ class WorkspaceService:
                 ]
                 for asset in agy_assets:
                     asset_path = target / asset
-                    if asset_path.exists():
-                        if asset_path.is_dir():
+                    if asset_path.exists() or asset_path.is_symlink():
+                        if asset_path.is_symlink():
+                            asset_path.unlink()
+                        elif asset_path.is_dir():
                             shutil.rmtree(asset_path)
                         else:
                             asset_path.unlink()
             return
             
-        if not target.exists():
+        if not target.exists() and not target.is_symlink():
             return
-        if target.is_dir():
+        if target.is_symlink():
+            target.unlink()
+        elif target.is_dir():
             shutil.rmtree(target)
         else:
             target.unlink()
@@ -552,7 +554,6 @@ class WorkspaceService:
             workspace_id,
             deleted_conversation_id,
             deleted_storage_path,
-            allow_workspace_root=was_only_conversation,
         )
         db.refresh(replacement)
         return {
