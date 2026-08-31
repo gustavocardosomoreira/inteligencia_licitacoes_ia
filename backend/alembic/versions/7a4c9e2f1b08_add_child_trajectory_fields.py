@@ -61,6 +61,7 @@ def upgrade() -> None:
                 op.create_foreign_key(
                     "fk_workspace_turns_parent_turn",
                     "workspace_turns",
+                    "workspace_turns",
                     ["parent_turn_id"],
                     ["id"],
                 )
