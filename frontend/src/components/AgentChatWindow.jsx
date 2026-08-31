@@ -1104,7 +1104,31 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           aria-live="polite"
           style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
         >
-          {messages.map((msg) => (
+          {messages.map((msg) => {
+            let msgActivity = [];
+            let msgThoughts = [];
+            let isLastAssistant = false;
+            
+            if (msg.role === 'assistant') {
+              const assistantMsgs = messages.filter(m => m.role === 'assistant');
+              const assistantIndex = assistantMsgs.findIndex(m => m.id === msg.id);
+              isLastAssistant = assistantIndex === assistantMsgs.length - 1;
+              const turnIds = Array.isArray(activity) ? [...new Set(activity.map(a => a.turn_id).filter(Boolean))] : [];
+              const currentTurnId = turnIds[assistantIndex];
+              
+              if (currentTurnId && Array.isArray(activity)) {
+                msgActivity = activity.filter(a => a.turn_id === currentTurnId);
+              } else if (isLastAssistant && Array.isArray(activity)) {
+                // For live stream without turnId match yet, attach all unassigned to last message
+                msgActivity = activity.filter(a => !a.turn_id || !turnIds.includes(a.turn_id) || turnIds.indexOf(a.turn_id) === assistantIndex);
+              }
+              
+              if (!Array.isArray(activity) && isLastAssistant) {
+                msgThoughts = thoughts;
+              }
+            }
+            
+            return (
             <div
               key={msg.id}
               style={{
@@ -1129,23 +1153,22 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               >
                 <MessageMarkdown content={msg.content} />
               </div>
-            </div>
-          ))}
-
-          {/* Reasoning / Thinking Accordion (Controlled by Settings showThinking) */}
-          {(activity?.length > 0 || (!Array.isArray(activity) && showThinking && thoughts.length > 0)) && (
-            <GroupedReasoning
-              activity={activity}
-              showReasoning={showThinking}
-              thoughts={thoughts.map((t, i) =>
-                typeof t === 'string'
-                  ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }
-                  : t
+              
+              {msg.role === 'assistant' && (msgActivity?.length > 0 || (!Array.isArray(activity) && showThinking && msgThoughts?.length > 0)) && (
+                <GroupedReasoning
+                  activity={msgActivity}
+                  showReasoning={showThinking}
+                  thoughts={msgThoughts.map((t, i) =>
+                    typeof t === 'string'
+                      ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (msgThoughts.length - i) * 1000 }
+                      : t
+                  )}
+                  isStreaming={isLastAssistant && (isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando')}
+                  onInspectSubagent={setInspectingSubagent}
+                />
               )}
-              isStreaming={isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
-              onInspectSubagent={setInspectingSubagent}
-            />
-          )}
+            </div>
+          )})}
 
           {/* AGY 2.0 Question Trigger Pill inside stream if checkpoint active */}
           {analysisStatus === 'checkpoint' && (

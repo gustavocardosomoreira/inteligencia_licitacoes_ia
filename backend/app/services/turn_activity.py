@@ -143,7 +143,7 @@ def _safe_activity_summary(
 
 def _safe_step_id(payload: dict[str, Any], fallback: str) -> str:
     """Use an application-provided stable step id when one is available."""
-    return _safe_identifier(payload.get("step_id"), limit=180) or fallback
+    return _safe_identifier(payload.get("step_id") or payload.get("tool_call_id") or payload.get("call_id"), limit=180) or fallback
 
 
 def project_agent_event(event: AgentEvent) -> dict[str, Any]:
@@ -308,23 +308,12 @@ class TurnActivityService:
     def __init__(self, db: Session):
         self.db = db
 
-    def _conversation_id(self, workspace_id: str, explicit: Optional[str]) -> Optional[str]:
-        workspace = self.db.query(Workspace).filter_by(id=workspace_id).first()
-        if explicit:
-            conversation = self.db.query(WorkspaceConversation).filter_by(
-                id=explicit, workspace_id=workspace_id
-            ).first()
-            if conversation is not None:
-                return conversation.id
-            # The activity foreign keys point to durable conversations, never
-            # to the legacy SDK identity. Production routes pass an existing
-            # durable conversation id; pre-conversation fixtures remain
-            # unscoped by returning None rather than violating that FK.
-        if workspace is None:
+    def _conversation_id(self, workspace_id: str, conversation_id: Optional[str]) -> Optional[str]:
+        if not conversation_id:
             return None
         conversation = self.db.query(WorkspaceConversation).filter_by(
-            workspace_id=workspace_id
-        ).order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc()).first()
+            id=conversation_id, workspace_id=workspace_id
+        ).first()
         return conversation.id if conversation is not None else None
 
     def _next_sequence(self, turn_id: str) -> int:
