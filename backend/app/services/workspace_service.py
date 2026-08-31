@@ -6,7 +6,6 @@ import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Dict, Any, Optional
-from uuid import uuid4
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -436,11 +435,16 @@ class WorkspaceService:
         return conversation
 
     def _conversation_lease_is_active(
-        self, db: Session, workspace_id: str, conversation: WorkspaceConversation
+        self,
+        db: Session,
+        workspace_id: str,
+        conversation: WorkspaceConversation,
+        lease: Optional[WorkspaceConversationLease] = None,
     ) -> bool:
-        lease = db.query(WorkspaceConversationLease).filter_by(
-            workspace_id=workspace_id
-        ).first()
+        if lease is None:
+            lease = db.query(WorkspaceConversationLease).filter_by(
+                workspace_id=workspace_id
+            ).first()
         if lease is None:
             return False
         expires_at = lease.expires_at
@@ -456,56 +460,6 @@ class WorkspaceService:
             conversation.id,
             conversation.sdk_conversation_id,
         }
-
-    def _safe_remove_path(self, path: Path) -> None:
-        """Remove a file, dir, or symlink without crashing the API, handling locked/RO files."""
-
-        def on_rm_error(func, p, exc_info):
-            try:
-                os.chmod(p, stat.S_IWRITE)
-                func(p)
-            except Exception as exc:
-                logger.warning("Failed to remove %s while cleaning %s: %s", p, path, exc)
-
-        try:
-            if path.is_symlink():
-                path.unlink(missing_ok=True)
-            elif path.is_dir():
-                shutil.rmtree(path, onerror=on_rm_error)
-            else:
-                try:
-                    path.unlink(missing_ok=True)
-                except PermissionError:
-                    # Windows read-only file handling
-                    try:
-                        os.chmod(path, stat.S_IWRITE)
-                        path.unlink(missing_ok=True)
-                    except Exception:
-                        pass
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            logger.warning("Failed to safely remove %s: %s", path, e)
-
-    @staticmethod
-    def _path_identity(path: Path) -> tuple[int, int, int]:
-        """Return the non-following filesystem identity used to detect substitutions."""
-        metadata = path.lstat()
-        return metadata.st_dev, metadata.st_ino, stat.S_IFMT(metadata.st_mode)
-
-    @classmethod
-    def _path_and_ancestors_match(
-        cls,
-        expected: dict[Path, tuple[int, int, int]],
-    ) -> bool:
-        """Fail closed if the target or any contained ancestor was replaced."""
-        for path, identity in expected.items():
-            try:
-                if cls._path_identity(path) != identity:
-                    return False
-            except OSError:
-                return False
-        return True
 
     @staticmethod
     def _can_pin_directory_fd() -> bool:
@@ -564,41 +518,20 @@ class WorkspaceService:
             os.close(root_fd)
 
     def _remove_revalidated_descendant(self, workspace_root: Path, target: Path) -> None:
-        """Best-effort fallback where the platform cannot pin directory descriptors.
+        """Fail closed when the platform cannot anchor cleanup to directory handles.
 
-        The target is moved into a fresh private staging directory before recursive
-        deletion. Revalidating every contained ancestor immediately before that move
-        fails closed on observed substitutions and prevents a later rmtree from
-        resolving the original conversation path.
+        A pathname revalidation followed by ``os.replace`` or ``shutil.rmtree`` is
+        still vulnerable to a substitution between those operations. Retaining a
+        conversation's private AGY files is safe; recursively deleting a directory
+        that was swapped for a foreign target is not.
         """
-        expected: dict[Path, tuple[int, int, int]] = {}
-        current = target
-        while True:
-            expected[current] = self._path_identity(current)
-            if current == workspace_root:
-                break
-            current = current.parent
-
-        if not self._path_and_ancestors_match(expected):
-            logger.warning("Skipping AGY storage cleanup because its path identity changed: %s", target)
-            return
-
-        staging_root = target.parent / f".agy-cleanup-{uuid4().hex}"
-        try:
-            os.mkdir(staging_root)
-            staging_target = staging_root / target.name
-            if not self._path_and_ancestors_match(expected):
-                logger.warning("Skipping AGY storage cleanup because its path changed before isolation: %s", target)
-                os.rmdir(staging_root)
-                return
-            os.replace(target, staging_target)
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            logger.warning("Skipping AGY storage cleanup after failed path isolation for %s: %s", target, exc)
-            return
-
-        self._safe_remove_path(staging_root)
+        logger.warning(
+            "Skipping AGY storage cleanup for %s under %s: secure directory handles "
+            "with O_NOFOLLOW are unavailable; leaving the target intact to avoid a "
+            "pathname TOCTOU deletion race.",
+            target,
+            workspace_root,
+        )
 
     def _remove_contained_path(self, workspace_root: Path, target: Path) -> None:
         """Remove a non-root target while keeping cleanup rooted in the workspace."""
@@ -685,12 +618,32 @@ class WorkspaceService:
     def delete_conversation(
         self, db: Session, workspace_id: str, conversation_id: str
     ) -> Optional[Dict[str, Any]]:
-        conversation = self.get_conversation(
-            db, workspace_id, conversation_id, create_default=False
+        # The workspace row serializes deletion with lease acquisition, including the
+        # no-lease-yet case where locking only the lease row cannot protect us.
+        workspace = (
+            db.query(Workspace)
+            .filter_by(id=workspace_id)
+            .with_for_update()
+            .first()
+        )
+        if workspace is None:
+            return None
+        conversation = (
+            db.query(WorkspaceConversation)
+            .filter_by(workspace_id=workspace_id, id=conversation_id)
+            .with_for_update()
+            .first()
         )
         if conversation is None:
             return None
-        if self._conversation_lease_is_active(db, workspace_id, conversation):
+        lease = (
+            db.query(WorkspaceConversationLease)
+            .filter_by(workspace_id=workspace_id)
+            .with_for_update()
+            .first()
+        )
+        if self._conversation_lease_is_active(db, workspace_id, conversation, lease):
+            db.rollback()
             raise ValueError("Não é possível excluir uma conversa com turno ativo.")
         deleted_conversation_id = conversation.id
         deleted_storage_path = conversation.sdk_storage_path
@@ -715,8 +668,7 @@ class WorkspaceService:
                 workspace_id, replacement.id
             )
 
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace and was_default_conversation:
+        if was_default_conversation:
             workspace.sdk_conversation_id = replacement.sdk_conversation_id
             workspace.sdk_storage_path = replacement.sdk_storage_path
         db.delete(conversation)
@@ -740,9 +692,31 @@ class WorkspaceService:
         conversation_id: Optional[str] = None,
         ttl_seconds: int = 300,
     ) -> bool:
-        """Atomically reserve the default conversation for one active turn."""
+        """Atomically reserve an existing conversation for one active turn."""
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(seconds=ttl_seconds)
+        # Lock the stable workspace row before inspecting the lease. A lease row is
+        # absent on a first turn, so it alone cannot serialize acquisition with a
+        # concurrent delete.
+        workspace = (
+            db.query(Workspace)
+            .filter_by(id=workspace_id)
+            .with_for_update()
+            .first()
+        )
+        if workspace is None:
+            db.rollback()
+            return False
+        if conversation_id is not None:
+            conversation = (
+                db.query(WorkspaceConversation)
+                .filter_by(workspace_id=workspace_id, id=conversation_id)
+                .with_for_update()
+                .first()
+            )
+            if conversation is None:
+                db.rollback()
+                return False
         lease = (
             db.query(WorkspaceConversationLease)
             .filter_by(workspace_id=workspace_id)
