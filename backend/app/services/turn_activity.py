@@ -253,6 +253,26 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
     }
 
 
+
+import dataclasses
+
+@dataclasses.dataclass
+class CheckpointDTO:
+    pergunta: str
+    opcoes: list
+    checkpoint_id: str = "checkpoint"
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> "CheckpointDTO":
+        pergunta = _bounded_text(
+            payload.get("pergunta") or payload.get("mensagem"),
+            fallback="O agente aguarda uma decisão.",
+        )
+        opcoes = _safe_checkpoint_options(payload.get("opcoes"))
+        checkpoint_id = str(payload.get("id") or payload.get("checkpoint_id") or "checkpoint")
+        return cls(pergunta=pergunta, opcoes=opcoes, checkpoint_id=checkpoint_id)
+
+
 def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
     """Return the payload safe to send over the live application SSE stream.
 
@@ -283,12 +303,10 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
     if kind is AgentEventType.PIPELINE_STEP:
         return _safe_progress_metadata(payload)
     if kind is AgentEventType.CHECKPOINT:
+        dto = CheckpointDTO.from_payload(payload)
         return {
-            "pergunta": _bounded_text(
-                payload.get("pergunta") or payload.get("mensagem"),
-                fallback="O agente aguarda uma decisão.",
-            ),
-            "opcoes": _safe_checkpoint_options(payload.get("opcoes")),
+            "pergunta": dto.pergunta,
+            "opcoes": dto.opcoes,
         }
     if kind is AgentEventType.ERROR:
         return {"mensagem": "A execução encontrou um erro."}
@@ -301,6 +319,9 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
         return {"status": "available"}
     return {}
 
+
+class TurnStateError(ValueError):
+    pass
 
 class TurnActivityService:
     """Record and query ordered safe activity for workspace turns."""
@@ -369,6 +390,23 @@ class TurnActivityService:
         self.db.refresh(row)
         return row
 
+    def resume_turn(
+        self,
+        workspace_id: str,
+        checkpoint_id: str,
+    ) -> str:
+        active_turn = self.db.query(WorkspaceTurn).filter(
+            WorkspaceTurn.workspace_id == workspace_id,
+            WorkspaceTurn.outcome_status.in_(["waiting_for_input", "awaiting_input"])
+        ).first()
+        if not active_turn:
+            raise TurnStateError("Nenhum turn aguardando input.")
+        if active_turn.checkpoint_id != checkpoint_id:
+            raise TurnStateError("Checkpoint ID mismatch.")
+        active_turn.outcome_status = "running"
+        self.db.commit()
+        return active_turn.id
+
     def start_turn(
         self,
         workspace_id: str,
@@ -381,7 +419,7 @@ class TurnActivityService:
             WorkspaceTurn.outcome_status.in_(["running", "waiting_for_input", "awaiting_input"])
         ).first()
         if active_turn:
-            raise ValueError("O workspace já possui um turn ativo.")
+            raise TurnStateError("O workspace já possui um turn ativo.")
 
         resolved_turn_id = turn_id or uuid.uuid4().hex
         self.db.add(
@@ -429,7 +467,7 @@ class TurnActivityService:
         if safe_status == "awaiting_input":
             safe_status = "waiting_for_input"
         if safe_status == "waiting_for_input" and not checkpoint_id:
-            raise ValueError("checkpoint_id is required when status is waiting_for_input")
+            raise TurnStateError("checkpoint_id is required when status is waiting_for_input")
             
         turn = self.db.query(WorkspaceTurn).filter_by(
             id=turn_id,

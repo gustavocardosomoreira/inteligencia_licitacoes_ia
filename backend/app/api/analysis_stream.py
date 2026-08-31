@@ -18,7 +18,7 @@ from app.services.maestro_agent import MaestroAgentService
 from app.services.workspace_service import WorkspaceService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.api.workspace_endpoints import get_workspace_service
-from app.services.turn_activity import TurnActivityService, public_agent_event_payload
+from app.services.turn_activity import TurnActivityService, public_agent_event_payload, CheckpointDTO, TurnStateError
 
 logger = logging.getLogger(__name__)
 
@@ -75,12 +75,15 @@ async def _analysis_event_generator(
             if agent_event.event_type.value == "checkpoint":
                 turn_status = "waiting_for_input"
                 payload_dict = agent_event.payload if isinstance(agent_event.payload, dict) else {}
-                checkpoint_kwargs["checkpoint_id"] = payload_dict.get("id") or "checkpoint"
-                checkpoint_kwargs["checkpoint_question"] = payload_dict.get("pergunta") or payload_dict.get("mensagem")
-                checkpoint_kwargs["checkpoint_options"] = payload_dict.get("opcoes")
+                dto = CheckpointDTO.from_payload(payload_dict)
+                checkpoint_kwargs["checkpoint_id"] = dto.checkpoint_id
+                checkpoint_kwargs["checkpoint_question"] = dto.pergunta
+                checkpoint_kwargs["checkpoint_options"] = dto.opcoes
             elif agent_event.event_type.value == "error":
                 turn_status = "failed"
             payload = public_agent_event_payload(agent_event)
+            if agent_event.event_type.value == "checkpoint":
+                payload["checkpoint_id"] = checkpoint_kwargs["checkpoint_id"]
             if turn_id:
                 payload.update({
                     "turn_id": turn_id,
@@ -97,6 +100,8 @@ async def _analysis_event_generator(
                 "event": agent_event.event_type.value,
                 "data": json.dumps(payload, ensure_ascii=False)
             }
+            if turn_status == "waiting_for_input":
+                break
             await asyncio.sleep(0)
     except Exception as e:
         turn_status = "failed"
@@ -192,7 +197,7 @@ async def resume_analise(
             workspace_id=workspace_id,
             user_answer=req.resposta
         )
-    except ValueError as e:
+    except TurnStateError as e:
         await lease.close()
         raise HTTPException(status_code=400, detail=str(e))
     except Exception:
@@ -200,7 +205,12 @@ async def resume_analise(
         raise
 
     activity = TurnActivityService(db)
-    turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
+    try:
+        turn_id = activity.resume_turn(workspace_id, req.checkpoint_id)
+    except TurnStateError as e:
+        await lease.close()
+        raise HTTPException(status_code=400, detail=str(e))
+        
     return EventSourceResponse(
         leased_event_stream(
             lease,

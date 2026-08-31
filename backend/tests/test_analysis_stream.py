@@ -61,3 +61,35 @@ async def test_deep_mode_event_generator_exception_handling():
         error_data = json.loads(error_event["data"])
         assert error_data["mensagem"] == "A execução encontrou um erro."
         assert "Fake LLM Error" not in json.dumps(events)
+
+@pytest.mark.asyncio
+async def test_resume_analise_generator_uses_checkpoint_dto():
+    from app.api.analysis_stream import _analysis_event_generator
+    from app.domain.agent_contract import AgentEvent, AgentEventType
+    from app.db.workspace_models import Workspace
+    
+    db = MagicMock(spec=Session)
+    ws_mock = MagicMock()
+    ws_mock.criterios_json = "{}"
+    ws_mock.modo_operacao = "pesquisa"
+    ws_mock.descricao_necessidade = "teste"
+    ws_mock.maestro_instructions = ""
+    db.query.return_value.filter_by.return_value.first.return_value = ws_mock
+
+    class FakeAgentService:
+        async def stream_run(self, context, db):
+            yield AgentEvent(AgentEventType.CHECKPOINT, {"pergunta": "Qual cor?", "opcoes": ["Azul"]})
+            yield AgentEvent(AgentEventType.MESSAGE, {"text": "Finalizado"})
+    
+    with patch("app.api.analysis_stream.MaestroAgentService", return_value=FakeAgentService()):
+        gen = _analysis_event_generator("ws_1", db)
+        
+        event1 = await anext(gen)
+        assert event1["event"] == "checkpoint"
+        data1 = json.loads(event1["data"])
+        assert data1["checkpoint_id"] == "checkpoint"
+        assert data1["pergunta"] == "Qual cor?"
+        
+        # Generator should break after yielding checkpoint
+        with pytest.raises(StopAsyncIteration):
+            await anext(gen)
