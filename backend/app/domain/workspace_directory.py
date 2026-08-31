@@ -115,11 +115,13 @@ class DirectoryCard:
     estimated_value: Optional[float] = None
     homologated_value: Optional[float] = None
     status: Optional[str] = None
+    quick_viability: Optional[str] = None
     triage_result: Optional[str] = None
     evidence_status: Optional[str] = None
     user_disposition: Optional[str] = None
     analysis_status: Optional[str] = None
     natural_rank: Optional[int] = None
+    item_count: Optional[int] = None
     evidence_count: Optional[int] = None
     file_count: Optional[int] = None
     file_size_bytes: Optional[int] = None
@@ -254,6 +256,9 @@ class WorkspaceDirectoryBuilder:
                 record, "homologated_value", "valor_homologado", "valorTotalHomologado"
             ),
             status=status,
+            quick_viability=_text(
+                _value(record, "quick_viability", "quick_viability_status")
+            ),
             triage_result=triage,
             evidence_status=_text(
                 _value(record, "evidence_status", "evidence_state", "report_eligibility"),
@@ -266,6 +271,9 @@ class WorkspaceDirectoryBuilder:
                 _value(record, "analysis_status", "analise_profunda_status"), limit=60
             ),
             natural_rank=_integer(_value(record, "natural_rank", "es_rank")),
+            item_count=_integer(
+                _value(record, "item_count", "items_count", "itens_count")
+            ),
             evidence_count=_integer(
                 _value(
                     record,
@@ -300,6 +308,7 @@ class WorkspaceDirectoryBuilder:
         compact = {
             "total_candidates": len(cards),
             "triage_counts": triage_counts,
+            "total_items": sum(card.item_count or 0 for card in cards),
             "total_evidence": sum(card.evidence_count or 0 for card in cards),
             "total_files": sum(card.file_count or 0 for card in cards),
             "total_file_size_bytes": sum(card.file_size_bytes or 0 for card in cards),

@@ -1,13 +1,15 @@
 import json
 import logging
 import os
+import re
 import shutil
-import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Dict, Any, Optional, Sequence
+from typing import List, Dict, Any, Mapping, Optional, Sequence
+from urllib.parse import urlsplit
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.db.workspace_models import (
     Workspace,
@@ -15,9 +17,9 @@ from app.db.workspace_models import (
     WorkspaceChat,
     WorkspaceConversation,
     WorkspaceConversationLease,
-    WorkspaceTurn,
 )
 from app.db.candidate_decision_models import CandidateDecisionState
+from app.db.price_evidence_models import PriceObservation
 from app.domain.models import ContratacaoPNCP, CriteriosBusca
 from app.services.ingestion import IngestionService
 from app.services.quick_discard import avaliar_descarte_rapido
@@ -29,14 +31,15 @@ from app.domain.procurement_repository import PNCPProcurementRepository
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.archive_manifest import ArchiveManifestInspector, ArchiveMemberRejected
 from app.services.focus_packet import FocusPacketService
+from app.services.price_evidence_service import PriceEvidenceService
 from app.services.workspace_context import WorkspaceContextAssembler, WorkspaceTurnContext
 
 logger = logging.getLogger(__name__)
-_RMTREE_AVOIDS_SYMLINK_ATTACKS = shutil.rmtree.avoids_symlink_attacks
 
 class WorkspaceService:
     CONVERSATION_TITLE_MAX_LENGTH = 120
     DEFAULT_CONVERSATION_TITLE = "Conversa Principal"
+    CANONICAL_SOURCE_TYPES = frozenset(("contratacao", "ata", "contrato"))
 
     def __init__(
         self,
@@ -48,6 +51,7 @@ class WorkspaceService:
         self._ingestion_service = ingestion_service
         self._triage_service = triage_service
         self._decision_service = decision_service or CandidateDecisionService()
+        self._price_evidence_service = PriceEvidenceService()
         self._archive_inspector = ArchiveManifestInspector()
         self._context_assembler = context_assembler or WorkspaceContextAssembler(
             focus_service=FocusPacketService(
@@ -65,6 +69,76 @@ class WorkspaceService:
     @property
     def context_assembler(self) -> WorkspaceContextAssembler:
         return self._context_assembler
+
+    def choose_autonomous_candidate_id(
+        self, db: Session, workspace_id: str
+    ) -> Optional[int]:
+        """Choose one queue candidate without hydrating document JSON.
+
+        Autonomous focus follows the same priority contract as the transient
+        focus queue: user priority, semantic triage, then natural PNCP rank.
+        Explicitly excluded candidates (including the legacy flag) are not
+        selected, while remaining candidates stay visible in the directory.
+        """
+        candidates = (
+            db.query(WorkspaceCandidate)
+            .options(
+                load_only(
+                    WorkspaceCandidate.id,
+                    WorkspaceCandidate.workspace_id,
+                    WorkspaceCandidate.es_rank,
+                    WorkspaceCandidate.triagem_resultado,
+                    WorkspaceCandidate.user_flag,
+                )
+            )
+            .filter_by(workspace_id=workspace_id)
+            .all()
+        )
+        states = {
+            state.candidate_id: state
+            for state in self._decision_service.list_states(db, workspace_id)
+        }
+        triage_order = {
+            "MATCH": 0,
+            "COMPLETO": 0,
+            "PARTIAL": 1,
+            "PARCIAL": 1,
+            "UNKNOWN": 2,
+            "PENDENTE": 2,
+            "DISCARD": 3,
+        }
+
+        eligible = [
+            candidate
+            for candidate in candidates
+            if self._effective_user_disposition(candidate, states.get(candidate.id))
+            != "excluded"
+        ]
+
+        def priority_key(candidate: WorkspaceCandidate) -> tuple[int, int, int, int]:
+            state = states.get(candidate.id)
+            disposition = self._effective_user_disposition(candidate, state)
+            disposition_rank = (
+                0 if disposition == "prioritized" else 1
+            )
+            triage = (
+                state.semantic_triage
+                if state and state.semantic_triage != "unknown"
+                else candidate.triagem_resultado or "PENDENTE"
+            )
+            natural_rank = (
+                candidate.es_rank
+                if candidate.es_rank is not None
+                else 2**31 - 1
+            )
+            return (
+                disposition_rank,
+                triage_order.get(str(triage).upper(), 2),
+                natural_rank,
+                candidate.id,
+            )
+
+        return min(eligible, key=priority_key).id if eligible else None
 
     def _load_archive_manifests(
         self, _candidate_id: str, loaded: Dict[str, Any]
@@ -99,6 +173,203 @@ class WorkspaceService:
             return manifests[0]
         return {"archives": manifests}
 
+    @staticmethod
+    def _archive_type_for_file(item: Mapping[str, Any]) -> Optional[str]:
+        """Infer an archive type from a safe file name or MIME type."""
+        names = (
+            item.get("name"),
+            item.get("filename"),
+            item.get("nome"),
+            item.get("nome_arquivo"),
+            item.get("titulo"),
+            item.get("nomeArquivo"),
+            item.get("tipoDocumentoNome"),
+            item.get("url"),
+            item.get("uri"),
+        )
+        for raw_name in names:
+            if not raw_name:
+                continue
+            suffix = Path(urlsplit(str(raw_name)).path).suffix.lower()
+            archive_type = {".zip": "zip", ".7z": "7z", ".rar": "rar"}.get(suffix)
+            if archive_type:
+                return archive_type
+        mime = str(item.get("type") or item.get("mime_type") or "").lower()
+        return {
+            "application/zip": "zip",
+            "application/x-7z-compressed": "7z",
+            "application/vnd.rar": "rar",
+            "application/x-rar-compressed": "rar",
+        }.get(mime)
+
+    @staticmethod
+    def _archive_source_url(item: Mapping[str, Any]) -> Optional[str]:
+        for key in ("url", "uri", "download_url", "link"):
+            value = item.get(key)
+            if value and str(value).lower().startswith(("http://", "https://")):
+                return str(value)
+        return None
+
+    @staticmethod
+    def _canonical_source_type(value: Any) -> str:
+        """Return only a PNCP-supported source type for ingestion routing."""
+        source_type = str(value or "").strip().lower()
+        if source_type in WorkspaceService.CANONICAL_SOURCE_TYPES:
+            return source_type
+        return "contratacao"
+
+    @staticmethod
+    def _deferred_archive_manifest(
+        item: Mapping[str, Any], archive_type: str, reason: str
+    ) -> Dict[str, Any]:
+        name = (
+            item.get("name")
+            or item.get("filename")
+            or item.get("nome")
+            or item.get("nome_arquivo")
+            or item.get("titulo")
+            or item.get("nomeArquivo")
+            or item.get("tipoDocumentoNome")
+            or "archive"
+        )
+        manifest = {
+            "source_name": str(name),
+            "archive_type": archive_type,
+            "status": "deferred",
+            "members": [],
+            "expanded_bytes": 0,
+            "warnings": [reason],
+            "truncated": False,
+        }
+        url = WorkspaceService._archive_source_url(item)
+        if url:
+            manifest["source_url"] = url
+        return manifest
+
+    def _materialize_remote_archive_manifests(
+        self,
+        db: Session,
+        candidate: Optional[WorkspaceCandidate],
+        files: list[Any],
+    ) -> list[Dict[str, Any]]:
+        """Download and inspect focused remote archives, or mark them deferred.
+
+        URL-only file metadata has no local path for the lazy archive
+        inspector. On explicit focus, use the normal bounded ingestion cache
+        to materialize it. A failed/missing download remains visible as a
+        deferred manifest instead of silently disappearing from the packet.
+        """
+        if candidate is None:
+            return []
+        ingestion = self.get_ingestion_service(db)
+        manifests: list[Dict[str, Any]] = []
+        for index, raw_item in enumerate(files):
+            if not isinstance(raw_item, Mapping):
+                continue
+            archive_type = self._archive_type_for_file(raw_item)
+            url = self._archive_source_url(raw_item)
+            if not archive_type or not url:
+                continue
+            item = dict(raw_item)
+            files[index] = item
+            source_name = (
+                item.get("name")
+                or item.get("filename")
+                or item.get("nome")
+                or item.get("nome_arquivo")
+                or item.get("titulo")
+                or item.get("nomeArquivo")
+                or item.get("tipoDocumentoNome")
+                or Path(urlsplit(url).path).name
+                or "archive"
+            )
+            document_id = (
+                item.get("id")
+                or item.get("sequencial_documento")
+                or item.get("sequencialDocumento")
+                or item.get("document_id")
+                or item.get("idDocumento")
+            )
+            if document_id is None:
+                item["cache_state"] = "deferred"
+                item["archive_status"] = "deferred"
+                manifests.append(
+                    self._deferred_archive_manifest(
+                        item,
+                        archive_type,
+                        "archive download deferred: document id is missing",
+                    )
+                )
+                continue
+            source_type = self._canonical_source_type(item.get("source_type"))
+            item["source_type"] = source_type
+            try:
+                local_path = ingestion.download_e_armazenar_arquivo(
+                    numero_controle_pncp=candidate.numero_controle_pncp,
+                    id_documento=int(document_id),
+                    nome_arquivo=str(source_name),
+                    url_direta=url,
+                    source_type=source_type,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Unable to materialize focused remote archive %s: %s", url, exc
+                )
+                local_path = None
+            if not local_path:
+                item["cache_state"] = "deferred"
+                item["archive_status"] = "deferred"
+                manifests.append(
+                    self._deferred_archive_manifest(
+                        item, archive_type, "archive download deferred"
+                    )
+                )
+                continue
+            try:
+                manifest = self._archive_inspector.inspect(
+                    local_path, name=str(source_name)
+                )
+                item["cache_state"] = "downloaded"
+                item["archive_status"] = manifest.status
+                manifest_payload = manifest.to_dict()
+                url = self._archive_source_url(item)
+                if url:
+                    manifest_payload["source_url"] = url
+                manifests.append(manifest_payload)
+            except (ArchiveMemberRejected, OSError, ValueError) as exc:
+                item["cache_state"] = "deferred"
+                item["archive_status"] = "deferred"
+                manifests.append(
+                    self._deferred_archive_manifest(
+                        item, archive_type, f"archive inspection deferred: {exc}"
+                    )
+                )
+        return manifests
+
+    @staticmethod
+    def _combine_archive_manifests(
+        *groups: Any,
+    ) -> Dict[str, Any]:
+        manifests: list[Dict[str, Any]] = []
+        for group in groups:
+            if not group:
+                continue
+            if isinstance(group, (list, tuple)):
+                manifests.extend(
+                    item for item in group if isinstance(item, Mapping)
+                )
+            elif isinstance(group, Mapping) and isinstance(group.get("archives"), list):
+                manifests.extend(
+                    item for item in group["archives"] if isinstance(item, Mapping)
+                )
+            elif isinstance(group, Mapping):
+                manifests.append(dict(group))
+        if not manifests:
+            return {}
+        if len(manifests) == 1:
+            return manifests[0]
+        return {"archives": manifests}
+
     def build_workspace_turn_context(
         self,
         db: Session,
@@ -120,6 +391,30 @@ class WorkspaceService:
 
         candidates = (
             db.query(WorkspaceCandidate)
+            .options(
+                load_only(
+                    WorkspaceCandidate.id,
+                    WorkspaceCandidate.workspace_id,
+                    WorkspaceCandidate.numero_controle_pncp,
+                    WorkspaceCandidate.title,
+                    WorkspaceCandidate.description,
+                    WorkspaceCandidate.orgao_nome,
+                    WorkspaceCandidate.uf,
+                    WorkspaceCandidate.tipo_documento,
+                    WorkspaceCandidate.data_publicacao,
+                    WorkspaceCandidate.data_encerramento_proposta,
+                    WorkspaceCandidate.valor_estimado,
+                    WorkspaceCandidate.valor_homologado,
+                    WorkspaceCandidate.situacao,
+                    WorkspaceCandidate.triagem_resultado,
+                    WorkspaceCandidate.user_flag,
+                    WorkspaceCandidate.es_rank,
+                    WorkspaceCandidate.metadata_fetched_at,
+                    WorkspaceCandidate.arquivos_fetched_at,
+                    WorkspaceCandidate.analise_profunda_status,
+                    WorkspaceCandidate.analise_profunda_updated_at,
+                )
+            )
             .filter_by(workspace_id=workspace_id)
             .order_by(WorkspaceCandidate.es_rank.asc(), WorkspaceCandidate.id.asc())
             .all()
@@ -128,19 +423,22 @@ class WorkspaceService:
             state.candidate_id: state
             for state in self._decision_service.list_states(db, workspace_id)
         }
+        counts = self._directory_counts(db, workspace_id, candidates)
         directory_records = [
-            self._directory_record(candidate, states.get(candidate.id))
+            self._directory_record(candidate, states.get(candidate.id), counts.get(candidate.id))
             for candidate in candidates
         ]
-        statistics = self._directory_statistics(candidates, states.values())
+        statistics = self._directory_statistics(candidates, states.values(), counts)
 
         def detail_loader(candidate_id: str) -> Dict[str, Any]:
             try:
                 numeric_id = int(candidate_id)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"candidate reference is not a persisted candidate: {candidate_id}") from exc
+            # File/archive manifests are focused detail. Fetch their metadata
+            # only here, never while assembling the all-candidate directory.
             detail = self.get_candidate_detail(
-                db, workspace_id, numeric_id, fetch_files=False
+                db, workspace_id, numeric_id, fetch_files=True
             )
             if detail is None:
                 raise KeyError(f"candidate reference not found: {candidate_id}")
@@ -153,26 +451,84 @@ class WorkspaceService:
             metadata = metadata if isinstance(metadata, dict) else {}
             items = metadata.get("itens", metadata.get("items", []))
             files = detail.get("arquivos", detail.get("files", []))
+            if not isinstance(files, list):
+                files = []
+            if not files and candidate is not None:
+                files = self._cached_records(
+                    getattr(candidate, "arquivos_json", None),
+                    ("files", "arquivos", "documents"),
+                ) or []
+            for source_name, source_type in (
+                ("atas_json", "ata"),
+                ("contratos_json", "contrato"),
+            ):
+                files.extend(
+                    [
+                        {**record, "source_type": source_type}
+                        if isinstance(record, Mapping)
+                        else record
+                        for record in (
+                            self._cached_records(
+                                getattr(candidate, source_name, None),
+                                ("files", "arquivos", "documents"),
+                            )
+                            or []
+                        )
+                    ]
+                )
+            files = [
+                {
+                    **record,
+                    "source_type": self._canonical_source_type(
+                        record.get("source_type", "contratacao")
+                    ),
+                }
+                if isinstance(record, Mapping)
+                else record
+                for record in files
+            ]
+            extractions = self._cached_extractions(candidate, detail, metadata)
             loaded: Dict[str, Any] = {
                 "candidate": detail.get("candidate", {}),
                 "metadata": metadata,
                 "items": items if isinstance(items, list) else [],
-                "files": files if isinstance(files, list) else [],
+                "files": files,
+                "extractions": extractions,
                 "freshness": {
                     "metadata": candidate.metadata_fetched_at if candidate else None,
                     "files": candidate.arquivos_fetched_at if candidate else None,
                 },
             }
             state = states.get(numeric_id)
+            active_revision = (
+                state.current_referential_revision
+                if state is not None and state.current_referential_revision
+                else self._price_evidence_service.latest_referential_revision(
+                    db, workspace_id
+                )
+            )
+            if active_revision is not None:
+                loaded["active_referential_revision"] = active_revision
             if state is not None:
-                loaded["active_referential_revision"] = state.current_referential_revision
                 loaded["decision_state"] = self._decision_service.state_payload(state)
+            loaded["evidence"] = self._focus_evidence(db, workspace_id, numeric_id)
+            loaded["memory"] = self._relevant_memory(workspace, candidate)
             if candidate is not None and candidate.analise_profunda_json:
                 try:
                     analysis = json.loads(candidate.analise_profunda_json)
                 except (TypeError, json.JSONDecodeError):
                     analysis = {}
                 loaded["analyses"] = [analysis] if isinstance(analysis, dict) else analysis
+                loaded["focused_findings"] = self._focused_child_findings(analysis)
+            else:
+                loaded["focused_findings"] = []
+            local_archives = self._load_archive_manifests(str(numeric_id), loaded)
+            remote_archives = self._materialize_remote_archive_manifests(
+                db, candidate, files
+            )
+            loaded["archive_manifest"] = self._combine_archive_manifests(
+                local_archives, remote_archives
+            )
             return loaded
 
         return self._context_assembler.build_turn_context(
@@ -193,17 +549,40 @@ class WorkspaceService:
         )
 
     @staticmethod
-    def _directory_record(
+    def _effective_user_disposition(
         candidate: WorkspaceCandidate,
         state: Optional[CandidateDecisionState],
-    ) -> Dict[str, Any]:
-        """Map only card-level scalar fields into the directory projection."""
+    ) -> str:
+        """Keep legacy flags visible until an additive disposition is explicit."""
         legacy_disposition = {
             "applicable": "prioritized",
             "prioritized": "prioritized",
             "unapplicable": "excluded",
             "excluded": "excluded",
         }.get((candidate.user_flag or "").strip().lower(), "neutral")
+        if state is None:
+            return legacy_disposition
+        explicitly_decided = any(
+            getattr(state, field, None) is not None
+            for field in (
+                "disposition_reason",
+                "disposition_actor",
+                "disposition_at",
+                "disposition_referential_revision",
+            )
+        )
+        if state.user_disposition in (None, "neutral") and not explicitly_decided:
+            return legacy_disposition
+        return state.user_disposition or legacy_disposition
+
+    @staticmethod
+    def _directory_record(
+        candidate: WorkspaceCandidate,
+        state: Optional[CandidateDecisionState],
+        counts: Optional[Mapping[str, Optional[int]]] = None,
+    ) -> Dict[str, Any]:
+        """Map card fields and precomputed cache counts into the directory."""
+        counts = counts or {}
         legacy_analysis_status = {
             "pending": "not_started",
             "scanning": "running",
@@ -225,23 +604,24 @@ class WorkspaceService:
             "valor_estimado": candidate.valor_estimado,
             "valor_homologado": candidate.valor_homologado,
             "situacao": candidate.situacao,
+            "quick_viability": state.quick_viability if state else "unknown",
             "triagem_resultado": (
                 state.semantic_triage if state and state.semantic_triage != "unknown"
                 else candidate.triagem_resultado or "PENDENTE"
             ),
             "evidence_status": state.evidence_eligibility if state else "unknown",
-            "user_disposition": state.user_disposition if state else legacy_disposition,
+            "user_disposition": WorkspaceService._effective_user_disposition(
+                candidate, state
+            ),
             "analysis_status": (
                 state.analysis_lifecycle
                 if state
                 else legacy_analysis_status
             ),
-            # These are optional scalar projections for repositories that
-            # persist counts separately. Never derive them by deserializing
-            # candidate JSON during the all-candidate directory build.
-            "evidence_count": getattr(candidate, "evidence_count", None),
-            "file_count": getattr(candidate, "file_count", None),
-            "file_size_bytes": getattr(candidate, "file_size_bytes", None),
+            "item_count": counts.get("item_count"),
+            "evidence_count": counts.get("evidence_count"),
+            "file_count": counts.get("file_count"),
+            "file_size_bytes": counts.get("file_size_bytes"),
             "natural_rank": candidate.es_rank,
             "metadata_fetched_at": candidate.metadata_fetched_at,
             "files_fetched_at": candidate.arquivos_fetched_at,
@@ -252,18 +632,25 @@ class WorkspaceService:
     def _directory_statistics(
         candidates: Sequence[WorkspaceCandidate],
         states: Sequence[CandidateDecisionState],
+        counts: Optional[Mapping[int, Mapping[str, Optional[int]]]] = None,
     ) -> Dict[str, Any]:
         state_by_candidate = {state.candidate_id: state for state in states}
         triage_counts: Dict[str, int] = {}
         disposition_counts: Dict[str, int] = {}
         lifecycle_counts: Dict[str, int] = {}
         evidence_counts: Dict[str, int] = {}
+        quick_viability_counts: Dict[str, int] = {}
+        records: list[Dict[str, Any]] = []
         for candidate in candidates:
             state = state_by_candidate.get(candidate.id)
-            record = WorkspaceService._directory_record(candidate, state)
+            record = WorkspaceService._directory_record(
+                candidate, state, (counts or {}).get(candidate.id)
+            )
+            records.append(record)
             triage = record["triagem_resultado"]
             triage_counts[triage] = triage_counts.get(triage, 0) + 1
             for target, value in (
+                (quick_viability_counts, record["quick_viability"]),
                 (disposition_counts, record["user_disposition"]),
                 (lifecycle_counts, record["analysis_status"]),
                 (evidence_counts, record["evidence_status"]),
@@ -272,10 +659,555 @@ class WorkspaceService:
         return {
             "total_candidates": len(candidates),
             "triage_counts": triage_counts,
+            "quick_viability_counts": quick_viability_counts,
             "user_disposition_counts": disposition_counts,
             "analysis_lifecycle_counts": lifecycle_counts,
             "evidence_eligibility_counts": evidence_counts,
+            "total_items": sum(record.get("item_count") or 0 for record in records),
+            "total_evidence": sum(record.get("evidence_count") or 0 for record in records),
+            "total_files": sum(record.get("file_count") or 0 for record in records),
+            "total_file_size_bytes": sum(
+                record.get("file_size_bytes") or 0 for record in records
+            ),
         }
+
+    @staticmethod
+    def _json_payload(value: Any) -> Any:
+        if isinstance(value, (dict, list, tuple)):
+            return value
+        if value is None or value == "":
+            return None
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+
+    @classmethod
+    def _cached_extractions(
+        cls,
+        candidate: Optional[WorkspaceCandidate],
+        detail: Mapping[str, Any],
+        metadata: Mapping[str, Any],
+    ) -> list[Any]:
+        """Load cached structured extraction only for a focused candidate."""
+        value = detail.get(
+            "extractions",
+            detail.get("cached_extractions", detail.get("extracoes")),
+        )
+        if value is None and candidate is not None:
+            # ``extracoes_json`` is present in older/deployed schemas even
+            # though some installations predate that optional column.
+            value = getattr(candidate, "extracoes_json", None)
+        if value is None:
+            value = metadata.get(
+                "extractions",
+                metadata.get("cached_extractions", metadata.get("extracoes")),
+            )
+        payload = cls._json_payload(value)
+        if payload is None:
+            return []
+        return payload if isinstance(payload, list) else [payload]
+
+    @classmethod
+    def _focused_child_findings(cls, analysis: Any) -> list[dict[str, Any]]:
+        """Project persisted child results into bounded summary/citation records."""
+        analysis_entries = (
+            [analysis]
+            if isinstance(analysis, Mapping)
+            else analysis
+            if isinstance(analysis, list)
+            else []
+        )
+        result: list[dict[str, Any]] = []
+        for analysis_entry in analysis_entries:
+            if not isinstance(analysis_entry, Mapping):
+                continue
+            raw_findings = analysis_entry.get(
+                "focused_findings",
+                analysis_entry.get("child_findings", analysis_entry.get("findings", [])),
+            )
+            if isinstance(raw_findings, Mapping):
+                raw_findings = [raw_findings]
+            if not isinstance(raw_findings, list):
+                continue
+            for raw_finding in raw_findings[:32]:
+                if not isinstance(raw_finding, Mapping):
+                    continue
+                summary = next(
+                    (
+                        raw_finding.get(key)
+                        for key in ("summary", "finding", "title")
+                        if isinstance(raw_finding.get(key), str)
+                        and raw_finding[key].strip()
+                    ),
+                    None,
+                )
+                if summary is None:
+                    continue
+                finding: dict[str, Any] = {"summary": summary.strip()[:1_000]}
+                for key in ("status", "severity", "dimension"):
+                    value = raw_finding.get(key)
+                    if isinstance(value, str) and value.strip():
+                        finding[key] = value.strip()[:100]
+                score = raw_finding.get("score")
+                if isinstance(score, (int, float)) and not isinstance(score, bool):
+                    if 0 <= score <= 100:
+                        finding["score"] = score
+                citations = cls._focused_finding_citations(
+                    raw_finding.get("citations", raw_finding.get("references", []))
+                )
+                if citations:
+                    finding["citations"] = citations
+                result.append(finding)
+                if len(result) >= 32:
+                    return result
+        return result
+
+    @staticmethod
+    def _focused_finding_citations(value: Any) -> list[dict[str, Any]]:
+        if isinstance(value, Mapping):
+            value = [value]
+        if not isinstance(value, list):
+            return []
+        citations: list[dict[str, Any]] = []
+        for raw_citation in value[:8]:
+            if not isinstance(raw_citation, Mapping):
+                continue
+            citation: dict[str, Any] = {}
+            for key in ("file", "path", "source", "section", "clause"):
+                field = raw_citation.get(key)
+                if isinstance(field, str) and field.strip():
+                    citation[key] = field.strip()[:300]
+            for key in ("page", "pages"):
+                field = raw_citation.get(key)
+                if isinstance(field, int) and not isinstance(field, bool) and 0 <= field <= 100_000:
+                    citation[key] = field
+            if citation:
+                citations.append(citation)
+        return citations
+
+    @classmethod
+    def _cached_records(cls, value: Any, keys: Sequence[str]) -> Optional[list[Any]]:
+        payload = cls._json_payload(value)
+        if isinstance(payload, list):
+            return payload
+        if isinstance(payload, Mapping):
+            for key in keys:
+                nested = payload.get(key)
+                if isinstance(nested, list):
+                    return nested
+        return None
+
+    @staticmethod
+    def _nonnegative_integer(value: Any) -> Optional[int]:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            number = int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if number >= 0 else None
+
+    @classmethod
+    def _sqlite_cached_counts(
+        cls, db: Session, workspace_id: str
+    ) -> Dict[int, Dict[str, Optional[int]]]:
+        """Project counts in SQL without deserializing ORM JSON columns.
+
+        SQLite is the local test/development backend. Other backends may add
+        denormalized scalar count columns; those are read by
+        ``_directory_counts`` below without touching JSON payloads.
+        """
+        bind = db.get_bind()
+        if bind is None or bind.dialect.name != "sqlite":
+            return {}
+        try:
+            rows = db.execute(
+                text(
+                    """
+                    WITH normalized AS (
+                        SELECT id, metadata_json,
+                            CASE
+                                WHEN arquivos_json IS NULL OR json_valid(arquivos_json) = 0 THEN NULL
+                                WHEN json_type(arquivos_json) = 'array' THEN arquivos_json
+                                ELSE COALESCE(
+                                    json_extract(arquivos_json, '$.files'),
+                                    json_extract(arquivos_json, '$.arquivos'),
+                                    json_extract(arquivos_json, '$.documents')
+                                )
+                            END AS arquivos,
+                            CASE
+                                WHEN atas_json IS NULL OR json_valid(atas_json) = 0 THEN NULL
+                                WHEN json_type(atas_json) = 'array' THEN atas_json
+                                ELSE COALESCE(
+                                    json_extract(atas_json, '$.files'),
+                                    json_extract(atas_json, '$.arquivos'),
+                                    json_extract(atas_json, '$.documents')
+                                )
+                            END AS atas,
+                            CASE
+                                WHEN contratos_json IS NULL OR json_valid(contratos_json) = 0 THEN NULL
+                                WHEN json_type(contratos_json) = 'array' THEN contratos_json
+                                ELSE COALESCE(
+                                    json_extract(contratos_json, '$.files'),
+                                    json_extract(contratos_json, '$.arquivos'),
+                                    json_extract(contratos_json, '$.documents')
+                                )
+                            END AS contratos
+                        FROM workspace_candidates
+                        WHERE workspace_id = :workspace_id
+                    )
+                    SELECT id,
+                        CASE
+                            WHEN metadata_json IS NULL OR json_valid(metadata_json) = 0 THEN NULL
+                            WHEN json_type(metadata_json) = 'array' THEN json_array_length(metadata_json)
+                            ELSE COALESCE(
+                                json_array_length(json_extract(metadata_json, '$.itens')),
+                                json_array_length(json_extract(metadata_json, '$.items')),
+                                json_array_length(json_extract(metadata_json, '$.line_items'))
+                            )
+                        END AS item_count,
+                        CASE
+                            WHEN arquivos IS NULL AND atas IS NULL AND contratos IS NULL THEN NULL
+                            ELSE COALESCE(json_array_length(arquivos), 0)
+                               + COALESCE(json_array_length(atas), 0)
+                               + COALESCE(json_array_length(contratos), 0)
+                        END AS file_count,
+                        CASE
+                            WHEN arquivos IS NULL AND atas IS NULL AND contratos IS NULL THEN NULL
+                            ELSE COALESCE((SELECT SUM(CASE
+                                WHEN json_type(value) IN ('integer', 'real') THEN CAST(value AS INTEGER)
+                                ELSE COALESCE(
+                                    CAST(json_extract(value, '$.size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.original_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho_original') AS INTEGER),
+                                    CAST(json_extract(value, '$.size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho') AS INTEGER)
+                                )
+                            END) FROM json_each(arquivos)), 0)
+                            + COALESCE((SELECT SUM(CASE
+                                WHEN json_type(value) IN ('integer', 'real') THEN CAST(value AS INTEGER)
+                                ELSE COALESCE(
+                                    CAST(json_extract(value, '$.size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.original_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho_original') AS INTEGER),
+                                    CAST(json_extract(value, '$.size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho') AS INTEGER)
+                                )
+                            END) FROM json_each(atas)), 0)
+                            + COALESCE((SELECT SUM(CASE
+                                WHEN json_type(value) IN ('integer', 'real') THEN CAST(value AS INTEGER)
+                                ELSE COALESCE(
+                                    CAST(json_extract(value, '$.size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size_bytes') AS INTEGER),
+                                    CAST(json_extract(value, '$.file_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.original_size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho_original') AS INTEGER),
+                                    CAST(json_extract(value, '$.size') AS INTEGER),
+                                    CAST(json_extract(value, '$.tamanho') AS INTEGER)
+                                )
+                            END) FROM json_each(contratos)), 0)
+                        END AS file_size_bytes
+                    FROM normalized
+                    """
+                ),
+                {"workspace_id": workspace_id},
+            ).mappings()
+            return {
+                int(row["id"]): {
+                    "item_count": row["item_count"],
+                    "file_count": row["file_count"],
+                    "file_size_bytes": row["file_size_bytes"],
+                }
+                for row in rows
+            }
+        except Exception as exc:
+            logger.warning("Unable to project cached directory counts: %s", exc)
+            return {}
+
+    @classmethod
+    def _postgres_cached_counts(
+        cls, db: Session, workspace_id: str
+    ) -> Dict[int, Dict[str, Optional[int]]]:
+        """Project the same compact counts with PostgreSQL JSONB functions."""
+        bind = db.get_bind()
+        if bind is None or bind.dialect.name != "postgresql":
+            return {}
+        try:
+            rows = db.execute(
+                text(
+                    """
+                    WITH source AS (
+                        SELECT id,
+                            CASE WHEN pg_input_is_valid(NULLIF(metadata_json, ''), 'jsonb')
+                                THEN NULLIF(metadata_json, '')::jsonb END AS metadata,
+                            CASE WHEN pg_input_is_valid(NULLIF(arquivos_json, ''), 'jsonb')
+                                THEN NULLIF(arquivos_json, '')::jsonb END AS arquivos_raw,
+                            CASE WHEN pg_input_is_valid(NULLIF(atas_json, ''), 'jsonb')
+                                THEN NULLIF(atas_json, '')::jsonb END AS atas_raw,
+                            CASE WHEN pg_input_is_valid(NULLIF(contratos_json, ''), 'jsonb')
+                                THEN NULLIF(contratos_json, '')::jsonb END AS contratos_raw
+                        FROM workspace_candidates
+                        WHERE workspace_id = :workspace_id
+                    ), normalized AS (
+                        SELECT id, metadata,
+                            CASE
+                                WHEN arquivos_raw IS NULL THEN NULL
+                                WHEN jsonb_typeof(arquivos_raw) = 'array' THEN arquivos_raw
+                                ELSE COALESCE(
+                                    CASE WHEN jsonb_typeof(arquivos_raw -> 'files') = 'array'
+                                        THEN arquivos_raw -> 'files' END,
+                                    CASE WHEN jsonb_typeof(arquivos_raw -> 'arquivos') = 'array'
+                                        THEN arquivos_raw -> 'arquivos' END,
+                                    CASE WHEN jsonb_typeof(arquivos_raw -> 'documents') = 'array'
+                                        THEN arquivos_raw -> 'documents' END
+                                )
+                            END AS arquivos,
+                            CASE
+                                WHEN atas_raw IS NULL THEN NULL
+                                WHEN jsonb_typeof(atas_raw) = 'array' THEN atas_raw
+                                ELSE COALESCE(
+                                    CASE WHEN jsonb_typeof(atas_raw -> 'files') = 'array'
+                                        THEN atas_raw -> 'files' END,
+                                    CASE WHEN jsonb_typeof(atas_raw -> 'arquivos') = 'array'
+                                        THEN atas_raw -> 'arquivos' END,
+                                    CASE WHEN jsonb_typeof(atas_raw -> 'documents') = 'array'
+                                        THEN atas_raw -> 'documents' END
+                                )
+                            END AS atas,
+                            CASE
+                                WHEN contratos_raw IS NULL THEN NULL
+                                WHEN jsonb_typeof(contratos_raw) = 'array' THEN contratos_raw
+                                ELSE COALESCE(
+                                    CASE WHEN jsonb_typeof(contratos_raw -> 'files') = 'array'
+                                        THEN contratos_raw -> 'files' END,
+                                    CASE WHEN jsonb_typeof(contratos_raw -> 'arquivos') = 'array'
+                                        THEN contratos_raw -> 'arquivos' END,
+                                    CASE WHEN jsonb_typeof(contratos_raw -> 'documents') = 'array'
+                                        THEN contratos_raw -> 'documents' END
+                                )
+                            END AS contratos
+                        FROM source
+                    )
+                    SELECT id,
+                        CASE
+                            WHEN metadata IS NULL THEN NULL
+                            WHEN jsonb_typeof(metadata) = 'array' THEN jsonb_array_length(metadata)
+                            ELSE COALESCE(
+                                CASE WHEN jsonb_typeof(metadata -> 'itens') = 'array'
+                                    THEN jsonb_array_length(metadata -> 'itens') END,
+                                CASE WHEN jsonb_typeof(metadata -> 'items') = 'array'
+                                    THEN jsonb_array_length(metadata -> 'items') END,
+                                CASE WHEN jsonb_typeof(metadata -> 'line_items') = 'array'
+                                    THEN jsonb_array_length(metadata -> 'line_items') END
+                            )
+                        END AS item_count,
+                        CASE
+                            WHEN arquivos IS NULL AND atas IS NULL AND contratos IS NULL THEN NULL
+                            ELSE COALESCE(jsonb_array_length(arquivos), 0)
+                               + COALESCE(jsonb_array_length(atas), 0)
+                               + COALESCE(jsonb_array_length(contratos), 0)
+                        END AS file_count,
+                        CASE
+                            WHEN arquivos IS NULL AND atas IS NULL AND contratos IS NULL THEN NULL
+                            ELSE COALESCE((SELECT SUM(CASE
+                                WHEN jsonb_typeof(value) = 'number'
+                                    AND pg_input_is_valid(value #>> '{}', 'int8')
+                                    THEN (value #>> '{}')::bigint
+                                ELSE COALESCE(
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'original_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'original_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho_original', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho_original', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho', '')::bigint END
+                                )
+                            END) FROM jsonb_array_elements(arquivos)), 0)
+                            + COALESCE((SELECT SUM(CASE
+                                WHEN jsonb_typeof(value) = 'number'
+                                    AND pg_input_is_valid(value #>> '{}', 'int8')
+                                    THEN (value #>> '{}')::bigint
+                                ELSE COALESCE(
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'original_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'original_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho_original', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho_original', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho', '')::bigint END
+                                )
+                            END) FROM jsonb_array_elements(atas)), 0)
+                            + COALESCE((SELECT SUM(CASE
+                                WHEN jsonb_typeof(value) = 'number'
+                                    AND pg_input_is_valid(value #>> '{}', 'int8')
+                                    THEN (value #>> '{}')::bigint
+                                ELSE COALESCE(
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size_bytes', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size_bytes', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'file_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'file_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'original_size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'original_size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho_original', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho_original', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'size', ''), 'int8')
+                                        THEN NULLIF(value ->> 'size', '')::bigint END,
+                                    CASE WHEN pg_input_is_valid(NULLIF(value ->> 'tamanho', ''), 'int8')
+                                        THEN NULLIF(value ->> 'tamanho', '')::bigint END
+                                )
+                            END) FROM jsonb_array_elements(contratos)), 0)
+                        END AS file_size_bytes
+                    FROM normalized
+                    """
+                ),
+                {"workspace_id": workspace_id},
+            ).mappings()
+            return {
+                int(row["id"]): {
+                    "item_count": row["item_count"],
+                    "file_count": row["file_count"],
+                    "file_size_bytes": row["file_size_bytes"],
+                }
+                for row in rows
+            }
+        except Exception as exc:
+            logger.warning("Unable to project PostgreSQL directory counts: %s", exc)
+            return {}
+
+    @classmethod
+    def _directory_counts(
+        cls,
+        db: Session,
+        workspace_id: str,
+        candidates: Sequence[WorkspaceCandidate],
+    ) -> Dict[int, Dict[str, Optional[int]]]:
+        evidence_rows = (
+            db.query(PriceObservation.candidate_id, func.count(PriceObservation.id))
+            .filter(PriceObservation.workspace_id == workspace_id)
+            .group_by(PriceObservation.candidate_id)
+            .all()
+        )
+        evidence_by_candidate = {
+            candidate_id: int(count) for candidate_id, count in evidence_rows
+        }
+        sql_counts = cls._sqlite_cached_counts(db, workspace_id)
+        if not sql_counts:
+            sql_counts = cls._postgres_cached_counts(db, workspace_id)
+        return {
+            candidate.id: {
+                **sql_counts.get(
+                    candidate.id,
+                    {
+                        "item_count": getattr(candidate, "item_count", None),
+                        "file_count": getattr(candidate, "file_count", None),
+                        "file_size_bytes": getattr(candidate, "file_size_bytes", None),
+                    },
+                ),
+                "evidence_count": evidence_by_candidate.get(candidate.id, 0),
+            }
+            for candidate in candidates
+        }
+
+    def _focus_evidence(
+        self, db: Session, workspace_id: str, candidate_id: int
+    ) -> list[dict[str, Any]]:
+        observations = self._price_evidence_service.list_observations(
+            db, workspace_id, candidate_id=candidate_id
+        )
+        evidence = []
+        for observation in observations:
+            payload = self._price_evidence_service.observation_payload(observation)
+            # Assessments are revisioned and workspace-wide. Query only the
+            # focused observation so a large workspace cannot inflate a
+            # single candidate's Focus Packet assembly.
+            payload["assessments"] = [
+                self._price_evidence_service.assessment_payload(assessment)
+                for assessment in self._price_evidence_service.list_assessments(
+                    db, workspace_id, observation_id=observation.id
+                )
+            ]
+            evidence.append(payload)
+        return evidence
+
+    @staticmethod
+    def _relevant_memory(
+        workspace: Workspace, candidate: Optional[WorkspaceCandidate]
+    ) -> list[dict[str, Any]]:
+        """Read only bounded, allowlisted experiential-memory fields.
+
+        ``maestro_instructions`` and ``duvidas_pendentes`` are case/workflow
+        state, not experiential memory, so they must not be replayed here.
+        """
+        raw = getattr(workspace, "experiential_memory_json", None)
+        payload = WorkspaceService._json_payload(raw)
+        if payload is None:
+            return []
+        if isinstance(payload, Mapping):
+            # Memory is stored as a versioned envelope so future schemas can
+            # evolve without confusing it with a single memory entry.
+            entries = payload.get("entries", payload.get("memories", []))
+        else:
+            entries = payload
+        if not isinstance(entries, list):
+            return []
+        candidate_id = str(candidate.id) if candidate is not None else None
+        result: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            entry_candidate = entry.get("candidate_id")
+            if entry_candidate is not None and str(entry_candidate) != candidate_id:
+                continue
+            # Keep the public memory contract deliberately narrow.  The
+            # legacy ``instruction`` alias is normalized to ``insight``;
+            # arbitrary persisted keys (including private reasoning and
+            # provider payloads) never cross into model context.
+            insight = entry.get("insight", entry.get("instruction"))
+            if not isinstance(insight, str) or not insight.strip():
+                continue
+            projected: dict[str, Any] = {"insight": insight.strip()[:2000]}
+            category = entry.get("category")
+            if isinstance(category, str) and category.strip():
+                projected["category"] = category.strip()[:100]
+            created_at = entry.get("created_at", entry.get("timestamp"))
+            if created_at is not None and isinstance(
+                created_at, (str, int, float, bool)
+            ):
+                projected["created_at"] = str(created_at)
+            elif created_at is not None:
+                isoformat = getattr(created_at, "isoformat", None)
+                if callable(isoformat):
+                    projected["created_at"] = isoformat()
+            if entry_candidate is not None and isinstance(
+                entry_candidate, (str, int)
+            ):
+                projected["candidate_id"] = entry_candidate
+            if projected:
+                result.append(projected)
+            if len(result) >= 32:
+                break
+        return result
 
     @property
     def embedding_provider(self) -> HelBERTAEmbeddingProvider:
@@ -475,9 +1407,21 @@ class WorkspaceService:
                 query_text=descricao_necessidade,
             )
             if evaluation.discard:
-                cand.triagem_resultado = "DISCARD"
-                cand.triagem_justificativa = evaluation.justification
+                self._decision_service.record_quick_discard(
+                    db,
+                    workspace.id,
+                    cand.id,
+                    discarded=True,
+                    reason=evaluation.justification,
+                )
                 discarded_count += 1
+            else:
+                self._decision_service.record_quick_discard(
+                    db,
+                    workspace.id,
+                    cand.id,
+                    discarded=False,
+                )
 
         if discarded_count > 0:
             logger.info(f"Quick Discard: {discarded_count}/{total_candidates} candidatos descartados deterministicamente")
@@ -610,11 +1554,6 @@ class WorkspaceService:
         *,
         create_default: bool = True,
     ) -> Optional[WorkspaceConversation]:
-        # Older clients used the UI sentinel ``default`` instead of the
-        # durable conversation UUID. Treat it as an omitted identifier so
-        # streaming and history writes remain backward-compatible.
-        if conversation_id == "default":
-            conversation_id = None
         if conversation_id is None:
             if create_default:
                 conversation = self.ensure_default_conversation(db, workspace_id)
@@ -679,16 +1618,11 @@ class WorkspaceService:
         return conversation
 
     def _conversation_lease_is_active(
-        self,
-        db: Session,
-        workspace_id: str,
-        conversation: WorkspaceConversation,
-        lease: Optional[WorkspaceConversationLease] = None,
+        self, db: Session, workspace_id: str, conversation: WorkspaceConversation
     ) -> bool:
-        if lease is None:
-            lease = db.query(WorkspaceConversationLease).filter_by(
-                workspace_id=workspace_id
-            ).first()
+        lease = db.query(WorkspaceConversationLease).filter_by(
+            workspace_id=workspace_id
+        ).first()
         if lease is None:
             return False
         expires_at = lease.expires_at
@@ -705,197 +1639,51 @@ class WorkspaceService:
             conversation.sdk_conversation_id,
         }
 
-    @staticmethod
-    def _can_pin_directory_fd() -> bool:
-        return all(
-            (
-                hasattr(os, "O_DIRECTORY"),
-                hasattr(os, "O_NOFOLLOW"),
-                os.open in os.supports_dir_fd,
-                os.stat in os.supports_dir_fd,
-                os.unlink in os.supports_dir_fd,
-                _RMTREE_AVOIDS_SYMLINK_ATTACKS,
-            )
-        )
-
-    @staticmethod
-    def _rmtree_onerror(func, path, exc_info) -> None:
-        """Retry read-only removals, but make an otherwise swallowed cleanup error visible."""
-        try:
-            os.chmod(path, stat.S_IWRITE)
-            func(path)
-        except Exception as exc:
-            logger.warning("Failed to remove %s during pinned storage cleanup: %s", path, exc)
-
-    def _remove_pinned_descendant(self, workspace_root: Path, target: Path) -> None:
-        """Remove a contained target relative to a pinned, no-follow workspace fd."""
-        relative_target = target.relative_to(workspace_root)
-        if not relative_target.parts:
-            raise RuntimeError("workspace root must not be removed as a conversation target")
-
-        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        root_fd = os.open(workspace_root, directory_flags)
-        parent_fd = root_fd
-        try:
-            for component in relative_target.parts[:-1]:
-                before_open = os.stat(component, dir_fd=parent_fd, follow_symlinks=False)
-                if not stat.S_ISDIR(before_open.st_mode):
-                    raise RuntimeError(f"unsafe non-directory ancestor: {component}")
-                child_fd = os.open(component, directory_flags, dir_fd=parent_fd)
-                if not os.path.samestat(before_open, os.fstat(child_fd)):
-                    os.close(child_fd)
-                    raise RuntimeError(f"ancestor changed while opening: {component}")
-                if parent_fd != root_fd:
-                    os.close(parent_fd)
-                parent_fd = child_fd
-
-            name = relative_target.name
-            target_info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-            if stat.S_ISLNK(target_info.st_mode) or not stat.S_ISDIR(target_info.st_mode):
-                os.unlink(name, dir_fd=parent_fd)
-                return
-
-            shutil.rmtree(name, dir_fd=parent_fd, onerror=self._rmtree_onerror)
-        finally:
-            if parent_fd != root_fd:
-                os.close(parent_fd)
-            os.close(root_fd)
-
-    def _remove_revalidated_descendant(self, workspace_root: Path, target: Path) -> None:
-        """Fail closed when the platform cannot anchor cleanup to directory handles.
-
-        A pathname revalidation followed by ``os.replace`` or ``shutil.rmtree`` is
-        still vulnerable to a substitution between those operations. Retaining a
-        conversation's private AGY files is safe; recursively deleting a directory
-        that was swapped for a foreign target is not.
-        """
-        logger.warning(
-            "Skipping AGY storage cleanup for %s under %s: secure directory handles "
-            "with O_NOFOLLOW are unavailable; leaving the target intact to avoid a "
-            "pathname TOCTOU deletion race.",
-            target,
-            workspace_root,
-        )
-
-    def _remove_contained_path(self, workspace_root: Path, target: Path) -> None:
-        """Remove a non-root target while keeping cleanup rooted in the workspace."""
-        if self._can_pin_directory_fd():
-            self._remove_pinned_descendant(workspace_root, target)
-            return
-        self._remove_revalidated_descendant(workspace_root, target)
-
     def _remove_conversation_storage(
         self,
         workspace_id: str,
         conversation_id: str,
         storage_path: Optional[str],
+        *,
+        allow_workspace_root: bool = False,
     ) -> None:
         """Remove only a target under this workspace's AGY storage root."""
-        raw_target = Path(
+        target = Path(
             storage_path
             or self._conversation_storage_path(workspace_id, conversation_id)
-        )
-
-        try:
-            workspace_root = Path(
-                self._default_conversation_storage_path(workspace_id)
-            ).resolve()
-
-            # On platforms where a directory handle cannot anchor every
-            # descendant operation, retain the private cache. This branch is
-            # deliberately before pathname resolution/removal so cleanup
-            # cannot race a swapped foreign target.
-            if not self._can_pin_directory_fd():
-                self._remove_revalidated_descendant(workspace_root, raw_target)
-                return
-
-            # Check the unresolved path first so a symlink inside the workspace can
-            # be unlinked without traversing into its target.
-            if raw_target.is_symlink():
-                symlink_parent = raw_target.parent.resolve()
-                if (
-                    symlink_parent != workspace_root
-                    and workspace_root not in symlink_parent.parents
-                ):
-                    logger.warning(
-                        "Skipping unsafe AGY storage cleanup for conversation %s: foreign symlink %s",
-                        conversation_id,
-                        raw_target,
-                    )
-                    return
-                self._remove_contained_path(workspace_root, symlink_parent / raw_target.name)
-                return
-
-            if not raw_target.exists():
-                return
-
-            target = raw_target.resolve()
-
-            if target != workspace_root and workspace_root not in target.parents:
-                logger.warning(
-                    "Skipping unsafe AGY storage cleanup for conversation %s: %s",
-                    conversation_id,
-                    target,
-                )
-                return
-
-            if target == workspace_root:
-                logger.info(
-                    "Preserving legacy workspace AGY root while cleaning up conversation state: %s",
-                    target,
-                )
-                # Only remove identified AGY outputs directly at the root.
-                if target.exists() and target.is_dir():
-                    agy_assets = [
-                        ".system_generated",
-                        ".scratch",
-                        "trajectory.json",
-                        "trajectory.jsonl",
-                        "checkpoint.sqlite3",
-                    ]
-                    for asset in agy_assets:
-                        asset_path = target / asset
-                        if asset_path.exists() or asset_path.is_symlink():
-                            self._remove_contained_path(workspace_root, asset_path)
-                return
-
-            self._remove_contained_path(workspace_root, target)
-        except (OSError, RuntimeError) as exc:
-            logger.warning(
-                "Skipping AGY storage cleanup for conversation %s after filesystem race: %s",
-                conversation_id,
-                exc,
+        ).resolve()
+        workspace_root = Path(
+            self._default_conversation_storage_path(workspace_id)
+        ).resolve()
+        if target == workspace_root and not allow_workspace_root:
+            logger.info(
+                "Preserving legacy workspace AGY root while other conversations remain: %s",
+                target,
             )
+            return
+        if target != workspace_root and workspace_root not in target.parents:
+            logger.warning(
+                "Skipping unsafe AGY storage cleanup for conversation %s: %s",
+                conversation_id,
+                target,
+            )
+            return
+        if not target.exists():
+            return
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
 
     def delete_conversation(
         self, db: Session, workspace_id: str, conversation_id: str
     ) -> Optional[Dict[str, Any]]:
-        # The workspace row serializes deletion with lease acquisition, including the
-        # no-lease-yet case where locking only the lease row cannot protect us.
-        workspace = (
-            db.query(Workspace)
-            .filter_by(id=workspace_id)
-            .with_for_update()
-            .first()
-        )
-        if workspace is None:
-            return None
-        conversation = (
-            db.query(WorkspaceConversation)
-            .filter_by(workspace_id=workspace_id, id=conversation_id)
-            .with_for_update()
-            .first()
+        conversation = self.get_conversation(
+            db, workspace_id, conversation_id, create_default=False
         )
         if conversation is None:
             return None
-        lease = (
-            db.query(WorkspaceConversationLease)
-            .filter_by(workspace_id=workspace_id)
-            .with_for_update()
-            .first()
-        )
-        if self._conversation_lease_is_active(db, workspace_id, conversation, lease):
-            db.rollback()
+        if self._conversation_lease_is_active(db, workspace_id, conversation):
             raise ValueError("Não é possível excluir uma conversa com turno ativo.")
         deleted_conversation_id = conversation.id
         deleted_storage_path = conversation.sdk_storage_path
@@ -920,7 +1708,8 @@ class WorkspaceService:
                 workspace_id, replacement.id
             )
 
-        if was_default_conversation:
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace and was_default_conversation:
             workspace.sdk_conversation_id = replacement.sdk_conversation_id
             workspace.sdk_storage_path = replacement.sdk_storage_path
         db.delete(conversation)
@@ -929,6 +1718,7 @@ class WorkspaceService:
             workspace_id,
             deleted_conversation_id,
             deleted_storage_path,
+            allow_workspace_root=was_only_conversation,
         )
         db.refresh(replacement)
         return {
@@ -944,31 +1734,9 @@ class WorkspaceService:
         conversation_id: Optional[str] = None,
         ttl_seconds: int = 300,
     ) -> bool:
-        """Atomically reserve an existing conversation for one active turn."""
+        """Atomically reserve the default conversation for one active turn."""
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(seconds=ttl_seconds)
-        # Lock the stable workspace row before inspecting the lease. A lease row is
-        # absent on a first turn, so it alone cannot serialize acquisition with a
-        # concurrent delete.
-        workspace = (
-            db.query(Workspace)
-            .filter_by(id=workspace_id)
-            .with_for_update()
-            .first()
-        )
-        if workspace is None:
-            db.rollback()
-            return False
-        if conversation_id is not None:
-            conversation = (
-                db.query(WorkspaceConversation)
-                .filter_by(workspace_id=workspace_id, id=conversation_id)
-                .with_for_update()
-                .first()
-            )
-            if conversation is None:
-                db.rollback()
-                return False
         lease = (
             db.query(WorkspaceConversationLease)
             .filter_by(workspace_id=workspace_id)
@@ -1617,7 +2385,6 @@ class WorkspaceService:
             content = getattr(msg, "content", None) if hasattr(msg, "content") else (msg.get("content") if isinstance(msg, dict) else None)
             candidate_id = getattr(msg, "candidate_id", None) if hasattr(msg, "candidate_id") else (msg.get("candidate_id") if isinstance(msg, dict) else None)
             reasoning = getattr(msg, "reasoning", None) if hasattr(msg, "reasoning") else (msg.get("reasoning") if isinstance(msg, dict) else None)
-            turn_id = getattr(msg, "turn_id", None) if hasattr(msg, "turn_id") else (msg.get("turn_id") if isinstance(msg, dict) else None)
 
             chat_item = WorkspaceChat(
                 workspace_id=workspace_id,
@@ -1626,9 +2393,6 @@ class WorkspaceService:
                 role=role,
                 content=content,
                 reasoning=reasoning if role == "assistant" else None,
-                turn_id=(turn_id if role == "assistant" and isinstance(turn_id, str) and db.query(WorkspaceTurn).filter_by(
-                    id=turn_id, workspace_id=workspace_id, conversation_id=conversation.id
-                ).first() is not None else None),
             )
             db.add(chat_item)
             new_chats.append(chat_item)

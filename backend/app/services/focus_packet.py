@@ -94,6 +94,7 @@ class FocusPacket:
     files: list[Any] = field(default_factory=list)
     archive_manifest: Mapping[str, Any] = field(default_factory=dict)
     active_referential_revision: Optional[str] = None
+    extractions: list[Any] = field(default_factory=list)
     evidence: list[Any] = field(default_factory=list)
     analyses: list[Any] = field(default_factory=list)
     findings: list[Any] = field(default_factory=list)
@@ -108,6 +109,7 @@ class FocusPacket:
             "files": list(self.files),
             "archive_manifest": dict(self.archive_manifest),
             "active_referential_revision": self.active_referential_revision,
+            "extractions": list(self.extractions),
             "evidence": list(self.evidence),
             "analyses": list(self.analyses),
             "findings": list(self.findings),
@@ -258,6 +260,12 @@ class FocusPacketService:
             ),
             archive_manifest=_as_mapping(archive_manifest),
             active_referential_revision=active_revision,
+            extractions=_as_list(
+                loaded.get(
+                    "extractions",
+                    loaded.get("cached_extractions", loaded.get("extracoes", [])),
+                )
+            ),
             evidence=evidence,
             analyses=_as_list(loaded.get("analyses", loaded.get("analises", []))),
             findings=_as_list(
@@ -304,11 +312,9 @@ def _active_revision(loaded: Mapping[str, Any]) -> Optional[str]:
 def _stale_evidence(items: Sequence[Any], active_revision: Optional[str]) -> list[Any]:
     """Mark evidence from a previous referential revision as stale."""
 
-    result = []
-    for item in items:
+    def mark_item(item: Any) -> Any:
         if not isinstance(item, Mapping):
-            result.append(item)
-            continue
+            return item
         projected = dict(item)
         evidence_revision = projected.get(
             "referential_revision", projected.get("revision_id")
@@ -320,7 +326,18 @@ def _stale_evidence(items: Sequence[Any], active_revision: Optional[str]) -> lis
         ):
             projected["freshness"] = "stale"
             projected["stale"] = True
-        result.append(projected)
+
+        # Observations carry their revisioned comparability assessments as a
+        # nested list. Apply the same freshness contract at both levels so a
+        # current observation cannot make an old assessment look current.
+        for key in ("assessments", "avaliacoes", "comparability_assessments"):
+            if key in projected and isinstance(projected[key], (list, tuple)):
+                projected[key] = [mark_item(assessment) for assessment in projected[key]]
+        return projected
+
+    result = []
+    for item in items:
+        result.append(mark_item(item))
     return result
 
 

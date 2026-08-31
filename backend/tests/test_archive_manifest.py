@@ -84,6 +84,24 @@ def test_manifest_rejects_traversal_symlink_device_and_encrypted_members(tmp_pat
     assert manifest.member("safe.txt").sha256
 
 
+def test_manifest_counts_pages_for_pdf_members(tmp_path):
+    archive_path = tmp_path / "pdf-pages.zip"
+    pdf = (
+        b"%PDF-1.7\n"
+        b"1 0 obj << /Type /Page >> endobj\n"
+        b"2 0 obj << /Type /Pages /Count 2 >> endobj\n"
+        b"3 0 obj << /Type /Page >> endobj\n"
+    )
+    _zip(archive_path, [("documents/edital.pdf", pdf, {})])
+
+    member = ArchiveManifestInspector().inspect(archive_path).member(
+        "documents/edital.pdf"
+    )
+
+    assert member.page_count == 2
+    assert member.to_dict()["page_count"] == 2
+
+
 def test_manifest_enforces_member_bytes_depth_and_nested_archive_limits(tmp_path):
     nested_path = tmp_path / "nested.zip"
     with zipfile.ZipFile(nested_path, "w") as nested:

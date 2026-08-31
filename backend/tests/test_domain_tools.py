@@ -8,7 +8,9 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.tools import create_domain_tools
+from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import PriceEvidenceService
+from app.services.workspace_service import WorkspaceService
 
 @pytest.fixture
 def db_session():
@@ -47,6 +49,133 @@ def test_listar_candidatos_scopes_by_workspace(db_session):
 
     assert len(cands_ws1) == 1
     assert cands_ws1[0]["numero_controle_pncp"] == "111"
+
+
+def test_listar_candidatos_exposes_separate_decisions_without_legacy_discard_hiding(db_session):
+    ws = Workspace(id="ws-decisions", descricao_necessidade="WS", criterios_json="{}")
+    discarded = WorkspaceCandidate(
+        id=1,
+        workspace_id=ws.id,
+        numero_controle_pncp="discarded-legacy",
+        triagem_resultado="DISCARD",
+        user_flag="unapplicable",
+    )
+    reviewed = WorkspaceCandidate(
+        id=2,
+        workspace_id=ws.id,
+        numero_controle_pncp="reviewed",
+    )
+    db_session.add_all([ws, discarded, reviewed])
+    db_session.commit()
+
+    decisions = CandidateDecisionService()
+    decisions.record_quick_viability(
+        db_session, ws.id, reviewed.id, "viable", "Viável", actor="system"
+    )
+    decisions.record_semantic_triage(
+        db_session,
+        ws.id,
+        reviewed.id,
+        "PARTIAL",
+        "Revisar garantia",
+        "rev-1",
+    )
+    decisions.set_user_disposition(
+        db_session,
+        ws.id,
+        reviewed.id,
+        "prioritized",
+        "Usuário solicitou prioridade",
+        "user-1",
+        "rev-1",
+    )
+    decisions.set_analysis_lifecycle(
+        db_session,
+        ws.id,
+        reviewed.id,
+        "running",
+        "Análise iniciada",
+        actor="system",
+        referential_revision="rev-1",
+    )
+    decisions.set_evidence_eligibility(
+        db_session,
+        ws.id,
+        reviewed.id,
+        "partial",
+        "Fonte ainda incompleta",
+        "rev-1",
+    )
+
+    tools = {
+        tool.__name__: tool
+        for tool in create_domain_tools(db=db_session, workspace_id=ws.id)
+    }
+    listed = {candidate["id"]: candidate for candidate in tools["listar_candidatos"]()}
+
+    assert set(listed) == {discarded.id, reviewed.id}
+    assert listed[discarded.id]["triagem_resultado"] == "DISCARD"
+    assert listed[discarded.id]["quick_viability"] == "unknown"
+    assert listed[discarded.id]["user_disposition"] == "excluded"
+    assert listed[reviewed.id]["quick_viability"] == "viable"
+    assert listed[reviewed.id]["semantic_triage"] == "PARTIAL"
+    assert listed[reviewed.id]["user_disposition"] == "prioritized"
+    assert listed[reviewed.id]["analysis_lifecycle"] == "running"
+    assert listed[reviewed.id]["evidence_eligibility"] == "partial"
+    filtered = tools["listar_candidatos"](exclude_descartados=True)
+    assert [candidate["id"] for candidate in filtered] == [reviewed.id]
+    # Domain tools are consumed by Maestro and API serializers.
+    json.dumps(listed, ensure_ascii=False)
+
+
+def test_legacy_user_exclusion_survives_quick_viability_state_in_tool_and_directory(db_session):
+    ws = Workspace(id="ws-mixed-legacy", descricao_necessidade="WS", criterios_json="{}")
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=ws.id,
+        numero_controle_pncp="mixed-legacy",
+        user_flag="unapplicable",
+    )
+    db_session.add_all([ws, candidate])
+    db_session.commit()
+
+    CandidateDecisionService().record_quick_viability(
+        db_session, ws.id, candidate.id, "discarded", "Situação terminal"
+    )
+
+    tools = {
+        tool.__name__: tool
+        for tool in create_domain_tools(db=db_session, workspace_id=ws.id)
+    }
+    listed = tools["listar_candidatos"]()
+    assert listed[0]["quick_viability"] == "discarded"
+    assert listed[0]["user_disposition"] == "excluded"
+    assert tools["listar_candidatos"](exclude_descartados=True) == []
+
+    context = WorkspaceService().build_workspace_turn_context(db_session, ws.id)
+    assert context.directory.candidates[0].to_dict()["user_disposition"] == "excluded"
+
+
+def test_salvar_aprendizado_persists_bounded_experiential_memory(db_session):
+    ws = Workspace(id="ws-memory", descricao_necessidade="WS", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+
+    tools = {
+        tool.__name__: tool
+        for tool in create_domain_tools(db=db_session, workspace_id=ws.id)
+    }
+    result = tools["salvar_aprendizado"](
+        "Órgãos costumam publicar a ata após a homologação.", "modalidade"
+    )
+
+    assert result["status"] == "sucesso"
+    db_session.refresh(ws)
+    payload = json.loads(ws.experiential_memory_json)
+    assert payload["schema_version"] == 1
+    assert payload["entries"][0]["category"] == "modalidade"
+    assert payload["entries"][0]["insight"].startswith("Órgãos")
+
 
 def test_obter_detalhes_candidato(db_session):
     """Tool delegates enrichment to FileEnrichmentService."""

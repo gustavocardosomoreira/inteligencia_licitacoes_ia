@@ -1,10 +1,22 @@
 import os
 import json
 import logging
+from datetime import date, datetime, timezone
 from typing import List, Dict, Any, Optional, Union
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
+
+
+def _json_safe(value: Any) -> Any:
+    """Project domain values into the JSON-safe public tool boundary."""
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value
 
 
 from app.db.workspace_models import Workspace, WorkspaceCandidate
@@ -16,6 +28,7 @@ from app.integrations.pncp import PNCPClient
 from app.integrations.pncp_enums import CompositeFileId
 from app.services.file_enrichment import FileEnrichmentService
 from app.services.price_evidence_service import PriceEvidenceService
+from app.services.candidate_decision_service import CandidateDecisionService
 
 
 
@@ -39,16 +52,76 @@ def create_domain_tools(
     ingestion_svc = IngestionService(db_session=db, pncp_client=pncp_client)
     file_enrichment_svc = FileEnrichmentService(pncp_client=pncp_client, db=db)
     price_evidence_svc = PriceEvidenceService()
+    decision_svc = CandidateDecisionService()
+
+    memory_categories = {
+        "especificacao",
+        "modelagem",
+        "modalidade",
+        "geral",
+    }
+
+    def salvar_aprendizado(insight: str, categoria: str) -> Dict[str, Any]:
+        """Persist a bounded, reusable workspace-memory entry.
+
+        This projection is intentionally separate from Maestro instructions,
+        candidate decisions, and pending case questions.  The envelope is
+        versioned so future memory migrations can remain additive.
+        """
+        text = str(insight or "").strip()
+        category = str(categoria or "").strip().lower()
+        if not text:
+            return {"status": "erro", "erro": "insight é obrigatório"}
+        if category not in memory_categories:
+            return {
+                "status": "erro",
+                "erro": "categoria inválida",
+                "categorias": sorted(memory_categories),
+            }
+        workspace = db.query(Workspace).filter_by(id=workspace_id).first()
+        if workspace is None:
+            return {"status": "erro", "erro": "Workspace não encontrado"}
+        payload = workspace.experiential_memory_json
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+        entries = payload.get("entries", []) if isinstance(payload, dict) else []
+        if not isinstance(entries, list):
+            entries = []
+        entries = [entry for entry in entries if isinstance(entry, dict)][-31:]
+        entries.append(
+            {
+                "category": category,
+                "insight": text[:2000],
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        workspace.experiential_memory_json = json.dumps(
+            {"schema_version": 1, "entries": entries},
+            ensure_ascii=False,
+        )
+        db.commit()
+        return {
+            "status": "sucesso",
+            "workspace_id": workspace_id,
+            "categoria": category,
+            "entries": len(entries),
+        }
 
     def listar_candidatos(
         potencial: Optional[str] = None,
         status: Optional[str] = None,
         situacao: Optional[str] = None,
-        exclude_descartados: bool = True
+        exclude_descartados: bool = False
     ) -> List[Dict[str, Any]]:
         """
-        Lista todos os candidatos cadastrados no workspace com seus metadados e status de análise.
-        Por padrão, exclui candidatos descartados pelo Quick Discard (triagem_resultado=DISCARD).
+        Lista candidatos com as cinco dimensões de decisão independentes.
+
+        ``triagem_resultado`` is retained as a legacy field for compatibility,
+        but it never hides a candidate. If callers explicitly request an
+        exclusion, only the reversible user disposition is filtered.
         """
         query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
         if potencial:
@@ -57,27 +130,91 @@ def create_domain_tools(
             query = query.filter_by(analise_profunda_status=status)
         if situacao:
             query = query.filter_by(situacao=situacao)
-        if exclude_descartados:
-            query = query.filter(
-                (WorkspaceCandidate.triagem_resultado != "DISCARD") |
-                (WorkspaceCandidate.triagem_resultado.is_(None))
-            )
-            
         candidates = query.all()
-        return [
-            {
-                "id": c.id,
-                "numero_controle_pncp": c.numero_controle_pncp,
-                "orgao_nome": c.orgao_nome,
-                "uf": c.uf,
-                "valor_estimado": c.valor_estimado,
-                "potencial_aprofundamento": c.potencial_aprofundamento,
-                "triagem_resultado": c.triagem_resultado,
-                "analise_profunda_status": c.analise_profunda_status,
-                "situacao": c.situacao,
-            }
-            for c in candidates
-        ]
+        states = {
+            state.candidate_id: _json_safe(decision_svc.state_payload(state))
+            for state in decision_svc.list_states(db, workspace_id)
+        }
+        result = []
+        for candidate in candidates:
+            state = states.get(candidate.id, {})
+            legacy_disposition = {
+                "applicable": "prioritized",
+                "prioritized": "prioritized",
+                "unapplicable": "excluded",
+                "excluded": "excluded",
+            }.get((candidate.user_flag or "").strip().lower(), "neutral")
+            explicit_disposition = any(
+                state.get(field) is not None
+                for field in (
+                    "disposition_reason",
+                    "disposition_actor",
+                    "disposition_at",
+                    "disposition_referential_revision",
+                )
+            )
+            effective_disposition = state.get("user_disposition")
+            if effective_disposition in (None, "neutral") and not explicit_disposition:
+                effective_disposition = legacy_disposition
+            if exclude_descartados and effective_disposition == "excluded":
+                continue
+            result.append(
+                {
+                    "id": candidate.id,
+                    "numero_controle_pncp": candidate.numero_controle_pncp,
+                    "orgao_nome": candidate.orgao_nome,
+                    "uf": candidate.uf,
+                    "valor_estimado": candidate.valor_estimado,
+                    "potencial_aprofundamento": candidate.potencial_aprofundamento,
+                    # Legacy value remains visible for callers migrating to
+                    # the independent dimensions below.
+                    "triagem_resultado": candidate.triagem_resultado,
+                    "analise_profunda_status": candidate.analise_profunda_status,
+                    "situacao": candidate.situacao,
+                    "quick_viability": state.get("quick_viability", "unknown"),
+                    "quick_viability_reason": state.get("quick_viability_reason"),
+                    "quick_viability_at": state.get("quick_viability_at"),
+                    "semantic_triage": state.get("semantic_triage", "unknown"),
+                    "semantic_triage_rationale": state.get("semantic_triage_rationale"),
+                    "semantic_triage_at": state.get("semantic_triage_at"),
+                    "semantic_triage_referential_revision": state.get(
+                        "semantic_triage_referential_revision"
+                    ),
+                    "user_disposition": effective_disposition,
+                    "disposition_reason": state.get("disposition_reason"),
+                    "disposition_actor": state.get("disposition_actor"),
+                    "disposition_at": state.get("disposition_at") or (
+                        candidate.user_flag_at.isoformat()
+                        if candidate.user_flag_at is not None and not state
+                        else None
+                    ),
+                    "disposition_referential_revision": state.get(
+                        "disposition_referential_revision"
+                    ),
+                    "analysis_lifecycle": state.get(
+                        "analysis_lifecycle", "not_started"
+                    ),
+                    "analysis_lifecycle_reason": state.get("analysis_lifecycle_reason"),
+                    "analysis_lifecycle_at": state.get("analysis_lifecycle_at"),
+                    "analysis_lifecycle_referential_revision": state.get(
+                        "analysis_lifecycle_referential_revision"
+                    ),
+                    "evidence_eligibility": state.get(
+                        "evidence_eligibility", "unknown"
+                    ),
+                    "evidence_eligibility_reason": state.get(
+                        "evidence_eligibility_reason"
+                    ),
+                    "evidence_eligibility_at": state.get("evidence_eligibility_at"),
+                    "evidence_eligibility_referential_revision": state.get(
+                        "evidence_eligibility_referential_revision"
+                    ),
+                    "current_referential_revision": state.get(
+                        "current_referential_revision"
+                    ),
+                }
+            )
+        return result
 
     def obter_detalhes_candidato(candidate_id: int) -> Dict[str, Any]:
         """
@@ -1117,6 +1254,7 @@ def create_domain_tools(
         }
 
     return [
+        salvar_aprendizado,
         listar_candidatos,
         obter_detalhes_candidato,
         ler_documento,

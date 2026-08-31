@@ -170,6 +170,30 @@ def test_focus_packet_marks_evidence_from_old_referential_stale():
     assert "stale" not in packet.evidence[1]
 
 
+def test_focus_packet_marks_nested_assessments_from_old_referential_stale():
+    packet = FocusPacketService().build(
+        _directory_entry(),
+        lambda _candidate_id: {
+            "active_referential_revision": "rev-2",
+            "evidence": [
+                {
+                    "id": "observation-1",
+                    "referential_revision": "rev-2",
+                    "assessments": [
+                        {"id": "assessment-old", "referential_revision": "rev-1"},
+                        {"id": "assessment-current", "referential_revision": "rev-2"},
+                    ],
+                }
+            ],
+        },
+    )
+
+    assessments = packet.evidence[0]["assessments"]
+    assert assessments[0]["stale"] is True
+    assert assessments[0]["freshness"] == "stale"
+    assert "stale" not in assessments[1]
+
+
 def test_focus_packet_keeps_compact_child_findings_with_citations_only():
     packet = FocusPacketService().build(
         _directory_entry(),

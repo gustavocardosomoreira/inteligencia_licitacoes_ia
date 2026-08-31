@@ -4,7 +4,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
-from app.db.workspace_models import Workspace, WorkspaceChat
+from app.db.workspace_models import Workspace, WorkspaceCandidate, WorkspaceChat
 from app.domain.models import ContratacaoPNCP
 from app.services.workspace_service import WorkspaceService
 
@@ -61,6 +61,38 @@ def test_create_workspace(db_session, mock_ingestion):
     candidates = service.get_candidates(db_session, ws.id)
     assert len(candidates) == 2
     assert candidates[0].numero_controle_pncp == "00000000000191-1-000001/2026"
+
+
+def test_create_workspace_quick_discard_stays_separate_from_semantic_triage(db_session):
+    ingestion = MagicMock()
+    ingestion.buscar_lista_contratacoes.return_value = [
+        ContratacaoPNCP(
+            numero_controle_pncp="00000000000191-1-000099/2026",
+            orgao_nome="Prefeitura de SP",
+            title="Aquisição de água mineral",
+            description="Fornecimento de água mineral",
+            valorTotalEstimado=50000.0,
+            data_publicacao_pncp="2026-07-01",
+            modalidade_id=1,
+            uf="SP",
+            situacao="CANCELADA",
+        )
+    ]
+    service = WorkspaceService(ingestion_service=ingestion)
+
+    ws = service.create_workspace(
+        db=db_session,
+        descricao_necessidade="Água mineral",
+        criterios={"objeto": "água mineral"},
+        max_pncp_results=10,
+    )
+
+    candidate = db_session.query(WorkspaceCandidate).filter_by(workspace_id=ws.id).one()
+    state = service.decision_service.get_state(db_session, ws.id, candidate.id)
+    assert state is not None
+    assert state.quick_viability == "discarded"
+    assert state.quick_viability_reason
+    assert candidate.triagem_resultado is None
 
 def test_save_workspace_chat_history_rejects_invalid_sdk_identity(db_session, mock_ingestion):
     service = WorkspaceService(ingestion_service=mock_ingestion)

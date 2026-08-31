@@ -2,6 +2,8 @@
 
 import json
 import os
+import zipfile
+from types import SimpleNamespace
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
@@ -10,6 +12,8 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.db.price_evidence_models import PriceComparabilityAssessment, PriceObservation
+from app.services.price_evidence_service import PriceEvidenceService
 from app.services.workspace_service import WorkspaceService
 from app.domain.agent_contract import AgentInputContext
 from app.services.maestro_agent import MaestroAgentService
@@ -88,6 +92,26 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
     )
     assert agent_context.metadata["workspace_context"].focus_packet.candidate["candidate_id"] == "1"
 
+    ordinary = _workspace_agent_context(
+        workspace,
+        "continue a pesquisa",
+        db=db,
+        service=WorkspaceService(),
+    )
+    ordinary_packet = ordinary.metadata["workspace_context"].focus_packet
+    assert ordinary_packet is None
+
+    autonomous = _workspace_agent_context(
+        workspace,
+        "execute the selected autonomous focus",
+        db=db,
+        service=WorkspaceService(),
+        autonomous_candidate_id=2,
+    )
+    autonomous_packet = autonomous.metadata["workspace_context"].focus_packet
+    assert autonomous_packet is not None
+    assert autonomous_packet.candidate["candidate_id"] == "2"
+
 
 def test_workspace_directory_normalizes_legacy_decision_fields():
     db = _database()
@@ -153,6 +177,582 @@ def test_workspace_candidate_queue_uses_independent_decision_priority():
     )
 
     assert [candidate.id for candidate in service.get_candidates(db, workspace.id)] == [22, 21]
+
+
+def test_autonomous_chooser_honors_explicit_reintroduction_of_legacy_exclusion():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-autonomous-reintroduced",
+        descricao_necessidade="Monitores",
+        criterios_json="{}",
+    )
+    reintroduced = WorkspaceCandidate(
+        id=31,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-31",
+        user_flag="unapplicable",
+        es_rank=1,
+    )
+    fallback = WorkspaceCandidate(
+        id=32,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-32",
+        es_rank=2,
+    )
+    db.add_all([workspace, reintroduced, fallback])
+    db.commit()
+    service = WorkspaceService()
+    service.decision_service.record_quick_viability(
+        db, workspace.id, reintroduced.id, "viable", "Revisão solicitada"
+    )
+    service.decision_service.record_quick_viability(
+        db, workspace.id, fallback.id, "viable", "Revisão solicitada"
+    )
+    service.decision_service.reintroduce_candidate(
+        db,
+        workspace.id,
+        reintroduced.id,
+        "Usuário reintroduziu o candidato",
+        "user-1",
+        "rev-1",
+    )
+
+    assert service.choose_autonomous_candidate_id(db, workspace.id) == reintroduced.id
+
+
+def test_autonomous_chooser_maps_legacy_applicable_to_priority_with_state():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-autonomous-legacy-priority",
+        descricao_necessidade="Monitores",
+        criterios_json="{}",
+    )
+    prioritized = WorkspaceCandidate(
+        id=41,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-41",
+        user_flag="applicable",
+        es_rank=2,
+    )
+    natural = WorkspaceCandidate(
+        id=42,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-42",
+        es_rank=1,
+    )
+    db.add_all([workspace, prioritized, natural])
+    db.commit()
+    service = WorkspaceService()
+    for candidate in (prioritized, natural):
+        service.decision_service.record_quick_viability(
+            db, workspace.id, candidate.id, "viable", "Metadados disponíveis"
+        )
+
+    assert service.choose_autonomous_candidate_id(db, workspace.id) == prioritized.id
+
+
+def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_memory():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-context-details",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+        maestro_instructions=(
+            "Regra global: preserve fontes oficiais.\n"
+            "[CANDIDATO 1] Decisão: aprovar — escopo confirmado\n"
+            "[CANDIDATO 2] Decisão: rejeitar — fora do escopo"
+        ),
+        experiential_memory_json=json.dumps(
+            {
+                "schema_version": 1,
+                "entries": [
+                    {"scope": "workspace", "instruction": "Regra global: preserve fontes oficiais."},
+                    {"candidate_id": 1, "scope": "candidate", "instruction": "CANDIDATO 1"},
+                    {"candidate_id": 2, "scope": "candidate", "instruction": "CANDIDATO 2"},
+                ],
+            }
+        ),
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-context-1",
+        title="Computador",
+        metadata_json=json.dumps(
+            {"itens": [{"descricao": "CPU"}, {"descricao": "Monitor"}]}
+        ),
+        arquivos_json=json.dumps([{"id": 1, "size_bytes": 100}]),
+        atas_json=json.dumps([{"id": 2, "size_bytes": 200}]),
+        contratos_json=json.dumps([{"id": 3, "size_bytes": 300}]),
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    service = WorkspaceService()
+    service.decision_service.record_quick_viability(
+        db, workspace.id, candidate.id, "viable", "Metadados suficientes"
+    )
+    evidence = PriceEvidenceService().create_observation(
+        db,
+        workspace.id,
+        candidate.id,
+        source_identity="source-context-1",
+        source_reference="source-context-1/item-1",
+        item_key="item-1",
+        description="CPU",
+        quantity=1,
+        unit="UN",
+        unit_price=1000,
+        evidence_quote="CPU — R$ 1.000,00",
+        verification_state="verified",
+    )
+
+    context = service.build_workspace_turn_context(
+        db,
+        workspace.id,
+        selected_candidate_id=candidate.id,
+    )
+    card = context.directory.candidates[0].to_dict()
+    assert card["quick_viability"] == "viable"
+    assert card["item_count"] == 2
+    assert card["file_count"] == 3
+    assert card["file_size_bytes"] == 600
+    assert card["evidence_count"] == 1
+    assert context.directory.statistics["total_items"] == 2
+    assert context.directory.statistics["total_files"] == 3
+    assert context.directory.statistics["total_evidence"] == 1
+    assert context.directory.statistics["quick_viability_counts"]["viable"] == 1
+
+    packet = context.focus_packet
+    assert packet is not None
+    assert packet.evidence[0]["id"] == evidence.id
+    memory = json.dumps(packet.memory, ensure_ascii=False)
+    assert "Regra global" in memory
+    assert "CANDIDATO 1" in memory
+    assert "CANDIDATO 2" not in memory
+
+
+def test_focus_packet_hydrates_cached_extractions_and_uncached_files():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-focus-cache",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-focus-cache-1",
+        metadata_json=json.dumps(
+            {
+                "itens": [{"descricao": "CPU"}],
+                "extractions": [{"item": "CPU", "confidence": 0.9}],
+            }
+        ),
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    ingestion = SimpleNamespace(
+        buscar_arquivos_com_cache=lambda _pncp: [
+            {
+                "name": "edital.pdf",
+                "type": "application/pdf",
+                "cache_state": "fetched",
+                "page_count": 4,
+            }
+        ]
+    )
+    service = WorkspaceService(ingestion_service=ingestion)
+    context = service.build_workspace_turn_context(
+        db,
+        workspace.id,
+        selected_candidate_id=candidate.id,
+    )
+
+    packet = context.focus_packet
+    assert packet is not None
+    assert packet.extractions == [{"item": "CPU", "confidence": 0.9}]
+    assert packet.files[0]["name"] == "edital.pdf"
+    assert packet.files[0]["page_count"] == 4
+
+
+def test_focus_packet_materializes_remote_archive_and_exposes_deferred_state(tmp_path):
+    db = _database()
+    workspace = Workspace(
+        id="workspace-focus-remote-archive",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-focus-remote-archive-1",
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    archive_path = tmp_path / "anexos.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("edital.pdf", b"%PDF-1.4")
+
+    class StubIngestion:
+        def buscar_arquivos_com_cache(self, _pncp):
+            return [
+                {
+                    "id": 7,
+                    "name": "anexos.zip",
+                    "url": "https://example.test/anexos.zip",
+                    "type": "application/zip",
+                }
+            ]
+
+        def download_e_armazenar_arquivo(self, **kwargs):
+            assert kwargs["url_direta"] == "https://example.test/anexos.zip"
+            return str(archive_path)
+
+    packet = WorkspaceService(ingestion_service=StubIngestion()).build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert packet.files[0]["cache_state"] == "downloaded"
+    assert packet.files[0]["archive_status"] == "ok"
+    assert packet.archive_manifest["status"] == "ok"
+    assert packet.archive_manifest["source_url"] == "https://example.test/anexos.zip"
+    assert packet.archive_manifest["members"][0]["path"] == "edital.pdf"
+
+
+def test_focus_packet_routes_cached_ata_archive_with_source_type_ata(tmp_path):
+    db = _database()
+    workspace = Workspace(
+        id="workspace-focus-ata-archive",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-focus-ata-archive-1",
+        atas_json=json.dumps(
+            [
+                {
+                    "id": 9,
+                    "name": "ata.zip",
+                    "url": "https://example.test/ata.zip",
+                    "type": "application/zip",
+                }
+            ]
+        ),
+        contratos_json=json.dumps(
+            [
+                {
+                    "id": 10,
+                    "name": "contrato.zip",
+                    "url": "https://example.test/contrato.zip",
+                    "type": "application/zip",
+                }
+            ]
+        ),
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    archive_path = tmp_path / "ata.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("ata.pdf", b"%PDF-1.4")
+    calls = []
+
+    class StubIngestion:
+        def buscar_arquivos_com_cache(self, _pncp):
+            return []
+
+        def download_e_armazenar_arquivo(self, **kwargs):
+            calls.append(kwargs)
+            return str(archive_path)
+
+    packet = WorkspaceService(ingestion_service=StubIngestion()).build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert {call["source_type"] for call in calls} == {"ata", "contrato"}
+    assert {
+        manifest["source_name"] for manifest in packet.archive_manifest["archives"]
+    } == {"ata.zip", "contrato.zip"}
+
+
+def test_focus_packet_normalizes_unknown_cached_source_type_before_download(tmp_path):
+    db = _database()
+    workspace = Workspace(
+        id="workspace-focus-unknown-source-type",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-focus-unknown-source-type-1",
+        arquivos_json=json.dumps(
+            [
+                {
+                    "id": 11,
+                    "name": "desconhecido.zip",
+                    "url": "https://example.test/desconhecido.zip",
+                    "type": "application/zip",
+                    "source_type": "unknown-source",
+                }
+            ]
+        ),
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    archive_path = tmp_path / "desconhecido.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("edital.pdf", b"%PDF-1.4")
+    calls = []
+
+    class StubIngestion:
+        def buscar_arquivos_com_cache(self, _pncp):
+            return []
+
+        def download_e_armazenar_arquivo(self, **kwargs):
+            calls.append(kwargs)
+            return str(archive_path)
+
+    packet = WorkspaceService(ingestion_service=StubIngestion()).build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert calls[0]["source_type"] == "contratacao"
+    assert packet.files[0]["source_type"] == "contratacao"
+
+
+def test_focus_packet_memory_allows_only_bounded_experiential_fields():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-memory-safe-projection",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+        experiential_memory_json=json.dumps(
+            {
+                "schema_version": 1,
+                "entries": [
+                    {
+                        "category": "geral",
+                        "insight": "Use fontes oficiais.",
+                        "created_at": "2026-08-30T00:00:00+00:00",
+                        "candidate_id": 1,
+                        "raciocinio_comparacao": "não expor",
+                        "provider_payload": {"token": "não expor"},
+                        "unexpected": "não projetar",
+                    }
+                ],
+            }
+        ),
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-memory-safe-1",
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    packet = WorkspaceService().build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert packet.memory == [
+        {
+            "category": "geral",
+            "insight": "Use fontes oficiais.",
+            "created_at": "2026-08-30T00:00:00+00:00",
+            "candidate_id": 1,
+        }
+    ]
+
+
+def test_focus_packet_projects_persisted_child_findings_with_citations():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-child-findings",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-child-findings-1",
+        metadata_json=json.dumps({"itens": []}),
+        arquivos_json=json.dumps([]),
+        analise_profunda_json=json.dumps(
+            {
+                "score": 88,
+                "findings": [
+                    {
+                        "summary": "Prazo de entrega identificado.",
+                        "citations": [{"file": "tr.pdf", "page": 4}],
+                        "document_text": "não projetar",
+                        "provider_payload": {"secret": "não projetar"},
+                    }
+                ],
+            }
+        ),
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    packet = WorkspaceService().build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert packet.findings == [
+        {
+            "summary": "Prazo de entrega identificado.",
+            "citations": [{"file": "tr.pdf", "page": 4}],
+        }
+    ]
+
+
+def test_focus_packet_uses_evidence_revision_without_decision_state():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-evidence-revision-fallback",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-evidence-revision-fallback-1",
+        metadata_json=json.dumps({"itens": []}),
+        arquivos_json=json.dumps([]),
+    )
+    observation = PriceObservation(
+        id="observation-evidence-revision-fallback",
+        workspace_id=workspace.id,
+        candidate_id=candidate.id,
+        source_identity="source-1",
+        item_key="item-1",
+        description="Computador",
+        unit="un",
+        total_price=100.0,
+        price_basis="homologated",
+        evidence_quote="Preço comprovado",
+        verification_state="verified",
+    )
+    assessment = PriceComparabilityAssessment(
+        id="assessment-evidence-revision-fallback",
+        workspace_id=workspace.id,
+        observation_id=observation.id,
+        referential_revision="rev-evidence-1",
+        score=90.0,
+        comparability_status="direct",
+        report_visibility="primary",
+        eligible_for_statistics=True,
+        evidence_satisfied=True,
+        unit_understood=True,
+        price_basis_accepted=True,
+        rationale="Comparável",
+    )
+    db.add_all([workspace, candidate, observation, assessment])
+    db.commit()
+
+    packet = WorkspaceService().build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert packet.active_referential_revision == "rev-evidence-1"
+    assert packet.evidence[0]["assessments"][0]["referential_revision"] == "rev-evidence-1"
+
+
+def test_focus_packet_marks_unavailable_remote_archive_deferred():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-focus-remote-archive-deferred",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    candidate = WorkspaceCandidate(
+        id=1,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-focus-remote-archive-deferred-1",
+    )
+    db.add_all([workspace, candidate])
+    db.commit()
+
+    class StubIngestion:
+        def buscar_arquivos_com_cache(self, _pncp):
+            return [
+                {
+                    "id": 8,
+                    "name": "anexos.7z",
+                    "url": "https://example.test/anexos.7z",
+                    "type": "application/x-7z-compressed",
+                }
+            ]
+
+        def download_e_armazenar_arquivo(self, **_kwargs):
+            return None
+
+    packet = WorkspaceService(ingestion_service=StubIngestion()).build_workspace_turn_context(
+        db, workspace.id, selected_candidate_id=candidate.id
+    ).focus_packet
+
+    assert packet is not None
+    assert packet.files[0]["cache_state"] == "deferred"
+    assert packet.files[0]["archive_status"] == "deferred"
+    assert packet.archive_manifest["status"] == "deferred"
+    assert packet.archive_manifest["archive_type"] == "7z"
+    assert packet.archive_manifest["source_url"] == "https://example.test/anexos.7z"
+
+
+def test_workspace_agent_context_hydrates_only_explicit_autonomous_candidate():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-explicit-autonomous",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    db.add_all(
+        [
+            workspace,
+            WorkspaceCandidate(
+                id=1,
+                workspace_id=workspace.id,
+                numero_controle_pncp="pncp-explicit-1",
+            ),
+        ]
+    )
+    db.commit()
+    service = WorkspaceService()
+
+    ordinary = _workspace_agent_context(
+        workspace,
+        "mostre o panorama",
+        db=db,
+        service=service,
+    )
+    assert ordinary.metadata["workspace_context"].focus_packet is None
+
+    autonomous = _workspace_agent_context(
+        workspace,
+        "continue pelo candidato escolhido",
+        db=db,
+        service=service,
+        autonomous_candidate_id=1,
+    )
+    assert autonomous.metadata["workspace_context"].focus_packet is not None
+    assert (
+        autonomous.metadata["workspace_context"].focus_packet.candidate["candidate_id"]
+        == "1"
+    )
 
 
 def test_maestro_prompt_receives_one_safe_workspace_context_projection():
