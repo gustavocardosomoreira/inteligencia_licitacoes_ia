@@ -1,9 +1,12 @@
 import json
 import logging
+import os
 import shutil
+import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Dict, Any, Optional
+from uuid import uuid4
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -24,6 +27,7 @@ from app.services.embeddings import HelBERTAEmbeddingProvider
 from app.domain.procurement_repository import PNCPProcurementRepository
 
 logger = logging.getLogger(__name__)
+_RMTREE_AVOIDS_SYMLINK_ATTACKS = shutil.rmtree.avoids_symlink_attacks
 
 class WorkspaceService:
     CONVERSATION_TITLE_MAX_LENGTH = 120
@@ -455,15 +459,13 @@ class WorkspaceService:
 
     def _safe_remove_path(self, path: Path) -> None:
         """Remove a file, dir, or symlink without crashing the API, handling locked/RO files."""
-        import os
-        import stat
-        
+
         def on_rm_error(func, p, exc_info):
             try:
                 os.chmod(p, stat.S_IWRITE)
                 func(p)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to remove %s while cleaning %s: %s", p, path, exc)
 
         try:
             if path.is_symlink():
@@ -484,6 +486,126 @@ class WorkspaceService:
             pass
         except Exception as e:
             logger.warning("Failed to safely remove %s: %s", path, e)
+
+    @staticmethod
+    def _path_identity(path: Path) -> tuple[int, int, int]:
+        """Return the non-following filesystem identity used to detect substitutions."""
+        metadata = path.lstat()
+        return metadata.st_dev, metadata.st_ino, stat.S_IFMT(metadata.st_mode)
+
+    @classmethod
+    def _path_and_ancestors_match(
+        cls,
+        expected: dict[Path, tuple[int, int, int]],
+    ) -> bool:
+        """Fail closed if the target or any contained ancestor was replaced."""
+        for path, identity in expected.items():
+            try:
+                if cls._path_identity(path) != identity:
+                    return False
+            except OSError:
+                return False
+        return True
+
+    @staticmethod
+    def _can_pin_directory_fd() -> bool:
+        return all(
+            (
+                hasattr(os, "O_DIRECTORY"),
+                hasattr(os, "O_NOFOLLOW"),
+                os.open in os.supports_dir_fd,
+                os.stat in os.supports_dir_fd,
+                os.unlink in os.supports_dir_fd,
+                _RMTREE_AVOIDS_SYMLINK_ATTACKS,
+            )
+        )
+
+    @staticmethod
+    def _rmtree_onerror(func, path, exc_info) -> None:
+        """Retry read-only removals, but make an otherwise swallowed cleanup error visible."""
+        try:
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
+        except Exception as exc:
+            logger.warning("Failed to remove %s during pinned storage cleanup: %s", path, exc)
+
+    def _remove_pinned_descendant(self, workspace_root: Path, target: Path) -> None:
+        """Remove a contained target relative to a pinned, no-follow workspace fd."""
+        relative_target = target.relative_to(workspace_root)
+        if not relative_target.parts:
+            raise RuntimeError("workspace root must not be removed as a conversation target")
+
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        root_fd = os.open(workspace_root, directory_flags)
+        parent_fd = root_fd
+        try:
+            for component in relative_target.parts[:-1]:
+                before_open = os.stat(component, dir_fd=parent_fd, follow_symlinks=False)
+                if not stat.S_ISDIR(before_open.st_mode):
+                    raise RuntimeError(f"unsafe non-directory ancestor: {component}")
+                child_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+                if not os.path.samestat(before_open, os.fstat(child_fd)):
+                    os.close(child_fd)
+                    raise RuntimeError(f"ancestor changed while opening: {component}")
+                if parent_fd != root_fd:
+                    os.close(parent_fd)
+                parent_fd = child_fd
+
+            name = relative_target.name
+            target_info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if stat.S_ISLNK(target_info.st_mode) or not stat.S_ISDIR(target_info.st_mode):
+                os.unlink(name, dir_fd=parent_fd)
+                return
+
+            shutil.rmtree(name, dir_fd=parent_fd, onerror=self._rmtree_onerror)
+        finally:
+            if parent_fd != root_fd:
+                os.close(parent_fd)
+            os.close(root_fd)
+
+    def _remove_revalidated_descendant(self, workspace_root: Path, target: Path) -> None:
+        """Best-effort fallback where the platform cannot pin directory descriptors.
+
+        The target is moved into a fresh private staging directory before recursive
+        deletion. Revalidating every contained ancestor immediately before that move
+        fails closed on observed substitutions and prevents a later rmtree from
+        resolving the original conversation path.
+        """
+        expected: dict[Path, tuple[int, int, int]] = {}
+        current = target
+        while True:
+            expected[current] = self._path_identity(current)
+            if current == workspace_root:
+                break
+            current = current.parent
+
+        if not self._path_and_ancestors_match(expected):
+            logger.warning("Skipping AGY storage cleanup because its path identity changed: %s", target)
+            return
+
+        staging_root = target.parent / f".agy-cleanup-{uuid4().hex}"
+        try:
+            os.mkdir(staging_root)
+            staging_target = staging_root / target.name
+            if not self._path_and_ancestors_match(expected):
+                logger.warning("Skipping AGY storage cleanup because its path changed before isolation: %s", target)
+                os.rmdir(staging_root)
+                return
+            os.replace(target, staging_target)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            logger.warning("Skipping AGY storage cleanup after failed path isolation for %s: %s", target, exc)
+            return
+
+        self._safe_remove_path(staging_root)
+
+    def _remove_contained_path(self, workspace_root: Path, target: Path) -> None:
+        """Remove a non-root target while keeping cleanup rooted in the workspace."""
+        if self._can_pin_directory_fd():
+            self._remove_pinned_descendant(workspace_root, target)
+            return
+        self._remove_revalidated_descendant(workspace_root, target)
 
     def _remove_conversation_storage(
         self,
@@ -516,7 +638,7 @@ class WorkspaceService:
                         raw_target,
                     )
                     return
-                self._safe_remove_path(raw_target)
+                self._remove_contained_path(workspace_root, symlink_parent / raw_target.name)
                 return
 
             if not raw_target.exists():
@@ -547,10 +669,12 @@ class WorkspaceService:
                         "checkpoint.sqlite3",
                     ]
                     for asset in agy_assets:
-                        self._safe_remove_path(target / asset)
+                        asset_path = target / asset
+                        if asset_path.exists() or asset_path.is_symlink():
+                            self._remove_contained_path(workspace_root, asset_path)
                 return
 
-            self._safe_remove_path(target)
+            self._remove_contained_path(workspace_root, target)
         except (OSError, RuntimeError) as exc:
             logger.warning(
                 "Skipping AGY storage cleanup for conversation %s after filesystem race: %s",

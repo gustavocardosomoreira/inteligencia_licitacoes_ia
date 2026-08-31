@@ -678,7 +678,7 @@ def test_delete_handles_missing_and_locked_paths(db_session):
     import shutil
     from pathlib import Path
     from app.services.workspace_service import WorkspaceService
-    
+
     workspace = Workspace(
         id="workspace-locked-storage",
         descricao_necessidade="necessidade",
@@ -686,34 +686,34 @@ def test_delete_handles_missing_and_locked_paths(db_session):
     )
     db_session.add(workspace)
     db_session.commit()
-    
+
     tmp_parent = Path(__file__).resolve().parents[1] / ".pytest-tmp-locked" / f"issue92-lock-{uuid.uuid4().hex}"
     workspace_root = tmp_parent / workspace.id
     workspace_root.mkdir(parents=True)
-    
+
     service = WorkspaceService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
-    
+
     default = service.ensure_default_conversation(db_session, workspace.id)
-    
+
     # 1. Missing path shouldn't crash
     default.sdk_storage_path = str(workspace_root / "missing_dir")
     db_session.commit()
     service.delete_conversation(db_session, workspace.id, default.id)  # Should not raise
-    
+
     # 2. Locked/read-only path shouldn't crash and should be removed if possible
     conv2 = service.ensure_default_conversation(db_session, workspace.id)
     conv_dir = workspace_root / conv2.id
     conv_dir.mkdir(parents=True)
     ro_file = conv_dir / "readonly.txt"
     ro_file.write_text("read only", encoding="utf-8")
-    
+
     # Make it read-only
     os.chmod(ro_file, stat.S_IREAD)
-    
+
     conv2.sdk_storage_path = str(conv_dir)
     db_session.commit()
-    
+
     try:
         service.delete_conversation(db_session, workspace.id, conv2.id)
         # Verify it was removed successfully
@@ -769,4 +769,63 @@ def test_delete_survives_storage_inspection_race(db_session, monkeypatch):
         ) is None
     finally:
         monkeypatch.setattr(Path, "is_symlink", original_is_symlink)
+        shutil.rmtree(tmp_parent, ignore_errors=True)
+
+
+def test_delete_does_not_follow_workspace_root_substitution(db_session, monkeypatch):
+    """Pin cleanup to the original workspace root when its name is swapped mid-delete."""
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-root-substitution",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    tmp_parent = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-root-substitution-{uuid.uuid4().hex}"
+    )
+    workspace_root = tmp_parent / workspace.id
+    storage_target = workspace_root / "conversation-storage"
+    storage_target.mkdir(parents=True)
+    (storage_target / "expected.txt").write_text("remove me", encoding="utf-8")
+
+    foreign_root = tmp_parent / "foreign-root"
+    foreign_target = foreign_root / "conversation-storage"
+    foreign_target.mkdir(parents=True)
+    foreign_sentinel = foreign_target / "must-survive.txt"
+    foreign_sentinel.write_text("foreign data", encoding="utf-8")
+
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+    conversation = service.ensure_default_conversation(db_session, workspace.id)
+    conversation.sdk_storage_path = str(storage_target)
+    db_session.commit()
+
+    original_rmtree = shutil.rmtree
+    displaced_root = tmp_parent / "displaced-workspace-root"
+    swapped = False
+
+    def substitute_root_then_remove(path, *args, **kwargs):
+        nonlocal swapped
+        if not swapped:
+            swapped = True
+            workspace_root.rename(displaced_root)
+            foreign_root.rename(workspace_root)
+        return original_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", substitute_root_then_remove)
+    try:
+        service.delete_conversation(db_session, workspace.id, conversation.id)
+
+        assert swapped
+        assert (
+            workspace_root / "conversation-storage" / foreign_sentinel.name
+        ).read_text(encoding="utf-8") == "foreign data"
+    finally:
+        monkeypatch.setattr(shutil, "rmtree", original_rmtree)
         shutil.rmtree(tmp_parent, ignore_errors=True)
