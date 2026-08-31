@@ -404,6 +404,16 @@ def _workspace_agent_context(ws, message: str, candidate_id: Optional[int] = Non
     )
 
 
+def _validate_workspace_agent_conversation(ws, conversation) -> None:
+    from app.services.maestro_agent import validate_saved_agent_conversation_id
+
+    saved_id = conversation.sdk_conversation_id if conversation else ws.sdk_conversation_id
+    try:
+        validate_saved_agent_conversation_id(saved_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/{workspace_id}/chat", summary="Chat com o agente do workspace")
 async def workspace_chat(
     workspace_id: str,
@@ -418,6 +428,7 @@ async def workspace_chat(
     conversation = service.get_conversation(db, workspace_id, req.conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    _validate_workspace_agent_conversation(ws, conversation)
 
     from app.domain.agent_contract import AgentEventType
     from app.services.maestro_agent import MaestroAgentService
@@ -459,6 +470,7 @@ async def workspace_chat_stream(
     conversation = service.get_conversation(db, workspace_id, req.conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    _validate_workspace_agent_conversation(ws, conversation)
 
     try:
         lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)

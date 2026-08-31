@@ -1,6 +1,7 @@
 import json
 import shutil
 import uuid
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -174,6 +175,98 @@ def test_delete_cascades_selected_chat_preserves_workspace_and_returns_replaceme
     assert client.get(f"/api/workspace/{workspace_id}/candidates").json() == candidates_before
 
 
+def test_delete_cascades_conversation_owned_rows_without_touching_workspace_data(
+    db_session,
+):
+    workspace_models = import_module("app.db.workspace_models")
+    Workspace = workspace_models.Workspace
+    WorkspaceChat = workspace_models.WorkspaceChat
+    WorkspaceCandidate = workspace_models.WorkspaceCandidate
+    WorkspaceTurn = getattr(workspace_models, "WorkspaceTurn", None)
+    WorkspaceTurnActivity = getattr(workspace_models, "WorkspaceTurnActivity", None)
+
+    workspace = Workspace(
+        id="workspace-cascade",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    candidate = WorkspaceCandidate(
+        workspace_id=workspace.id,
+        numero_controle_pncp="00000000000191-1-000001/2026",
+        title="Candidato preservado",
+        description="Permanece no workspace",
+        uf="SP",
+    )
+    db_session.add_all([workspace, candidate])
+    db_session.commit()
+
+    service = WorkspaceService()
+    service._default_conversation_storage_path = (
+        lambda workspace_id: str(
+            Path(__file__).resolve().parents[1] / ".pytest-tmp" / workspace_id
+        )
+    )
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    conversation = service.create_conversation(db_session, workspace.id, "Excluir")
+    db_session.add(
+        WorkspaceChat(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+            role="user",
+            content="Mensagem temporária",
+        )
+    )
+
+    turn_id = None
+    if WorkspaceTurn is not None and WorkspaceTurnActivity is not None:
+        turn = WorkspaceTurn(
+            id="turn-delete-cascade",
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+            outcome_status="completed",
+        )
+        db_session.add(turn)
+        db_session.flush()
+        db_session.add(
+            WorkspaceTurnActivity(
+                workspace_id=workspace.id,
+                conversation_id=conversation.id,
+                turn_id=turn.id,
+                sequence=1,
+                step_id="step-1",
+                event_type="message",
+                status="complete",
+                summary="Atividade temporária",
+                metadata_json="{}",
+            )
+        )
+        turn_id = turn.id
+    db_session.commit()
+
+    result = service.delete_conversation(db_session, workspace.id, conversation.id)
+
+    assert result["deleted_conversation_id"] == conversation.id
+    assert (
+        db_session.query(WorkspaceChat)
+        .filter_by(workspace_id=workspace.id, conversation_id=conversation.id)
+        .count()
+        == 0
+    )
+    if WorkspaceTurn is not None and WorkspaceTurnActivity is not None:
+        assert db_session.query(WorkspaceTurn).filter_by(id=turn_id).one_or_none() is None
+        assert (
+            db_session.query(WorkspaceTurnActivity)
+            .filter_by(conversation_id=conversation.id)
+            .count()
+            == 0
+        )
+    assert default.id != conversation.id
+    assert (
+        db_session.query(WorkspaceCandidate).filter_by(workspace_id=workspace.id).count()
+        == 1
+    )
+
+
 def test_delete_removes_only_selected_agy_storage_target(db_session):
     from app.db.workspace_models import Workspace
 
@@ -211,6 +304,47 @@ def test_delete_removes_only_selected_agy_storage_target(db_session):
         shutil.rmtree(storage_root.parent, ignore_errors=True)
 
 
+def test_delete_removes_dedicated_storage_for_default_conversation_with_siblings(
+    db_session,
+):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-default-storage",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    storage_root = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-default-storage-{uuid.uuid4().hex}"
+        / workspace.id
+    )
+    storage_root.mkdir(parents=True)
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    other = service.create_conversation(db_session, workspace.id, "Outra")
+    default_target = Path(service._conversation_storage_path(workspace.id, default.id))
+    default.sdk_storage_path = str(default_target)
+    db_session.commit()
+    default_target.mkdir(parents=True)
+    (default_target / "trajectory.json").write_text("default", encoding="utf-8")
+    (storage_root / "keep.txt").write_text("keep", encoding="utf-8")
+
+    try:
+        result = service.delete_conversation(db_session, workspace.id, default.id)
+
+        assert result["deleted_conversation_id"] == default.id
+        assert result["replacement_conversation"].id == other.id
+        assert not default_target.exists()
+        assert (storage_root / "keep.txt").read_text(encoding="utf-8") == "keep"
+    finally:
+        shutil.rmtree(storage_root.parent, ignore_errors=True)
+
+
 def test_deleting_final_conversation_creates_empty_default(client):
     workspace_id = create_workspace(client)
     default = client.get(f"/api/workspace/{workspace_id}/conversations").json()[0]
@@ -230,6 +364,21 @@ def test_deleting_final_conversation_creates_empty_default(client):
         replacement
     ]
     assert client.get(f"/api/workspace/{workspace_id}/chat").json()["messages"] == []
+
+
+def test_conversation_rename_rejects_titles_over_the_public_limit(client):
+    workspace_id = create_workspace(client)
+    created = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Renomear"},
+    ).json()
+
+    too_long = client.patch(
+        f"/api/workspace/{workspace_id}/conversations/{created['id']}",
+        json={"title": "x" * 121},
+    )
+
+    assert too_long.status_code == 422
 
 
 def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
