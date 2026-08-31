@@ -9,5 +9,8 @@ healthcheckTimeout = 30
 restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 3
 
+# Railway dashboard requirement: mount a persistent Volume at /app/data and
+# set AGY_STORAGE_DIR=/app/data/agy on this service. Startup rejects a
+# PostgreSQL deployment without that durable storage contract.
 # NOTE: Auto-sleep (minReplicas=0) must be set via Railway dashboard
 # Service → Settings → Autoscaling → Min replicas = 0

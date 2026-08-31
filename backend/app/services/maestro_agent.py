@@ -1,8 +1,10 @@
 import os
 import asyncio
+import contextlib
 import json
 import logging
 import re
+import tempfile
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
@@ -18,6 +20,13 @@ from app.domain.tools import create_domain_tools
 from app.llm.router import RouterLLM
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
+from app.services.workspace_trajectory import (
+    normalize_sdk_trajectory_id,
+    normalize_trajectory_kind,
+)
+from app.services.turn_control import TurnControl, turn_execution_registry
+
+from google.antigravity.hooks import hooks as agy_hooks
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +50,20 @@ class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
         elif isinstance(self.model, str):
             model_name = self.model
 
-        from google.antigravity.connections.local import litert_connection
+        # AGY 0.1.8 shipped the OpenAI strategy through the LiteRT module in
+        # some distributions; newer local harness packages expose the same
+        # class in ``local_openai_connection``.  Keep the pinned contract
+        # working while making this seam explicit for local smoke runners.
+        try:
+            from google.antigravity.connections.local import local_openai_connection
 
-        return litert_connection.LocalOpenAIConnectionStrategy(
+            strategy_class = local_openai_connection.LocalOpenAIConnectionStrategy
+        except (ImportError, AttributeError):
+            from google.antigravity.connections.local import litert_connection
+
+            strategy_class = litert_connection.LocalOpenAIConnectionStrategy
+
+        return strategy_class(
             base_url=resolved_base_url or "",
             model_name=model_name,
             tool_runner=tool_runner,
@@ -82,19 +102,62 @@ class AgentStorageConfigurationError(ValueError):
     """Production cannot safely resume AGY without shared persistent storage."""
 
 
-def default_sdk_storage_path(workspace_id: str) -> str:
-    """Returns the stable AGY trajectory directory for one workspace."""
+def _configured_sdk_storage_root() -> Path:
+    """Resolve the application-owned AGY storage root.
+
+    A PostgreSQL deployment must opt into a mounted volume explicitly.  The
+    local fallback is intentionally available only for SQLite/development,
+    where the process-local directory is an appropriate test default.
+    """
     configured_root = settings.AGY_STORAGE_DIR
     if configured_root:
         root = Path(configured_root).expanduser()
-    else:
-        database_url = settings.DATABASE_URL or ""
-        if database_url.startswith(("postgresql://", "postgres://", "postgresql+")):
+        if not root.is_absolute():
             raise AgentStorageConfigurationError(
-                "AGY_STORAGE_DIR deve apontar para um volume persistente compartilhado em produção."
+                "AGY_STORAGE_DIR deve ser um caminho absoluto para garantir a retomada durável."
             )
-        root = Path(__file__).resolve().parents[2] / "storage" / "agy"
-    return str((root / workspace_id).resolve())
+        return root.resolve()
+
+    database_url = (settings.DATABASE_URL or "").lower()
+    if database_url.startswith(("postgresql://", "postgres://", "postgresql+")):
+        raise AgentStorageConfigurationError(
+            "AGY_STORAGE_DIR deve apontar para um volume persistente compartilhado em produção."
+        )
+    return (Path(__file__).resolve().parents[2] / "storage" / "agy").resolve()
+
+
+def default_sdk_storage_path(workspace_id: str) -> str:
+    """Returns the stable AGY trajectory directory for one workspace."""
+    return str((_configured_sdk_storage_root() / workspace_id).resolve())
+
+
+def validate_agy_storage_configuration() -> str:
+    """Validate and provision the AGY root before accepting application traffic.
+
+    The write probe is deliberately performed once during startup.  It catches
+    missing Railway volume mounts, file paths, and permission failures before a
+    user starts a conversation that could not be resumed after a restart.
+    """
+    root = _configured_sdk_storage_root()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        if not root.is_dir():
+            raise NotADirectoryError(str(root))
+        with tempfile.NamedTemporaryFile(
+            prefix=".agy-storage-check-", dir=root, delete=True
+        ):
+            pass
+    except (OSError, ValueError) as exc:
+        raise AgentStorageConfigurationError(
+            "O armazenamento AGY não está disponível para gravação; "
+            "configure um volume persistente e gravável em AGY_STORAGE_DIR."
+        ) from exc
+    return str(root)
+
+
+def default_agent_skills_path() -> str:
+    """Return the repository-owned micro-skill directory for AGY agents."""
+    return str((Path(__file__).resolve().parents[1] / "skills").resolve())
 
 
 class WorkspaceAgentRuntime:
@@ -109,6 +172,44 @@ class WorkspaceAgentRuntime:
         self.llm = llm
         self._bridge_factory = bridge_factory
         self._agent_factory = agent_factory
+
+    @staticmethod
+    def _deep_analysis_subagent(
+        domain_tools: Optional[list[Any]] = None,
+    ) -> agy_types.SubagentConfig:
+        """Describe the one supported child trajectory to the AGY harness.
+
+        AGY owns the child loop after ``start_subagent`` is called.  The child
+        has no subagent capability of its own, which keeps unsupported nested
+        trajectories out of the public contract.
+        """
+        deep_tool_names = {
+            "obter_detalhes_candidato",
+            "ler_documento",
+            "extrair_tabela_de_precos",
+            "comparar_candidato",
+            "salvar_analise",
+            "buscar_evidencias_preco",
+        }
+        child_tools = [
+            tool
+            for tool in (domain_tools or [])
+            if getattr(tool, "__name__", None) in deep_tool_names
+        ]
+        return agy_types.SubagentConfig(
+            name="deep-document-analysis",
+            description="Analisa profundamente os documentos do candidato solicitado.",
+            system_instructions=(
+                "Execute a análise profunda solicitada pelo Maestro. "
+                "Use obter_detalhes_candidato e ler_documento para consultar "
+                "cada arquivo necessário, extraia apenas evidências verificáveis "
+                "com extrair_tabela_de_precos/comparar_candidato, e retorne "
+                "achados estruturados e limitações; "
+                "não inicie subagentes adicionais."
+            ),
+            capabilities=agy_types.SubagentCapabilities(enabled_tools=[]),
+            tools=child_tools,
+        )
 
     @staticmethod
     def _event_for(chunk: Any) -> AgentEvent:
@@ -131,12 +232,88 @@ class WorkspaceAgentRuntime:
             return AgentEvent(AgentEventType.TOOL_RESULT, payload)
         return AgentEvent(AgentEventType.MESSAGE, {"text": str(chunk)})
 
+    @classmethod
+    def _events_for_step(cls, step: Any) -> list[AgentEvent]:
+        """Map a low-level AGY step while retaining only its public id.
+
+        ``receive_chunks`` intentionally omits trajectory attribution.  The
+        low-level stream is used when available, but private step fields are
+        reduced to the existing AgentEvent contract before leaving the
+        runtime.
+        """
+        trajectory_id = normalize_sdk_trajectory_id(getattr(step, "trajectory_id", None))
+        trajectory_kind = normalize_trajectory_kind(
+            getattr(step, "trajectory_kind", None)
+            or getattr(step, "trajectory_role", None)
+            or getattr(step, "trajectory_type", None)
+        )
+        parent_trajectory_id = normalize_sdk_trajectory_id(
+            getattr(step, "parent_trajectory_id", None)
+            or getattr(step, "parent_sdk_trajectory_id", None)
+            or getattr(step, "parent_id", None)
+        )
+        step_index = getattr(step, "step_index", None)
+        step_id = (
+            f"agy:{trajectory_id}:{step_index}"
+            if trajectory_id is not None and isinstance(step_index, int)
+            else None
+        )
+        step_type = getattr(step, "type", None)
+        step_type_value = getattr(step_type, "value", step_type)
+        events: list[AgentEvent] = []
+
+        def add(event: AgentEvent) -> None:
+            if trajectory_id is not None:
+                event.payload["trajectory_id"] = trajectory_id
+            if trajectory_kind is not None:
+                event.payload["trajectory_kind"] = trajectory_kind
+            if parent_trajectory_id is not None:
+                event.payload["parent_trajectory_id"] = parent_trajectory_id
+            if step_id is not None:
+                event.payload["step_id"] = step_id
+            events.append(event)
+
+        if step_type_value == "THINKING":
+            text = getattr(step, "thinking_delta", "") or getattr(step, "thinking", "")
+            add(AgentEvent(AgentEventType.THOUGHT, {"text": text}))
+        elif step_type_value == "TEXT_RESPONSE":
+            text = getattr(step, "content_delta", "") or getattr(step, "content", "")
+            add(AgentEvent(AgentEventType.MESSAGE, {"text": text}))
+        elif step_type_value == "TOOL_CALL":
+            tool_calls = getattr(step, "tool_calls", None) or []
+            if tool_calls:
+                for tool_call in tool_calls:
+                    event = cls._event_for(tool_call)
+                    add(event)
+            else:
+                add(AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": "ferramenta"}))
+        elif step_type_value == "FINISH":
+            add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"}))
+        elif step_type_value == "SYSTEM_MESSAGE":
+            add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "progress"}))
+        elif step_type_value == "COMPACTION":
+            add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "context", "status": "progress"}))
+        elif getattr(getattr(step, "status", None), "value", getattr(step, "status", None)) == "WAITING_FOR_USER":
+            add(AgentEvent(AgentEventType.CHECKPOINT, {"mensagem": "O agente aguarda uma decisão."}))
+        elif getattr(getattr(step, "status", None), "value", getattr(step, "status", None)) in {"ERROR", "CANCELED"}:
+            add(AgentEvent(AgentEventType.ERROR, {"mensagem": getattr(step, "error", "") or "A execução encontrou um erro."}))
+        else:
+            text = getattr(step, "content_delta", "") or getattr(step, "content", "")
+            if text:
+                add(AgentEvent(AgentEventType.MESSAGE, {"text": text}))
+        return events
+
     async def stream_run(self, context: AgentInputContext, db: Optional[Session] = None,
                          conversation_id: Optional[str] = None,
-                         conversation_record_id: Optional[str] = None) -> AsyncGenerator[AgentEvent, None]:
+                         conversation_record_id: Optional[str] = None,
+                         turn_control: Optional[TurnControl] = None) -> AsyncGenerator[AgentEvent, None]:
         tools = context.tools
         if not tools and db is not None:
-            tools = create_domain_tools(db=db, workspace_id=context.workspace_id)
+            tools = create_domain_tools(
+                db=db,
+                workspace_id=context.workspace_id,
+                router_llm=self.llm,
+            )
         db_ws = None
         db_conversation = None
         storage_path = None
@@ -170,8 +347,11 @@ class WorkspaceAgentRuntime:
                         db.commit()
         saved_id = conversation_id if conversation_id is not None else context.session_id
         validate_saved_agent_conversation_id(saved_id)
+        if turn_control is None:
+            turn_control = turn_execution_registry.get(context.metadata.get("turn_id"))
         bridge = self._bridge_factory(router=self.llm, model="router-maestro")
         response = None
+        response_consumer = None
         try:
             with bridge:
                 harness_base_url = getattr(bridge, "harness_base_url", None)
@@ -185,9 +365,25 @@ class WorkspaceAgentRuntime:
                     base_url=harness_base_url,
                     system_instructions=context.metadata.get("system_prompt", ""),
                     capabilities=CapabilitiesConfig(
-                        enabled_tools=[], compaction_threshold=50000
+                        enable_subagents=True,
+                        enabled_tools=(
+                            [agy_types.BuiltinTools.START_SUBAGENT]
+                            + (
+                                [agy_types.BuiltinTools.ASK_QUESTION]
+                                if turn_control is not None
+                                else []
+                            )
+                        ),
+                        compaction_threshold=50000,
                     ),
                     tools=tools,
+                    subagents=[self._deep_analysis_subagent(tools)],
+                    skills_paths=[default_agent_skills_path()],
+                    hooks=(
+                        [agy_hooks.on_interaction(turn_control.handle_interaction)]
+                        if turn_control is not None
+                        else []
+                    ),
                     conversation_id=saved_id,
                     save_dir=storage_path,
                     session_continuation_mode=(
@@ -219,25 +415,82 @@ class WorkspaceAgentRuntime:
                     persist_active_identity()
                     try:
                         response = await agent.chat(context.user_message)
+                        if turn_control is not None:
+                            await turn_control.attach_response(response)
                     except BaseException:
                         persist_active_identity()
                         raise
                     persist_active_identity()
                     try:
-                        async for chunk in response.chunks:
-                            persist_active_identity()
-                            yield self._event_for(chunk)
+                        conversation = getattr(agent, "conversation", None)
+                        receive_steps = getattr(conversation, "receive_steps", None)
+                        if turn_control is None:
+                            if callable(receive_steps):
+                                async for step in receive_steps():
+                                    persist_active_identity()
+                                    for event in self._events_for_step(step):
+                                        yield event
+                            else:
+                                async for chunk in response.chunks:
+                                    persist_active_identity()
+                                    yield self._event_for(chunk)
+                        else:
+                            async def consume_response():
+                                try:
+                                    if callable(receive_steps):
+                                        async for step in receive_steps():
+                                            persist_active_identity()
+                                            for event in self._events_for_step(step):
+                                                await turn_control.publish_event(event)
+                                    else:
+                                        async for chunk in response.chunks:
+                                            persist_active_identity()
+                                            await turn_control.publish_event(self._event_for(chunk))
+                                except asyncio.CancelledError as exc:
+                                    await turn_control.publish_error(exc)
+                                except Exception as exc:
+                                    await turn_control.publish_error(exc)
+                                finally:
+                                    await turn_control.publish_done()
+
+                            response_consumer = asyncio.create_task(consume_response())
+                            while True:
+                                item_type, item = await turn_control.next_event()
+                                if item_type == "event":
+                                    yield item
+                                    continue
+                                if item_type == "done":
+                                    break
+                                if turn_control.cancel_requested:
+                                    yield AgentEvent(
+                                        AgentEventType.PIPELINE_STEP,
+                                        {"step": "turn", "status": "stopped"},
+                                    )
+                                    break
+                                if isinstance(item, asyncio.CancelledError):
+                                    raise item
+                                raise item
+                            if not turn_control.cancel_requested:
+                                yield AgentEvent(
+                                    AgentEventType.PIPELINE_STEP,
+                                    {"step": "agent_run", "status": "completed"},
+                                )
                     finally:
+                        if response_consumer is not None and not response_consumer.done():
+                            response_consumer.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await response_consumer
                         persist_active_identity()
-                    yield AgentEvent(
-                        AgentEventType.PIPELINE_STEP,
-                        {"step": "agent_run", "status": "completed"},
-                    )
+                    if turn_control is None:
+                        yield AgentEvent(
+                            AgentEventType.PIPELINE_STEP,
+                            {"step": "agent_run", "status": "completed"},
+                        )
         except asyncio.CancelledError:
             if response is not None:
                 try:
-                    await response.cancel()
-                except Exception:
+                    await asyncio.shield(response.cancel())
+                except BaseException:
                     logger.debug("Unable to cancel AGY response cleanly", exc_info=True)
             raise
         except HitlCheckpointInterrupt:
@@ -331,6 +584,22 @@ class MaestroAgentService:
         if context.maestro_instructions:
             system_parts.append(f"\n\n# INSTRUÇÕES EVOLUÍDAS (MEMÓRIA EXPERIENCIAL)\n{context.maestro_instructions}")
 
+        workspace_context = context.metadata.get("workspace_context")
+        if workspace_context is not None:
+            if hasattr(workspace_context, "to_prompt"):
+                workspace_context = workspace_context.to_prompt()
+            elif not isinstance(workspace_context, str):
+                workspace_context = json.dumps(
+                    workspace_context, ensure_ascii=False, separators=(",", ":")
+                )
+            system_parts.append(
+                "\n\n# DIRETÓRIO E FOCO DO WORKSPACE\n"
+                "Use o diretório compacto para compreender todos os candidatos. "
+                "Consulte o Focus Packet apenas para o candidato explicitamente focado; "
+                "não trate a atividade ou detalhes focados como histórico do modelo.\n"
+                f"{workspace_context}"
+            )
+
         return "\n".join(system_parts)
 
     async def stream_run(
@@ -346,7 +615,11 @@ class MaestroAgentService:
         session = db or SessionLocal()
 
         try:
-            domain_tools = create_domain_tools(db=session, workspace_id=context.workspace_id)
+            domain_tools = create_domain_tools(
+                db=session,
+                workspace_id=context.workspace_id,
+                router_llm=self.llm,
+            )
             system_prompt = self.build_system_prompt(context)
 
             history = context.chat_history or []
@@ -463,7 +736,11 @@ class MaestroAgentService:
 
         # Create tools once (outside the loop)
         from app.domain.tools import create_domain_tools
-        tools = create_domain_tools(db=db, workspace_id=workspace_id)
+        tools = create_domain_tools(
+            db=db,
+            workspace_id=workspace_id,
+            router_llm=self.llm,
+        )
         tool_dict = {fn.__name__: fn for fn in tools}
         comparar_fn = tool_dict.get("comparar_candidato")
 

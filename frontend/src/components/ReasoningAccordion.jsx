@@ -22,6 +22,9 @@ export default function ReasoningAccordion({
   subagentId = null,
   defaultExpanded = false,
   isStreaming = false,
+  outcomeStatus = null,
+  startedAt = null,
+  completedAt = null,
   onCitationClick,
   onInspectSubagent
 }) {
@@ -86,14 +89,24 @@ export default function ReasoningAccordion({
 
   if (filteredThoughts.length === 0) return null;
 
-  const firstThoughtAt = new Date(filteredThoughts[0].timestamp || Date.now()).getTime();
-  const elapsed = formatElapsed((isStreaming ? now : (completedAtRef.current || now)) - firstThoughtAt);
-  const statusLabel = isStreaming
+  const firstThoughtAt = new Date(startedAt || filteredThoughts[0].timestamp || Date.now()).getTime();
+  const completedAtValue = completedAt ? new Date(completedAt).getTime() : completedAtRef.current;
+  const elapsed = formatElapsed(Math.max(0, (isStreaming ? now : (completedAtValue || now)) - firstThoughtAt));
+  const statusLabel = isStreaming || outcomeStatus === 'running'
     ? `Pensando · ${filteredThoughts.length} passo${filteredThoughts.length === 1 ? '' : 's'}`
-    : `Trabalhou por ${elapsed}`;
+    : outcomeStatus === 'awaiting_input'
+      ? `Needs your input · ${elapsed}`
+      : outcomeStatus === 'cancelled' || outcomeStatus === 'stopped'
+        ? `Stopped · ${elapsed}`
+        : outcomeStatus === 'failed'
+          ? `Failed · ${elapsed}`
+          : `Trabalhou por ${elapsed}`;
+  const trajectory = filteredThoughts.find((thought) => thought.trajectory_id) || {};
+  const displayLabel = trajectory.trajectory_label
+    || (trajectory.trajectory_id ? 'Trajetória filha' : (subagentId ? `Subagente ${subagentId}` : 'Agente'));
 
   return (
-    <section className="reasoning-accordion" aria-label={subagentId ? `Raciocínio do subagente ${subagentId}` : 'Raciocínio do agente'}>
+    <section className="reasoning-accordion" aria-label={subagentId ? `Raciocínio de ${displayLabel}` : 'Raciocínio do agente'}>
       <div className="reasoning-accordion__header">
         <button
           className="reasoning-accordion__trigger"
@@ -103,7 +116,7 @@ export default function ReasoningAccordion({
           {isExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
           {isStreaming ? <LoaderCircle size={13} className="reasoning-accordion__spinner" aria-hidden="true" /> : <Brain size={13} aria-hidden="true" />}
           <span className="reasoning-accordion__label">
-            {subagentId ? `Subagente ${subagentId} · ` : ''}{statusLabel}
+            {subagentId ? `${displayLabel} · ` : ''}{statusLabel}
           </span>
           {!isStreaming && unreadCount > 0 && (
             <span className="reasoning-accordion__badge">{unreadCount}</span>
@@ -117,9 +130,13 @@ export default function ReasoningAccordion({
               e.stopPropagation();
               onInspectSubagent({
                 subagent_id: subagentId,
-                name: `Subagente ${subagentId}`,
+                trajectory_id: trajectory.trajectory_id,
+                parent_turn_id: trajectory.parent_turn_id,
+                trajectory_kind: trajectory.trajectory_kind,
+                trajectory_label: trajectory.trajectory_label,
+                status: trajectory.status,
                 thoughts: filteredThoughts,
-                text: filteredThoughts.map((t) => t.text || JSON.stringify(t)).join('\n')
+                text: filteredThoughts.map((t) => t.text || '').filter(Boolean).join('\n')
               });
             }}
             className="interactive-chip"
@@ -166,6 +183,7 @@ export default function ReasoningAccordion({
 export function GroupedReasoning({
   thoughts = [],
   activity,
+  turn = null,
   showReasoning = true,
   isStreaming = false,
   onCitationClick,
@@ -178,7 +196,16 @@ export function GroupedReasoning({
       id: `activity-${item.id}`,
       text: item.summary,
       timestamp: item.created_at,
-      subagent_id: item.subagent_id,
+      subagent_id: item.trajectory_kind === 'child'
+        && item.trajectory_attribution === 'verified'
+        ? item.trajectory_id
+        : item.subagent_id,
+      trajectory_id: item.trajectory_id,
+      parent_turn_id: item.parent_turn_id,
+      trajectory_kind: item.trajectory_kind,
+      trajectory_attribution: item.trajectory_attribution,
+      trajectory_label: item.trajectory_label,
+      status: item.status,
       tool_name: item.metadata?.tool_name,
       error: item.event_type === 'error',
     })), [activity, hasActivityProjection, showReasoning]);
@@ -186,6 +213,16 @@ export function GroupedReasoning({
   // a projection (including an empty one). The omitted prop preserves the
   // standalone component's legacy thoughts-only behavior.
   const visibleThoughts = hasActivityProjection ? normalizedActivity : thoughts;
+
+  const outcomeStatus = turn?.outcome_status || (() => {
+    const latest = [...(Array.isArray(activity) ? activity : [])].reverse().find((item) => item);
+    if (!latest) return null;
+    if (latest.event_type === 'checkpoint' || latest.status === 'awaiting_input') return 'awaiting_input';
+    if (latest.event_type === 'error' || latest.status === 'failed') return 'failed';
+    if (latest.status === 'cancelled' || latest.status === 'stopped') return 'stopped';
+    if (latest.event_type === 'progress' && latest.metadata?.step === 'agent_run' && latest.status === 'completed') return 'completed';
+    return null;
+  })();
 
   const subagentIds = useMemo(() => {
     const ids = new Set();
@@ -204,6 +241,9 @@ export function GroupedReasoning({
         thoughts={visibleThoughts}
         subagentId={null}
         isStreaming={isStreaming}
+        outcomeStatus={outcomeStatus}
+        startedAt={turn?.started_at}
+        completedAt={turn?.completed_at}
         onCitationClick={onCitationClick}
         onInspectSubagent={onInspectSubagent}
       />
@@ -215,6 +255,9 @@ export function GroupedReasoning({
           thoughts={visibleThoughts}
           subagentId={id}
           isStreaming={isStreaming}
+          outcomeStatus={outcomeStatus}
+          startedAt={turn?.started_at}
+          completedAt={turn?.completed_at}
           onCitationClick={onCitationClick}
           onInspectSubagent={onInspectSubagent}
         />

@@ -1,6 +1,7 @@
 import json
 import pytest
 from unittest.mock import patch
+from types import SimpleNamespace
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -8,6 +9,7 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.hitl import HitlCheckpointInterrupt
 from app.domain.tools import create_domain_tools
+from app.services.price_evidence_service import PriceEvidenceService
 
 @pytest.fixture
 def db_session():
@@ -152,30 +154,187 @@ def test_salvar_analise_persists_to_db(db_session):
 
 def test_gerar_relatorio_art23_statistics(db_session):
     ws = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")
-    
-    # 5 analisados para atingir quórum
+
+    # Candidate estimates alone are not report evidence.  Seed five explicit,
+    # verified item observations and revisioned comparability assessments.
     cands = []
     for i, val in enumerate([1000.0, 1200.0, 1500.0, 1800.0, 2000.0]):
         cands.append(WorkspaceCandidate(
             workspace_id="ws-1",
             numero_controle_pncp=f"pncp_{i}",
             analise_profunda_status="analyzed",
-            valor_estimado=val,
-            analise_profunda_json=json.dumps({
-                "valores_encontrados": True,
-                "valor_global_estimado": val
-            })
+            valor_estimado=999999.0,
         ))
     db_session.add(ws)
     db_session.add_all(cands)
     db_session.commit()
 
+    evidence_service = PriceEvidenceService()
+    for i, (candidate, value) in enumerate(zip(cands, [1000.0, 1200.0, 1500.0, 1800.0, 2000.0])):
+        observation = evidence_service.create_observation(
+            db_session,
+            ws.id,
+            candidate.id,
+            source_identity=f"source-{i}",
+            source_reference=f"source-{i}/record",
+            item_key="item-1",
+            description="Item de teste",
+            quantity=1,
+            unit="UN",
+            unit_price=value,
+            total_price=value,
+            evidence_quote=f"Item de teste — R$ {value}",
+            evidence_page=1,
+            verification_state="verified",
+        )
+        evidence_service.assess_comparability(
+            db_session,
+            ws.id,
+            observation.id,
+            referential_revision="rev-1",
+            score=90,
+            rationale="Evidência conferida",
+        )
+
     tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-1")}
-    rep = tools["gerar_relatorio_art23"]()
+    rep = tools["gerar_relatorio_art23"](referential_revision="rev-1")
 
     assert rep["total_analisados"] == 5
     assert rep["quorum_alcançado"] is True
+    assert rep["legacy_candidate_values_excluded"] is True
     assert rep["media"] == 1500.0
     assert rep["mediana"] == 1500.0
-    assert rep["p25"] == 1200.0
-    assert rep["p75"] == 1800.0
+    assert rep["p25"] == 1100.0
+    assert rep["p75"] == 1900.0
+
+
+def test_gerar_relatorio_art23_excludes_legacy_candidate_values(db_session):
+    ws = Workspace(id="ws-legacy-report", descricao_necessidade="WS 1", criterios_json="{}")
+    candidate = WorkspaceCandidate(
+        workspace_id=ws.id,
+        numero_controle_pncp="legacy-1",
+        analise_profunda_status="analyzed",
+        valor_estimado=12345.0,
+        analise_profunda_json=json.dumps({
+            "valores_encontrados": True,
+            "valor_global_estimado": 12345.0,
+        }),
+    )
+    db_session.add_all([ws, candidate])
+    db_session.commit()
+
+    tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id=ws.id)}
+    report = tools["gerar_relatorio_art23"]()
+
+    assert report["total_candidatos"] == 1
+    assert report["total_analisados"] == 0
+    assert report["media"] == 0.0
+    assert report["quorum_alcançado"] is False
+    assert report["price_evidence"] is None
+    assert report["legacy_candidate_values_excluded"] is True
+
+
+def _search_result(numero: str, *, homologated: float | None = None, estimated: float | None = None):
+    return SimpleNamespace(
+        numero_controle_pncp=numero,
+        orgao_nome="Órgão de teste",
+        uf="SP",
+        title=f"Objeto {numero}",
+        description="Objeto comparável",
+        valorTotalHomologado=homologated,
+        valorTotalEstimado=estimated,
+        valor_homologado=homologated,
+        valor_estimado=estimated,
+        existe_resultado=homologated is not None,
+        sigiloso=False,
+        data_publicacao_pncp="2026-08-30",
+        data_encerramento_proposta=None,
+        tipo_documento="edital",
+        permite_adesao=None,
+        tem_resultado=homologated is not None,
+    )
+
+
+def test_buscar_evidencias_preco_keeps_homologated_phase_before_estimated_fallback(db_session):
+    ws = Workspace(id="ws-price-search", descricao_necessidade="Equipamento", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+
+    homologated = _search_result("homologated-1", homologated=4500.0)
+    estimated = _search_result("estimated-1", estimated=4700.0)
+
+    with patch("app.domain.tools.IngestionService") as MockIngestion:
+        ingestion = MockIngestion.return_value
+        ingestion.buscar_lista_contratacoes.side_effect = [[homologated], [], [estimated]]
+        ingestion.buscar_atas_rp.return_value = []
+
+        tools = {
+            fn.__name__: fn
+            for fn in create_domain_tools(
+                db=db_session,
+                workspace_id=ws.id,
+            )
+        }
+
+        first = tools["buscar_evidencias_preco"](
+            query="equipamento",
+            referential_revision="rev-price-1",
+            search_limit=5,
+        )
+        assert first["phase"] == "homologated"
+        assert first["estimated_fallback_allowed"] is False
+        assert first["homologated_search_exhausted"] is False
+        assert first["searches"][0]["basis"] == "homologated"
+        assert first["searches"][0]["new_candidates"] == 1
+        assert ingestion.buscar_lista_contratacoes.call_args_list[0].kwargs["status"] == "encerradas"
+
+        second = tools["buscar_evidencias_preco"](
+            query="equipamento",
+            referential_revision="rev-price-1",
+            search_limit=5,
+        )
+        assert second["phase"] == "estimated"
+        assert second["estimated_fallback_allowed"] is True
+        assert second["estimated_fallback_used"] is True
+        assert [search["basis"] for search in second["searches"]] == [
+            "homologated",
+            "estimated",
+        ]
+        assert second["candidates"][0]["price_basis"] == "estimated"
+        assert second["candidates"][0]["price_origin"] == "source_document"
+        assert [call.kwargs["status"] for call in ingestion.buscar_lista_contratacoes.call_args_list] == [
+            "encerradas",
+            "encerradas",
+            "todos",
+        ]
+
+    assert db_session.query(WorkspaceCandidate).count() == 2
+
+
+def test_buscar_pncp_keeps_generic_unpriced_candidate_discovery(db_session):
+    ws = Workspace(id="ws-generic-search", descricao_necessidade="Equipamento", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+    result = SimpleNamespace(
+        numero_controle_pncp="unpriced-1",
+        orgao_nome="Órgão de teste",
+        uf="RJ",
+        title="Objeto sem preço",
+        description="A descoberta genérica pode não ter preço ainda",
+        valorTotalHomologado=None,
+        valorTotalEstimado=None,
+        sigiloso=False,
+        data_publicacao_pncp="2026-08-30",
+        tipo_documento="edital",
+    )
+
+    with patch("app.domain.tools.IngestionService") as MockIngestion:
+        MockIngestion.return_value.buscar_lista_contratacoes.return_value = [result]
+        tools = {
+            fn.__name__: fn
+            for fn in create_domain_tools(db=db_session, workspace_id=ws.id)
+        }
+        response = tools["buscar_pncp"]("equipamento")
+
+    assert response["total_novos"] == 1
+    assert response["novos_candidatos"][0]["id"]

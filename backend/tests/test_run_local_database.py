@@ -68,4 +68,4 @@ def test_migrate_local_database_upgrades_legacy_schema(tmp_path):
     assert "sdk_storage_path" in workspace_columns
     assert "reasoning" in chat_columns
     assert lease_tables
-    assert revision == "19dabac"
+    assert revision == "b7d4e6f8a9c1"

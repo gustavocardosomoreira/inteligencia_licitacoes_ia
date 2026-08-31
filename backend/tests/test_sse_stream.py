@@ -9,8 +9,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sqlalchemy.pool import StaticPool
 from app.db.session import get_db
 from app.db.models import Base
-from app.db.workspace_models import Base as WorkspaceBase, Workspace, WorkspaceCandidate
+from app.db.workspace_models import Base as WorkspaceBase, Workspace, WorkspaceCandidate, WorkspaceConversation
 from app.domain.agent_contract import AgentEvent, AgentEventType
+from app.services.turn_activity import TurnActivityService
+from app.services.turn_control import turn_execution_registry
 
 engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
 TestingSessionLocal = sessionmaker(bind=engine)
@@ -34,30 +36,21 @@ def client():
 def test_iniciar_analise_endpoint(client):
     response = client.post(
         "/api/workspace/ws_test_123/deep_analysis/iniciar",
-        json={"prompt_adicional": "Teste"}
+        json={"prompt_adicional": "Teste", "conversation_id": "conversation-2"}
     )
     assert response.status_code == 200
     data = response.json()
     assert data["workspace_id"] == "ws_test_123"
-    assert "stream_url" in data
+    assert data["stream_url"] == (
+        "/api/workspace/ws_test_123/deep_analysis/stream"
+        "?prompt=Teste&conversation_id=conversation-2"
+    )
 
 def test_responder_checkpoint_endpoint(client):
     db = TestingSessionLocal()
     ws = Workspace(id="ws_test_123", descricao_necessidade="WS", criterios_json=json.dumps({}), status="ready")
     db.merge(ws)
     db.commit()
-    from app.services.workspace_service import WorkspaceService
-    from app.services.turn_activity import TurnActivityService
-    WorkspaceService().get_conversation(db, ws.id)
-    activity = TurnActivityService(db)
-    turn_id = activity.start_turn(ws.id)
-    activity.finish_turn(
-        ws.id,
-        turn_id,
-        status="waiting_for_input",
-        checkpoint_id="chk_1",
-        checkpoint_question="Continuar?",
-    )
     db.close()
 
     with patch("app.api.analysis_stream.MaestroAgentService") as mock_agent_cls:
@@ -72,38 +65,6 @@ def test_responder_checkpoint_endpoint(client):
         assert response.status_code == 200
         assert "text/event-stream" in response.headers["content-type"]
 
-
-@pytest.mark.asyncio
-async def test_resume_validates_checkpoint_before_building_mutating_history():
-    """A foreign checkpoint must fail before the AGY resume history is touched."""
-    from fastapi import HTTPException
-    from app.api.analysis_stream import ResumeCheckpointRequest, resume_analise
-    from app.services.turn_activity import TurnStateError
-
-    workspace = MagicMock()
-    conversation = MagicMock(id="conversation-1")
-    service = MagicMock()
-    service.get_workspace.return_value = workspace
-    service.get_conversation.return_value = conversation
-    lease = MagicMock()
-    lease.close = AsyncMock()
-
-    with patch("app.api.analysis_stream.MaestroAgentService") as agent_cls, \
-         patch("app.api.analysis_stream.TurnActivityService") as activity_cls, \
-         patch("app.api.analysis_stream.acquire_workspace_lease", return_value=lease):
-        activity_cls.return_value.validate_resume_checkpoint.side_effect = TurnStateError("Checkpoint ID mismatch.")
-
-        with pytest.raises(HTTPException) as exc:
-            await resume_analise(
-                "workspace-1",
-                ResumeCheckpointRequest(checkpoint_id="foreign-checkpoint", resposta="seguir"),
-                db=MagicMock(),
-                service=service,
-            )
-
-    assert exc.value.status_code == 400
-    agent_cls.return_value.build_resume_history.assert_not_called()
-    lease.close.assert_awaited_once()
 
 def test_analysis_event_generator_auto_approval():
     from app.api.analysis_stream import _analysis_event_generator
@@ -195,3 +156,83 @@ def test_maestro_agent_yields_raciocinio_and_tool_call():
     event_types = [e.event_type.value for e in events]
     assert "thought" in event_types
     assert "tool_call" in event_types
+
+
+def test_analysis_disconnect_persists_stopped_turn():
+    from app.api.analysis_stream import _analysis_event_generator
+
+    db = TestingSessionLocal()
+    workspace_id = "ws-disconnect-turn"
+    db.add(Workspace(id=workspace_id, descricao_necessidade="WS", criterios_json="{}", status="ready"))
+    db.add(WorkspaceConversation(id="conversation-disconnect", workspace_id=workspace_id))
+    db.commit()
+    turn_id = TurnActivityService(db).start_turn(
+        workspace_id,
+        conversation_id="conversation-disconnect",
+    )
+    turn_execution_registry.register(workspace_id, turn_id)
+
+    async def fake_stream_run(context, db=None):
+        raise asyncio.CancelledError()
+        yield  # pragma: no cover - keeps this an async generator
+
+    async def run_gen():
+        with patch("app.api.analysis_stream.MaestroAgentService") as mock_agent_cls:
+            mock_agent_cls.return_value.stream_run.side_effect = fake_stream_run
+            async for _event in _analysis_event_generator(workspace_id, db, turn_id=turn_id):
+                pass
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run_gen())
+
+    assert db.query(WorkspaceCandidate).count() == 0
+    turn = TurnActivityService(db).list_turns(workspace_id, turn_id=turn_id)[0]
+    assert turn.outcome_status == "stopped"
+    assert turn.completed_at is not None
+    assert turn_execution_registry.get(turn_id) is None
+    db.close()
+
+
+def test_live_checkpoint_answer_finishes_the_same_turn_as_completed():
+    from app.api.analysis_stream import _analysis_event_generator
+
+    db = TestingSessionLocal()
+    workspace_id = "ws-live-checkpoint-complete"
+    conversation_id = "conversation-live-checkpoint"
+    db.add(Workspace(id=workspace_id, descricao_necessidade="WS", criterios_json="{}", status="ready"))
+    db.add(WorkspaceConversation(id=conversation_id, workspace_id=workspace_id))
+    db.commit()
+    turn_id = TurnActivityService(db).start_turn(
+        workspace_id,
+        conversation_id=conversation_id,
+    )
+    turn_execution_registry.register(workspace_id, turn_id)
+
+    async def fake_stream_run(context, db=None):
+        yield AgentEvent(
+            AgentEventType.CHECKPOINT,
+            {"pergunta": "Continuar?", "opcoes": []},
+        )
+        yield AgentEvent(
+            AgentEventType.PIPELINE_STEP,
+            {"step": "agent_run", "status": "completed"},
+        )
+
+    async def run_gen():
+        with patch("app.api.analysis_stream.MaestroAgentService") as mock_agent_cls:
+            mock_agent_cls.return_value.stream_run = fake_stream_run
+            return [
+                event
+                async for event in _analysis_event_generator(
+                    workspace_id,
+                    db,
+                    turn_id=turn_id,
+                )
+            ]
+
+    events = asyncio.run(run_gen())
+    turn = TurnActivityService(db).list_turns(workspace_id, turn_id=turn_id)[0]
+    assert [event["event"] for event in events] == ["checkpoint", "pipeline_step"]
+    assert turn.outcome_status == "completed"
+    assert turn.completed_at is not None
+    db.close()

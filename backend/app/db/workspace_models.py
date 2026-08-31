@@ -56,6 +56,26 @@ class Workspace(Base):
         cascade="all, delete-orphan",
         order_by="WorkspaceTurn.started_at",
     )
+    decision_states = relationship(
+        "CandidateDecisionState",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+    decision_events = relationship(
+        "CandidateDecisionEvent",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+    research_cohorts = relationship(
+        "ResearchCohort",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
+    frozen_reports = relationship(
+        "FrozenReport",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
 
 class WorkspaceCandidate(Base):
     __tablename__ = "workspace_candidates"
@@ -109,6 +129,21 @@ class WorkspaceCandidate(Base):
     duvidas_pendentes = Column(Text, nullable=True)         # Agent doubts/questions logged during extraction
 
     workspace = relationship("Workspace", back_populates="candidates")
+    decision_states = relationship(
+        "CandidateDecisionState",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+    )
+    decision_events = relationship(
+        "CandidateDecisionEvent",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+    )
+    cohort_memberships = relationship(
+        "ResearchCohortMember",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+    )
 
 
 class WorkspaceChat(Base):
@@ -185,6 +220,11 @@ class WorkspaceTurn(Base):
     __table_args__ = (
         Index("ix_workspace_turns_workspace_started", "workspace_id", "started_at"),
         Index("ix_workspace_turns_conversation", "workspace_id", "conversation_id"),
+        UniqueConstraint(
+            "parent_turn_id",
+            "sdk_trajectory_id",
+            name="uq_workspace_turns_parent_sdk_trajectory",
+        ),
     )
 
     id = Column(String, primary_key=True)
@@ -195,6 +235,16 @@ class WorkspaceTurn(Base):
     started_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     outcome_status = Column(String, nullable=False, default="running")
+    # A turn may be the main Maestro trajectory or one child trajectory
+    # delegated by it.  These fields are application-owned identifiers and do
+    # not expose the AGY protocol object or its private payload.
+    parent_turn_id = Column(
+        String, ForeignKey("workspace_turns.id"), nullable=True, index=True
+    )
+    trajectory_id = Column(String, nullable=True, index=True)
+    trajectory_kind = Column(String, nullable=True, default="main")
+    sdk_trajectory_id = Column(String, nullable=True)
+    trajectory_label = Column(String, nullable=True)
 
     checkpoint_id = Column(String, nullable=True)
     checkpoint_question = Column(String, nullable=True)
@@ -202,6 +252,17 @@ class WorkspaceTurn(Base):
 
     workspace = relationship("Workspace", back_populates="turns")
     conversation = relationship("WorkspaceConversation", back_populates="turns")
+    parent = relationship(
+        "WorkspaceTurn",
+        remote_side=[id],
+        back_populates="children",
+    )
+    children = relationship(
+        "WorkspaceTurn",
+        back_populates="parent",
+        cascade="all, delete-orphan",
+        order_by="WorkspaceTurn.started_at",
+    )
     activities = relationship(
         "WorkspaceTurnActivity",
         back_populates="turn",

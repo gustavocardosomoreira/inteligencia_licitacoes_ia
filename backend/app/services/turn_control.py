@@ -1,0 +1,254 @@
+"""Process-local controls for live workspace turn lifecycle operations.
+
+The AGY SDK can cancel a live response and can pause behind an interaction
+hook, but this installed version does not expose a stateless answer-injection
+API.  This module keeps those capabilities behind a small application-owned
+handle.  Durable turn rows still record the outcome; the handle is deliberately
+ephemeral so a process restart cannot be mistaken for a resumable session.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from google.antigravity import types as agy_types
+
+from app.domain.agent_contract import AgentEvent, AgentEventType
+
+
+_DONE = object()
+
+
+@dataclass(frozen=True)
+class PendingTurnInput:
+    """Safe, generic description of the question currently shown to a user."""
+
+    checkpoint_id: str
+    question: str
+    options: list[dict[str, str]]
+
+    def as_payload(self) -> dict[str, Any]:
+        return {
+            "checkpoint_id": self.checkpoint_id,
+            "pergunta": self.question,
+            "question": self.question,
+            "opcoes": self.options,
+            "options": self.options,
+            "status": "awaiting_input",
+        }
+
+
+class TurnControl:
+    """Own cancellation and live user input for one application turn."""
+
+    def __init__(self, workspace_id: str, turn_id: str):
+        self.workspace_id = workspace_id
+        self.turn_id = turn_id
+        self.cancel_requested = False
+        self._response: Any = None
+        self._response_ready = asyncio.Event()
+        self._input_ready = asyncio.Event()
+        self._events: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        self._pending_input: PendingTurnInput | None = None
+        self._answer_future: asyncio.Future[agy_types.QuestionHookResult] | None = None
+
+    @property
+    def pending_input(self) -> PendingTurnInput | None:
+        return self._pending_input
+
+    @property
+    def response_ready(self) -> asyncio.Event:
+        """Event set once the lazy AGY response is attached."""
+        return self._response_ready
+
+    async def input_ready(self) -> dict[str, Any]:
+        """Wait until AGY asks a supported user interaction."""
+        await self._input_ready.wait()
+        if self._pending_input is None:
+            return {}
+        return self._pending_input.as_payload()
+
+    async def attach_response(self, response: Any) -> None:
+        """Attach the lazy AGY response, honoring a racing cancellation."""
+        self._response = response
+        self._response_ready.set()
+        if self.cancel_requested:
+            await self._cancel_response(response)
+
+    async def _cancel_response(self, response: Any) -> None:
+        cancel = getattr(response, "cancel", None)
+        if not callable(cancel):
+            return
+        try:
+            await cancel()
+        except asyncio.CancelledError:
+            # The SDK uses CancelledError for a normal cancellation outcome.
+            return
+        except Exception:
+            # Cancellation is a best-effort provider operation. The durable
+            # application outcome remains stopped even if the transport has
+            # already disconnected or the SDK reports a late provider error.
+            return
+
+    async def cancel(self) -> None:
+        """Cancel the live AGY response and unblock a pending interaction."""
+        self.cancel_requested = True
+        if self._answer_future is not None and not self._answer_future.done():
+            self._answer_future.cancel()
+        if self._response is not None:
+            await self._cancel_response(self._response)
+
+    async def answer(
+        self,
+        checkpoint_id: str,
+        answer: Optional[str] = None,
+        *,
+        selected_option_ids: Optional[list[str]] = None,
+        freeform_response: Optional[str] = None,
+    ) -> bool:
+        """Deliver a generic answer to the currently blocked interaction."""
+        pending = self._pending_input
+        future = self._answer_future
+        if pending is None or future is None or future.done():
+            return False
+        if checkpoint_id != pending.checkpoint_id:
+            return False
+
+        freeform = freeform_response if freeform_response is not None else answer or ""
+        if not isinstance(freeform, str):
+            freeform = str(freeform)
+        selected = selected_option_ids or []
+        if (
+            not isinstance(selected, list)
+            or len(selected) > 20
+            or not all(isinstance(item, str) and 0 < len(item) <= 120 for item in selected)
+        ):
+            return False
+        future.set_result(
+            agy_types.QuestionHookResult(
+                responses=[
+                    agy_types.QuestionResponse(
+                        selected_option_ids=selected or None,
+                        freeform_response=freeform[:2_000],
+                    )
+                ]
+            )
+        )
+        return True
+
+    async def handle_interaction(
+        self,
+        interaction_spec: agy_types.AskQuestionInteractionSpec,
+    ) -> agy_types.QuestionHookResult:
+        """Translate an AGY question into a safe generic checkpoint."""
+        if self.cancel_requested:
+            return agy_types.QuestionHookResult(responses=[], cancelled=True)
+
+        questions = getattr(interaction_spec, "questions", []) or []
+        first = questions[0] if questions else None
+        question = str(getattr(first, "question", "") or "A execução precisa da sua orientação.")[:2_000]
+        options: list[dict[str, str]] = []
+        for option in (getattr(first, "options", []) or [])[:20]:
+            option_id = str(getattr(option, "id", "") or "")[:120]
+            text = str(getattr(option, "text", "") or "")[:200]
+            if option_id and text:
+                options.append({"id": option_id, "label": text})
+
+        pending = PendingTurnInput(
+            checkpoint_id=f"input-{uuid.uuid4().hex}",
+            question=question,
+            options=options,
+        )
+        loop = asyncio.get_running_loop()
+        self._pending_input = pending
+        self._input_ready.set()
+        self._answer_future = loop.create_future()
+        if self.cancel_requested:
+            self._answer_future.cancel()
+        await self._events.put(
+            (
+                "event",
+                AgentEvent(AgentEventType.CHECKPOINT, pending.as_payload()),
+            )
+        )
+        try:
+            return await self._answer_future
+        except asyncio.CancelledError:
+            return agy_types.QuestionHookResult(responses=[], cancelled=True)
+        finally:
+            self._pending_input = None
+            self._answer_future = None
+            self._input_ready.clear()
+
+    async def publish_event(self, event: AgentEvent) -> None:
+        await self._events.put(("event", event))
+
+    async def publish_error(self, error: BaseException) -> None:
+        await self._events.put(("error", error))
+
+    async def publish_done(self) -> None:
+        await self._events.put(("done", _DONE))
+
+    async def next_event(self) -> tuple[str, Any]:
+        return await self._events.get()
+
+
+class TurnExecutionRegistry:
+    """Registry of live controls; intentionally empty after process restart."""
+
+    def __init__(self):
+        self._controls: dict[str, TurnControl] = {}
+
+    def register(self, workspace_id: str, turn_id: str) -> TurnControl:
+        control = TurnControl(workspace_id, turn_id)
+        self._controls[turn_id] = control
+        return control
+
+    def get(self, turn_id: str | None) -> TurnControl | None:
+        return self._controls.get(turn_id) if turn_id else None
+
+    def find_for_workspace(
+        self, workspace_id: str, checkpoint_id: str | None = None
+    ) -> TurnControl | None:
+        for control in self._controls.values():
+            if control.workspace_id != workspace_id:
+                continue
+            if checkpoint_id is None or control.pending_input and control.pending_input.checkpoint_id == checkpoint_id:
+                return control
+        return None
+
+    async def cancel(self, turn_id: str) -> bool:
+        control = self.get(turn_id)
+        if control is None:
+            return False
+        await control.cancel()
+        return True
+
+    async def answer(
+        self,
+        turn_id: str,
+        checkpoint_id: str,
+        answer: Optional[str] = None,
+        *,
+        selected_option_ids: Optional[list[str]] = None,
+        freeform_response: Optional[str] = None,
+    ) -> bool:
+        control = self.get(turn_id)
+        if control is None:
+            return False
+        return await control.answer(
+            checkpoint_id,
+            answer,
+            selected_option_ids=selected_option_ids,
+            freeform_response=freeform_response,
+        )
+
+    def unregister(self, turn_id: str | None) -> None:
+        if turn_id:
+            self._controls.pop(turn_id, None)
+
+
+turn_execution_registry = TurnExecutionRegistry()

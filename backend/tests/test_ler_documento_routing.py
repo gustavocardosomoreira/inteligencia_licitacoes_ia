@@ -19,17 +19,15 @@ from app.domain.tools import create_domain_tools
 
 @pytest.fixture(autouse=True)
 def mock_pdf_extraction_and_llm():
-    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext, patch("app.domain.tools.RouterLLM") as mock_llm:
+    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext:
         mock_ext.return_value = {"texto": "A" * 100, "paginas_processadas": 1, "ocr_aplicado": False, "metodo": "fake"}
-        mock_llm.return_value.invoke.return_value = type("AIMessage", (), {"content": "Fake LLM response"})()
         yield
 
 
 @pytest.fixture(autouse=True)
 def mock_pdf_extraction_and_llm():
-    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext, patch("app.domain.tools.RouterLLM") as mock_llm:
+    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext:
         mock_ext.return_value = {"texto": "A" * 100, "paginas_processadas": 1, "ocr_aplicado": False, "metodo": "fake"}
-        mock_llm.return_value.invoke.return_value = type("AIMessage", (), {"content": "Fake LLM response"})()
         yield
 
 
@@ -100,6 +98,7 @@ class TestLerDocumentoSourceRouting:
                 101,
                 source_type="ata", url_direta=None)
             assert "resposta" in result
+            assert result["texto"] == "A" * 100
 
     def test_contrato_file_routes_with_source_type_contrato(self, db_session):
         """File found in contratos_json -> source_type='contrato'."""

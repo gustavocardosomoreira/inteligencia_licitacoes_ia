@@ -1,6 +1,7 @@
 import logging
 import json
 import asyncio
+import re
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 
 from app.db.session import get_db
+from app.db.workspace_models import WorkspaceTurn
 from app.domain.agent_contract import AgentEventType
 from app.services.workspace_service import WorkspaceService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
@@ -19,6 +21,7 @@ from app.services.turn_activity import (
     serialize_activity,
     serialize_turn,
 )
+from app.services.turn_control import turn_execution_registry
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +53,70 @@ class EvaluateBatchRequest(BaseModel):
 class FlagCandidateRequest(BaseModel):
     candidate_id: int
     user_flag: Optional[str] = Field(default=None, description="applicable, unapplicable, or null")
+
+
+class QuickViabilityRequest(BaseModel):
+    candidate_id: int
+    status: Any
+    reason: Optional[str] = None
+    actor: str = "system"
+
+
+class SemanticTriageRequest(BaseModel):
+    candidate_id: int
+    result: str
+    rationale: Optional[str] = None
+    referential_revision: str
+    actor: str = "machine"
+
+
+class CandidateDispositionRequest(BaseModel):
+    candidate_id: int
+    disposition: str
+    reason: str
+    actor: str
+    referential_revision: str
+
+
+class AnalysisLifecycleRequest(BaseModel):
+    candidate_id: int
+    status: str
+    reason: Optional[str] = None
+    actor: str = "system"
+    referential_revision: Optional[str] = None
+
+
+class EvidenceEligibilityRequest(BaseModel):
+    candidate_id: int
+    status: str
+    reason: Optional[str] = None
+    referential_revision: str
+    actor: str = "system"
+
+
+class ReferentialRevisionRequest(BaseModel):
+    referential_revision: str
+
+
+class CreateResearchCohortRequest(BaseModel):
+    name: str
+    candidate_ids: List[int] = Field(default_factory=list)
+    description: Optional[str] = None
+    created_by: Optional[str] = None
+    referential_revision: Optional[str] = None
+
+
+class AddResearchCohortMemberRequest(BaseModel):
+    candidate_id: int
+    added_by: Optional[str] = None
+
+
+class FreezeReportSampleRequest(BaseModel):
+    candidate_ids: List[int] = Field(default_factory=list)
+    exclusion_reasons: Dict[int, str] = Field(default_factory=dict)
+    referential_revision: str
+    created_by: Optional[str] = None
+    metric: Optional[str] = None
 
 class WorkspaceChatSchema(BaseModel):
     id: Optional[int] = None
@@ -308,6 +375,356 @@ def get_workspace_candidates(
     )
     return candidates
 
+
+@router.get(
+    "/{workspace_id}/candidate-decisions",
+    summary="Listar dimensões independentes de decisão dos candidatos",
+)
+def list_candidate_decisions(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        states = service.decision_service.list_states(db, workspace_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return [service.decision_service.state_payload(state) for state in states]
+
+
+@router.get(
+    "/{workspace_id}/candidate/{candidate_id}/decisions",
+    summary="Obter estado e histórico de decisões de um candidato",
+)
+def get_candidate_decisions(
+    workspace_id: str,
+    candidate_id: int,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        state = service.decision_service.get_state(db, workspace_id, candidate_id)
+        events = service.decision_service.list_events(db, workspace_id, candidate_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "candidate_id": candidate_id,
+        "state": service.decision_service.state_payload(state) if state else None,
+        "events": [
+            {
+                "id": event.id,
+                "dimension": event.dimension,
+                "previous_value": event.previous_value,
+                "new_value": event.new_value,
+                "reason": event.reason,
+                "actor": event.actor,
+                "referential_revision": event.referential_revision,
+                "occurred_at": event.occurred_at,
+            }
+            for event in events
+        ],
+    }
+
+
+def _decision_state_response(call):
+    try:
+        return call()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/{workspace_id}/candidate-decisions/quick-viability",
+    summary="Registrar viabilidade rápida sem excluir o candidato",
+)
+def record_quick_viability(
+    workspace_id: str,
+    req: QuickViabilityRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    state = _decision_state_response(
+        lambda: service.decision_service.record_quick_viability(
+            db, workspace_id, req.candidate_id, req.status, req.reason, actor=req.actor
+        )
+    )
+    return service.decision_service.state_payload(state)
+
+
+@router.post(
+    "/{workspace_id}/candidate-decisions/semantic-triage",
+    summary="Registrar triagem semântica revisionada",
+)
+def record_semantic_triage(
+    workspace_id: str,
+    req: SemanticTriageRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    state = _decision_state_response(
+        lambda: service.decision_service.record_semantic_triage(
+            db,
+            workspace_id,
+            req.candidate_id,
+            req.result,
+            req.rationale,
+            req.referential_revision,
+            actor=req.actor,
+        )
+    )
+    return service.decision_service.state_payload(state)
+
+
+@router.post(
+    "/{workspace_id}/candidate-decisions/disposition",
+    summary="Registrar disposição reversível do usuário",
+)
+def set_candidate_disposition(
+    workspace_id: str,
+    req: CandidateDispositionRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    state = _decision_state_response(
+        lambda: service.decision_service.set_user_disposition(
+            db,
+            workspace_id,
+            req.candidate_id,
+            req.disposition,
+            req.reason,
+            req.actor,
+            req.referential_revision,
+        )
+    )
+    return service.decision_service.state_payload(state)
+
+
+@router.post(
+    "/{workspace_id}/candidate-decisions/analysis-lifecycle",
+    summary="Atualizar ciclo de análise independente da evidência",
+)
+def set_candidate_analysis_lifecycle(
+    workspace_id: str,
+    req: AnalysisLifecycleRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    state = _decision_state_response(
+        lambda: service.decision_service.set_analysis_lifecycle(
+            db,
+            workspace_id,
+            req.candidate_id,
+            req.status,
+            req.reason,
+            actor=req.actor,
+            referential_revision=req.referential_revision,
+        )
+    )
+    return service.decision_service.state_payload(state)
+
+
+@router.post(
+    "/{workspace_id}/candidate-decisions/evidence-eligibility",
+    summary="Registrar elegibilidade de evidência revisionada",
+)
+def set_candidate_evidence_eligibility(
+    workspace_id: str,
+    req: EvidenceEligibilityRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    state = _decision_state_response(
+        lambda: service.decision_service.set_evidence_eligibility(
+            db,
+            workspace_id,
+            req.candidate_id,
+            req.status,
+            req.reason,
+            req.referential_revision,
+            actor=req.actor,
+        )
+    )
+    return service.decision_service.state_payload(state)
+
+
+@router.post(
+    "/{workspace_id}/candidate-decisions/referential-revision",
+    summary="Avançar a revisão do referencial e marcar resultados obsoletos",
+)
+def advance_candidate_referential_revision(
+    workspace_id: str,
+    req: ReferentialRevisionRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    states = _decision_state_response(
+        lambda: service.decision_service.advance_referential_revision(
+            db, workspace_id, req.referential_revision
+        )
+    )
+    return [service.decision_service.state_payload(state) for state in states]
+
+
+@router.get("/{workspace_id}/cohorts", summary="Listar coortes de pesquisa do workspace")
+def list_research_cohorts(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        cohorts = service.decision_service.list_cohorts(db, workspace_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return [
+        {
+            "id": cohort.id,
+            "workspace_id": cohort.workspace_id,
+            "name": cohort.name,
+            "description": cohort.description,
+            "created_by": cohort.created_by,
+            "referential_revision": cohort.referential_revision,
+            "created_at": cohort.created_at,
+            "updated_at": cohort.updated_at,
+            "candidate_ids": service.decision_service.get_cohort_candidate_ids(db, cohort.id),
+        }
+        for cohort in cohorts
+    ]
+
+
+@router.post("/{workspace_id}/cohorts", summary="Criar coorte de pesquisa sem alterar elegibilidade")
+def create_research_cohort(
+    workspace_id: str,
+    req: CreateResearchCohortRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        cohort = service.decision_service.create_cohort(
+            db,
+            workspace_id,
+            req.name,
+            req.candidate_ids,
+            description=req.description,
+            created_by=req.created_by,
+            referential_revision=req.referential_revision,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "id": cohort.id,
+        "workspace_id": cohort.workspace_id,
+        "name": cohort.name,
+        "description": cohort.description,
+        "created_by": cohort.created_by,
+        "referential_revision": cohort.referential_revision,
+        "candidate_ids": service.decision_service.get_cohort_candidate_ids(db, cohort.id),
+    }
+
+
+@router.post(
+    "/{workspace_id}/cohorts/{cohort_id}/members",
+    summary="Adicionar candidato à coorte de pesquisa",
+)
+def add_research_cohort_member(
+    workspace_id: str,
+    cohort_id: str,
+    req: AddResearchCohortMemberRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        cohort = service.decision_service.get_cohort(db, cohort_id)
+        if cohort.workspace_id != workspace_id:
+            raise ValueError("Cohort não pertence ao workspace")
+        member = service.decision_service.add_to_cohort(
+            db, cohort_id, req.candidate_id, added_by=req.added_by
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"cohort_id": member.cohort_id, "candidate_id": member.candidate_id, "position": member.position}
+
+
+@router.delete(
+    "/{workspace_id}/cohorts/{cohort_id}/members/{candidate_id}",
+    summary="Remover candidato da coorte de pesquisa",
+)
+def remove_research_cohort_member(
+    workspace_id: str,
+    cohort_id: str,
+    candidate_id: int,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        cohort = service.decision_service.get_cohort(db, cohort_id)
+        if cohort.workspace_id != workspace_id:
+            raise ValueError("Cohort não pertence ao workspace")
+        removed = service.decision_service.remove_from_cohort(db, cohort_id, candidate_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"removed": removed}
+
+
+@router.get(
+    "/{workspace_id}/cohorts/{cohort_id}/download-files",
+    summary="Baixar arquivos da coorte de pesquisa",
+)
+def download_research_cohort_files(
+    workspace_id: str,
+    cohort_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        cohort = service.decision_service.get_cohort(db, cohort_id)
+        if cohort.workspace_id != workspace_id:
+            raise ValueError("Cohort não pertence ao workspace")
+        result = service.decision_service.download_cohort_zip(db, cohort_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="Nenhum arquivo encontrado na coorte")
+    content, filename = result
+    return Response(content=content, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.post("/{workspace_id}/frozen-reports", summary="Congelar a amostra exata de um relatório")
+def freeze_research_report(
+    workspace_id: str,
+    req: FreezeReportSampleRequest,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        report = service.decision_service.freeze_report_sample(
+            db,
+            workspace_id,
+            req.candidate_ids,
+            exclusion_reasons=req.exclusion_reasons,
+            referential_revision=req.referential_revision,
+            created_by=req.created_by,
+            metric=req.metric,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return service.decision_service.get_frozen_report(db, report.id)
+
+
+@router.get("/{workspace_id}/frozen-reports/{report_id}", summary="Ler amostra congelada de um relatório")
+def get_frozen_research_report(
+    workspace_id: str,
+    report_id: str,
+    db: Session = Depends(get_db),
+    service: WorkspaceService = Depends(get_workspace_service),
+):
+    try:
+        report = service.decision_service.get_frozen_report(db, report_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if report["workspace_id"] != workspace_id:
+        raise HTTPException(status_code=404, detail="Relatório não encontrado")
+    return report
+
 @router.patch("/{workspace_id}/criteria", summary="Editar critérios de busca do Workspace")
 def update_criteria(
     workspace_id: str,
@@ -377,28 +794,269 @@ class WorkspaceChatRequest(BaseModel):
     message: str
     conversation_id: Optional[str] = None
 
+
+_CANDIDATE_REFERENCE = re.compile(r"(?<![\w-])@(?:candidate-)?\d+\b", re.IGNORECASE)
+
+
+def _candidate_reference_from_message(message: str) -> Optional[str]:
+    """Extract the first stable candidate reference from explicit user intent."""
+    match = _CANDIDATE_REFERENCE.search(message or "")
+    return match.group(0) if match else None
+
+class TurnInputRequest(BaseModel):
+    """Generic answer for a live supported agent interaction."""
+
+    checkpoint_id: str = Field(..., min_length=1, max_length=200)
+    answer: Optional[str] = Field(default=None, max_length=2_000)
+    resposta: Optional[str] = Field(default=None, max_length=2_000)
+    freeform_response: Optional[str] = Field(default=None, max_length=2_000)
+    selected_option_ids: Optional[List[str]] = Field(default=None, max_length=20)
+
+    def resolved_answer(self) -> Optional[str]:
+        if self.answer is not None:
+            return self.answer
+        return self.resposta if self.resposta is not None else self.freeform_response
+
+
+def _workspace_turn_or_404(db: Session, workspace_id: str, turn_id: str) -> WorkspaceTurn:
+    turn = db.query(WorkspaceTurn).filter_by(
+        id=turn_id,
+        workspace_id=workspace_id,
+    ).one_or_none()
+    if turn is None:
+        raise HTTPException(status_code=404, detail="Turn não encontrado")
+    return turn
+
+
+def _restart_limited_detail() -> str:
+    return (
+        "Esta interação não pode ser retomada após o reinício do processo; "
+        "o estado vivo do agente não está disponível. Inicie um novo turno."
+    )
+
+
+async def _cancel_workspace_turn(
+    workspace_id: str,
+    turn_id: str,
+    db: Session,
+):
+    turn = _workspace_turn_or_404(db, workspace_id, turn_id)
+    if turn.outcome_status not in {"running", "awaiting_input"}:
+        raise HTTPException(status_code=409, detail="O turno já foi finalizado.")
+    control = turn_execution_registry.get(turn_id)
+    if control is None:
+        raise HTTPException(status_code=409, detail=_restart_limited_detail())
+    await control.cancel()
+    TurnActivityService(db).finish_turn(
+        workspace_id,
+        turn_id,
+        status="stopped",
+        conversation_id=turn.conversation_id,
+    )
+    return {"turn_id": turn_id, "status": "stopped"}
+
+
+async def _answer_workspace_turn(
+    workspace_id: str,
+    turn_id: str,
+    req: TurnInputRequest,
+    db: Session,
+):
+    turn = _workspace_turn_or_404(db, workspace_id, turn_id)
+    control = turn_execution_registry.get(turn_id)
+    if control is None:
+        if turn.outcome_status in {"running", "awaiting_input"}:
+            raise HTTPException(status_code=409, detail=_restart_limited_detail())
+        raise HTTPException(status_code=409, detail="O turno não está aguardando entrada.")
+    if turn.outcome_status not in {"running", "awaiting_input"}:
+        raise HTTPException(status_code=409, detail="O turno não está aguardando entrada.")
+    accepted = await control.answer(
+        req.checkpoint_id,
+        req.resolved_answer(),
+        selected_option_ids=req.selected_option_ids,
+        freeform_response=req.freeform_response,
+    )
+    if not accepted:
+        raise HTTPException(
+            status_code=409,
+            detail="A interação não está mais aguardando esta resposta.",
+        )
+    return {"turn_id": turn_id, "status": "accepted"}
+
+
+@router.post("/{workspace_id}/turns/{turn_id}/cancel", summary="Cancelar um turno ativo")
+async def cancel_workspace_turn(
+    workspace_id: str,
+    turn_id: str,
+    db: Session = Depends(get_db),
+):
+    return await _cancel_workspace_turn(workspace_id, turn_id, db)
+
+
+@router.post("/{workspace_id}/turns/{turn_id}/input", summary="Responder a uma interação ativa")
+async def answer_workspace_turn(
+    workspace_id: str,
+    turn_id: str,
+    req: TurnInputRequest,
+    db: Session = Depends(get_db),
+):
+    return await _answer_workspace_turn(workspace_id, turn_id, req, db)
+
+
+# Short aliases keep the generic turn controls usable by older clients.
+router.add_api_route(
+    "/{workspace_id}/turn/{turn_id}/cancel",
+    cancel_workspace_turn,
+    methods=["POST"],
+    include_in_schema=False,
+)
+router.add_api_route(
+    "/{workspace_id}/turn/{turn_id}/input",
+    answer_workspace_turn,
+    methods=["POST"],
+    include_in_schema=False,
+)
+
 @router.post("/{workspace_id}/agent-task", summary="Executar instrução em linguagem natural pelo Agente")
-def run_agent_task(
+async def run_agent_task(
     workspace_id: str,
     req: AgentTaskRequest,
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
-    from app.services.workspace_agent import WorkspaceAgent
-    agent = WorkspaceAgent(workspace_service=service)
-    
-    events = []
-    for event in agent.run_task(db, workspace_id, req.instruction):
-        events.append(event)
-    return {"events": events}
+    """Compatibility endpoint backed by the same AGY runtime as regular chat.
 
-def _workspace_agent_context(ws, message: str, candidate_id: Optional[int] = None, conversation=None):
+    The prototype's endpoint is retained for clients that still render its
+    ``step``/``message`` log shape, but it no longer bypasses conversation
+    leases, durable turns, safe activity projection, or AGY continuation.
+    """
+    ws = service.get_workspace(db, workspace_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    conversation = service.get_conversation(db, workspace_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    try:
+        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    activity = TurnActivityService(db)
+    turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
+    turn_execution_registry.register(workspace_id, turn_id)
+    events: list[dict[str, Any]] = []
+    response_text: list[str] = []
+    turn_status = "completed"
+
+    def append_compat_event(agent_event, activity_row) -> None:
+        nonlocal turn_status
+        safe = public_agent_event_payload(agent_event)
+        if activity_row.turn_id == turn_id:
+            if agent_event.event_type is AgentEventType.ERROR:
+                turn_status = "failed"
+            elif agent_event.event_type is AgentEventType.CHECKPOINT:
+                turn_status = "awaiting_input"
+            elif (
+                agent_event.event_type is AgentEventType.PIPELINE_STEP
+                and agent_event.payload.get("status") in {"cancelled", "stopped"}
+            ):
+                turn_status = "stopped"
+
+        if agent_event.event_type is AgentEventType.MESSAGE:
+            message = safe.get("text") or ""
+            if message:
+                response_text.append(message)
+        elif agent_event.event_type is AgentEventType.CHECKPOINT:
+            message = safe.get("pergunta") or "O agente aguarda uma decisão."
+        elif agent_event.event_type is AgentEventType.ERROR:
+            message = "A execução encontrou um erro."
+        elif agent_event.event_type is AgentEventType.TOOL_CALL:
+            message = f"Executando {safe.get('tool_name', 'ferramenta')}."
+        elif agent_event.event_type is AgentEventType.TOOL_RESULT:
+            message = f"{safe.get('tool_name', 'Ferramenta')} concluída."
+        elif agent_event.event_type is AgentEventType.PIPELINE_STEP:
+            message = f"Etapa {safe.get('step', 'pipeline')}: {safe.get('status', 'progress')}."
+        else:
+            message = "O agente atualizou o raciocínio."
+        events.append({
+            "step": agent_event.event_type.value,
+            "message": message,
+            "activity": {
+                **safe,
+                "turn_id": activity_row.turn_id,
+                "activity_id": activity_row.id,
+                "sequence": activity_row.sequence,
+            },
+        })
+
+    try:
+        await lease.start()
+        from app.services.maestro_agent import MaestroAgentService
+
+        async for agent_event in MaestroAgentService().stream_run(
+            _workspace_agent_context(
+                ws,
+                req.instruction,
+                conversation=conversation,
+                db=db,
+                service=service,
+                turn_id=turn_id,
+            ),
+            db=db,
+        ):
+            activity_row = activity.record_event(
+                workspace_id,
+                turn_id,
+                agent_event,
+                conversation_id=conversation.id,
+            )
+            append_compat_event(agent_event, activity_row)
+        if response_text:
+            events.append({
+                "step": "completed",
+                "message": "Execução concluída.",
+                "result": "".join(response_text),
+            })
+        return {"events": events}
+    finally:
+        control = turn_execution_registry.get(turn_id)
+        if control is not None and control.cancel_requested:
+            turn_status = "stopped"
+        activity.finish_turn(
+            workspace_id,
+            turn_id,
+            status=turn_status,
+            conversation_id=conversation.id,
+        )
+        turn_execution_registry.unregister(turn_id)
+        await lease.close()
+
+def _workspace_agent_context(
+    ws,
+    message: str,
+    candidate_id: Optional[int] = None,
+    conversation=None,
+    turn_id: Optional[str] = None,
+    *,
+    db: Optional[Session] = None,
+    service: Optional[WorkspaceService] = None,
+):
     from app.domain.agent_contract import AgentInputContext
 
     try:
         criterios = json.loads(ws.criterios_json) if ws.criterios_json else {}
     except (TypeError, json.JSONDecodeError):
         criterios = {}
+    metadata = {"conversation_id": conversation.id} if conversation else {}
+    if db is not None and service is not None:
+        at_reference = _candidate_reference_from_message(message)
+        workspace_context = service.build_workspace_turn_context(
+            db,
+            ws.id,
+            at_reference=at_reference,
+            selected_candidate_id=candidate_id,
+        )
+        metadata["workspace_context"] = workspace_context
     return AgentInputContext(
         workspace_id=ws.id,
         workspace_type=ws.modo_operacao or "pesquisa_precos",
@@ -410,7 +1068,7 @@ def _workspace_agent_context(ws, message: str, candidate_id: Optional[int] = Non
             if candidate_id is not None else message
         ),
         session_id=conversation.sdk_conversation_id if conversation else ws.sdk_conversation_id,
-        metadata={"conversation_id": conversation.id} if conversation else {},
+        metadata={**metadata, **({"turn_id": turn_id} if turn_id else {})},
     )
 
 
@@ -459,12 +1117,22 @@ async def workspace_chat(
         workspace_id,
         conversation_id=conversation.id,
     )
+    turn_execution_registry.register(workspace_id, turn_id)
     turn_status = "completed"
     text = []
     try:
         await lease.start()
         async for event in MaestroAgentService().stream_run(
-            _workspace_agent_context(ws, req.message, req.candidate_id, conversation), db=db
+            _workspace_agent_context(
+                ws,
+                req.message,
+                req.candidate_id,
+                conversation,
+                db=db,
+                service=service,
+                turn_id=turn_id,
+            ),
+            db=db,
         ):
             activity.record_event(workspace_id, turn_id, event)
             if event.event_type is AgentEventType.ERROR:
@@ -473,11 +1141,34 @@ async def workspace_chat(
                     status_code=502,
                     detail=public_runtime_error_message(event.payload.get("mensagem")),
                 )
+            if (
+                event.event_type is AgentEventType.PIPELINE_STEP
+                and event.payload.get("status") in {"cancelled", "stopped"}
+            ):
+                turn_status = "stopped"
+            elif event.event_type is AgentEventType.CHECKPOINT:
+                turn_status = "awaiting_input"
+            elif (
+                event.event_type is AgentEventType.PIPELINE_STEP
+                and event.payload.get("step") == "agent_run"
+                and event.payload.get("status") == "completed"
+            ):
+                turn_status = "completed"
+            if event.event_type is AgentEventType.CHECKPOINT:
+                activity.mark_awaiting_input(
+                    workspace_id,
+                    turn_id,
+                    conversation_id=conversation.id,
+                )
             if event.event_type is AgentEventType.MESSAGE:
                 text.append(event.payload.get("text", ""))
         return {"response": "".join(text)}
     finally:
+        control = turn_execution_registry.get(turn_id)
+        if control is not None and control.cancel_requested:
+            turn_status = "stopped"
         activity.finish_turn(workspace_id, turn_id, status=turn_status)
+        turn_execution_registry.unregister(turn_id)
         await lease.close()
 
 @router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
@@ -516,6 +1207,7 @@ async def workspace_chat_stream(
         workspace_id,
         conversation_id=conversation.id,
     )
+    turn_execution_registry.register(workspace_id, turn_id)
 
     async def chat_event_generator() -> AsyncGenerator[dict, None]:
         from app.services.maestro_agent import MaestroAgentService
@@ -523,11 +1215,39 @@ async def workspace_chat_stream(
         turn_status = "completed"
         try:
             async for event in MaestroAgentService().stream_run(
-                _workspace_agent_context(ws, req.message, req.candidate_id, conversation), db=db
+                _workspace_agent_context(
+                    ws,
+                    req.message,
+                    req.candidate_id,
+                    conversation,
+                    db=db,
+                    service=service,
+                    turn_id=turn_id,
+                ),
+                db=db,
             ):
                 activity_row = activity.record_event(workspace_id, turn_id, event)
-                if event.event_type is AgentEventType.ERROR:
+                parent_event = activity_row.turn_id == turn_id
+                if parent_event and event.event_type is AgentEventType.ERROR:
                     turn_status = "failed"
+                elif parent_event and event.event_type is AgentEventType.CHECKPOINT:
+                    turn_status = "awaiting_input"
+                    activity.mark_awaiting_input(
+                        workspace_id,
+                        turn_id,
+                        conversation_id=conversation.id,
+                    )
+                elif parent_event and (
+                    event.event_type is AgentEventType.PIPELINE_STEP
+                    and event.payload.get("status") in {"cancelled", "stopped"}
+                ):
+                    turn_status = "stopped"
+                elif parent_event and (
+                    event.event_type is AgentEventType.PIPELINE_STEP
+                    and event.payload.get("step") == "agent_run"
+                    and event.payload.get("status") == "completed"
+                ):
+                    turn_status = "completed"
                 payload = public_agent_event_payload(event)
                 payload.update({
                     "turn_id": turn_id,
@@ -536,13 +1256,24 @@ async def workspace_chat_stream(
                     "sequence": activity_row.sequence,
                     "created_at": activity_row.created_at.isoformat() if activity_row.created_at else None,
                 })
+                target_turn = activity_row.turn
+                payload.update({
+                    "trajectory_id": target_turn.trajectory_id,
+                    "parent_turn_id": target_turn.parent_turn_id,
+                    "trajectory_kind": target_turn.trajectory_kind,
+                    "trajectory_label": target_turn.trajectory_label,
+                })
                 yield {"event": event.event_type.value,
                        "data": json.dumps(payload, ensure_ascii=False)}
         except asyncio.CancelledError:
-            turn_status = "cancelled"
+            turn_status = "stopped"
             raise
         finally:
+            control = turn_execution_registry.get(turn_id)
+            if control is not None and control.cancel_requested:
+                turn_status = "stopped"
             activity.finish_turn(workspace_id, turn_id, status=turn_status)
+            turn_execution_registry.unregister(turn_id)
 
     return EventSourceResponse(
         leased_event_stream(lease, chat_event_generator()),
@@ -756,53 +1487,45 @@ def download_candidate_files_zip(
     )
 
 
-class DeepAnalysisSampleRequest(BaseModel):
-    limit: int = Field(default=10, ge=1, le=50)
-    potencial: Optional[str] = Field(default="ALTO", description="ALTO, MÉDIO, BAIXO ou null")
-
-@router.post("/{workspace_id}/deep_analysis/scan", summary="Executar Fase 1: Varredura Rápida de documentos do workspace")
-def deep_analysis_scan(
-    workspace_id: str,
-    db: Session = Depends(get_db)
-):
-    from app.services.maestro_agent import MaestroAgentService
-    agent = MaestroAgentService()
-    res = agent.executar_varredura_rapida(db, workspace_id)
-    return res
-
-@router.post("/{workspace_id}/deep_analysis/sample", summary="Executar Fase 2: Análise Profunda em lote/amostra dos PDFs")
-async def deep_analysis_sample(
-    workspace_id: str,
-    req: DeepAnalysisSampleRequest,
-    db: Session = Depends(get_db)
-):
-    from app.services.maestro_agent import MaestroAgentService
-    from app.services.notebooklm_service import NotebookLMService
-    agent = MaestroAgentService(notebooklm_service=NotebookLMService(db))
-    resultados = await agent.executar_analise_profunda_amostra(
-        db=db,
-        workspace_id=workspace_id,
-        limit=req.limit,
-        apenas_potencial=req.potencial
-    )
-    return {
-        "workspace_id": workspace_id,
-        "analisados": len(resultados),
-        "resultados": resultados
-    }
-
-
 # Schemas para Relatório de Síntese Consolidado (Fase 3 - Art. 23)
 class ReportPreviewRequest(BaseModel):
     candidate_ids: Optional[List[int]] = None
     metrica_referencia: str = Field(default="mediana", description="mediana ou media")
     observacoes_usuario: Optional[str] = None
+    frozen_report_id: Optional[str] = None
+    referential_revision: Optional[str] = Field(
+        default=None, description="Revisão referencial das avaliações de comparabilidade"
+    )
+    homologated_search_exhausted: bool = Field(
+        default=False,
+        description="Permite fallback explícito para preços estimados após esgotar homologados",
+    )
+    objective: str = Field(
+        default="neutral",
+        description="neutral, upper, lower, bounded ou exploratory",
+    )
+    objective_threshold: Optional[float] = None
+    objective_referential_revision: Optional[str] = None
 
 class ReportExportRequest(BaseModel):
     candidate_ids: Optional[List[int]] = None
     metrica_referencia: str = Field(default="mediana", description="mediana ou media")
     observacoes_usuario: Optional[str] = None
     format: str = Field(default="excel", description="excel, pdf, ou json")
+    frozen_report_id: Optional[str] = None
+    referential_revision: Optional[str] = Field(
+        default=None, description="Revisão referencial das avaliações de comparabilidade"
+    )
+    homologated_search_exhausted: bool = Field(
+        default=False,
+        description="Permite fallback explícito para preços estimados após esgotar homologados",
+    )
+    objective: str = Field(
+        default="neutral",
+        description="neutral, upper, lower, bounded ou exploratory",
+    )
+    objective_threshold: Optional[float] = None
+    objective_referential_revision: Optional[str] = None
 
 @router.post("/{workspace_id}/relatorio/preview", summary="Gerar prévia do Relatório Consolidado de Pesquisa de Mercado (Art. 23)")
 async def report_preview(
@@ -818,7 +1541,13 @@ async def report_preview(
             workspace_id=workspace_id,
             candidate_ids=req.candidate_ids,
             metrica_ref=req.metrica_referencia,
-            observacoes_usuario=req.observacoes_usuario
+            observacoes_usuario=req.observacoes_usuario,
+            frozen_report_id=req.frozen_report_id,
+            referential_revision=req.referential_revision,
+            homologated_search_exhausted=req.homologated_search_exhausted,
+            objective=req.objective,
+            objective_threshold=req.objective_threshold,
+            objective_referential_revision=req.objective_referential_revision,
         )
         return data
     except ValueError as e:
@@ -840,7 +1569,13 @@ async def report_export(
             workspace_id=workspace_id,
             candidate_ids=req.candidate_ids,
             metrica_ref=req.metrica_referencia,
-            observacoes_usuario=req.observacoes_usuario
+            observacoes_usuario=req.observacoes_usuario,
+            frozen_report_id=req.frozen_report_id,
+            referential_revision=req.referential_revision,
+            homologated_search_exhausted=req.homologated_search_exhausted,
+            objective=req.objective,
+            objective_threshold=req.objective_threshold,
+            objective_referential_revision=req.objective_referential_revision,
         )
         fmt = (req.format or "excel").lower()
 

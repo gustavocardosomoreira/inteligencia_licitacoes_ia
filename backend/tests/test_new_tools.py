@@ -14,15 +14,14 @@ def mock_db():
 
 @pytest.fixture
 def tools(mock_db):
-    with patch('app.domain.tools.RouterLLM') as mock_llm_cls, \
-         patch('app.domain.tools.IngestionService') as mock_ingestion, \
+    with patch('app.domain.tools.IngestionService') as mock_ingestion, \
          patch('app.domain.tools.PNCPClient') as mock_pncp, \
          patch('app.domain.tools.FileEnrichmentService') as mock_file_enrichment:
         
         mock_llm = MagicMock()
-        mock_llm_cls.return_value = mock_llm
-        
-        tools_list = create_domain_tools(db=mock_db, workspace_id="test-ws-123")
+        tools_list = create_domain_tools(
+            db=mock_db, workspace_id="test-ws-123", router_llm=mock_llm
+        )
         tool_dict = {fn.__name__: fn for fn in tools_list}
         tool_dict['_llm'] = mock_llm
         tool_dict['_db'] = mock_db

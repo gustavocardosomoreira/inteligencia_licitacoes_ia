@@ -11,8 +11,9 @@ from app.domain.models import ContratacaoPNCP
 from app.services.workspace_service import WorkspaceService
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
-from app.db.workspace_models import Workspace, WorkspaceConversationLease
+from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease, WorkspaceTurn
 from app.services.turn_activity import TurnActivityService
+from app.services.turn_control import turn_execution_registry
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.pool import StaticPool
@@ -286,7 +287,7 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     assert payload["turns"][0]["started_at"] is not None
     assert payload["turns"][0]["completed_at"] is not None
     assert [item["sequence"] for item in payload["activity"]] == [0]
-    assert payload["activity"][0]["step_id"] == "step-0"
+    assert payload["activity"][0]["step_id"] == "tool:buscar_pncp"
     assert payload["activity"][0]["metadata"] == {"tool_name": "buscar_pncp"}
     assert "secret" not in response.text
     assert "arguments" not in response.text
@@ -497,6 +498,66 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
     assert '"status": "completed"' in response.text
 
 
+def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(
+            AgentEventType.MESSAGE,
+            {
+                "text": "coordenação",
+                "trajectory_id": "sdk-main",
+                "trajectory_kind": "main",
+            },
+        )
+        yield AgentEvent(
+            AgentEventType.MESSAGE,
+            {
+                "text": "análise filha",
+                "trajectory_id": "sdk-child",
+                "trajectory_kind": "child",
+                "parent_trajectory_id": "sdk-main",
+            },
+        )
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+
+    assert response.status_code == 200
+    assert "sdk-main" not in response.text
+    assert "sdk-child" not in response.text
+    assert '"trajectory_kind": "child"' in response.text
+    assert '"parent_turn_id":' in response.text
+    assert '"trajectory_attribution": "verified"' in response.text
+
+
+def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(
+            AgentEventType.MESSAGE,
+            {"text": "unknown", "trajectory_id": "sdk-unknown"},
+        )
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+
+    assert response.status_code == 200
+    assert '"trajectory_kind": "child"' not in response.text
+    assert '"trajectory_attribution": "unverified"' in response.text
+
+
 def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",
@@ -656,5 +717,58 @@ def test_workspace_chat_stream_rejects_an_invalid_saved_agent_conversation(clien
     assert response.json() == {
         "detail": "A conversa salva do agente é inválida e não pode ser retomada."
     }
+
+
+def test_turn_cancel_endpoint_invokes_live_control(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn_id = TurnActivityService(db_session).start_turn(
+        workspace_id, conversation_id=conversation.id
+    )
+    control = turn_execution_registry.register(workspace_id, turn_id)
+
+    response = client.post(f"/api/workspace/{workspace_id}/turns/{turn_id}/cancel")
+
+    assert response.status_code == 200
+    assert response.json() == {"turn_id": turn_id, "status": "stopped"}
+    assert control.cancel_requested is True
+    assert db_session.query(WorkspaceTurn).filter_by(id=turn_id).one().outcome_status == "stopped"
+    turn_execution_registry.unregister(turn_id)
+
+
+def test_turn_input_endpoint_explains_process_restart_limitation(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn = WorkspaceTurn(
+        id="turn-awaiting-restart",
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        outcome_status="awaiting_input",
+        started_at=datetime.now(timezone.utc),
+    )
+    db_session.add(turn)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/turns/{turn.id}/input",
+        json={"checkpoint_id": "input-checkpoint", "answer": "continuar"},
+    )
+
+    assert response.status_code == 409
+    assert "reinício" in response.json()["detail"]
 
 

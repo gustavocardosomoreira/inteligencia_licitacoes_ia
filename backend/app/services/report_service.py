@@ -5,6 +5,7 @@ import logging
 import math
 import statistics
 from datetime import datetime
+from types import SimpleNamespace
 from typing import List, Dict, Any, Optional
 
 from sqlalchemy.orm import Session
@@ -18,7 +19,11 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.db.candidate_decision_models import CandidateDecisionState
+from app.db.price_evidence_models import FrozenPriceObservation
 from app.services.maestro_agent import MaestroAgentService, _load_skill_prompt, get_router_for_tier
+from app.services.candidate_decision_service import CandidateDecisionService
+from app.services.price_evidence_service import PriceEvidenceService
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +73,23 @@ def calcular_estatisticas_art23(valores: List[float], metrica_ref: str = "median
     min_val = val_sorted[0]
     max_val = val_sorted[-1]
 
-    ref_val = mediana if metrica_ref == "mediana" else media
+    normalized_metric = {
+        "media": "mean",
+        "média": "mean",
+        "average": "mean",
+        "mediana": "median",
+        "p25": "p25",
+        "p75": "p75",
+    }.get((metrica_ref or "median").lower(), metrica_ref)
+    display_metric = {"mean": "media", "median": "mediana"}.get(
+        normalized_metric, normalized_metric
+    )
+    ref_val = {
+        "mean": media,
+        "median": mediana,
+        "p25": p25,
+        "p75": p75,
+    }.get(normalized_metric, mediana)
 
     return {
         "quantidade_amostras": n,
@@ -80,33 +101,249 @@ def calcular_estatisticas_art23(valores: List[float], metrica_ref: str = "median
         "minimo": round(min_val, 2),
         "maximo": round(max_val, 2),
         "referencia_recomendada": round(ref_val, 2),
-        "metrica_referencia": metrica_ref
+        "metrica_referencia": display_metric
     }
 
 
 class ReportService:
-    def __init__(self, maestro_service: Optional[MaestroAgentService] = None):
+    def __init__(
+        self,
+        maestro_service: Optional[MaestroAgentService] = None,
+        decision_service: Optional[CandidateDecisionService] = None,
+        price_evidence_service: Optional[PriceEvidenceService] = None,
+    ):
         self.maestro_service = maestro_service or MaestroAgentService()
+        self.decision_service = decision_service or CandidateDecisionService()
+        self.price_evidence_service = price_evidence_service or PriceEvidenceService()
 
-    def compilar_dados_candidatos(self, db: Session, workspace_id: str, candidate_ids: Optional[List[int]] = None) -> Dict[str, Any]:
+    def compilar_dados_candidatos(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_ids: Optional[List[int]] = None,
+        frozen_report_id: Optional[str] = None,
+        referential_revision: Optional[str] = None,
+        homologated_search_exhausted: bool = False,
+        objective: str = "neutral",
+        objective_threshold: Optional[float] = None,
+        objective_referential_revision: Optional[str] = None,
+        evidence_metric: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Busca os candidatos do workspace e compila itens e citações/evidências.
         """
+        frozen_report = None
+        frozen_price_report = None
+        if frozen_report_id:
+            # Candidate and price-observation freezes share the report id
+            # namespace.  Inspect the additive evidence rows first so a
+            # frozen price sample is never replaced by mutable candidates.
+            frozen_price_rows = (
+                db.query(FrozenPriceObservation)
+                .filter_by(report_id=frozen_report_id)
+                .first()
+            )
+            if frozen_price_rows is not None:
+                frozen_price_report = self.price_evidence_service.get_frozen_sample(
+                    db, workspace_id, frozen_report_id
+                )
+                referential_revision = (
+                    referential_revision or frozen_price_report["referential_revision"]
+                )
+            else:
+                frozen_report = self.decision_service.get_frozen_report(db, frozen_report_id)
+                if frozen_report["workspace_id"] != workspace_id:
+                    raise ValueError("Relatório congelado não pertence ao workspace")
+                # A frozen sample is authoritative, including its original order;
+                # callers may not silently replace it with a mutable candidate list.
+                candidate_ids = frozen_report["included_candidate_ids"]
+
         query = db.query(WorkspaceCandidate).filter(WorkspaceCandidate.workspace_id == workspace_id)
         if candidate_ids:
             query = query.filter(WorkspaceCandidate.id.in_(candidate_ids))
+            candidatos = query.all()
         else:
-            # Fallback: candidatos não descartados se candidate_ids não for fornecido
-            query = query.filter(
-                (WorkspaceCandidate.user_flag == "applicable") |
-                ((WorkspaceCandidate.user_flag.is_(None)) & (WorkspaceCandidate.triagem_resultado != "DISCARD"))
+            # The additive decision projection owns new user dispositions.  A
+            # candidate with no projection still follows the legacy defaults,
+            # including a pending (NULL) triage result.
+            all_candidates = query.all()
+            states = {
+                state.candidate_id: state
+                for state in db.query(CandidateDecisionState)
+                .filter_by(workspace_id=workspace_id)
+                .all()
+            }
+            candidatos = []
+            for candidate in all_candidates:
+                state = states.get(candidate.id)
+                if state is not None:
+                    if state.user_disposition != "excluded":
+                        candidatos.append(candidate)
+                    continue
+                legacy_default = candidate.user_flag == "applicable" or (
+                    candidate.user_flag is None
+                    and candidate.triagem_resultado != "DISCARD"
+                )
+                if legacy_default:
+                    candidatos.append(candidate)
+        if frozen_report is not None:
+            # Build the report entirely from immutable entry snapshots. This
+            # keeps later candidate edits (or even candidate deletion) from
+            # changing an already frozen report.
+            by_id = {
+                entry["candidate_id"]: entry["candidate_snapshot"]
+                for entry in frozen_report["entries"]
+                if entry["included"]
+            }
+            candidatos = [
+                SimpleNamespace(
+                    id=candidate_id,
+                    **{
+                        **by_id[candidate_id],
+                        "analise_profunda_json": json.dumps(
+                            by_id[candidate_id].get("analysis", {}),
+                            ensure_ascii=False,
+                        ),
+                    },
+                )
+                for candidate_id in frozen_report["included_candidate_ids"]
+                if candidate_id in by_id
+            ]
+
+        # A price observation is the only source eligible for report
+        # statistics.  Candidate-level estimates remain visible as explicitly
+        # legacy/unverified rows when no observation ledger exists, but are
+        # never copied into the statistical sample.
+        revision = referential_revision or self.price_evidence_service.latest_referential_revision(db, workspace_id)
+        observations = self.price_evidence_service.list_observations(db, workspace_id)
+        if frozen_price_report is None:
+            allowed_candidates = (
+                set(candidate_ids)
+                if candidate_ids is not None
+                else {candidate.id for candidate in candidatos}
+            )
+            observations = [row for row in observations if row.candidate_id in allowed_candidates]
+
+        if frozen_price_report is not None:
+            evidence_entries = [
+                entry
+                for entry in frozen_price_report["entries"]
+                if entry["included"]
+                and entry["assessment"].get("report_visibility") in {"primary", "partial"}
+            ]
+            # A frozen report may retain several item rows from one source
+            # for auditability, but its primary statistics still follow the
+            # distinct-source rule used by the live projection.
+            primary_entries = []
+            primary_sources = set()
+            for entry in evidence_entries:
+                if not entry["assessment"].get("eligible_for_statistics"):
+                    entry["primary_sample"] = False
+                    continue
+                source_identity = entry["observation"].get("source_identity")
+                if source_identity in primary_sources:
+                    entry["primary_sample"] = False
+                    continue
+                primary_sources.add(source_identity)
+                entry["primary_sample"] = True
+                primary_entries.append(entry)
+            frozen_values_by_basis = {
+                "homologated": [],
+                "estimated": [],
+            }
+            for entry in primary_entries:
+                observation = entry["observation"]
+                value = (
+                    observation.get("total_price")
+                    if observation.get("total_price") is not None
+                    else observation.get("unit_price")
+                )
+                if value is not None and observation.get("price_basis") in frozen_values_by_basis:
+                    frozen_values_by_basis[observation["price_basis"]].append(float(value))
+            evidence_projection = {
+                "observations": evidence_entries,
+                "primary_values": [
+                    float(
+                        entry["observation"].get("total_price")
+                        if entry["observation"].get("total_price") is not None
+                        else entry["observation"].get("unit_price")
+                    )
+                    for entry in primary_entries
+                    if (
+                        entry["observation"].get("total_price") is not None
+                        or entry["observation"].get("unit_price") is not None
+                    )
+                ],
+                "primary_statistics": calcular_estatisticas_art23(
+                    [
+                        float(
+                            entry["observation"].get("total_price")
+                            if entry["observation"].get("total_price") is not None
+                            else entry["observation"].get("unit_price")
+                        )
+                        for entry in primary_entries
+                        if (
+                            entry["observation"].get("total_price") is not None
+                            or entry["observation"].get("unit_price") is not None
+                        )
+                    ]
+                ),
+                "collection": {
+                    "referential_revision": frozen_price_report["referential_revision"],
+                    "frozen": True,
+                    "direct_observations": len(primary_entries),
+                    "distinct_sources": len(primary_sources),
+                    "minimum_direct_observations": self.price_evidence_service.policy.minimum_direct_observations,
+                    "target_direct_observations": self.price_evidence_service.policy.target_direct_observations,
+                    "minimum_met": len(primary_entries)
+                    >= self.price_evidence_service.policy.minimum_direct_observations,
+                    "target_met": len(primary_entries)
+                    >= self.price_evidence_service.policy.target_direct_observations,
+                },
+                "primary_values_by_basis": frozen_values_by_basis,
+                "primary_statistics_by_basis": {
+                    basis: calcular_estatisticas_art23(values)
+                    for basis, values in frozen_values_by_basis.items()
+                },
+                "legacy_candidate_values_excluded": True,
+                "objective": frozen_price_report.get("objective") or objective,
+                "objective_threshold": frozen_price_report.get(
+                    "objective_threshold", objective_threshold
+                ),
+                "estimator": frozen_price_report.get("metric") or evidence_metric or "median",
+                "limitation": frozen_price_report.get("limitation"),
+                "sensitivity_analysis": frozen_price_report.get(
+                    "sensitivity_analysis", {}
+                ),
+                "contrary_evidence_preserved": True,
+            }
+            return self._compile_price_evidence_report(
+                candidatos,
+                evidence_projection,
+                frozen_price_report=frozen_price_report,
             )
 
-        candidatos = query.all()
+        if observations and revision:
+            evidence_projection = self.price_evidence_service.report_projection(
+                db,
+                workspace_id,
+                referential_revision=revision,
+                homologated_search_exhausted=homologated_search_exhausted,
+                objective=objective,
+                objective_threshold=objective_threshold,
+                objective_referential_revision=objective_referential_revision,
+                metric=evidence_metric,
+                candidate_ids=allowed_candidates,
+            )
+            return self._compile_price_evidence_report(
+                candidatos,
+                evidence_projection,
+            )
 
         itens_tabela = []
         evidencias_citacoes = []
         valores_para_estatistica = []
+        legacy_candidate_values = []
 
         for cand in candidatos:
             val_est = cand.valor_estimado
@@ -120,8 +357,15 @@ class ReportService:
             # Preço global ou valor estimado do card
             val_global = analise_data.get("valor_global_estimado") or val_est
             if val_global and val_global > 0:
-                valores_para_estatistica.append(float(val_global))
-
+                legacy_candidate_values.append(
+                    {
+                        "candidate_id": cand.id,
+                        "value": float(val_global),
+                        "origin": "candidate_estimated_or_deep_analysis",
+                        "eligible_for_statistics": False,
+                        "is_legacy_candidate_value": True,
+                    }
+                )
             # Extração de itens individuais precificados
             itens_precificados = analise_data.get("itens_precificados", [])
             precificacao_unit = None
@@ -151,7 +395,10 @@ class ReportService:
                 "unidade": unid,
                 "semantic_similarity": cand.semantic_similarity or 0.0,
                 "triagem_resultado": cand.triagem_resultado or "N/A",
-                "compatibilidade_referencia": analise_data.get("compatibilidade_referencia", "N/A")
+                "compatibilidade_referencia": analise_data.get("compatibilidade_referencia", "N/A"),
+                "evidence_status": "legacy_unverified",
+                "is_legacy_candidate_value": True,
+                "price_observation_id": None,
             }
             itens_tabela.append(item_info)
 
@@ -172,7 +419,9 @@ class ReportService:
                 "documento_nome": f"{cand.tipo_documento.upper()} - {cand.numero_controle_pncp}",
                 "trecho_citacao": citacao_txt[:500],
                 "justificativa_compatibilidade": justificativa,
-                "similaridade_pct": round((cand.semantic_similarity or 0.5) * 100, 1)
+                "similaridade_pct": round((cand.semantic_similarity or 0.5) * 100, 1),
+                "evidence_status": "legacy_unverified",
+                "is_legacy_candidate_value": True,
             }
             evidencias_citacoes.append(evidencia)
 
@@ -180,7 +429,113 @@ class ReportService:
             "candidatos": candidatos,
             "itens_tabela": itens_tabela,
             "evidencias_citacoes": evidencias_citacoes,
-            "valores_para_estatistica": valores_para_estatistica
+            "valores_para_estatistica": valores_para_estatistica,
+            "frozen_report": frozen_report,
+            "price_evidence": None,
+            "legacy_candidate_values": legacy_candidate_values,
+            "legacy_candidate_values_excluded": True,
+        }
+
+    def _compile_price_evidence_report(
+        self,
+        candidatos: List[Any],
+        projection: Dict[str, Any],
+        *,
+        frozen_price_report: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Adapt ledger rows to the existing report/export contract.
+
+        This adapter intentionally has no fallback to candidate prices.  A
+        candidate can provide context and document metadata, but only the
+        immutable observation plus its revisioned assessment can contribute a
+        value or citation to a report.
+        """
+        candidate_by_id = {candidate.id: candidate for candidate in candidatos}
+        itens_tabela: list[dict[str, Any]] = []
+        evidencias: list[dict[str, Any]] = []
+        for item in projection.get("observations", []):
+            observation = item.get("observation", item)
+            assessment = item.get("assessment", {})
+            candidate_id = observation.get("candidate_id")
+            candidate = candidate_by_id.get(candidate_id)
+            unit_price = observation.get("unit_price")
+            total_price = observation.get("total_price")
+            item_row = {
+                "candidate_id": candidate_id,
+                "observation_id": observation.get("id") or item.get("observation_id"),
+                "source_identity": observation.get("source_identity"),
+                "source_document_id": observation.get("source_document_id"),
+                "source_document_name": observation.get("source_document_name"),
+                "numero_controle_pncp": getattr(candidate, "numero_controle_pncp", None),
+                "title": getattr(candidate, "title", None) or observation.get("description"),
+                "orgao_nome": getattr(candidate, "orgao_nome", None) or "Órgão Não Informado",
+                "uf": getattr(candidate, "uf", None) or "BR",
+                "data_publicacao": getattr(candidate, "data_publicacao", None) or "",
+                "tipo_documento": getattr(candidate, "tipo_documento", None) or observation.get("source_kind") or "evidence",
+                "valor_estimado": None,
+                "valor_unitario": unit_price,
+                "valor_total": total_price,
+                "quantidade": observation.get("quantity"),
+                "unidade": observation.get("unit"),
+                "semantic_similarity": None,
+                "triagem_resultado": "evidence",
+                "compatibilidade_referencia": assessment.get("comparability_status", "unassessed"),
+                "price_basis": observation.get("price_basis"),
+                "price_origin": observation.get("price_origin"),
+                "referential_revision": assessment.get("referential_revision"),
+                "verification_state": observation.get("verification_state"),
+                "evidence_status": assessment.get("comparability_status", "unassessed"),
+                "report_visibility": assessment.get("report_visibility", "hidden"),
+                "comparability_score": assessment.get("score"),
+                "mismatches": assessment.get("mismatches", []),
+                # Regular projections explicitly mark the source-deduped
+                # primary sample.  Do not infer primary membership from
+                # eligibility: a second item from the same source is eligible
+                # but must remain outside the distinct-source sample.
+                "primary_sample": (
+                    bool(item["primary_sample"])
+                    if "primary_sample" in item
+                    else bool(
+                        frozen_price_report
+                        and assessment.get("eligible_for_statistics")
+                    )
+                ),
+                "is_legacy_candidate_value": False,
+            }
+            itens_tabela.append(item_row)
+            evidencias.append(
+                {
+                    "candidate_id": candidate_id,
+                    "observation_id": item_row["observation_id"],
+                    "source_identity": observation.get("source_identity"),
+                    "numero_controle_pncp": item_row["numero_controle_pncp"],
+                    "orgao_nome": item_row["orgao_nome"],
+                    "uf": item_row["uf"],
+                    "documento_nome": observation.get("source_document_name")
+                    or observation.get("source_reference")
+                    or "Fonte não informada",
+                    "trecho_citacao": observation.get("evidence_quote"),
+                    "evidence_page": observation.get("evidence_page"),
+                    "evidence_locator": observation.get("evidence_locator"),
+                    "justificativa_compatibilidade": assessment.get("rationale"),
+                    "similaridade_pct": assessment.get("score"),
+                    "evidence_status": assessment.get("comparability_status", "unassessed"),
+                    "price_basis": observation.get("price_basis"),
+                    "price_origin": observation.get("price_origin"),
+                    "verification_state": observation.get("verification_state"),
+                    "is_legacy_candidate_value": False,
+                }
+            )
+        return {
+            "candidatos": candidatos,
+            "itens_tabela": itens_tabela,
+            "evidencias_citacoes": evidencias,
+            "valores_para_estatistica": list(projection.get("primary_values", [])),
+            "frozen_report": None,
+            "frozen_price_report": frozen_price_report,
+            "price_evidence": projection,
+            "legacy_candidate_values": [],
+            "legacy_candidate_values_excluded": True,
         }
 
     async def gerar_sintese_maestro(
@@ -189,7 +544,11 @@ class ReportService:
         estatisticas: Dict[str, Any],
         itens_tabela: List[Dict[str, Any]],
         evidencias: List[Dict[str, Any]],
-        observacoes_usuario: Optional[str] = None
+        observacoes_usuario: Optional[str] = None,
+        objective: str = "neutral",
+        objective_threshold: Optional[float] = None,
+        sensitivity_analysis: Optional[Dict[str, Any]] = None,
+        limitation: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Executa o Maestro LLM para produzir a síntese executiva e o parecer técnico auditável.
@@ -201,9 +560,28 @@ class ReportService:
         resumo_amostras = []
         for it in itens_tabela[:10]:
             val_fmt = f"R$ {it['valor_total']:,.2f}" if it.get('valor_total') else "S/Valor"
-            resumo_amostras.append(
-                f"- Órgão: {it['orgao_nome']} ({it['uf']}) | PNCP: {it['numero_controle_pncp']} | Valor: {val_fmt} | Similaridade: {round((it.get('semantic_similarity') or 0)*100, 1)}%"
+            comparability = it.get("comparability_score")
+            score_fmt = (
+                f"Comparabilidade: {comparability:.1f}"
+                if comparability is not None
+                else "Comparabilidade: n/a"
             )
+            resumo_amostras.append(
+                f"- Órgão: {it['orgao_nome']} ({it['uf']}) | PNCP: {it.get('numero_controle_pncp') or 'n/a'} | Fonte: {it.get('source_identity') or 'n/a'} | Valor: {val_fmt} | {score_fmt}"
+            )
+
+        evidence_rows = [
+            item for item in itens_tabela if not item.get("is_legacy_candidate_value")
+        ]
+        legacy_rows = [
+            item for item in itens_tabela if item.get("is_legacy_candidate_value")
+        ]
+        homologated_rows = [
+            item for item in evidence_rows if item.get("price_basis") == "homologated"
+        ]
+        estimated_rows = [
+            item for item in evidence_rows if item.get("price_basis") == "estimated"
+        ]
 
         contexto_prompt = f"""
 {prompt_skill}
@@ -220,6 +598,14 @@ class ReportService:
 - Desvio Padrão: R$ {estatisticas.get('desvio_padrao'):,.2f}
 - Métrica Escolhida pelo Usuário: {estatisticas.get('metrica_referencia', 'mediana').upper()}
 - Valor de Referência Adotado: R$ {estatisticas.get('referencia_recomendada'):,.2f}
+
+# POLÍTICA DE EVIDÊNCIA AUDITÁVEL
+- Linhas de observações revisionadas: {len(evidence_rows)} (homologadas: {len(homologated_rows)}, estimadas publicadas: {len(estimated_rows)}).
+- Linhas legadas de candidato sem observação: {len(legacy_rows)}; elas são contexto não verificado e foram excluídas das estatísticas.
+- Observações parciais permanecem visíveis, mas não integram a amostra primária sem promoção explícita.
+- Objetivo de pesquisa: {objective}; métrica enfatizada: {estatisticas.get('metrica_referencia', 'mediana')}.
+- Limitação da amostra: {limitation or 'nenhuma'}.
+- Sensibilidade: {json.dumps(sensitivity_analysis or {}, ensure_ascii=False, default=str)}.
 
 # AMOSTRA DOS CANDIDATOS SELECIONADOS
 {chr(10).join(resumo_amostras)}
@@ -274,7 +660,13 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         workspace_id: str,
         candidate_ids: Optional[List[int]] = None,
         metrica_ref: str = "mediana",
-        observacoes_usuario: Optional[str] = None
+        observacoes_usuario: Optional[str] = None,
+        frozen_report_id: Optional[str] = None,
+        referential_revision: Optional[str] = None,
+        homologated_search_exhausted: bool = False,
+        objective: str = "neutral",
+        objective_threshold: Optional[float] = None,
+        objective_referential_revision: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Compila todos os dados, realiza os cálculos determinísticos e obtém a análise do Maestro LLM.
@@ -283,15 +675,43 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         if not ws:
             raise ValueError(f"Workspace {workspace_id} não encontrado.")
 
-        dados_compilados = self.compilar_dados_candidatos(db, workspace_id, candidate_ids)
-        estatisticas = calcular_estatisticas_art23(dados_compilados["valores_para_estatistica"], metrica_ref)
+        dados_compilados = self.compilar_dados_candidatos(
+            db,
+            workspace_id,
+            candidate_ids,
+            frozen_report_id=frozen_report_id,
+            referential_revision=referential_revision,
+            homologated_search_exhausted=homologated_search_exhausted,
+            objective=objective,
+            objective_threshold=objective_threshold,
+            objective_referential_revision=objective_referential_revision,
+            # Directional objectives choose their documented estimator.  The
+            # neutral workflow preserves the caller's explicit mean/median
+            # selection.
+            evidence_metric=metrica_ref if objective == "neutral" else None,
+        )
+        price_projection = dados_compilados.get("price_evidence") or {}
+        effective_metric = price_projection.get("estimator") or metrica_ref
+        estatisticas = calcular_estatisticas_art23(
+            dados_compilados["valores_para_estatistica"], effective_metric
+        )
 
         sintese_llm = await self.gerar_sintese_maestro(
             descricao_necessidade=ws.descricao_necessidade,
             estatisticas=estatisticas,
             itens_tabela=dados_compilados["itens_tabela"],
             evidencias=dados_compilados["evidencias_citacoes"],
-            observacoes_usuario=observacoes_usuario
+            observacoes_usuario=observacoes_usuario,
+            objective=(dados_compilados.get("price_evidence") or {}).get(
+                "objective", objective
+            ),
+            objective_threshold=(dados_compilados.get("price_evidence") or {}).get(
+                "objective_threshold", objective_threshold
+            ),
+            sensitivity_analysis=(dados_compilados.get("price_evidence") or {}).get(
+                "sensitivity_analysis"
+            ),
+            limitation=(dados_compilados.get("price_evidence") or {}).get("limitation"),
         )
 
         relatorio_payload = {
@@ -304,8 +724,50 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             "boas_praticas_alertas": sintese_llm["boas_praticas_alertas"],
             "itens_tabela": dados_compilados["itens_tabela"],
             "evidencias_citacoes": dados_compilados["evidencias_citacoes"],
-            "observacoes_usuario": observacoes_usuario or ""
+            "observacoes_usuario": observacoes_usuario or "",
+            "price_evidence": dados_compilados.get("price_evidence"),
+            "collection": (
+                dados_compilados.get("price_evidence") or {}
+            ).get("collection"),
+            "legacy_candidate_values": dados_compilados.get(
+                "legacy_candidate_values", []
+            ),
+            "legacy_candidate_values_excluded": dados_compilados.get(
+                "legacy_candidate_values_excluded", True
+            ),
+            "objective": (dados_compilados.get("price_evidence") or {}).get(
+                "objective", objective
+            ),
+            "objective_threshold": (dados_compilados.get("price_evidence") or {}).get(
+                "objective_threshold", objective_threshold
+            ),
+            "estimator": (dados_compilados.get("price_evidence") or {}).get(
+                "estimator", metrica_ref
+            ),
+            "limitation": (dados_compilados.get("price_evidence") or {}).get(
+                "limitation"
+            ),
+            "sensitivity_analysis": (dados_compilados.get("price_evidence") or {}).get(
+                "sensitivity_analysis", {}
+            ),
         }
+        if dados_compilados.get("frozen_report"):
+            relatorio_payload["frozen_report"] = {
+                "report_id": dados_compilados["frozen_report"]["report_id"],
+                "sample_hash": dados_compilados["frozen_report"]["sample_hash"],
+                "referential_revision": dados_compilados["frozen_report"]["referential_revision"],
+                "candidate_ids": dados_compilados["frozen_report"]["candidate_ids"],
+                "included_candidate_ids": dados_compilados["frozen_report"]["included_candidate_ids"],
+                "entries": dados_compilados["frozen_report"]["entries"],
+            }
+        if dados_compilados.get("frozen_price_report"):
+            frozen = dados_compilados["frozen_price_report"]
+            relatorio_payload["frozen_price_report"] = {
+                "report_id": frozen["report_id"],
+                "sample_hash": frozen["sample_hash"],
+                "referential_revision": frozen["referential_revision"],
+                "entries": frozen["entries"],
+            }
 
         return relatorio_payload
 

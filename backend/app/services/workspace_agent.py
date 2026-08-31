@@ -4,7 +4,6 @@ import logging
 from typing import List, Dict, Any, Optional, Generator
 from sqlalchemy.orm import Session
 
-from app.llm.router import RouterLLM
 from app.services.workspace_service import WorkspaceService
 from app.db.workspace_models import WorkspaceChat
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
@@ -40,9 +39,16 @@ Regras de comportamento:
 """
 
 class WorkspaceAgent:
-    def __init__(self, workspace_service: Optional[WorkspaceService] = None, llm: Optional[RouterLLM] = None):
+    """Deprecated compatibility helper for callers outside active APIs.
+
+    Active workspace turns are owned by ``MaestroAgentService`` and
+    ``WorkspaceAgentRuntime``.  Keeping this adapter injectable preserves old
+    library callers without constructing a second provider router.
+    """
+
+    def __init__(self, workspace_service: Optional[WorkspaceService] = None, llm: Optional[Any] = None):
         self.workspace_service = workspace_service or WorkspaceService()
-        self.llm = llm or RouterLLM()
+        self.llm = llm
 
     def run_task(
         self,
@@ -113,6 +119,12 @@ Por favor, execute a tarefa e forneça a resposta estruturada em Markdown.
         ]
 
         try:
+            if self.llm is None:
+                yield {
+                    "step": "error",
+                    "message": "WorkspaceAgent é compatibilidade legada; use o runtime AGY.",
+                }
+                return
             yield {"step": "executing", "message": "Gerando resposta inteligente via LLM..."}
             response = self.llm.invoke(messages)
             

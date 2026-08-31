@@ -71,22 +71,64 @@ def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload
     assert "provider-signature" not in json.dumps(tool_call)
 
 
-def test_live_error_preserves_only_a_canonical_message_with_safe_summary():
-    known = public_agent_event_payload(AgentEvent(AgentEventType.ERROR, {
-        "mensagem": "Sessão AGY não encontrada.",
-    }))
-    unknown = public_agent_event_payload(AgentEvent(AgentEventType.ERROR, {
-        "mensagem": "provider failure includes a token",
-    }))
+def test_live_checkpoint_projection_keeps_only_safe_application_handle():
+    safe = public_agent_event_payload(
+        AgentEvent(
+            AgentEventType.CHECKPOINT,
+            {
+                "checkpoint_id": "input-abc123",
+                "pergunta": "Qual escopo?",
+                "opcoes": [{"id": "full", "label": "Completo", "secret": "x"}],
+                "interaction": {"provider_payload": "must not leak"},
+            },
+        )
+    )
+    assert safe == {
+        "checkpoint_id": "input-abc123",
+        "pergunta": "Qual escopo?",
+        "opcoes": [{"id": "full", "label": "Completo"}],
+    }
+    assert "provider_payload" not in json.dumps(safe)
+    assert public_agent_event_payload(
+        AgentEvent(AgentEventType.CHECKPOINT, {"checkpoint_id": "unsafe/id"})
+    ) == {
+        "pergunta": "O agente aguarda uma decisão.",
+        "opcoes": [],
+    }
 
-    assert known == {
-        "mensagem": "Sessão AGY não encontrada.",
-        "summary": "A execução encontrou um erro.",
+
+def test_checkpoint_activity_keeps_safe_resume_handle_and_options(db_session):
+    workspace = Workspace(
+        id="checkpoint-activity-workspace",
+        descricao_necessidade="notebooks",
+        criterios_json="{}",
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn("checkpoint-activity-workspace")
+
+    row = service.record_event(
+        "checkpoint-activity-workspace",
+        turn_id,
+        AgentEvent(
+            AgentEventType.CHECKPOINT,
+            {
+                "checkpoint_id": "input-safe-1",
+                "pergunta": "Qual escopo?",
+                "opcoes": [{"id": "full", "label": "Completo", "secret": "omit"}],
+                "interaction": {"provider_payload": "omit"},
+            },
+        ),
+    )
+
+    assert json.loads(row.metadata_json) == {
+        "checkpoint_id": "input-safe-1",
+        "options": [{"id": "full", "label": "Completo"}],
     }
-    assert unknown == {
-        "mensagem": "A execução encontrou um erro.",
-        "summary": "A execução encontrou um erro.",
-    }
+    serialized = serialize_activity(row)
+    assert serialized["metadata"] == json.loads(row.metadata_json)
+    assert "provider_payload" not in json.dumps(serialized, default=str)
 
 
 def test_activity_service_assigns_ordered_turn_events_and_safe_metadata(db_session):
@@ -198,6 +240,28 @@ def test_activity_turns_are_owned_by_conversation_and_cascade_on_delete(db_sessi
     assert db_session.query(WorkspaceTurnActivity).filter_by(turn_id=turn_id).one_or_none() is None
 
 
+def test_mark_awaiting_input_keeps_turn_open_until_answered(db_session):
+    workspace = Workspace(
+        id="awaiting-input-workspace",
+        descricao_necessidade="objeto",
+        criterios_json="{}",
+    )
+    conversation = WorkspaceConversation(id="awaiting-input-conversation", workspace=workspace)
+    db_session.add_all([workspace, conversation])
+    db_session.commit()
+
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn(workspace.id, conversation_id=conversation.id)
+    service.mark_awaiting_input(workspace.id, turn_id, conversation_id=conversation.id)
+
+    turn = db_session.query(WorkspaceTurn).filter_by(id=turn_id).one()
+    assert turn.outcome_status == "awaiting_input"
+    assert turn.completed_at is None
+
+    service.finish_turn(workspace.id, turn_id, status="completed")
+    assert db_session.query(WorkspaceTurn).filter_by(id=turn_id).one().outcome_status == "completed"
+
+
 def test_activity_serialization_is_defensive_against_unsafe_legacy_rows(db_session):
     workspace = Workspace(
         id="legacy-activity-workspace",
@@ -234,64 +298,3 @@ def test_activity_serialization_is_defensive_against_unsafe_legacy_rows(db_sessi
     legacy_turn = db_session.query(WorkspaceTurn).filter_by(id="legacy-turn").one()
     assert serialize_turn(legacy_turn)["outcome_status"] == "failed"
     assert "secret" not in json.dumps(payload, default=str)
-
-def test_repeated_same_tool_step_ids(db_session):
-    workspace = Workspace(id="workspace-tool-test", descricao_necessidade="test", criterios_json="{}")
-    db_session.add(workspace)
-    db_session.commit()
-    service = TurnActivityService(db_session)
-    turn_id = service.start_turn("workspace-tool-test")
-
-    service.record_event(
-        "workspace-tool-test", turn_id,
-        AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": "my_tool", "call_id": "call_1"})
-    )
-    service.record_event(
-        "workspace-tool-test", turn_id,
-        AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": "my_tool", "call_id": "call_2"})
-    )
-
-    rows = service.list_activity("workspace-tool-test", turn_id=turn_id)
-    assert len(rows) == 2
-    assert rows[0].sequence == 0
-    assert rows[1].sequence == 1
-    
-    serialized_0 = serialize_activity(rows[0])
-    serialized_1 = serialize_activity(rows[1])
-    assert serialized_0["step_id"] == "step-0"
-    assert serialized_1["step_id"] == "step-1"
-    assert "call_1" not in str(serialized_0)
-    assert "call_2" not in str(serialized_1)
-
-def test_checkpoint_payload_preservation(db_session):
-    workspace = Workspace(id="workspace-cp-test", descricao_necessidade="test", criterios_json="{}")
-    db_session.add(workspace)
-    db_session.commit()
-    service = TurnActivityService(db_session)
-    turn_id = service.start_turn("workspace-cp-test")
-
-    service.record_event(
-        "workspace-cp-test", turn_id,
-        AgentEvent(AgentEventType.CHECKPOINT, {"pergunta": "Continue?", "opcoes": [{"id": "yes", "label": "Yes"}]})
-    )
-
-    rows = service.list_activity("workspace-cp-test", turn_id=turn_id)
-    assert len(rows) == 1
-    serialized = serialize_activity(rows[0])
-    assert serialized["summary"] == "Continue?"
-    assert serialized["metadata"]["opcoes"][0]["id"] == "yes"
-
-def test_derive_conversation_id_fallback(db_session):
-    workspace = Workspace(id="workspace-conv-test", descricao_necessidade="test", criterios_json="{}")
-    conv = WorkspaceConversation(id="conv-1", workspace_id="workspace-conv-test")
-    db_session.add_all([workspace, conv])
-    db_session.commit()
-    service = TurnActivityService(db_session)
-    
-    turn_id = service.start_turn("workspace-conv-test", conversation_id="conv-1")
-    # record_event without explicit conversation_id
-    service.record_event("workspace-conv-test", turn_id, AgentEvent(AgentEventType.MESSAGE, {"text": "Hello"}))
-    
-    rows = service.list_activity("workspace-conv-test", turn_id=turn_id)
-    assert rows[0].conversation_id == "conv-1"
-

@@ -10,9 +10,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.endpoints import router as api_router
 from app.api.workspace_endpoints import router as workspace_router
 from app.api.analysis_stream import router as analysis_stream_router
+from app.api.price_evidence_endpoints import router as price_evidence_router
 from app.db.session import engine, inicializar_banco
 from app.core.config import settings
 from app.services.scheduler import scheduler
+from app.services.maestro_agent import validate_agy_storage_configuration
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,10 @@ app.add_middleware(
 # handled once per deploy by Railway's preDeployCommand.
 @app.on_event("startup")
 def startup_event():
+    # AGY conversation files are part of the durable resume contract.  Fail
+    # before opening the service to traffic when Railway has no writable
+    # persistent volume configured.
+    validate_agy_storage_configuration()
     inicializar_banco()
     scheduler.start()
 
@@ -48,6 +54,7 @@ def startup_event():
 app.include_router(api_router)
 app.include_router(workspace_router)
 app.include_router(analysis_stream_router)
+app.include_router(price_evidence_router)
 
 
 @app.get("/")

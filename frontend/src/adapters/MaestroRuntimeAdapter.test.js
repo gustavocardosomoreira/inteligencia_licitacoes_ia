@@ -5,6 +5,7 @@ import {
   createFetchSSEEventSource,
   useMaestroRuntimeAdapter,
   isDeepAnalysisIntent,
+  resolveDurableConversationId,
   extractUserText,
   extractChatEventText,
   extractChatEventReasoning,
@@ -13,9 +14,9 @@ import {
   hydrateWorkspaceChatMessage,
   hydrateWorkspaceChatHistory,
   hydrateWorkspaceTurnActivity,
-  hydrateWaitingCheckpoint,
+  hydrateWorkspaceTurns,
+  projectLiveTurnActivity,
   completeWorkspaceChatSnapshot,
-  resolveDurableConversationId,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
 
@@ -49,21 +50,6 @@ describe('extractUserText - content serialization (regression: [object Object] b
 });
 
 describe('workspace chat persistence', () => {
-  it('preserves the exact assistant turn association through snapshot and hydration', () => {
-    const snapshot = completeWorkspaceChatSnapshot([
-      {
-        id: 'assistant-93',
-        role: 'assistant',
-        content: [],
-        metadata: { custom: { turn_id: 'turn-93' } },
-      },
-    ], null, 'assistant-93', 'Resposta');
-
-    expect(serializeWorkspaceChatMessage(snapshot[0])).toMatchObject({ turn_id: 'turn-93' });
-    expect(hydrateWorkspaceChatMessage({ id: 93, role: 'assistant', content: 'Resposta', turn_id: 'turn-93' }, 0)
-      .metadata.custom.turn_id).toBe('turn-93');
-  });
-
   it('hydrates only safe per-turn activity and never exposes tool payloads', () => {
     const hydrated = hydrateWorkspaceTurnActivity([
       {
@@ -101,30 +87,6 @@ describe('workspace chat persistence', () => {
     expect(JSON.stringify(hydrated)).not.toContain('secret');
   });
 
-  it('hydrates a persisted waiting checkpoint for the selected conversation', () => {
-    expect(hydrateWaitingCheckpoint([
-      {
-        id: 'turn-waiting',
-        outcome_status: 'waiting_for_input',
-        checkpoint_id: 'checkpoint-99',
-        checkpoint_question: 'Como deseja prosseguir?',
-        checkpoint_options: [{ id: 'expandir', label: 'Expandir busca' }],
-      },
-    ])).toEqual({
-      turn_id: 'turn-waiting',
-      checkpoint_id: 'checkpoint-99',
-      pergunta: 'Como deseja prosseguir?',
-      mensagem: 'Como deseja prosseguir?',
-      opcoes: [{ id: 'expandir', label: 'Expandir busca' }],
-    });
-  });
-
-  it('does not invent a resumable ID for a legacy nullable checkpoint', () => {
-    expect(hydrateWaitingCheckpoint([
-      { id: 'turn-legacy', outcome_status: 'waiting_for_input', checkpoint_question: 'Registro antigo' },
-    ])).toBeNull();
-  });
-
   it('completes a stale stream snapshot before persisting after a backend restart', () => {
     const userMessage = {
       id: 'user-1', role: 'user', content: [{ type: 'text', text: 'Qual foi a primeira mensagem?' }],
@@ -143,6 +105,115 @@ describe('workspace chat persistence', () => {
     expect(persisted.map(serializeWorkspaceChatMessage)).toEqual([
       { role: 'user', content: 'Qual foi a primeira mensagem?', reasoning: null },
       { role: 'assistant', content: 'Você perguntou sobre a primeira mensagem.', reasoning: null },
+    ]);
+  });
+
+  it('hydrates safe parent/child trajectory attribution without private fields', () => {
+    const hydrated = hydrateWorkspaceTurnActivity([
+      {
+        id: 'activity-child',
+        turn_id: 'turn-child',
+        trajectory_id: 'child-public-1',
+        parent_turn_id: 'turn-parent',
+        trajectory_kind: 'child',
+        trajectory_attribution: 'verified',
+        trajectory_label: 'Deep document analysis',
+        event_type: 'reasoning',
+        status: 'progress',
+        summary: 'O agente atualizou o raciocínio.',
+        metadata: { provider_payload: { secret: 'omit' } },
+      },
+      {
+        id: 'activity-invalid',
+        turn_id: 'turn-child',
+        trajectory_id: 'private/id',
+        parent_turn_id: 'turn-parent',
+        trajectory_kind: 'child',
+        trajectory_attribution: 'unverified',
+        event_type: 'reasoning',
+        status: 'progress',
+        metadata: {},
+      },
+    ]);
+
+    expect(hydrated.activity[0]).toMatchObject({
+      trajectory_id: 'child-public-1',
+      parent_turn_id: 'turn-parent',
+      trajectory_kind: 'child',
+      trajectory_label: 'Deep document analysis',
+    });
+    expect(hydrated.activity[1]).not.toHaveProperty('trajectory_id');
+    expect(hydrated.activity[1].trajectory_attribution).toBe('unverified');
+    expect(hydrated.thoughts[0]).toMatchObject({
+      subagent_id: 'child-public-1',
+      trajectory_id: 'child-public-1',
+      parent_turn_id: 'turn-parent',
+    });
+    expect(JSON.stringify(hydrated)).not.toContain('secret');
+
+    expect(projectLiveTurnActivity('thought', {
+      trajectory_id: 'child-public-1',
+      trajectory_kind: 'child',
+      trajectory_attribution: 'verified',
+      summary: 'O agente atualizou o raciocínio.',
+    })).toMatchObject({
+      trajectory_id: 'child-public-1',
+      trajectory_attribution: 'verified',
+    });
+  });
+
+  it('keeps an SDK trajectory unverified unless the backend sends explicit attribution', () => {
+    const hydrated = hydrateWorkspaceTurnActivity([{
+      id: 'activity-unverified',
+      turn_id: 'turn-parent',
+      trajectory_id: 'sdk-unknown',
+      trajectory_kind: 'child',
+      event_type: 'reasoning',
+      status: 'progress',
+      summary: 'O agente atualizou o raciocínio.',
+      metadata: {},
+    }]);
+
+    expect(hydrated.activity[0]).not.toHaveProperty('trajectory_attribution', 'verified');
+    expect(hydrated.thoughts[0].subagent_id).toBeUndefined();
+  });
+
+  it('hydrates child lifecycle outcomes for the related window', () => {
+    expect(hydrateWorkspaceTurns([
+      {
+        id: 'turn-child',
+        workspace_id: 'workspace',
+        conversation_id: 'conversation',
+        trajectory_id: 'child-public-1',
+        parent_turn_id: 'turn-parent',
+        trajectory_kind: 'child',
+        outcome_status: 'stopped',
+      },
+      {
+        id: 'unsafe',
+        outcome_status: 'provider-secret',
+        trajectory_kind: 'provider-private',
+      },
+    ])).toEqual([
+      {
+        id: 'turn-child',
+        workspace_id: 'workspace',
+        conversation_id: 'conversation',
+        trajectory_id: 'child-public-1',
+        parent_turn_id: 'turn-parent',
+        trajectory_kind: 'child',
+        outcome_status: 'stopped',
+        started_at: null,
+        completed_at: null,
+      },
+      {
+        id: 'unsafe',
+        workspace_id: undefined,
+        conversation_id: undefined,
+        outcome_status: 'failed',
+        started_at: null,
+        completed_at: null,
+      },
     ]);
   });
 
@@ -188,20 +259,34 @@ describe('workspace chat persistence', () => {
     ]);
   });
 
-  it('never treats the literal default placeholder as a durable conversation id', () => {
-    expect(resolveDurableConversationId([
-      { id: 'default', title: 'Conversa Principal' },
-    ], 'default')).toBeNull();
-
-    expect(resolveDurableConversationId([
-      { id: 'conversation-1', title: 'Conversa Principal' },
-      { id: 'conversation-2', title: 'Extra' },
-    ], 'default')).toBe('conversation-1');
-
-    expect(resolveDurableConversationId([
-      { id: 'conversation-1', title: 'Conversa Principal' },
-      { id: 'conversation-2', title: 'Extra' },
-    ], 'conversation-2')).toBe('conversation-2');
+  it('hydrates only the durable turn lifecycle fields', () => {
+    expect(hydrateWorkspaceTurns([
+      {
+        id: 'turn-1',
+        outcome_status: 'cancelled',
+        started_at: '2026-08-30T10:00:00Z',
+        completed_at: '2026-08-30T10:00:02Z',
+        provider_payload: 'must not reach the UI',
+      },
+      { id: 'turn-2', outcome_status: 'unknown' },
+    ])).toEqual([
+      {
+        id: 'turn-1',
+        workspace_id: undefined,
+        conversation_id: undefined,
+        started_at: '2026-08-30T10:00:00Z',
+        completed_at: '2026-08-30T10:00:02Z',
+        outcome_status: 'cancelled',
+      },
+      {
+        id: 'turn-2',
+        workspace_id: undefined,
+        conversation_id: undefined,
+        started_at: null,
+        completed_at: null,
+        outcome_status: 'failed',
+      },
+    ]);
   });
 });
 
@@ -215,6 +300,19 @@ describe('isDeepAnalysisIntent - prompt intent detection', () => {
   it('should return false for general conversational questions', () => {
     expect(isDeepAnalysisIntent('Quantos candidatos temos?')).toBe(false);
     expect(isDeepAnalysisIntent('Qual a média de preços?')).toBe(false);
+  });
+});
+
+describe('resolveDurableConversationId', () => {
+  it('only forwards a persisted named conversation, never the default sentinel', () => {
+    const threads = [
+      { id: 'default' },
+      { id: 'conversation-2' },
+    ];
+
+    expect(resolveDurableConversationId(threads, 'default')).toBeNull();
+    expect(resolveDurableConversationId(threads, 'conversation-2')).toBe('conversation-2');
+    expect(resolveDurableConversationId(threads, 'unknown')).toBeNull();
   });
 });
 
@@ -328,36 +426,6 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith('http://test-api/workspace/ws-999/chat');
       expect(result.current.sdkConversationId).toBe('conv-ws-999');
-    });
-  });
-
-  it('restores a persisted waiting checkpoint after activity hydration', async () => {
-    global.fetch.mockImplementation((url) => {
-      if (url.includes('/activity?')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => ({
-            activity: [],
-            turns: [{
-              id: 'turn-persisted',
-              outcome_status: 'waiting_for_input',
-              checkpoint_id: 'checkpoint-persisted',
-              checkpoint_question: 'Continuar a análise?',
-              checkpoint_options: ['Continuar'],
-            }],
-          }),
-        });
-      }
-      return Promise.resolve({ ok: true, json: async () => ({ messages: [] }) });
-    });
-
-    const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-checkpoint', apiBase: 'http://test-api' }));
-
-    await waitFor(() => {
-      expect(result.current.activeCheckpoint).toMatchObject({
-        checkpoint_id: 'checkpoint-persisted',
-        pergunta: 'Continuar a análise?',
-      });
     });
   });
 
