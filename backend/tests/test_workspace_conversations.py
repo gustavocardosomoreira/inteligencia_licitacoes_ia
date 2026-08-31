@@ -626,3 +626,45 @@ def test_delete_conversation_with_symlink_storage_path(db_session):
         assert (outside_dir / "safe.txt").exists()
     finally:
         shutil.rmtree(tmp_parent, ignore_errors=True)
+def test_delete_refuses_foreign_symlink_storage_path(db_session):
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-foreign-symlink",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    
+    tmp_parent = Path(__file__).resolve().parents[1] / ".pytest-tmp" / f"issue92-foreign-symlink-{uuid.uuid4().hex}"
+    workspace_root = tmp_parent / workspace.id
+    workspace_root.mkdir(parents=True)
+    
+    foreign_dir = tmp_parent / "foreign_dir"
+    foreign_dir.mkdir(parents=True)
+    
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+    
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    
+    symlink_path = foreign_dir / "conversation_symlink"
+    if hasattr(os, 'symlink'):
+        try:
+            os.symlink(str(workspace_root), str(symlink_path), target_is_directory=True)
+        except OSError:
+            pytest.skip("Symlink creation not permitted")
+    else:
+        pytest.skip("Symlinks not supported")
+        
+    default.sdk_storage_path = str(symlink_path)
+    db_session.commit()
+    
+    try:
+        service.delete_conversation(db_session, workspace.id, default.id)
+        
+        # Symlink itself is outside workspace_root, it must NOT be unlinked
+        assert symlink_path.exists() and symlink_path.is_symlink()
+    finally:
+        shutil.rmtree(tmp_parent, ignore_errors=True)

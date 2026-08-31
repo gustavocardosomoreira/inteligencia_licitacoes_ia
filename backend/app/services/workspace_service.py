@@ -465,8 +465,20 @@ class WorkspaceService:
             or self._conversation_storage_path(workspace_id, conversation_id)
         )
         
+        workspace_root = Path(
+            self._default_conversation_storage_path(workspace_id)
+        ).resolve()
+
         # Check if the unresolved path is a symlink first
         if raw_target.is_symlink():
+            symlink_parent = raw_target.parent.resolve()
+            if symlink_parent != workspace_root and workspace_root not in symlink_parent.parents:
+                logger.warning(
+                    "Skipping unsafe AGY storage cleanup for conversation %s: foreign symlink %s",
+                    conversation_id,
+                    raw_target,
+                )
+                return
             raw_target.unlink()
             return
             
@@ -474,9 +486,6 @@ class WorkspaceService:
             return
 
         target = raw_target.resolve()
-        workspace_root = Path(
-            self._default_conversation_storage_path(workspace_id)
-        ).resolve()
 
         if target != workspace_root and workspace_root not in target.parents:
             logger.warning(
