@@ -209,9 +209,18 @@ def upgrade() -> None:
         )
         missing = [(name, column) for name, column in additions if name not in existing_columns]
         if missing:
-            with op.batch_alter_table("frozen_reports", recreate="always") as batch:
+            # SQLite needs batch mode for schema changes.  Rebuilding the
+            # PostgreSQL table, however, drops its primary-key constraint and
+            # breaks the already-existing entry and price-observation foreign
+            # keys that depend on it.  These are additive nullable columns, so
+            # native ALTER TABLE is both safe and sufficient on PostgreSQL.
+            if op.get_bind().dialect.name == "sqlite":
+                with op.batch_alter_table("frozen_reports", recreate="always") as batch:
+                    for name, column in missing:
+                        batch.add_column(sa.Column(name, column, nullable=True))
+            else:
                 for name, column in missing:
-                    batch.add_column(sa.Column(name, column, nullable=True))
+                    op.add_column("frozen_reports", sa.Column(name, column, nullable=True))
 
 
 def _drop_indexes(table_name: str) -> None:
@@ -258,6 +267,10 @@ def downgrade() -> None:
             if name in existing_columns
         ]
         if columns_to_drop:
-            with op.batch_alter_table("frozen_reports", recreate="always") as batch:
+            if op.get_bind().dialect.name == "sqlite":
+                with op.batch_alter_table("frozen_reports", recreate="always") as batch:
+                    for name in columns_to_drop:
+                        batch.drop_column(name)
+            else:
                 for name in columns_to_drop:
-                    batch.drop_column(name)
+                    op.drop_column("frozen_reports", name)
