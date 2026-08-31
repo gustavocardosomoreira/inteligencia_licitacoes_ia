@@ -1,0 +1,39 @@
+title:	Persist and render safe per-turn activity
+state:	OPEN
+author:	gustavocardosomoreira (Gustavo Cardoso Moreira)
+labels:	ready-for-agent
+comments:	1
+assignees:	
+projects:	
+milestone:	
+issue-type:	
+parent:	gustavocardosomoreira/inteligencia_licitacoes_ia#89
+sub-issues:	
+sub-issues-completed:	
+blocked-by:	gustavocardosomoreira/inteligencia_licitacoes_ia#91
+blocking:	gustavocardosomoreira/inteligencia_licitacoes_ia#95, gustavocardosomoreira/inteligencia_licitacoes_ia#94
+number:	93
+--
+## Parent
+
+#89
+
+## What to build
+
+Persist and render a safe ordered activity timeline for each assistant turn. Streaming updates must coalesce into stable steps, hydrate after reload, and drive the shared compact activity pill without exposing raw provider, tool, or AGY payloads.
+
+## Acceptance criteria
+
+- [ ] Each assistant turn can persist optional activity, started/completed timestamps, and outcome status while legacy messages remain valid.
+- [ ] Repeated updates coalesce by stable step identifier instead of creating duplicates.
+- [ ] Normalized steps contain only type, status, label, safe detail, timestamps, and optional child trajectory attribution.
+- [ ] Raw tool arguments/results, provider payloads, secrets, signatures, and hidden chain-of-thought never reach persistence or the browser.
+- [ ] The activity pill starts collapsed, opens on click, respects manual collapse, and closes on completion.
+- [ ] The reasoning preference hides only reasoning text; tool, progress, checkpoint, subagent, and error activity remains visible.
+- [ ] Turns without activity render no pill, and historical activity hydrates under the correct assistant turn.
+- [ ] Tests cover streaming, coalescing, persistence, hydration, visibility, timing, success/failure labels, and security filtering.
+
+## Blocked by
+
+- #91
+

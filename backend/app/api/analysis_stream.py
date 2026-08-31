@@ -584,15 +584,15 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
             })
         
         yield {
-            "event": "error",
-            "data": json.dumps({**err_payload, "subagent_id": subagent_id})
+            "event": "thought",
+            "data": json.dumps({
+                "summary": "A execução encontrou um erro.",
+                "subagent_id": subagent_id,
+            })
         }
         yield {
             "event": "error",
-            "data": json.dumps({
-                "mensagem": "A execução encontrou um erro.",
-                "subagent_id": subagent_id,
-            })
+            "data": json.dumps({**err_payload, "subagent_id": subagent_id})
         }
     finally:
         if activity is not None:

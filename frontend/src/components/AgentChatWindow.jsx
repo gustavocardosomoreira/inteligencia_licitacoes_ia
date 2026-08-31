@@ -1113,13 +1113,13 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               const assistantMsgs = messages.filter(m => m.role === 'assistant');
               const assistantIndex = assistantMsgs.findIndex(m => m.id === msg.id);
               isLastAssistant = assistantIndex === assistantMsgs.length - 1;
-              const turnIds = Array.isArray(activity) ? [...new Set(activity.map(a => a.turn_id).filter(Boolean))] : [];
-              const currentTurnId = turnIds[assistantIndex];
+              const currentTurnId = msg.metadata?.custom?.turn_id || msg.metadata?.turn_id;
               
               if (currentTurnId && Array.isArray(activity)) {
                 msgActivity = activity.filter(a => a.turn_id === currentTurnId);
               } else if (isLastAssistant && Array.isArray(activity)) {
                 // For live stream without turnId match yet, attach all unassigned to last message
+                const turnIds = [...new Set(activity.map(a => a.turn_id).filter(Boolean))];
                 msgActivity = activity.filter(a => !a.turn_id || !turnIds.includes(a.turn_id) || turnIds.indexOf(a.turn_id) === assistantIndex);
               }
               

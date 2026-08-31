@@ -1,0 +1,13 @@
+ADR-001-agent-platform-boundary.md
+ADR-002-pncp-enums-layer.md
+ADR-003-background-scheduler-for-pncp-metadata.md
+ADR-004-buscar-pncp-side-effects.md
+ADR-005-deep-module-extraction-evidence-verification.md
+ADR-006-subagent-architecture.md
+ADR-007-hitl-aggregation-strategy.md
+ADR-008-ler-documento-strategy-dispatch.md
+ADR-009-agy-orchestration-routerllm-inference.md
+ADR-010-revisioned-workspace-research-referential.md
+ADR-011-directory-focus-packet-context-assembly.md
+ADR-012-auditable-price-evidence-and-directional-objectives.md
+ADR-013-catalog-assisted-discovery-is-positive-only.md

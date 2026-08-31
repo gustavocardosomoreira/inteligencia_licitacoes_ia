@@ -116,6 +116,8 @@ def _safe_activity_metadata(metadata: Any) -> dict[str, Any]:
         value = metadata.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1_000_000:
             safe[key] = value
+    if "opcoes" in metadata:
+        safe["opcoes"] = _safe_checkpoint_options(metadata["opcoes"])
     return safe
 
 
@@ -141,9 +143,17 @@ def _safe_activity_summary(
     return "Resposta atualizada."
 
 
+import hashlib
+
 def _safe_step_id(payload: dict[str, Any], fallback: str) -> str:
     """Use an application-provided stable step id when one is available."""
-    return _safe_identifier(payload.get("step_id") or payload.get("tool_call_id") or payload.get("call_id"), limit=180) or fallback
+    explicit = payload.get("step_id")
+    if explicit:
+        return _safe_identifier(explicit, limit=180) or fallback
+    call_id = payload.get("tool_call_id") or payload.get("call_id")
+    if call_id:
+        return f"{fallback}:{hashlib.md5(str(call_id).encode()).hexdigest()[:8]}"
+    return fallback
 
 
 def project_agent_event(event: AgentEvent) -> dict[str, Any]:
@@ -215,12 +225,14 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
             payload.get("pergunta") or payload.get("mensagem"),
             fallback="O agente aguarda uma decisão.",
         )
+        options = _safe_checkpoint_options(payload.get("opcoes"))
+        metadata = {"opcoes": options} if options else {}
         return {
             "event_type": "checkpoint",
             "step_id": "checkpoint",
             "status": "awaiting_input",
             "summary": question,
-            "metadata": {},
+            "metadata": metadata,
         }
 
     if kind is AgentEventType.ERROR:
@@ -336,10 +348,19 @@ class TurnActivityService:
             step_id=step_id,
         ).one_or_none()
         now = datetime.now(timezone.utc)
+        
+        effective_conv_id = None
+        if conversation_id is not None:
+            effective_conv_id = self._conversation_id(workspace_id, conversation_id)
+        else:
+            turn = self.db.query(WorkspaceTurn).filter_by(id=turn_id).first()
+            if turn and turn.conversation_id:
+                effective_conv_id = turn.conversation_id
+                
         if row is None:
             row = WorkspaceTurnActivity(
                 workspace_id=workspace_id,
-                conversation_id=self._conversation_id(workspace_id, conversation_id),
+                conversation_id=effective_conv_id,
                 turn_id=turn_id,
                 sequence=self._next_sequence(turn_id),
                 step_id=step_id,
@@ -347,7 +368,8 @@ class TurnActivityService:
             )
             self.db.add(row)
         else:
-            row.conversation_id = self._conversation_id(workspace_id, conversation_id) or row.conversation_id
+            if effective_conv_id is not None:
+                row.conversation_id = effective_conv_id
         row.event_type = projection["event_type"]
         row.status = projection["status"]
         row.summary = _bounded_text(projection.get("summary"), fallback="Atividade do agente.")
@@ -471,7 +493,7 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         else "message"
     )
     status = _safe_identifier(row.status, limit=40) or "updated"
-    step_id = _safe_identifier(row.step_id, limit=180) or f"{event_type}:activity"
+    step_id = f"step-{row.sequence}"
     summary = _safe_activity_summary(event_type, status, metadata, row.summary)
     return {
         "id": row.id,

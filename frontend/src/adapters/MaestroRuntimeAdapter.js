@@ -126,12 +126,12 @@ export function hydrateWorkspaceChatMessage(item, index) {
     status: { type: 'complete' },
     content,
     metadata: item.role === 'user'
-      ? { custom: {} }
+      ? { custom: { turn_id: item.turn_id } }
       : {
           unstable_state: null,
           unstable_annotations: [],
           unstable_data: [],
-          custom: {},
+          custom: { turn_id: item.turn_id },
           steps: [],
         },
   };
