@@ -173,7 +173,7 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
             "step_id": "reasoning",
             "status": "progress",
             "summary": "O agente atualizou o raciocínio.",
-            "metadata": {"opcoes": dto.opcoes} if dto.opcoes else {},
+            "metadata": {},
         }
 
     if kind is AgentEventType.TOOL_CALL:
@@ -228,7 +228,7 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
             "step_id": "checkpoint",
             "status": "waiting_for_input",
             "summary": dto.pergunta,
-            "metadata": {},
+            "metadata": {"opcoes": dto.opcoes} if dto.opcoes else {},
         }
 
     if kind is AgentEventType.ERROR:
@@ -353,12 +353,19 @@ class TurnActivityService:
     def __init__(self, db: Session):
         self.db = db
 
-    def _conversation_id(self, workspace_id: str, conversation_id: Optional[str]) -> Optional[str]:
-        if not conversation_id:
+    def _conversation_id(self, workspace_id: str, explicit: Optional[str]) -> Optional[str]:
+        workspace = self.db.query(Workspace).filter_by(id=workspace_id).first()
+        if explicit:
+            conversation = self.db.query(WorkspaceConversation).filter_by(
+                id=explicit, workspace_id=workspace_id
+            ).first()
+            if conversation is not None:
+                return conversation.id
+        if workspace is None:
             return None
         conversation = self.db.query(WorkspaceConversation).filter_by(
-            id=conversation_id, workspace_id=workspace_id
-        ).first()
+            workspace_id=workspace_id
+        ).order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc()).first()
         return conversation.id if conversation is not None else None
 
     def _next_sequence(self, turn_id: str) -> int:

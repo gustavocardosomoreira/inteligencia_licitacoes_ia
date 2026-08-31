@@ -83,9 +83,9 @@ async def _analysis_event_generator(
                     if turn_id:
                         error_payload.update({
                             "turn_id": turn_id,
-                            "activity_id": activity_row.id if activity_row is not None else None,
-                            "step_id": activity_row.step_id if activity_row is not None else None,
-                            "sequence": activity_row.sequence if activity_row is not None else None,
+                            "activity_id": _safe_activity_field(activity_row, "id"),
+                            "step_id": _safe_activity_field(activity_row, "step_id"),
+                            "sequence": _safe_activity_field(activity_row, "sequence"),
                             "created_at": (
                                 activity_row.created_at.isoformat()
                                 if activity_row is not None and activity_row.created_at else None
@@ -120,9 +120,9 @@ async def _analysis_event_generator(
             if turn_id:
                 payload.update({
                     "turn_id": turn_id,
-                    "activity_id": activity_row.id if activity_row is not None else None,
-                    "step_id": activity_row.step_id if activity_row is not None else None,
-                    "sequence": activity_row.sequence if activity_row is not None else None,
+                    "activity_id": _safe_activity_field(activity_row, "id"),
+                    "step_id": _safe_activity_field(activity_row, "step_id"),
+                    "sequence": _safe_activity_field(activity_row, "sequence"),
                     "created_at": (
                         activity_row.created_at.isoformat()
                         if activity_row is not None and activity_row.created_at
@@ -504,6 +504,12 @@ def _safe_subagent_identifier(value: object, fallback: str) -> str:
     return value
 
 
+def _safe_activity_field(row: object, name: str) -> object:
+    """Keep optional activity identifiers JSON-safe in mocked and live streams."""
+    value = getattr(row, name, None) if row is not None else None
+    return value if isinstance(value, (str, int, float)) or value is None else None
+
+
 def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
     """Turn legacy SDK event objects into the platform's safe event boundary."""
     raw_type = getattr(event, "event_type", AgentEventType.MESSAGE)
@@ -538,11 +544,14 @@ def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
         # tool arguments remain excluded from this boundary.
         args = getattr(event, "tool_args", None)
         args = args if isinstance(args, dict) else payload
-        safe_payload.update({
+        safe_payload = {
             "pergunta": args.get("pergunta") or args.get("mensagem"),
             "opcoes": args.get("opcoes"),
-            "checkpoint_id": args.get("checkpoint_id") or args.get("id"),
-        })
+        }
+        checkpoint_id = args.get("checkpoint_id") or args.get("id")
+        if checkpoint_id is not None:
+            safe_payload["checkpoint_id"] = checkpoint_id
+        event_type = AgentEventType.CHECKPOINT
     elif event_type is AgentEventType.MESSAGE:
         text = payload.get("text") or payload.get("content")
         if isinstance(text, str):
@@ -612,9 +621,9 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
                     if turn_id:
                         error_payload.update({
                             "turn_id": turn_id,
-                            "activity_id": activity_row.id if activity_row is not None else None,
-                            "step_id": activity_row.step_id if activity_row is not None else None,
-                            "sequence": activity_row.sequence if activity_row is not None else None,
+                            "activity_id": _safe_activity_field(activity_row, "id"),
+                            "step_id": _safe_activity_field(activity_row, "step_id"),
+                            "sequence": _safe_activity_field(activity_row, "sequence"),
                         })
                     yield {
                         "event": "error",
@@ -637,9 +646,9 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
                 if turn_id:
                     checkpoint_payload.update({
                         "turn_id": turn_id,
-                        "activity_id": activity_row.id if activity_row is not None else None,
-                        "step_id": activity_row.step_id if activity_row is not None else None,
-                        "sequence": activity_row.sequence if activity_row is not None else None,
+                        "activity_id": _safe_activity_field(activity_row, "id"),
+                        "step_id": _safe_activity_field(activity_row, "step_id"),
+                        "sequence": _safe_activity_field(activity_row, "sequence"),
                     })
                 yield {
                     "event": "checkpoint",
@@ -653,9 +662,9 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
             if turn_id:
                 payload.update({
                     "turn_id": turn_id,
-                    "activity_id": activity_row.id if activity_row is not None else None,
-                    "step_id": activity_row.step_id if activity_row is not None else None,
-                    "sequence": activity_row.sequence if activity_row is not None else None,
+                    "activity_id": _safe_activity_field(activity_row, "id"),
+                    "step_id": _safe_activity_field(activity_row, "step_id"),
+                    "sequence": _safe_activity_field(activity_row, "sequence"),
                 })
             if safe_event.event_type is AgentEventType.TOOL_RESULT and tool_name == "extrair_tabela_de_precos":
                 # Emit standard tool result first
@@ -688,9 +697,9 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
         if turn_id:
             error_payload.update({
                 "turn_id": turn_id,
-                "activity_id": activity_row.id if activity_row is not None else None,
-                "step_id": activity_row.step_id if activity_row is not None else None,
-                "sequence": activity_row.sequence if activity_row is not None else None,
+                "activity_id": _safe_activity_field(activity_row, "id"),
+                "step_id": _safe_activity_field(activity_row, "step_id"),
+                "sequence": _safe_activity_field(activity_row, "sequence"),
             })
         yield {
             "event": "thought",

@@ -239,7 +239,7 @@ def test_legacy_hitl_tool_call_reads_user_fields_from_tool_args():
 
     safe_event, _ = _coerce_legacy_agent_event(event)
 
-    assert safe_event.event_type is AgentEventType.TOOL_CALL
+    assert safe_event.event_type is AgentEventType.CHECKPOINT
     assert safe_event.payload.items() >= {
         "checkpoint_id": "checkpoint-legacy",
         "pergunta": "Qual caminho?",

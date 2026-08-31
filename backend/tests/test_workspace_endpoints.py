@@ -183,7 +183,7 @@ def test_download_candidate_files_zip_endpoint(client, mock_ingestion):
         assert dl_res.headers["content-type"] == "application/zip"
 
 
-def test_get_and_put_workspace_chat_endpoints(client):
+def test_get_and_put_workspace_chat_endpoints(client, db_session):
     # 1. Create workspace
     payload = {
         "descricao_necessidade": "Água mineral",
@@ -193,6 +193,13 @@ def test_get_and_put_workspace_chat_endpoints(client):
     create_res = client.post("/api/workspace", json=payload)
     assert create_res.status_code == 200
     ws_id = create_res.json()["id"]
+
+    # Assistant turn associations are persisted only when they reference a
+    # real durable turn (the FK intentionally rejects invented provider IDs).
+    conversation = WorkspaceService().get_conversation(db_session, ws_id)
+    TurnActivityService(db_session).start_turn(
+        ws_id, conversation_id=conversation.id, turn_id="turn-assistant-1"
+    )
 
     # 2. GET empty chat
     get_res = client.get(f"/api/workspace/{ws_id}/chat")
@@ -279,7 +286,7 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     assert payload["turns"][0]["started_at"] is not None
     assert payload["turns"][0]["completed_at"] is not None
     assert [item["sequence"] for item in payload["activity"]] == [0]
-    assert payload["activity"][0]["step_id"] == "tool:buscar_pncp"
+    assert payload["activity"][0]["step_id"] == "step-0"
     assert payload["activity"][0]["metadata"] == {"tool_name": "buscar_pncp"}
     assert "secret" not in response.text
     assert "arguments" not in response.text

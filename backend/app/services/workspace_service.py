@@ -15,6 +15,7 @@ from app.db.workspace_models import (
     WorkspaceChat,
     WorkspaceConversation,
     WorkspaceConversationLease,
+    WorkspaceTurn,
 )
 from app.domain.models import ContratacaoPNCP, CriteriosBusca
 from app.services.ingestion import IngestionService
