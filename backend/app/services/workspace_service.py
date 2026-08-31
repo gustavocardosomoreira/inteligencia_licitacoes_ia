@@ -496,58 +496,67 @@ class WorkspaceService:
             storage_path
             or self._conversation_storage_path(workspace_id, conversation_id)
         )
-        
-        workspace_root = Path(
-            self._default_conversation_storage_path(workspace_id)
-        ).resolve()
 
-        # Check if the unresolved path is a symlink first
-        if raw_target.is_symlink():
-            symlink_parent = raw_target.parent.resolve()
-            if symlink_parent != workspace_root and workspace_root not in symlink_parent.parents:
+        try:
+            workspace_root = Path(
+                self._default_conversation_storage_path(workspace_id)
+            ).resolve()
+
+            # Check the unresolved path first so a symlink inside the workspace can
+            # be unlinked without traversing into its target.
+            if raw_target.is_symlink():
+                symlink_parent = raw_target.parent.resolve()
+                if (
+                    symlink_parent != workspace_root
+                    and workspace_root not in symlink_parent.parents
+                ):
+                    logger.warning(
+                        "Skipping unsafe AGY storage cleanup for conversation %s: foreign symlink %s",
+                        conversation_id,
+                        raw_target,
+                    )
+                    return
+                self._safe_remove_path(raw_target)
+                return
+
+            if not raw_target.exists():
+                return
+
+            target = raw_target.resolve()
+
+            if target != workspace_root and workspace_root not in target.parents:
                 logger.warning(
-                    "Skipping unsafe AGY storage cleanup for conversation %s: foreign symlink %s",
+                    "Skipping unsafe AGY storage cleanup for conversation %s: %s",
                     conversation_id,
-                    raw_target,
+                    target,
                 )
                 return
-            self._safe_remove_path(raw_target)
-            return
-            
-        if not raw_target.exists():
-            return
 
-        target = raw_target.resolve()
+            if target == workspace_root:
+                logger.info(
+                    "Preserving legacy workspace AGY root while cleaning up conversation state: %s",
+                    target,
+                )
+                # Only remove identified AGY outputs directly at the root.
+                if target.exists() and target.is_dir():
+                    agy_assets = [
+                        ".system_generated",
+                        ".scratch",
+                        "trajectory.json",
+                        "trajectory.jsonl",
+                        "checkpoint.sqlite3",
+                    ]
+                    for asset in agy_assets:
+                        self._safe_remove_path(target / asset)
+                return
 
-        if target != workspace_root and workspace_root not in target.parents:
+            self._safe_remove_path(target)
+        except (OSError, RuntimeError) as exc:
             logger.warning(
-                "Skipping unsafe AGY storage cleanup for conversation %s: %s",
+                "Skipping AGY storage cleanup for conversation %s after filesystem race: %s",
                 conversation_id,
-                target,
+                exc,
             )
-            return
-
-        if target == workspace_root:
-            logger.info(
-                "Preserving legacy workspace AGY root while cleaning up conversation state: %s",
-                target,
-            )
-            # Establish explicit safe ownership/containment boundary
-            # Only remove identified AGY outputs directly at the root.
-            if target.exists() and target.is_dir():
-                agy_assets = [
-                    ".system_generated",
-                    ".scratch",
-                    "trajectory.json",
-                    "trajectory.jsonl",
-                    "checkpoint.sqlite3",
-                ]
-                for asset in agy_assets:
-                    asset_path = target / asset
-                    self._safe_remove_path(asset_path)
-            return
-            
-        self._safe_remove_path(target)
 
     def delete_conversation(
         self, db: Session, workspace_id: str, conversation_id: str

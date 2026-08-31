@@ -723,3 +723,50 @@ def test_delete_handles_missing_and_locked_paths(db_session):
         if ro_file.exists():
             os.chmod(ro_file, stat.S_IWRITE)
         shutil.rmtree(tmp_parent, ignore_errors=True)
+
+
+def test_delete_survives_storage_inspection_race(db_session, monkeypatch):
+    """A disappearing or locked target must not turn a durable delete into a 500."""
+    from app.db.workspace_models import Workspace
+
+    workspace = Workspace(
+        id="workspace-storage-inspection-race",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    tmp_parent = (
+        Path(__file__).resolve().parents[1]
+        / ".pytest-tmp"
+        / f"issue92-inspection-race-{uuid.uuid4().hex}"
+    )
+    workspace_root = tmp_parent / workspace.id
+    storage_target = workspace_root / "conversation-storage"
+    storage_target.mkdir(parents=True)
+
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+    conversation = service.ensure_default_conversation(db_session, workspace.id)
+    conversation.sdk_storage_path = str(storage_target)
+    db_session.commit()
+
+    original_is_symlink = Path.is_symlink
+
+    def inaccessible_target(path):
+        if path == storage_target:
+            raise PermissionError("storage target changed while being inspected")
+        return original_is_symlink(path)
+
+    monkeypatch.setattr(Path, "is_symlink", inaccessible_target)
+    try:
+        result = service.delete_conversation(db_session, workspace.id, conversation.id)
+
+        assert result["deleted_conversation_id"] == conversation.id
+        assert service.get_conversation(
+            db_session, workspace.id, conversation.id, create_default=False
+        ) is None
+    finally:
+        monkeypatch.setattr(Path, "is_symlink", original_is_symlink)
+        shutil.rmtree(tmp_parent, ignore_errors=True)
