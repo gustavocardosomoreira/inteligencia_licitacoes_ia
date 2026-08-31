@@ -41,13 +41,24 @@ def upgrade() -> None:
         if name not in columns
     ]
     if missing_columns or needs_fk:
-        # SQLite cannot ALTER TABLE to add a foreign key.  Batch mode uses a
-        # copy-and-move operation on SQLite and remains valid on PostgreSQL.
-        with op.batch_alter_table("workspace_turns", recreate="always") as batch:
+        if bind.dialect.name == "sqlite":
+            # SQLite cannot ALTER TABLE to add a foreign key. Batch mode
+            # performs the necessary copy-and-move only on that dialect.
+            with op.batch_alter_table("workspace_turns", recreate="always") as batch:
+                for name, column_type, nullable in missing_columns:
+                    batch.add_column(sa.Column(name, column_type, nullable=nullable))
+                if needs_fk:
+                    batch.create_foreign_key(
+                        "fk_workspace_turns_parent_turn",
+                        "workspace_turns",
+                        ["parent_turn_id"],
+                        ["id"],
+                    )
+        else:
             for name, column_type, nullable in missing_columns:
-                batch.add_column(sa.Column(name, column_type, nullable=nullable))
+                op.add_column("workspace_turns", sa.Column(name, column_type, nullable=nullable))
             if needs_fk:
-                batch.create_foreign_key(
+                op.create_foreign_key(
                     "fk_workspace_turns_parent_turn",
                     "workspace_turns",
                     ["parent_turn_id"],
@@ -104,8 +115,18 @@ def downgrade() -> None:
         if name in columns
     ]
     if columns_to_drop or "fk_workspace_turns_parent_turn" in foreign_keys:
-        with op.batch_alter_table("workspace_turns", recreate="always") as batch:
+        if bind.dialect.name == "sqlite":
+            with op.batch_alter_table("workspace_turns", recreate="always") as batch:
+                if "fk_workspace_turns_parent_turn" in foreign_keys:
+                    batch.drop_constraint("fk_workspace_turns_parent_turn", type_="foreignkey")
+                for name in columns_to_drop:
+                    batch.drop_column(name)
+        else:
             if "fk_workspace_turns_parent_turn" in foreign_keys:
-                batch.drop_constraint("fk_workspace_turns_parent_turn", type_="foreignkey")
+                op.drop_constraint(
+                    "fk_workspace_turns_parent_turn",
+                    "workspace_turns",
+                    type_="foreignkey",
+                )
             for name in columns_to_drop:
-                batch.drop_column(name)
+                op.drop_column("workspace_turns", name)
