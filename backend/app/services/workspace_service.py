@@ -453,6 +453,38 @@ class WorkspaceService:
             conversation.sdk_conversation_id,
         }
 
+    def _safe_remove_path(self, path: Path) -> None:
+        """Remove a file, dir, or symlink without crashing the API, handling locked/RO files."""
+        import os
+        import stat
+        
+        def on_rm_error(func, p, exc_info):
+            try:
+                os.chmod(p, stat.S_IWRITE)
+                func(p)
+            except Exception:
+                pass
+
+        try:
+            if path.is_symlink():
+                path.unlink(missing_ok=True)
+            elif path.is_dir():
+                shutil.rmtree(path, onerror=on_rm_error)
+            else:
+                try:
+                    path.unlink(missing_ok=True)
+                except PermissionError:
+                    # Windows read-only file handling
+                    try:
+                        os.chmod(path, stat.S_IWRITE)
+                        path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            logger.warning("Failed to safely remove %s: %s", path, e)
+
     def _remove_conversation_storage(
         self,
         workspace_id: str,
@@ -479,7 +511,7 @@ class WorkspaceService:
                     raw_target,
                 )
                 return
-            raw_target.unlink()
+            self._safe_remove_path(raw_target)
             return
             
         if not raw_target.exists():
@@ -512,19 +544,10 @@ class WorkspaceService:
                 ]
                 for asset in agy_assets:
                     asset_path = target / asset
-                    if asset_path.is_symlink():
-                        asset_path.unlink()
-                    elif asset_path.exists():
-                        if asset_path.is_dir():
-                            shutil.rmtree(asset_path)
-                        else:
-                            asset_path.unlink()
+                    self._safe_remove_path(asset_path)
             return
             
-        if target.is_dir():
-            shutil.rmtree(target)
-        else:
-            target.unlink()
+        self._safe_remove_path(target)
 
     def delete_conversation(
         self, db: Session, workspace_id: str, conversation_id: str

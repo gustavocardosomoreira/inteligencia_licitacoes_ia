@@ -668,3 +668,58 @@ def test_delete_refuses_foreign_symlink_storage_path(db_session):
         assert symlink_path.exists() and symlink_path.is_symlink()
     finally:
         shutil.rmtree(tmp_parent, ignore_errors=True)
+
+def test_delete_handles_missing_and_locked_paths(db_session):
+    from app.db.workspace_models import Workspace
+    import os
+    import stat
+    import uuid
+    import json
+    import shutil
+    from pathlib import Path
+    from app.services.workspace_service import WorkspaceService
+    
+    workspace = Workspace(
+        id="workspace-locked-storage",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({"criterio_completo": True}),
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    
+    tmp_parent = Path(__file__).resolve().parents[1] / ".pytest-tmp-locked" / f"issue92-lock-{uuid.uuid4().hex}"
+    workspace_root = tmp_parent / workspace.id
+    workspace_root.mkdir(parents=True)
+    
+    service = WorkspaceService()
+    service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
+    
+    default = service.ensure_default_conversation(db_session, workspace.id)
+    
+    # 1. Missing path shouldn't crash
+    default.sdk_storage_path = str(workspace_root / "missing_dir")
+    db_session.commit()
+    service.delete_conversation(db_session, workspace.id, default.id)  # Should not raise
+    
+    # 2. Locked/read-only path shouldn't crash and should be removed if possible
+    conv2 = service.ensure_default_conversation(db_session, workspace.id)
+    conv_dir = workspace_root / conv2.id
+    conv_dir.mkdir(parents=True)
+    ro_file = conv_dir / "readonly.txt"
+    ro_file.write_text("read only", encoding="utf-8")
+    
+    # Make it read-only
+    os.chmod(ro_file, stat.S_IREAD)
+    
+    conv2.sdk_storage_path = str(conv_dir)
+    db_session.commit()
+    
+    try:
+        service.delete_conversation(db_session, workspace.id, conv2.id)
+        # Verify it was removed successfully
+        assert not conv_dir.exists()
+    finally:
+        # Reset permissions if it failed to delete
+        if ro_file.exists():
+            os.chmod(ro_file, stat.S_IWRITE)
+        shutil.rmtree(tmp_parent, ignore_errors=True)
