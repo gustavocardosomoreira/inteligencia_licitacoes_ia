@@ -34,6 +34,18 @@ function extractMessageText(content) {
   return String(content);
 }
 
+export function activityForAssistantMessage(messages, message, activity) {
+  if (message?.role !== 'assistant' || !Array.isArray(activity)) return [];
+  const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id;
+  if (turnId) return activity.filter((item) => item.turn_id === turnId);
+
+  const assistantMessages = messages.filter((item) => item.role === 'assistant');
+  const isLastAssistant = assistantMessages.at(-1)?.id === message.id;
+  // Live events are associated as soon as the backend supplies a turn id.
+  // Until then, only a truly unassigned event can belong to the live tail.
+  return isLastAssistant ? activity.filter((item) => !item.turn_id) : [];
+}
+
 /**
  * Message Markdown renderer supporting clean tables via remarkGfm and ReactMarkdown.
  */
@@ -1113,15 +1125,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               const assistantMsgs = messages.filter(m => m.role === 'assistant');
               const assistantIndex = assistantMsgs.findIndex(m => m.id === msg.id);
               isLastAssistant = assistantIndex === assistantMsgs.length - 1;
-              const currentTurnId = msg.metadata?.custom?.turn_id || msg.metadata?.turn_id;
-              
-              if (currentTurnId && Array.isArray(activity)) {
-                msgActivity = activity.filter(a => a.turn_id === currentTurnId);
-              } else if (isLastAssistant && Array.isArray(activity)) {
-                // For live stream without turnId match yet, attach all unassigned to last message
-                const turnIds = [...new Set(activity.map(a => a.turn_id).filter(Boolean))];
-                msgActivity = activity.filter(a => !a.turn_id || !turnIds.includes(a.turn_id) || turnIds.indexOf(a.turn_id) === assistantIndex);
-              }
+              msgActivity = activityForAssistantMessage(messages, msg, activity);
               
               if (!Array.isArray(activity) && isLastAssistant) {
                 msgThoughts = thoughts;
@@ -1156,7 +1160,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               
               {msg.role === 'assistant' && (msgActivity?.length > 0 || (!Array.isArray(activity) && showThinking && msgThoughts?.length > 0)) && (
                 <GroupedReasoning
-                  activity={msgActivity}
+                  activity={Array.isArray(activity) ? msgActivity : undefined}
                   showReasoning={showThinking}
                   thoughts={msgThoughts.map((t, i) =>
                     typeof t === 'string'

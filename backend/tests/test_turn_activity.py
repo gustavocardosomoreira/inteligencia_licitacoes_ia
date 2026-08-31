@@ -16,6 +16,7 @@ from app.db.models import Base
 from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.services.turn_activity import (
     TurnActivityService,
+    public_agent_event_payload,
     project_agent_event,
     serialize_activity,
     serialize_turn,
@@ -68,6 +69,24 @@ def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload
     assert "secret" not in json.dumps(thought)
     assert "private query" not in json.dumps(tool_call)
     assert "provider-signature" not in json.dumps(tool_call)
+
+
+def test_live_error_preserves_only_a_canonical_message_with_safe_summary():
+    known = public_agent_event_payload(AgentEvent(AgentEventType.ERROR, {
+        "mensagem": "Sessão AGY não encontrada.",
+    }))
+    unknown = public_agent_event_payload(AgentEvent(AgentEventType.ERROR, {
+        "mensagem": "provider failure includes a token",
+    }))
+
+    assert known == {
+        "mensagem": "Sessão AGY não encontrada.",
+        "summary": "A execução encontrou um erro.",
+    }
+    assert unknown == {
+        "mensagem": "A execução encontrou um erro.",
+        "summary": "A execução encontrou um erro.",
+    }
 
 
 def test_activity_service_assigns_ordered_turn_events_and_safe_metadata(db_session):

@@ -457,6 +457,16 @@ def _coerce_legacy_agent_event(event: object) -> tuple[AgentEvent, str]:
     payload = raw_payload if isinstance(raw_payload, dict) else {}
     safe_payload: dict[str, object] = {}
     tool_name = getattr(event, "tool_name", None) or payload.get("tool_name") or payload.get("name")
+    # Older deep-analysis adapters surface a HITL request as a tool call. It
+    # is still a checkpoint at our application seam: canonicalize it before
+    # projection, persistence, and SSE rather than persisting a fake tool step.
+    if event_type is AgentEventType.TOOL_CALL and tool_name == "solicitar_decisao_usuario":
+        args = getattr(event, "tool_args", None)
+        args = args if isinstance(args, dict) else payload
+        return AgentEvent(
+            AgentEventType.CHECKPOINT,
+            {"pergunta": args.get("pergunta") or args.get("mensagem"), "opcoes": args.get("opcoes")},
+        ), _safe_subagent_identifier(getattr(event, "run_id", None), "deep-analyzer")
     if isinstance(tool_name, str):
         safe_payload["tool_name"] = tool_name
     if event_type is AgentEventType.TOOL_RESULT:
@@ -535,13 +545,7 @@ async def _deep_mode_event_generator(workspace_id: str, candidate_id: int, db: S
                     ),
                 })
             
-            if safe_event.event_type is AgentEventType.TOOL_CALL and tool_name == "solicitar_decisao_usuario":
-                # Emite evento checkpoint
-                yield {
-                    "event": "checkpoint",
-                    "data": json.dumps({**payload, "checkpoint_id": "checkpoint_" + str(candidate_id), "subagent_id": current_subagent_id})
-                }
-            elif safe_event.event_type is AgentEventType.TOOL_RESULT and tool_name == "extrair_tabela_de_precos":
+            if safe_event.event_type is AgentEventType.TOOL_RESULT and tool_name == "extrair_tabela_de_precos":
                 # Emit standard tool result first
                 yield {
                     "event": safe_event.event_type.value,

@@ -303,7 +303,12 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
             "opcoes": _safe_checkpoint_options(payload.get("opcoes")),
         }
     if kind is AgentEventType.ERROR:
-        return {"mensagem": "A execução encontrou um erro."}
+        # Preserve a deliberately canonical runtime message for the live UI,
+        # while retaining a generic safe summary for the durable projection.
+        return {
+            "mensagem": public_runtime_error_message(payload.get("mensagem")),
+            "summary": "A execução encontrou um erro.",
+        }
     if kind is AgentEventType.MESSAGE:
         text = payload.get("text")
         if not isinstance(text, str):

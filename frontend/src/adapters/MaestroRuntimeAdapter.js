@@ -62,10 +62,12 @@ export function extractReasoningText(content) {
 }
 
 export function serializeWorkspaceChatMessage(message) {
+  const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id;
   return {
     role: message.role,
     content: extractUserText(message.content),
     reasoning: message.role === 'assistant' ? extractReasoningText(message.content) : null,
+    ...(turnId ? { turn_id: turnId } : {}),
   };
 }
 
@@ -89,6 +91,7 @@ export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMe
   const assistantContent = [];
   if (reasoning) assistantContent.push({ type: 'reasoning', reasoning });
   assistantContent.push({ type: 'text', text: text || '' });
+  const existingAssistant = snapshot.find((message) => message.id === assistantMessageId);
 
   const completedAssistant = {
     id: assistantMessageId,
@@ -99,7 +102,7 @@ export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMe
       unstable_state: null,
       unstable_annotations: [],
       unstable_data: [],
-      custom: {},
+          custom: { ...(existingAssistant?.metadata?.custom || {}) },
       steps: [],
     },
   };
@@ -712,6 +715,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
       const recordLiveActivity = (eventType, data) => {
         appendLiveActivity(streamThreadId, eventType, data, activityIndex);
+        const turnId = safeActivityIdentifier(data?.turn_id, 200);
+        if (turnId) {
+          updateThreadMessages(streamThreadId, (prev) => prev.map((msg) => (
+            msg.id === assistantMsgId
+              ? { ...msg, metadata: { ...msg.metadata, custom: { ...(msg.metadata?.custom || {}), turn_id: turnId } } }
+              : msg
+          )));
+        }
         activityIndex += 1;
       };
 
@@ -987,6 +998,14 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         let activityIndex = 0;
         const recordLiveActivity = (eventType, data) => {
           appendLiveActivity(streamThreadId, eventType, data, activityIndex);
+          const turnId = safeActivityIdentifier(data?.turn_id, 200);
+          if (turnId) {
+            updateThreadMessages(streamThreadId, (prev) => prev.map((msg) => (
+              msg.id === assistantMsgId
+                ? { ...msg, metadata: { ...msg.metadata, custom: { ...(msg.metadata?.custom || {}), turn_id: turnId } } }
+                : msg
+            )));
+          }
           activityIndex += 1;
         };
 

@@ -3,7 +3,22 @@ import json
 import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch
 from sqlalchemy.orm import Session
-from app.api.analysis_stream import _deep_mode_event_generator
+from app.api.analysis_stream import _coerce_legacy_agent_event, _deep_mode_event_generator
+from app.domain.agent_contract import AgentEventType
+
+
+def test_legacy_deep_checkpoint_tool_call_is_canonicalized_before_projection():
+    event = MagicMock(
+        event_type="tool_call",
+        tool_name="solicitar_decisao_usuario",
+        tool_args={"pergunta": "Prosseguir?", "opcoes": ["sim", "não"], "secret": "nope"},
+        run_id="deep-run",
+    )
+    safe_event, subagent_id = _coerce_legacy_agent_event(event)
+
+    assert safe_event.event_type is AgentEventType.CHECKPOINT
+    assert safe_event.payload == {"pergunta": "Prosseguir?", "opcoes": ["sim", "não"]}
+    assert subagent_id == "deep-run"
 
 @pytest.mark.asyncio
 async def test_deep_mode_event_generator_exception_handling():
