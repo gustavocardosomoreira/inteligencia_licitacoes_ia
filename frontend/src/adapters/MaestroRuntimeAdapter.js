@@ -66,6 +66,7 @@ export function serializeWorkspaceChatMessage(message) {
     role: message.role,
     content: extractUserText(message.content),
     reasoning: message.role === 'assistant' ? extractReasoningText(message.content) : null,
+    turn_id: message.metadata?.custom?.turn_id || message.turn_id || null,
   };
 }
 
@@ -77,7 +78,7 @@ export function serializeWorkspaceChatMessage(message) {
  * the ReadableStream resolves.  Complete the snapshot from the stream's
  * authoritative accumulated text before sending it to the backend.
  */
-export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMessageId, text, reasoning = '') {
+export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMessageId, text, reasoning = '', overrideStatus = null) {
   const snapshot = Array.isArray(messages) ? [...messages] : [];
   const assistantIndex = snapshot.findIndex((message) => message.id === assistantMessageId);
   if (userMessage && !snapshot.some((message) => message.id === userMessage.id)) {
@@ -90,12 +91,17 @@ export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMe
   if (reasoning) assistantContent.push({ type: 'reasoning', reasoning });
   assistantContent.push({ type: 'text', text: text || '' });
 
+  const currentAssistantIndex = snapshot.findIndex((message) => message.id === assistantMessageId);
+  const existingMessage = currentAssistantIndex >= 0 ? snapshot[currentAssistantIndex] : null;
+
+  const finalStatus = overrideStatus || (existingMessage?.status?.type === 'stopped' ? 'stopped' : 'complete');
+
   const completedAssistant = {
     id: assistantMessageId,
     role: 'assistant',
-    status: { type: 'complete' },
+    status: { type: finalStatus },
     content: assistantContent,
-    metadata: {
+    metadata: existingMessage ? existingMessage.metadata : {
       unstable_state: null,
       unstable_annotations: [],
       unstable_data: [],
@@ -103,8 +109,8 @@ export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMe
       steps: [],
     },
   };
-  const currentAssistantIndex = snapshot.findIndex((message) => message.id === assistantMessageId);
-  if (currentAssistantIndex >= 0) snapshot[currentAssistantIndex] = { ...snapshot[currentAssistantIndex], ...completedAssistant };
+
+  if (currentAssistantIndex >= 0) snapshot[currentAssistantIndex] = { ...existingMessage, ...completedAssistant };
   else snapshot.push(completedAssistant);
   return snapshot;
 }
@@ -1257,7 +1263,19 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           updateThreadMessages(streamThreadId, (prev) =>
             prev.map((msg) =>
               msg.id === assistantMsgId
-                ? { ...msg, content, status: { type: isComplete ? 'complete' : 'in_progress' } }
+                ? {
+                    ...msg,
+                    content,
+                    status: { type: useWorkspaceStore.getState().threads.find(t => t.id === streamThreadId)?.analysisStatus === 'parado' ? 'stopped' : (isComplete ? 'complete' : 'in_progress') },
+                    turn_id: activeStreamTurnIdRef.current || msg.turn_id,
+                    metadata: {
+                      ...(msg.metadata || {}),
+                      custom: {
+                        ...(msg.metadata?.custom || {}),
+                        turn_id: activeStreamTurnIdRef.current || msg.metadata?.custom?.turn_id
+                      }
+                    }
+                  }
                 : msg
             )
           );
@@ -1304,12 +1322,16 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                 setIsRunning(false);
                 updateRegularAssistantMessage(true);
               } else if (eventType === 'pipeline_step') {
+                if (data.status === 'cancelled' || data.status === 'stopped') {
+                  updateThreadState(streamThreadId, { analysisStatus: 'parado', checkpointData: null });
+                }
                 // Update annotation with pipeline step info
                 updateThreadMessages(streamThreadId, (prev) =>
                   prev.map((msg) => {
                     if (msg.id !== assistantMsgId) return msg;
                     return {
                       ...msg,
+                      status: { type: data.status === 'cancelled' || data.status === 'stopped' ? 'stopped' : msg.status.type },
                       metadata: {
                         ...(msg.metadata || {}),
                         unstable_annotations: [
@@ -1320,9 +1342,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                     };
                   })
                 );
-                if (data.status === 'cancelled' || data.status === 'stopped') {
-                  updateThreadState(streamThreadId, { analysisStatus: 'parado', checkpointData: null });
-                }
               } else if (eventType === 'error') {
                 updateThreadState(streamThreadId, { analysisStatus: 'erro', checkpointData: null });
                 accumulatedText += `\n\nErro: ${data.mensagem || 'Falha na execução.'}`;
@@ -1366,13 +1385,15 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           setIsRunning(false);
           // The stream may finish before React commits the latest store update.
           // Complete the persisted snapshot from the authoritative stream text.
-          const currentMessages = useWorkspaceStore.getState().threads.find(t => t.id === streamThreadId)?.messages || [];
+          const tState = useWorkspaceStore.getState().threads.find(t => t.id === streamThreadId);
+          const currentMessages = tState?.messages || [];
           const finalMessages = completeWorkspaceChatSnapshot(
             currentMessages,
             userMsg,
             assistantMsgId,
             accumulatedText,
             '',
+            tState?.analysisStatus === 'parado' ? 'stopped' : null
           );
           saveChatHistory(finalMessages, streamThreadId);
         }

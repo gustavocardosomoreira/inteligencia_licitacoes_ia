@@ -1123,6 +1123,35 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 animation: 'message-slide-in 0.25s ease-out'
               }}
             >
+              {msg.role === 'assistant' && (
+                (() => {
+                  const msgTurnId = msg.turn_id || msg.metadata?.custom?.turn_id;
+                  const turnActivity = msgTurnId ? (activity?.filter(a => a.turn_id === msgTurnId) || []) : (msg.status?.type === 'in_progress' ? activity : []);
+                  const msgTurn = msgTurnId ? turns?.find(t => t.id === msgTurnId) : (msg.status?.type === 'in_progress' ? activeTurn : null);
+                  const msgIsStreaming = msg.status?.type === 'in_progress';
+                  const showThoughts = msgIsStreaming ? thoughts : [];
+
+                  if (turnActivity.length > 0 || showThoughts.length > 0 || msgIsStreaming) {
+                    return (
+                      <div style={{ alignSelf: 'flex-start', width: '100%', paddingLeft: '8px', marginBottom: '4px' }}>
+                        <GroupedReasoning
+                          activity={turnActivity}
+                          turn={msgTurn}
+                          showReasoning={showThinking}
+                          thoughts={showThoughts.map((t, i) =>
+                            typeof t === 'string'
+                              ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (showThoughts.length - i) * 1000 }
+                              : t
+                          )}
+                          isStreaming={msgIsStreaming}
+                          onInspectSubagent={setInspectingSubagent}
+                        />
+                      </div>
+                    );
+                  }
+                  return null;
+                })()
+              )}
               <div
                 style={{
                   maxWidth: '88%',
@@ -1140,22 +1169,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               </div>
             </div>
           ))}
-
-          {/* Reasoning / Thinking Accordion (Controlled by Settings showThinking) */}
-          {(activity?.length > 0 || (!Array.isArray(activity) && showThinking && thoughts.length > 0)) && (
-            <GroupedReasoning
-              activity={activity}
-              turn={activeTurn}
-              showReasoning={showThinking}
-              thoughts={thoughts.map((t, i) =>
-                typeof t === 'string'
-                  ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }
-                  : t
-              )}
-              isStreaming={isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
-              onInspectSubagent={setInspectingSubagent}
-            />
-          )}
 
           {/* AGY 2.0 Question Trigger Pill inside stream if checkpoint active */}
           {analysisStatus === 'checkpoint' && (

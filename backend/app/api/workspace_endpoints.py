@@ -121,6 +121,7 @@ class FreezeReportSampleRequest(BaseModel):
 class WorkspaceChatSchema(BaseModel):
     id: Optional[int] = None
     candidate_id: Optional[int] = None
+    turn_id: Optional[str] = None
     role: str
     content: str
     reasoning: Optional[str] = None
