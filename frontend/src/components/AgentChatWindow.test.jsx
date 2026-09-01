@@ -24,8 +24,8 @@ const mockAdapterData = {
     { id: 'm1', role: 'user', content: 'Olá Maestro' },
     { id: 'm2', role: 'assistant', content: '| Órgão | Valor |\n|---|---|\n| Cascavel/PR | R$ 685.000 |' }
   ],
-  thoughts: [
-    { id: 't1', subagent_id: '42', tool_name: 'ler_documento', text: 'Item 4.2 exige tração 4x4.' }
+  activity: [
+    { id: 'act-legacy1', turn_id: 'turn-1', subagent_id: '42', metadata: { tool_name: 'ler_documento' }, summary: 'Item 4.2 exige tração 4x4.', created_at: new Date().toISOString() }
   ],
   turns: [],
   isRunning: false

@@ -104,8 +104,8 @@ describe('workspace chat persistence', () => {
     );
 
     expect(persisted.map(serializeWorkspaceChatMessage)).toEqual([
-      { role: 'user', content: 'Qual foi a primeira mensagem?', reasoning: null },
-      { role: 'assistant', content: 'Você perguntou sobre a primeira mensagem.', reasoning: null },
+      { role: 'user', content: 'Qual foi a primeira mensagem?', reasoning: null, turn_id: null },
+      { role: 'assistant', content: 'Você perguntou sobre a primeira mensagem.', reasoning: null, turn_id: null },
     ]);
   });
 
@@ -229,6 +229,7 @@ describe('workspace chat persistence', () => {
       role: 'assistant',
       content: 'Encontrei três opções.',
       reasoning: 'Comparei os critérios.',
+      turn_id: null,
     });
   });
 
@@ -288,6 +289,39 @@ describe('workspace chat persistence', () => {
         outcome_status: 'failed',
       },
     ]);
+  });
+
+  it('Test 4 (Stopped durável): hydrates a stopped turn with its activity correctly', () => {
+    const turns = hydrateWorkspaceTurns([
+      {
+        id: 'turn-stopped',
+        outcome_status: 'stopped',
+        started_at: '2026-08-30T10:00:00Z',
+      }
+    ]);
+    const { activity } = hydrateWorkspaceTurnActivity([
+      {
+        id: 'act-1',
+        turn_id: 'turn-stopped',
+        event_type: 'reasoning',
+        status: 'progress',
+        summary: 'Agent thinking before interruption',
+      }
+    ]);
+
+    expect(turns[0].outcome_status).toBe('stopped');
+    expect(activity[0].turn_id).toBe('turn-stopped');
+  });
+
+  it('Test 5 (Integração): hydrates conversation history without mixing separate turns', () => {
+    const messages = hydrateWorkspaceChatHistory([
+      { id: 'msg-1', role: 'user', content: 'hello', turn_id: 'turn-a' },
+      { id: 'msg-2', role: 'assistant', content: 'hi', turn_id: 'turn-b' },
+    ]);
+    
+    // Ensure we are preserving turn_ids so they map independently in the UI
+    expect(messages.messages[0].metadata.custom.turn_id).toBe('turn-a');
+    expect(messages.messages[1].metadata.custom.turn_id).toBe('turn-b');
   });
 });
 

@@ -1204,23 +1204,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                     ? activity.filter(a => !activityAssigned.has(a.id))
                     : [];
                   
-                  // Se não há activity local/hydrate e temos thoughts legacy, renderize o fallback único
-                  if (leftoverActivity.length === 0 && !Array.isArray(activity) && showThinking && thoughts.length > 0) {
-                     return (
-                       <GroupedReasoning
-                         activity={null}
-                         turn={activeTurn}
-                         showReasoning={showThinking}
-                         thoughts={thoughts.map((t, i) =>
-                           typeof t === 'string'
-                             ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }
-                             : t
-                         )}
-                         isStreaming={isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
-                         onInspectSubagent={setInspectingSubagent}
-                       />
-                     );
-                  }
+                  // Removemos o fallback de "thoughts legacy" de acordo com os limites da spec
+
 
                   // Agrupe as atividades restantes por turn_id para evitar mesclar turnos órfãos distintos
                   if (leftoverActivity.length > 0) {
