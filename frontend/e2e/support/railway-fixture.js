@@ -171,7 +171,7 @@ export async function expandedActivityByPill(page) {
   for (let index = 0; index < await pills.count(); index += 1) {
     const pill = pills.nth(index);
     await pill.getByRole('button').first().click();
-    groups.push(await pill.getByTestId('activity-step').allTextContents());
+    groups.push(await pill.locator('[data-testid="activity-step"] .thought-bubble__content').allTextContents());
   }
   return groups;
 }

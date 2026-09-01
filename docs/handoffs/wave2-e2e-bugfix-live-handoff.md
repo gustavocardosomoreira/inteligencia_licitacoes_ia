@@ -142,6 +142,25 @@ o transporte imediatamente após resolver o turn, com
 `preserveTurnContext=true`, deixando o `finally` persistir o snapshot congelado;
 o POST durável continua depois. Publicar e repetir caso 6.
 
+Railway `15c7f7b`: frontend/backend `SUCCESS`. Caso 6 passou (28,7 s), inclusive
+texto estável por 10 s e snapshot idêntico após reload. Caso 7 também passou
+(8,2 s): turno e pill `Stopped` sobreviveram ao reload. Casos 2–7 estão verdes.
+Próximo: casos 8 e 9, atividade segura em tempo real e separação de três pills.
+
+Caso 8 passou (39,8 s). Caso 9 preservou 3 pills/turn IDs, mas a comparação
+falhou somente porque incluía timestamps relativos (`agora` vs `35s atrás`). A
+fixture `expandedActivityByPill()` agora compara apenas o conteúdo funcional
+`.thought-bubble__content`, não o relógio relativo. Repetir caso 9; sem deploy.
+
+Nova rodada mostrou que os 3 grupos tinham legitimamente o mesmo conteúdo
+genérico (`Resposta atualizada` + `agent_run completed`). Removida a exigência
+de textos diferentes; isolamento é provado pelos 3 `turn_id` distintos, por
+cada grupo ser não vazio e pela estabilidade dos pares após reload.
+
+Caso 9 passou na rodada final (42,7 s). Casos 2–9 estão verdes no Railway.
+Próximo: caso 10 (checkpoint real com até três opções, retomada no mesmo turno,
+sem 409 e persistência da decisão).
+
 ## Feedback loop original já confirmado
 
 ```powershell

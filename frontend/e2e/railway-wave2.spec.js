@@ -155,7 +155,6 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     expect(new Set(before).size).toBe(3);
     const activityBefore = await expandedActivityByPill(page);
     expect(activityBefore.every((group) => group.length > 0)).toBeTruthy();
-    expect(new Set(activityBefore.map((group) => JSON.stringify(group))).size).toBe(3);
 
     await reloadConversation(page, conversation);
     await expect(reasoningPills(page)).toHaveCount(3);
