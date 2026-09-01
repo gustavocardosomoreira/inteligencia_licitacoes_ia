@@ -161,6 +161,22 @@ Caso 9 passou na rodada final (42,7 s). Casos 2–9 estão verdes no Railway.
 Próximo: caso 10 (checkpoint real com até três opções, retomada no mesmo turno,
 sem 409 e persistência da decisão).
 
+Caso 10 falhou após 240 s sem um único assistant/pill/checkpoint; composer ficou
+desabilitado. Causa arquitetural localizada: em `WorkspaceAgentRuntime.stream_run`,
+`response = await agent.chat(...)` acontece antes de a fila do `TurnControl` ser
+drenada. Se o hook ASK_QUESTION roda dentro de `chat()`, ele enfileira CHECKPOINT
+e espera `answer()`, mas o SSE não pode receber esse checkpoint enquanto ainda
+aguarda `chat()` — deadlock. Próximo: teste fake-agent em que `chat()` chama
+`handle_interaction()` e só retorna após resposta; exigir CHECKPOINT antes de
+responder, então corrigir com chat task + drenagem concorrente.
+
+Repro assíncrono confirmou o deadlock: o checkpoint só aparecia após o timeout
+cancelar `anext()`, e então `control.answer()` já retornava falso. Correção:
+quando há `TurnControl`, `agent.chat()` roda em task e a fila de eventos é
+drenada concorrentemente até a resposta existir; o CHECKPOINT chega ao SSE e a
+resposta do usuário libera o mesmo `chat()`. Repro verde e regressão AGY/turn
+input: `15 passed`. Próximo: publicar, aguardar Railway e repetir caso 10.
+
 ## Feedback loop original já confirmado
 
 ```powershell

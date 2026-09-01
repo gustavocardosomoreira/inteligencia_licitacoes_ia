@@ -443,8 +443,39 @@ class WorkspaceAgentRuntime:
                     # others expose it with the first trajectory step.
                     persist_active_identity()
                     try:
-                        response = await agent.chat(context.user_message)
-                        if turn_control is not None:
+                        if turn_control is None:
+                            response = await agent.chat(context.user_message)
+                        else:
+                            # ASK_QUESTION may invoke the interaction hook
+                            # before chat() returns. Drain those application
+                            # events concurrently so the browser can answer
+                            # the question that chat() is waiting on.
+                            chat_task = asyncio.create_task(
+                                agent.chat(context.user_message)
+                            )
+                            while not chat_task.done():
+                                control_event_task = asyncio.create_task(
+                                    turn_control.next_event()
+                                )
+                                done, _pending = await asyncio.wait(
+                                    {chat_task, control_event_task},
+                                    return_when=asyncio.FIRST_COMPLETED,
+                                )
+                                if control_event_task in done:
+                                    item_type, item = control_event_task.result()
+                                    if item_type == "event":
+                                        yield item
+                                    elif item_type == "done":
+                                        break
+                                    elif isinstance(item, asyncio.CancelledError):
+                                        raise item
+                                    else:
+                                        raise item
+                                else:
+                                    control_event_task.cancel()
+                                    with contextlib.suppress(asyncio.CancelledError):
+                                        await control_event_task
+                            response = await chat_task
                             await turn_control.attach_response(response)
                     except BaseException:
                         persist_active_identity()
