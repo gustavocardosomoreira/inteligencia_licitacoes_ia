@@ -245,14 +245,19 @@ class IngestionService:
         if not dados_novos:
             return None
 
-        # Enriquece com a lista de itens da API do PNCP se ausente
-        if isinstance(dados_novos, dict) and "itens" not in dados_novos:
-            try:
-                itens_list = self.pncp_client.list_licitacao_itens(numero_controle_pncp)
-                if itens_list:
-                    dados_novos["itens"] = itens_list
-            except Exception as e_itens:
-                print(f"Aviso ao buscar itens para {numero_controle_pncp}: {e_itens}")
+        # Enriquece com a lista de itens da API do PNCP se ausente ou se for um link HATEOAS
+        if isinstance(dados_novos, dict):
+            itens_atual = dados_novos.get("itens")
+            if not itens_atual or isinstance(itens_atual, str):
+                try:
+                    itens_list = self.pncp_client.list_licitacao_itens(numero_controle_pncp)
+                    if itens_list:
+                        dados_novos["itens"] = itens_list
+                    else:
+                        dados_novos["itens"] = None
+                except Exception as e_itens:
+                    print(f"Aviso ao buscar itens para {numero_controle_pncp}: {e_itens}")
+                    dados_novos["itens"] = None
 
         # 3. Atualiza SQLite
         if not cache_entry:
