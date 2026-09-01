@@ -135,6 +135,13 @@ Próximo passo: commit/push, aguardar Railway pelo SHA e repetir caso 5 com o
 clique imediato. Se passar, executar 6 e 7; não alterar interrupção com base no
 erro do modelo anterior, pois o teste ainda não chegou ao clique naquela rodada.
 
+Railway `d50db8a`: caso 5 passou (34,2 s). Caso 6 reproduziu bug real: depois
+do clique o texto cresceu de 129 para 218 caracteres. `cancelTurn()` esperava o
+POST de cancelamento e só então chamava `stopStream()`. Correção local: abortar
+o transporte imediatamente após resolver o turn, com
+`preserveTurnContext=true`, deixando o `finally` persistir o snapshot congelado;
+o POST durável continua depois. Publicar e repetir caso 6.
+
 ## Feedback loop original já confirmado
 
 ```powershell

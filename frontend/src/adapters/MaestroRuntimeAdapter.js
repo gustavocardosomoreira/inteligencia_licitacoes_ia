@@ -720,7 +720,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     });
   }, [updateThreadState]);
 
-  const stopStream = useCallback(() => {
+  const stopStream = useCallback((options = {}) => {
+    const preserveTurnContext = options?.preserveTurnContext === true;
     if (eventSourceRef.current) {
       eventSourceRef.current.close();
       eventSourceRef.current = null;
@@ -740,8 +741,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         )
       );
     }
-    activeStreamThreadIdRef.current = null;
-    activeStreamTurnIdRef.current = null;
+    if (!preserveTurnContext) {
+      activeStreamThreadIdRef.current = null;
+      activeStreamTurnIdRef.current = null;
+    }
   }, [updateThreadMessages]);
 
   const cancelTurn = useCallback(async () => {
@@ -774,6 +777,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       return false;
     }
 
+    // Freeze the browser-visible snapshot before waiting on the server-side
+    // cancellation. Otherwise chunks received during the POST latency keep
+    // extending an answer the user has already interrupted. Keep the turn
+    // refs until the stream finally block persists this exact snapshot.
+    stopStream({ preserveTurnContext: true });
+
     try {
       const response = await fetch(`${apiBase}/workspace/${workspaceId}/turns/${turnId}/cancel`, {
         method: 'POST',
@@ -795,7 +804,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     if (targetThreadId) {
       updateThreadState(targetThreadId, { analysisStatus: 'parado', checkpointData: null });
     }
-    stopStream();
     return true;
   }, [workspaceId, apiBase, appendLiveActivity, stopStream, updateThreadState]);
 
