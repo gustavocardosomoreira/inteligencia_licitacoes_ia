@@ -314,6 +314,32 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     });
   });
 
+  it('does not reopen a stale global checkpoint after the active thread clears it', () => {
+    useWorkspaceStore.setState({
+      analysisStatus: 'checkpoint',
+      checkpointData: {
+        checkpoint_id: 'stale-global',
+        pergunta: 'Pergunta já respondida',
+        opcoes: [{ id: 'old', label: 'Opção antiga' }],
+      },
+      threads: [{
+        id: 'conversation-2',
+        title: 'Conversa ativa',
+        messages: [],
+        thoughts: [],
+        analysisStatus: 'analisando',
+        checkpointData: null,
+      }],
+      activeThreadId: 'conversation-2',
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    expect(screen.queryByTestId('agy-question-modal-overlay')).toBeNull();
+    expect(screen.queryByText('Pergunta já respondida')).toBeNull();
+  });
+
   it('opens and closes the rich Subagent Inspector modal with timeline steps', () => {
     useWorkspaceStore.setState({
       showThinking: true

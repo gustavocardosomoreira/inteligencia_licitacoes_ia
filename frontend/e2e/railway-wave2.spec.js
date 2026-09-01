@@ -164,9 +164,10 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
   });
 
   test('10. checkpoint oferece até três opções, retoma o mesmo turno e persiste', async ({ page }) => {
-    await sendMessage(page, 'Faça uma pesquisa de preços completa; antes de prosseguir, solicite uma decisão com até três opções.');
+    await sendMessage(page, 'Use a pergunta ao usuário exatamente uma vez: pergunte "Qual prioridade?" com as opções "Rapidez" e "Precisão". Depois da escolha, responda somente DECISÃO REGISTRADA, sem usar ferramentas nem fazer outra pergunta.');
     await expect(page.getByText('Decisão Pendente (HITL)')).toBeVisible({ timeout: liveAgentTimeout });
     const modal = page.getByTestId('agy-question-modal-overlay');
+    const turnId = await reasoningPills(page).last().getAttribute('data-turn-id');
     if (!(await modal.isVisible())) {
       await page.getByText('Responder Pergunta').click();
     }
@@ -174,7 +175,6 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     const options = modal.getByRole('radio');
     expect(await options.count()).toBeGreaterThan(0);
     expect(await options.count()).toBeLessThanOrEqual(3);
-    const turnId = await reasoningPills(page).last().getAttribute('data-turn-id');
     await options.first().check();
     const chosenLabel = await options.first().evaluate(
       (node) => node.closest('label')?.innerText || '',
@@ -183,10 +183,12 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
       response.request().method() === 'POST' && /\/turns\/[^/]+\/input$/.test(new URL(response.url()).pathname),
     );
     await modal.getByRole('button', { name: 'Confirmar Decisão' }).click();
+    await expect(modal).toBeHidden({ timeout: 10_000 });
     const inputResponse = await inputResponsePromise;
     expect(inputResponse.status()).toBe(200);
     expect(await inputResponse.json()).toMatchObject({ status: 'accepted', turn_id: turnId });
     await waitForAssistantCompletion(page, 0);
+    await expect(modal).toBeHidden();
     await expect(reasoningPills(page).last()).toHaveAttribute('data-turn-id', turnId);
 
     await reloadConversation(page, conversation);

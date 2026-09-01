@@ -1228,7 +1228,17 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           // The live AGY response is still on the original stream. The
           // backend only acknowledges the answer; opening another stream
           // would duplicate the turn and lose its lifecycle ownership.
-          setActiveCheckpoint(null);
+          updateThreadState(threadId, {
+            checkpointData: null,
+            analysisStatus: 'analisando',
+          });
+          // Clear the legacy root projection too. AgentChatWindow supports
+          // both stores during migration and must not fall back to a stale
+          // checkpoint after the conversation-owned state is cleared.
+          useWorkspaceStore.setState({
+            checkpointData: null,
+            analysisStatus: 'analisando',
+          });
           setIsRunning(true);
           return;
         }
@@ -1247,7 +1257,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         setIsRunning(false);
       }
     },
-    [workspaceId, apiBase, setActiveCheckpoint, updateThreadState]
+    [workspaceId, apiBase, updateThreadState]
   );
 
   const onNewMessage = useCallback(

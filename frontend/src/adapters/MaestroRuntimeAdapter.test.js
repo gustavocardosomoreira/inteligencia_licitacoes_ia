@@ -21,6 +21,7 @@ import {
   buildCheckpointInputPayload,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
+import { useWorkspaceStore } from '../store/workspaceStore';
 
 describe('extractUserText - content serialization (regression: [object Object] bug)', () => {
   it('should extract text from a bare array of content parts', () => {
@@ -529,6 +530,44 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-999', apiBase: 'http://test-api' }));
 
     expect(typeof result.current.resumeCheckpoint).toBe('function');
+  });
+
+  it('clears checkpoint state on both the active thread and legacy root after acceptance', async () => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'conversation-2',
+      checkpointData: { checkpoint_id: 'checkpoint-1' },
+      analysisStatus: 'checkpoint',
+      threads: [{
+        id: 'conversation-2',
+        messages: [],
+        thoughts: [],
+        turns: [{ id: 'turn-input', outcome_status: 'waiting_for_input' }],
+        checkpointData: { checkpoint_id: 'checkpoint-1' },
+        analysisStatus: 'checkpoint',
+      }],
+    });
+    global.fetch.mockImplementation(async (url) => {
+      if (String(url).endsWith('/turns/turn-input/input')) {
+        return { ok: true, json: async () => ({ status: 'accepted', turn_id: 'turn-input' }) };
+      }
+      return { ok: true, json: async () => ({ messages: [] }) };
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-999',
+      apiBase: 'http://test-api',
+    }));
+    await act(async () => {
+      await result.current.resumeCheckpoint('checkpoint-1', {
+        selectedOptionIds: ['fast'],
+      });
+    });
+
+    const state = useWorkspaceStore.getState();
+    expect(state.checkpointData).toBeNull();
+    expect(state.analysisStatus).toBe('analisando');
+    expect(state.threads[0].checkpointData).toBeNull();
+    expect(state.threads[0].analysisStatus).toBe('analisando');
   });
 });
 
