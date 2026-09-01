@@ -482,6 +482,10 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Conversa SSE"},
+    ).json()["id"]
 
     async def agy_stream(_context, *, db):
         yield AgentEvent(
@@ -496,7 +500,10 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
-        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={"message": "Pesquise", "conversation_id": conversation_id},
+        )
 
     assert response.status_code == 200
     assert 'event: message' in response.text
@@ -506,6 +513,15 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
     assert '"delta": true' in response.text
     assert 'event: pipeline_step' in response.text
     assert '"status": "completed"' in response.text
+    scoped_activity = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversation_id},
+    ).json()
+    assert scoped_activity["turns"]
+    assert scoped_activity["activity"]
+    assert {item["conversation_id"] for item in scoped_activity["activity"]} == {
+        conversation_id
+    }
 
 
 def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):

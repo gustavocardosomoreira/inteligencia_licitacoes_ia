@@ -109,6 +109,26 @@ describe('workspace chat persistence', () => {
     ]);
   });
 
+  it('associates both persisted messages with the durable streamed turn', () => {
+    const userMessage = {
+      id: 'user-turn', role: 'user', content: [{ type: 'text', text: 'Primeira pergunta' }],
+      metadata: { custom: {} },
+    };
+    const persisted = completeWorkspaceChatSnapshot(
+      [{ id: 'assistant-turn', role: 'assistant', content: [{ type: 'text', text: '' }] }],
+      userMessage,
+      'assistant-turn',
+      'Primeira resposta',
+      '',
+      'turn-durable-1',
+    );
+
+    expect(persisted.map(serializeWorkspaceChatMessage)).toEqual([
+      { role: 'user', content: 'Primeira pergunta', reasoning: null, turn_id: 'turn-durable-1' },
+      { role: 'assistant', content: 'Primeira resposta', reasoning: null, turn_id: 'turn-durable-1' },
+    ]);
+  });
+
   it('hydrates safe parent/child trajectory attribution without private fields', () => {
     const hydrated = hydrateWorkspaceTurnActivity([
       {

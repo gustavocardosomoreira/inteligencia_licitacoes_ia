@@ -1234,7 +1234,12 @@ async def workspace_chat_stream(
                 ),
                 db=db,
             ):
-                activity_row = activity.record_event(workspace_id, turn_id, event)
+                activity_row = activity.record_event(
+                    workspace_id,
+                    turn_id,
+                    event,
+                    conversation_id=conversation.id,
+                )
                 parent_event = activity_row.turn_id == turn_id
                 if parent_event and event.event_type is AgentEventType.ERROR:
                     turn_status = "failed"
@@ -1280,7 +1285,12 @@ async def workspace_chat_stream(
             control = turn_execution_registry.get(turn_id)
             if control is not None and control.cancel_requested:
                 turn_status = "stopped"
-            activity.finish_turn(workspace_id, turn_id, status=turn_status)
+            activity.finish_turn(
+                workspace_id,
+                turn_id,
+                status=turn_status,
+                conversation_id=conversation.id,
+            )
             turn_execution_registry.unregister(turn_id)
 
     return EventSourceResponse(

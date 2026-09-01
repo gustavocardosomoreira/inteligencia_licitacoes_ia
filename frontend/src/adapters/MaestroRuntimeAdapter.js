@@ -81,10 +81,22 @@ export function serializeWorkspaceChatMessage(message) {
 export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMessageId, text, reasoning = '', turnId = null) {
   const snapshot = Array.isArray(messages) ? [...messages] : [];
   const assistantIndex = snapshot.findIndex((message) => message.id === assistantMessageId);
+  const withTurn = (message) => !message || !turnId
+    ? message
+    : {
+        ...message,
+        metadata: {
+          ...(message.metadata || {}),
+          custom: { ...(message.metadata?.custom || {}), turn_id: turnId },
+        },
+      };
   if (userMessage && !snapshot.some((message) => message.id === userMessage.id)) {
     // Preserve the conversational order even when React has committed only
     // the assistant placeholder by the time the stream ends.
-    snapshot.splice(assistantIndex >= 0 ? assistantIndex : snapshot.length, 0, userMessage);
+    snapshot.splice(assistantIndex >= 0 ? assistantIndex : snapshot.length, 0, withTurn(userMessage));
+  } else if (userMessage && turnId) {
+    const userIndex = snapshot.findIndex((message) => message.id === userMessage.id);
+    if (userIndex >= 0) snapshot[userIndex] = withTurn(snapshot[userIndex]);
   }
 
   const assistantContent = [];
@@ -1392,6 +1404,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             );
           }
         } finally {
+          const completedTurnId = activeStreamTurnIdRef.current;
           if (regularAbortControllerRef.current === abortController) {
             regularAbortControllerRef.current = null;
           }
@@ -1408,7 +1421,9 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             assistantMsgId,
             accumulatedText,
             '',
+            completedTurnId,
           );
+          updateThreadMessages(streamThreadId, finalMessages);
           saveChatHistory(finalMessages, streamThreadId);
         }
     },

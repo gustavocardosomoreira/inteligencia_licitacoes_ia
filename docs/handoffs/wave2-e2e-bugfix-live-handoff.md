@@ -37,6 +37,67 @@ timeout; isso é efeito secundário da expiração, não a falha funcional origi
 Após corrigir o falso positivo, o caso 2 passou no Railway em 23,2 s
 (`1 passed`). Portanto, a regressão de eco/duplicação está fechada no deploy.
 
+## Caso 3 — vermelho atual
+
+Com o caso 2 fechado, o caso 3 foi executado isoladamente no Railway. As duas
+mensagens de usuário e as duas respostas do assistente apareceram, mas a UI
+renderizou somente **1 pill**; esperado: 2. Falha exata:
+
+```text
+getByTestId('reasoning-pill')
+Expected: 2
+Received: 1
+```
+
+Artefato:
+`frontend/test-results/e2e-artifacts/railway-wave2-Railway-Wave-8cfed-lls-próprios-e-não-herdados-railway-chromium/`.
+Ainda não há correção de produto para este caso. Próximo agente deve inspecionar
+o vínculo `turn_id` entre mensagens e atividades/hidratação e criar um repro
+curto no adapter/componente antes de editar.
+
+Uma segunda execução, preservando a conversa, passou ao vivo, porém confirmou
+o defeito durável pela API pública. Conversa preservada:
+`0ec842e6-1b81-48fc-9544-e05319800eaf`.
+
+- GET do histórico: 4 mensagens corretas, mas todas com `turn_id: null`.
+- GET de `/activity?conversation_id=...`: `turns: []`, `activity: []`.
+- Causa backend localizada: `workspace_chat_stream()` chama
+  `activity.record_event(workspace_id, turn_id, event)` sem
+  `conversation_id=conversation.id`; `_append()` então resolve a primeira
+  conversa do workspace, não a conversa atual.
+- Causa frontend localizada: no `finally` do chat regular,
+  `activeStreamTurnIdRef.current` é zerado antes de
+  `completeWorkspaceChatSnapshot()`, que ainda é chamado sem `turnId`.
+
+Próximo trabalho obrigatório: teste público vermelho de escopo da atividade por
+conversa + teste unitário vermelho do snapshot final com o turn capturado;
+depois corrigir somente esses dois boundaries.
+
+Correções TDD aplicadas:
+
+- `workspace_chat_stream()` passa `conversation.id` a `record_event()` e
+  `finish_turn()`; sem o segundo passe, `finish_turn()` ainda sobrescrevia a
+  conversa do turno com o fallback da primeira conversa.
+- `completeWorkspaceChatSnapshot()` associa usuário e assistente ao turn.
+- O `finally` captura o turn antes de zerar a ref, atualiza o estado local com
+  o snapshot concluído e persiste esse mesmo snapshot.
+
+Resultados:
+
+- Repro público backend: vermelho (`turns: []`) → verde (`1 passed`).
+- Repro frontend: vermelho (user `turn_id: null`) → verde; adapter `31 passed`.
+- Adapter + AgentChatWindow + ReasoningAccordion: `56 passed`.
+- SSE público + `test_wave2_sse.py`: passaram antes de a execução ampliada
+  continuar para a suíte de conversas.
+- `test_workspace_conversations.py` possui 9 falhas não causadas por este diff
+  (entre elas método `_can_pin_directory_fd` ausente, sentinel `default` 404 e
+  ACL Windows). Não expandir esta correção para esses problemas sem novo repro
+  ligado ao roteiro.
+
+Próximo passo: commit/push deste corte, aguardar Railway pelo SHA e executar os
+casos 3 e 4 no deploy novo. A conversa de diagnóstico preservada pode ser
+apagada depois: `0ec842e6-1b81-48fc-9544-e05319800eaf`.
+
 ## Feedback loop original já confirmado
 
 ```powershell
@@ -91,8 +152,8 @@ Os arquivos de produto/teste deste marco foram commitados e publicados em
 2. A correção de produto já foi commitada/pushada; commitar a correção da
    asserção E2E depois que o caso 2 ficar verde.
 3. O caso 2 já ficou verde; commitar/pushar esta correção do runner.
-4. Executar o caso 3 e iniciar novo ciclo vermelho → repro curto → correção
-   mínima.
+4. Caso 3 está vermelho: criar repro curto que alimente dois turnos com
+   atividades distintas e prove que apenas um pill é renderizado/hidratado.
 5. Se ainda houver `oiOi` sem blocos repetidos, capturar apenas a sequência dos
    eventos `message` do SSE implantado; não remover prefixos especulativamente.
 
