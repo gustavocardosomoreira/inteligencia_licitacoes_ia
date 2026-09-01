@@ -117,9 +117,6 @@ class TurnControl:
         if checkpoint_id != pending.checkpoint_id:
             return False
 
-        freeform = freeform_response if freeform_response is not None else answer or ""
-        if not isinstance(freeform, str):
-            freeform = str(freeform)
         selected = selected_option_ids or []
         if (
             not isinstance(selected, list)
@@ -127,6 +124,17 @@ class TurnControl:
             or not all(isinstance(item, str) and 0 < len(item) <= 120 for item in selected)
         ):
             return False
+        if freeform_response is not None:
+            freeform = freeform_response
+        elif answer is not None:
+            freeform = answer
+        else:
+            # The local AGY harness consumes the selected numeric index, but
+            # some provider paths only continue when the answer also carries
+            # a textual value. Preserve both representations at this boundary.
+            freeform = selected[0] if selected else ""
+        if not isinstance(freeform, str):
+            freeform = str(freeform)
         future.set_result(
             agy_types.QuestionHookResult(
                 responses=[
