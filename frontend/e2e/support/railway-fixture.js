@@ -95,13 +95,14 @@ export async function selectConversation(page, conversation) {
   await switcher.click();
   const option = page.getByRole('option').filter({ hasText: conversation.title });
   await expect(option).toBeVisible();
-  const historyResponsePromise = page.waitForResponse((response) => {
-    const pathname = new URL(response.url()).pathname;
-    return response.request().method() === 'GET'
-      && pathname.endsWith(`/conversations/${conversation.id}/chat`);
-  });
   await option.getByRole('button', { name: conversation.title, exact: true }).click();
-  const historyResponse = await historyResponsePromise;
+  await expect(switcher).toContainText(conversation.title);
+  // A previously visited conversation may be served from the app store and
+  // legitimately perform no GET. Compare the selected UI against the public
+  // durable resource instead of requiring a particular caching strategy.
+  const historyResponse = await page.request.get(
+    `/api/workspace/${workspaceId}/conversations/${conversation.id}/chat`,
+  );
   expect(historyResponse.ok(), await historyResponse.text()).toBeTruthy();
   const history = await historyResponse.json();
   await expect(userMessages(page)).toHaveCount(
@@ -110,7 +111,6 @@ export async function selectConversation(page, conversation) {
   await expect(assistantMessages(page)).toHaveCount(
     history.messages.filter((message) => message.role === 'assistant').length,
   );
-  await expect(switcher).toContainText(conversation.title);
 }
 
 export async function openConversation(page, conversation) {

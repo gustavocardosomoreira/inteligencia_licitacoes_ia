@@ -98,6 +98,22 @@ Próximo passo: commit/push deste corte, aguardar Railway pelo SHA e executar os
 casos 3 e 4 no deploy novo. A conversa de diagnóstico preservada pode ser
 apagada depois: `0ec842e6-1b81-48fc-9544-e05319800eaf`.
 
+Railway `bcc5c6e`: frontend/backend `SUCCESS`. Caso 3 passou (46,9 s). Caso 4
+falhou antes da persistência porque a conversa B foi criada pela fixture via
+API depois que a página carregou a lista; o seletor não tinha essa opção. O E2E
+agora chama `reloadConversation(page, conversation)` depois da criação externa
+e antes de selecionar B. Repetir somente o caso 4; não exige deploy novo.
+
+Segunda tentativa avançou até voltar de B para A. A UI voltou corretamente e
+mostrou A com seu pill/resposta, mas a fixture esperava obrigatoriamente um GET;
+o app reutilizou o histórico em cache e nenhum GET ocorreu. `selectConversation`
+agora valida o título selecionado e consulta o recurso público durável via
+`page.request`, comparando as contagens com a UI sem impor estratégia de cache.
+
+Com a fixture corrigida, o caso 4 passou no Railway em 20,9 s. Casos 2, 3 e 4
+estão verdes contra o produto implantado; próximo caso é 5 (interrupção durante
+pensamento), seguido de 6 e 7.
+
 ## Feedback loop original já confirmado
 
 ```powershell

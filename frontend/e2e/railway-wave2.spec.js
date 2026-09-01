@@ -71,6 +71,9 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     await sendAndWait(page, 'Responda somente: conversa A');
     const second = await createConversation(request, 'E2E conversa B');
     try {
+      // The second conversation is created out-of-band by the API fixture;
+      // refresh the browser-owned list before selecting it.
+      await reloadConversation(page, conversation);
       await selectConversation(page, second);
       await sendAndWait(page, 'Responda somente: conversa B');
       await selectConversation(page, conversation);
