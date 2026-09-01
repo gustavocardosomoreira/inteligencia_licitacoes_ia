@@ -82,6 +82,10 @@ export async function openWorkspace(page) {
   await expect(cardTitle, 'O workspace E2E precisa estar entre os 20 mais recentes.').toBeVisible();
   await cardTitle.click();
   await expect(page.getByTestId('workspace-shell')).toBeVisible();
+  const restingPill = page.getByTestId('resting-chat-pill');
+  if (await restingPill.isVisible()) {
+    await restingPill.click();
+  }
   await expect(page.getByTestId('active-chat-window')).toBeVisible();
   return workspace;
 }
