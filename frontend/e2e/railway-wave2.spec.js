@@ -42,6 +42,7 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     await expect(userMessages(page)).toHaveCount(1);
     await expect(userMessages(page).first()).toHaveText(/^oi$/i);
     await expect(assistant).not.toHaveText(/^oi(?=\W|$)/i);
+    await expect(assistant).not.toHaveText(/^oioi/i);
     expectNoLargeRepeatedBlock(await assistant.innerText());
 
     await reloadConversation(page, conversation);

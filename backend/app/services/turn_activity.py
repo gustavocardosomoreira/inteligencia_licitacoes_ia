@@ -369,6 +369,11 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
         if not isinstance(text, str):
             text = payload.get("content")
         result = {"text": text if isinstance(text, str) else ""}
+        # Delta/snapshot semantics are public transport metadata, not provider
+        # payload. Dropping this bit makes the browser concatenate cumulative
+        # AGY snapshots and duplicates the visible/persisted answer.
+        if isinstance(payload.get("delta"), bool):
+            result["delta"] = payload["delta"]
         if attribution:
             result["trajectory_attribution"] = attribution
         return result

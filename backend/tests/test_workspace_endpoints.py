@@ -484,7 +484,14 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
     }).json()["id"]
 
     async def agy_stream(_context, *, db):
-        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Encontrei opções."})
+        yield AgentEvent(
+            AgentEventType.MESSAGE,
+            {"text": "Encontrei opções.", "delta": False},
+        )
+        yield AgentEvent(
+            AgentEventType.MESSAGE,
+            {"text": " adicionais", "delta": True},
+        )
         yield AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"})
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
@@ -494,6 +501,9 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
     assert response.status_code == 200
     assert 'event: message' in response.text
     assert '"text": "Encontrei opções."' in response.text
+    assert '"delta": false' in response.text
+    assert '"text": " adicionais"' in response.text
+    assert '"delta": true' in response.text
     assert 'event: pipeline_step' in response.text
     assert '"status": "completed"' in response.text
 
