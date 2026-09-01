@@ -1073,6 +1073,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             {(isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando' || analysisStatus === 'checkpoint') && (
               <button
                 type="button"
+                data-testid="chat-stop"
                 onClick={handleCancelTurn}
                 className="codex-pill-btn codex-pill-btn-secondary interactive-btn"
                 style={{ padding: '6px 12px', minHeight: '36px', fontSize: '11px', fontWeight: '600', color: '#ef4444', borderColor: '#ef4444' }}
@@ -1171,6 +1172,11 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                         />
                       )}
                       <div
+                        data-testid="chat-message"
+                        data-message-role={msg.role}
+                        data-message-id={msg.id}
+                        data-turn-id={msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id || undefined}
+                        data-message-status={msg.status?.type || msg.status || 'complete'}
                         style={{
                           display: 'flex',
                           flexDirection: 'column',

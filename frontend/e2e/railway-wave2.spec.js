@@ -1,0 +1,233 @@
+import { test, expect } from '@playwright/test';
+import {
+  assistantMessages,
+  createConversation,
+  deleteConversation,
+  expandedActivityByPill,
+  expectNoLargeRepeatedBlock,
+  hardReload,
+  liveAgentTimeout,
+  openConversation,
+  openWorkspace,
+  reasoningPills,
+  selectConversation,
+  sendAndWait,
+  sendMessage,
+  userMessages,
+  waitForAssistantCompletion,
+  workspaceId,
+} from './support/railway-fixture.js';
+
+test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
+  let conversation;
+
+  test.beforeEach(async ({ page, request }, testInfo) => {
+    conversation = await createConversation(request, `E2E ${testInfo.title.slice(0, 30)}`);
+    await openConversation(page, conversation);
+  });
+
+  test.afterEach(async ({ request }) => {
+    await deleteConversation(request, conversation?.id);
+  });
+
+  test('1. carregamento e hard refresh mantêm a conversa principal utilizável', async ({ page }) => {
+    await hardReload(page);
+    await openWorkspace(page);
+    await selectConversation(page, conversation);
+    await expect(page.getByTestId('chat-composer-input')).toBeEnabled();
+  });
+
+  test('2. oi produz uma única mensagem por papel, sem eco nem resposta duplicada', async ({ page }) => {
+    const assistant = await sendAndWait(page, 'oi');
+
+    await expect(userMessages(page)).toHaveCount(1);
+    await expect(userMessages(page).first()).toHaveText(/^oi$/i);
+    await expect(assistant).not.toHaveText(/^oi(?:\s|$)/i);
+    expectNoLargeRepeatedBlock(await assistant.innerText());
+
+    await hardReload(page);
+    await openWorkspace(page);
+    await selectConversation(page, conversation);
+    await expect(userMessages(page)).toHaveCount(1);
+    await expect(assistantMessages(page)).toHaveCount(1);
+    expectNoLargeRepeatedBlock(await assistantMessages(page).first().innerText());
+  });
+
+  test('3. duas mensagens consecutivas recebem pills próprios e não herdados', async ({ page }) => {
+    await sendAndWait(page, 'Responda em uma frase: qual é a finalidade de uma pesquisa de preços?');
+    await sendAndWait(page, 'Responda em uma frase: o que é uma ata de registro de preços?');
+
+    await expect(userMessages(page)).toHaveCount(2);
+    await expect(assistantMessages(page)).toHaveCount(2);
+    await expect(reasoningPills(page)).toHaveCount(2);
+    const turnIds = await reasoningPills(page).evaluateAll((nodes) =>
+      nodes.map((node) => node.dataset.turnId).filter(Boolean),
+    );
+    expect(new Set(turnIds).size).toBe(2);
+    const activityGroups = await expandedActivityByPill(page);
+    expect(activityGroups[0]).not.toEqual(activityGroups[1]);
+  });
+
+  test('4. mensagens, respostas e pills persistem sem misturar conversas', async ({ page, request }) => {
+    await sendAndWait(page, 'Responda somente: conversa A');
+    const second = await createConversation(request, 'E2E conversa B');
+    try {
+      await selectConversation(page, second);
+      await sendAndWait(page, 'Responda somente: conversa B');
+      await selectConversation(page, conversation);
+      await expect(userMessages(page)).toContainText(['Responda somente: conversa A']);
+      await expect(page.getByRole('log')).not.toContainText('Responda somente: conversa B');
+
+      await hardReload(page);
+      await openWorkspace(page);
+      await selectConversation(page, conversation);
+      await expect(userMessages(page)).toHaveCount(1);
+      await expect(assistantMessages(page)).toHaveCount(1);
+      await expect(reasoningPills(page)).toHaveCount(1);
+      await expect(page.getByRole('log')).not.toContainText('Responda somente: conversa B');
+    } finally {
+      await deleteConversation(request, second.id);
+    }
+  });
+
+  test('5. Interromper durante pensamento encerra e marca o turno', async ({ page }) => {
+    await sendMessage(page, 'Faça uma pesquisa longa usando ferramentas e explique cada etapa antes da resposta.');
+    await expect(page.getByTestId('chat-stop')).toBeVisible({ timeout: liveAgentTimeout });
+    await expect(reasoningPills(page).last()).toBeVisible({ timeout: liveAgentTimeout });
+    await page.getByTestId('chat-stop').click();
+    await expect(page.getByTestId('chat-stop')).toBeHidden({ timeout: 30_000 });
+    await expect(page.getByRole('log')).toContainText(/interromp|stopped|parado/i);
+    await expect(reasoningPills(page).last()).toContainText(/Stopped/i);
+  });
+
+  test('6. Interromper durante streaming impede texto posterior', async ({ page }) => {
+    await sendMessage(page, 'Escreva uma resposta longa, com pelo menos vinte parágrafos curtos.');
+    const assistant = assistantMessages(page).last();
+    await expect.poll(async () => (await assistant.innerText()).length, {
+      timeout: liveAgentTimeout,
+    }).toBeGreaterThan(60);
+    await page.getByTestId('chat-stop').click();
+    const stoppedText = await assistant.innerText();
+    await page.waitForTimeout(3_000);
+    await expect(assistant).toHaveText(stoppedText);
+  });
+
+  test('7. interrupção e pill persistem após reload', async ({ page }) => {
+    await sendMessage(page, 'Faça uma análise longa usando ferramentas; não conclua imediatamente.');
+    await expect(page.getByTestId('chat-stop')).toBeVisible({ timeout: liveAgentTimeout });
+    await page.getByTestId('chat-stop').click();
+    await expect(reasoningPills(page).last()).toContainText(/Stopped/i, { timeout: 30_000 });
+
+    await hardReload(page);
+    await openWorkspace(page);
+    await selectConversation(page, conversation);
+    await expect(page.getByRole('log')).toContainText(/interromp|stopped|parado/i);
+    await expect(reasoningPills(page)).toHaveCount(1);
+    await expect(reasoningPills(page).first()).toContainText(/Stopped/i);
+  });
+
+  test('8. atividade aparece em tempo real sem payload privado', async ({ page }) => {
+    await sendMessage(page, 'Use uma ferramenta para listar candidatos e depois resuma o resultado.');
+    const pill = reasoningPills(page).last();
+    await expect(pill).toBeVisible({ timeout: liveAgentTimeout });
+    await pill.getByRole('button').first().click();
+    await expect(pill.getByTestId('activity-step').first()).toBeVisible();
+    const visibleActivity = await pill.innerText();
+    expect(visibleActivity).not.toMatch(/api[_-]?key|authorization|bearer\s+|trajectory_id|conversation_id|workspace_id|\{\s*"/i);
+    await waitForAssistantCompletion(page, 0);
+  });
+
+  test('9. três turnos preservam três pills e atividades separadas após reload', async ({ page }) => {
+    for (const prompt of [
+      'Liste em uma frase os candidatos mais promissores.',
+      'Explique em uma frase o próximo passo da pesquisa.',
+      'Resuma em uma frase o estado atual do workspace.',
+    ]) {
+      await sendAndWait(page, prompt);
+    }
+    await expect(reasoningPills(page)).toHaveCount(3);
+    const before = await reasoningPills(page).evaluateAll((nodes) => nodes.map((node) => node.dataset.turnId));
+
+    await hardReload(page);
+    await openWorkspace(page);
+    await selectConversation(page, conversation);
+    await expect(reasoningPills(page)).toHaveCount(3);
+    const after = await reasoningPills(page).evaluateAll((nodes) => nodes.map((node) => node.dataset.turnId));
+    expect(after).toEqual(before);
+  });
+
+  test('10. checkpoint oferece até três opções, retoma o mesmo turno e persiste', async ({ page }) => {
+    await sendMessage(page, 'Faça uma pesquisa de preços completa; antes de prosseguir, solicite uma decisão com até três opções.');
+    await expect(page.getByText('Decisão Pendente (HITL)')).toBeVisible({ timeout: liveAgentTimeout });
+    await page.getByText('Responder Pergunta').click();
+    const modal = page.getByTestId('agy-question-modal-overlay');
+    const options = modal.getByRole('radio');
+    expect(await options.count()).toBeGreaterThan(0);
+    expect(await options.count()).toBeLessThanOrEqual(3);
+    const turnId = await reasoningPills(page).last().getAttribute('data-turn-id');
+    await options.first().check();
+    await modal.getByRole('button', { name: 'Confirmar Decisão' }).click();
+    await expect(page.getByRole('log')).not.toContainText(/HTTP 409/i);
+    await waitForAssistantCompletion(page, 0);
+    await expect(reasoningPills(page).last()).toHaveAttribute('data-turn-id', turnId);
+
+    await hardReload(page);
+    await openWorkspace(page);
+    await selectConversation(page, conversation);
+    await expect(reasoningPills(page).last()).toHaveAttribute('data-turn-id', turnId);
+    await expect(reasoningPills(page).last()).toContainText(/Trabalhou|Stopped|input/i);
+  });
+
+  test('11. análise profunda termina uma vez, não entra em loop e persiste', async ({ page }) => {
+    const assistant = await sendAndWait(
+      page,
+      'Faça análise profunda de um candidato promissor nesta conversa e apresente o resultado final com citações.',
+    );
+    await expect(assistant).not.toHaveText(/^\s*$/);
+    const pill = reasoningPills(page).last();
+    await pill.getByRole('button').first().click();
+    const toolLabels = await pill.locator('[data-tool-name="ler_documento"]').count();
+    expect(toolLabels, 'ler_documento entrou em loop').toBeLessThanOrEqual(8);
+
+    const persisted = await page.request.get(
+      `/api/workspace/${workspaceId}/conversations/${conversation.id}/chat`,
+    );
+    expect(persisted.ok()).toBeTruthy();
+    const history = await persisted.json();
+    expect(history.messages.some((message) => message.role === 'assistant' && message.content.trim())).toBeTruthy();
+  });
+
+  test('12. relação pai/filho só aparece quando verificada', async ({ page }) => {
+    await sendAndWait(page, 'Faça análise profunda de um candidato e mostre o progresso da trajetória filha.');
+    const trajectories = page.getByTestId('subagent-trajectory');
+    for (let index = 0; index < await trajectories.count(); index += 1) {
+      await expect(trajectories.nth(index)).toHaveAttribute('data-attribution', 'verified');
+      await expect(trajectories.nth(index)).not.toContainText(/undefined|null|sdk|trajectory[_-]?id/i);
+    }
+    await expect(page.getByRole('log')).not.toContainText(/parent_trajectory_id|parent_turn_id|sdk_conversation_id/i);
+  });
+
+  test('13. turno sem atividade não cria pill vazio ou herdado', async ({ page }) => {
+    await sendAndWait(page, 'Responda somente SIM, sem usar ferramentas nem explicar o raciocínio.');
+    await expect(userMessages(page)).toHaveCount(1);
+    await expect(assistantMessages(page)).toHaveCount(1);
+    await expect(reasoningPills(page)).toHaveCount(0);
+  });
+
+  test('14. envio concorrente resulta em erro seguro e não quebra a conversa', async ({ page, browser }) => {
+    const secondPage = await browser.newPage();
+    try {
+      await openConversation(secondPage, conversation);
+      await sendMessage(page, 'Execute uma tarefa longa usando várias ferramentas.');
+      await expect(page.getByTestId('chat-stop')).toBeVisible({ timeout: liveAgentTimeout });
+      await sendMessage(secondPage, 'Esta mensagem é concorrente.');
+      await expect(secondPage.getByRole('log')).toContainText(/Erro.*409|execução.*andamento|aguarde/i, {
+        timeout: 60_000,
+      });
+      await expect(secondPage.getByTestId('active-chat-window')).toBeVisible();
+      await page.getByTestId('chat-stop').click();
+    } finally {
+      await secondPage.close();
+    }
+  });
+});

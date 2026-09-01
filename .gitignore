@@ -39,3 +39,6 @@ backend/storage/
 scratch/
 migration_export/
 
+# Playwright E2E artifacts
+frontend/test-results/
+frontend/playwright-report/

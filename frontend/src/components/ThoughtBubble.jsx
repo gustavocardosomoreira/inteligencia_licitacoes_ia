@@ -66,7 +66,12 @@ export default function ThoughtBubble({ thought, onCitationClick }) {
   const bubbleClass = error ? 'thought-bubble thought-bubble--error' : 'thought-bubble';
 
   return (
-    <div className={bubbleClass}>
+    <div
+      className={bubbleClass}
+      data-testid="activity-step"
+      data-activity-id={thought.id}
+      data-tool-name={tool_name || undefined}
+    >
       <div className="thought-bubble__header">
         {subagent_id && (
           <span className="thought-bubble__subagent">

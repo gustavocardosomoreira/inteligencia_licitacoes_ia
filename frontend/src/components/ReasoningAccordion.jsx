@@ -106,7 +106,13 @@ export default function ReasoningAccordion({
     || (trajectory.trajectory_id ? 'Trajetória filha' : (subagentId ? `Subagente ${subagentId}` : 'Agente'));
 
   return (
-    <section className="reasoning-accordion" aria-label={subagentId ? `Raciocínio de ${displayLabel}` : 'Raciocínio do agente'}>
+    <section
+      className="reasoning-accordion"
+      aria-label={subagentId ? `Raciocínio de ${displayLabel}` : 'Raciocínio do agente'}
+      data-testid={subagentId ? 'subagent-trajectory' : 'reasoning-accordion'}
+      data-attribution={subagentId ? trajectory.trajectory_attribution : undefined}
+      data-trajectory-id={subagentId ? trajectory.trajectory_id : undefined}
+    >
       <div className="reasoning-accordion__header">
         <button
           className="reasoning-accordion__trigger"
@@ -235,7 +241,11 @@ export function GroupedReasoning({
   if (visibleThoughts.length === 0) return null;
 
   return (
-    <div className="grouped-reasoning">
+    <div
+      className="grouped-reasoning"
+      data-testid="reasoning-pill"
+      data-turn-id={turn?.id || activity?.[0]?.turn_id || undefined}
+    >
       {/* Main agent thoughts */}
       <ReasoningAccordion
         thoughts={visibleThoughts}
