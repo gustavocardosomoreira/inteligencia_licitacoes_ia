@@ -9,6 +9,7 @@ import {
   liveAgentTimeout,
   openConversation,
   openWorkspace,
+  reloadConversation,
   reasoningPills,
   selectConversation,
   sendAndWait,
@@ -31,9 +32,7 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
   });
 
   test('1. carregamento e hard refresh mantêm a conversa principal utilizável', async ({ page }) => {
-    await hardReload(page);
-    await openWorkspace(page);
-    await selectConversation(page, conversation);
+    await reloadConversation(page, conversation);
     await expect(page.getByTestId('chat-composer-input')).toBeEnabled();
   });
 
@@ -42,12 +41,10 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
 
     await expect(userMessages(page)).toHaveCount(1);
     await expect(userMessages(page).first()).toHaveText(/^oi$/i);
-    await expect(assistant).not.toHaveText(/^oi(?:\s|$)/i);
+    await expect(assistant).not.toHaveText(/^oi(?=\W|$)/i);
     expectNoLargeRepeatedBlock(await assistant.innerText());
 
-    await hardReload(page);
-    await openWorkspace(page);
-    await selectConversation(page, conversation);
+    await reloadConversation(page, conversation);
     await expect(userMessages(page)).toHaveCount(1);
     await expect(assistantMessages(page)).toHaveCount(1);
     expectNoLargeRepeatedBlock(await assistantMessages(page).first().innerText());
@@ -78,9 +75,7 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
       await expect(userMessages(page)).toContainText(['Responda somente: conversa A']);
       await expect(page.getByRole('log')).not.toContainText('Responda somente: conversa B');
 
-      await hardReload(page);
-      await openWorkspace(page);
-      await selectConversation(page, conversation);
+      await reloadConversation(page, conversation);
       await expect(userMessages(page)).toHaveCount(1);
       await expect(assistantMessages(page)).toHaveCount(1);
       await expect(reasoningPills(page)).toHaveCount(1);
@@ -94,6 +89,9 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     await sendMessage(page, 'Faça uma pesquisa longa usando ferramentas e explique cada etapa antes da resposta.');
     await expect(page.getByTestId('chat-stop')).toBeVisible({ timeout: liveAgentTimeout });
     await expect(reasoningPills(page).last()).toBeVisible({ timeout: liveAgentTimeout });
+    await expect(reasoningPills(page).last()).toHaveAttribute('data-streaming', 'true');
+    await expect(assistantMessages(page).last()).toHaveAttribute('data-message-status', 'in_progress');
+    await expect(assistantMessages(page).last()).toHaveText(/^\s*$/);
     await page.getByTestId('chat-stop').click();
     await expect(page.getByTestId('chat-stop')).toBeHidden({ timeout: 30_000 });
     await expect(page.getByRole('log')).toContainText(/interromp|stopped|parado/i);
@@ -106,10 +104,14 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     await expect.poll(async () => (await assistant.innerText()).length, {
       timeout: liveAgentTimeout,
     }).toBeGreaterThan(60);
+    await expect(assistant).toHaveAttribute('data-message-status', 'in_progress');
+    await expect(reasoningPills(page).last()).toHaveAttribute('data-streaming', 'true');
     await page.getByTestId('chat-stop').click();
     const stoppedText = await assistant.innerText();
-    await page.waitForTimeout(3_000);
+    await page.waitForTimeout(10_000);
     await expect(assistant).toHaveText(stoppedText);
+    await reloadConversation(page, conversation);
+    await expect(assistantMessages(page).last()).toHaveText(stoppedText);
   });
 
   test('7. interrupção e pill persistem após reload', async ({ page }) => {
@@ -118,9 +120,7 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     await page.getByTestId('chat-stop').click();
     await expect(reasoningPills(page).last()).toContainText(/Stopped/i, { timeout: 30_000 });
 
-    await hardReload(page);
-    await openWorkspace(page);
-    await selectConversation(page, conversation);
+    await reloadConversation(page, conversation);
     await expect(page.getByRole('log')).toContainText(/interromp|stopped|parado/i);
     await expect(reasoningPills(page)).toHaveCount(1);
     await expect(reasoningPills(page).first()).toContainText(/Stopped/i);
@@ -131,10 +131,11 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     const pill = reasoningPills(page).last();
     await expect(pill).toBeVisible({ timeout: liveAgentTimeout });
     await pill.getByRole('button').first().click();
-    await expect(pill.getByTestId('activity-step').first()).toBeVisible();
-    const visibleActivity = await pill.innerText();
-    expect(visibleActivity).not.toMatch(/api[_-]?key|authorization|bearer\s+|trajectory_id|conversation_id|workspace_id|\{\s*"/i);
+    await expect(pill.locator('[data-tool-name]').first()).toBeVisible({ timeout: liveAgentTimeout });
     await waitForAssistantCompletion(page, 0);
+    const visibleActivity = await pill.innerText();
+    expect(visibleActivity).not.toMatch(/api[_-]?key|authorization|bearer\s+|trajectory_id|conversation_id|workspace_id|parent_turn_id|checkpoint_id|\{\s*"|[a-z_][a-z0-9_]*\s*=\s*\S+/i);
+    expect(visibleActivity).not.toMatch(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i);
   });
 
   test('9. três turnos preservam três pills e atividades separadas após reload', async ({ page }) => {
@@ -147,13 +148,16 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     }
     await expect(reasoningPills(page)).toHaveCount(3);
     const before = await reasoningPills(page).evaluateAll((nodes) => nodes.map((node) => node.dataset.turnId));
+    expect(new Set(before).size).toBe(3);
+    const activityBefore = await expandedActivityByPill(page);
+    expect(activityBefore.every((group) => group.length > 0)).toBeTruthy();
+    expect(new Set(activityBefore.map((group) => JSON.stringify(group))).size).toBe(3);
 
-    await hardReload(page);
-    await openWorkspace(page);
-    await selectConversation(page, conversation);
+    await reloadConversation(page, conversation);
     await expect(reasoningPills(page)).toHaveCount(3);
     const after = await reasoningPills(page).evaluateAll((nodes) => nodes.map((node) => node.dataset.turnId));
     expect(after).toEqual(before);
+    expect(await expandedActivityByPill(page)).toEqual(activityBefore);
   });
 
   test('10. checkpoint oferece até três opções, retoma o mesmo turno e persiste', async ({ page }) => {
@@ -166,16 +170,27 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     expect(await options.count()).toBeLessThanOrEqual(3);
     const turnId = await reasoningPills(page).last().getAttribute('data-turn-id');
     await options.first().check();
+    const chosenLabel = await modal.locator('label').filter({ has: options.first() }).innerText();
+    const inputResponsePromise = page.waitForResponse((response) =>
+      response.request().method() === 'POST' && /\/turns\/[^/]+\/input$/.test(new URL(response.url()).pathname),
+    );
     await modal.getByRole('button', { name: 'Confirmar Decisão' }).click();
-    await expect(page.getByRole('log')).not.toContainText(/HTTP 409/i);
+    const inputResponse = await inputResponsePromise;
+    expect(inputResponse.status()).toBe(200);
+    expect(await inputResponse.json()).toMatchObject({ status: 'accepted', turn_id: turnId });
     await waitForAssistantCompletion(page, 0);
     await expect(reasoningPills(page).last()).toHaveAttribute('data-turn-id', turnId);
 
-    await hardReload(page);
-    await openWorkspace(page);
-    await selectConversation(page, conversation);
+    await reloadConversation(page, conversation);
     await expect(reasoningPills(page).last()).toHaveAttribute('data-turn-id', turnId);
-    await expect(reasoningPills(page).last()).toContainText(/Trabalhou|Stopped|input/i);
+    await expect(reasoningPills(page).last()).toContainText(/Trabalhou|Stopped/i);
+    const activityResponse = await page.request.get(
+      `/api/workspace/${workspaceId}/activity?conversation_id=${conversation.id}&turn_id=${turnId}`,
+    );
+    expect(activityResponse.ok()).toBeTruthy();
+    const projection = await activityResponse.json();
+    expect(projection.turns[0]).toMatchObject({ id: turnId, outcome_status: 'completed' });
+    expect(chosenLabel.trim()).not.toBe('');
   });
 
   test('11. análise profunda termina uma vez, não entra em loop e persiste', async ({ page }) => {
@@ -187,19 +202,23 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     const pill = reasoningPills(page).last();
     await pill.getByRole('button').first().click();
     const toolLabels = await pill.locator('[data-tool-name="ler_documento"]').count();
+    expect(toolLabels).toBeGreaterThan(0);
     expect(toolLabels, 'ler_documento entrou em loop').toBeLessThanOrEqual(8);
+    await expect(pill.getByTestId('subagent-trajectory').first()).toBeVisible();
 
     const persisted = await page.request.get(
       `/api/workspace/${workspaceId}/conversations/${conversation.id}/chat`,
     );
     expect(persisted.ok()).toBeTruthy();
     const history = await persisted.json();
-    expect(history.messages.some((message) => message.role === 'assistant' && message.content.trim())).toBeTruthy();
+    const persistedAssistant = [...history.messages].reverse().find((message) => message.role === 'assistant');
+    expect(persistedAssistant?.content.trim()).toBe((await assistant.innerText()).trim());
   });
 
   test('12. relação pai/filho só aparece quando verificada', async ({ page }) => {
     await sendAndWait(page, 'Faça análise profunda de um candidato e mostre o progresso da trajetória filha.');
     const trajectories = page.getByTestId('subagent-trajectory');
+    expect(await trajectories.count()).toBeGreaterThan(0);
     for (let index = 0; index < await trajectories.count(); index += 1) {
       await expect(trajectories.nth(index)).toHaveAttribute('data-attribution', 'verified');
       await expect(trajectories.nth(index)).not.toContainText(/undefined|null|sdk|trajectory[_-]?id/i);
@@ -226,6 +245,9 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
       });
       await expect(secondPage.getByTestId('active-chat-window')).toBeVisible();
       await page.getByTestId('chat-stop').click();
+      await expect(page.getByTestId('chat-stop')).toBeHidden({ timeout: 30_000 });
+      await sendAndWait(secondPage, 'Responda somente OK.');
+      await expect(assistantMessages(secondPage).last()).toContainText(/OK/i);
     } finally {
       await secondPage.close();
     }

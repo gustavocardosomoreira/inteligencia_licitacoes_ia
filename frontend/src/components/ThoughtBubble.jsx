@@ -69,7 +69,6 @@ export default function ThoughtBubble({ thought, onCitationClick }) {
     <div
       className={bubbleClass}
       data-testid="activity-step"
-      data-activity-id={thought.id}
       data-tool-name={tool_name || undefined}
     >
       <div className="thought-bubble__header">

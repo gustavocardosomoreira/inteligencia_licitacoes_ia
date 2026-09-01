@@ -111,7 +111,6 @@ export default function ReasoningAccordion({
       aria-label={subagentId ? `Raciocínio de ${displayLabel}` : 'Raciocínio do agente'}
       data-testid={subagentId ? 'subagent-trajectory' : 'reasoning-accordion'}
       data-attribution={subagentId ? trajectory.trajectory_attribution : undefined}
-      data-trajectory-id={subagentId ? trajectory.trajectory_id : undefined}
     >
       <div className="reasoning-accordion__header">
         <button
@@ -245,6 +244,7 @@ export function GroupedReasoning({
       className="grouped-reasoning"
       data-testid="reasoning-pill"
       data-turn-id={turn?.id || activity?.[0]?.turn_id || undefined}
+      data-streaming={isStreaming ? 'true' : 'false'}
     >
       {/* Main agent thoughts */}
       <ReasoningAccordion

@@ -2,8 +2,14 @@ import { expect } from '@playwright/test';
 
 export const workspaceId = process.env.E2E_WORKSPACE_ID;
 export const liveAgentTimeout = Number(process.env.E2E_AGENT_TIMEOUT_MS || 240_000);
+const workspaceMarker = process.env.E2E_WORKSPACE_MARKER || '[E2E]';
 
 export function requireWorkspaceId() {
+  if (process.env.E2E_ALLOW_WORKSPACE_MUTATION !== '1') {
+    throw new Error(
+      'Defina E2E_ALLOW_WORKSPACE_MUTATION=1 para autorizar mutações no workspace descartável.',
+    );
+  }
   if (!workspaceId) {
     throw new Error(
       'Defina E2E_WORKSPACE_ID com um workspace Railway recente e descartável antes de executar a suíte.',
@@ -12,8 +18,21 @@ export function requireWorkspaceId() {
   return workspaceId;
 }
 
-export async function createConversation(request, titlePrefix) {
+export async function assertTestWorkspace(request) {
   const id = requireWorkspaceId();
+  const response = await request.get(`/api/workspace/${id}`);
+  expect(response.ok(), await response.text()).toBeTruthy();
+  const workspace = await response.json();
+  expect(
+    workspace.descricao_necessidade,
+    `O workspace precisa conter o marcador E2E ${JSON.stringify(workspaceMarker)}.`,
+  ).toContain(workspaceMarker);
+  return workspace;
+}
+
+export async function createConversation(request, titlePrefix) {
+  const workspace = await assertTestWorkspace(request);
+  const id = workspace.id;
   const title = `${titlePrefix} ${Date.now().toString(36)}`.slice(0, 120);
   const response = await request.post(`/api/workspace/${id}/conversations`, {
     data: { title },
@@ -24,9 +43,26 @@ export async function createConversation(request, titlePrefix) {
 
 export async function deleteConversation(request, conversationId) {
   if (!workspaceId || !conversationId || process.env.E2E_KEEP_CONVERSATIONS === '1') return;
-  const response = await request.delete(
-    `/api/workspace/${workspaceId}/conversations/${conversationId}`,
+  const activityResponse = await request.get(
+    `/api/workspace/${workspaceId}/activity?conversation_id=${encodeURIComponent(conversationId)}`,
   );
+  if (activityResponse.ok()) {
+    const projection = await activityResponse.json();
+    const activeTurns = (projection.turns || []).filter((turn) =>
+      ['running', 'awaiting_input', 'waiting_for_input'].includes(turn.outcome_status),
+    );
+    for (const turn of activeTurns) {
+      await request.post(`/api/workspace/${workspaceId}/turns/${turn.id}/cancel`);
+    }
+  }
+  let response;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    response = await request.delete(
+      `/api/workspace/${workspaceId}/conversations/${conversationId}`,
+    );
+    if ([200, 404].includes(response.status())) break;
+    await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+  }
   expect([200, 404]).toContain(response.status());
 }
 
@@ -105,6 +141,12 @@ export async function hardReload(page) {
   await expect(page.getByRole('button', { name: /Inicio/i })).toBeVisible();
 }
 
+export async function reloadConversation(page, conversation) {
+  await hardReload(page);
+  await openWorkspace(page);
+  await selectConversation(page, conversation);
+}
+
 export async function expandedActivityByPill(page) {
   const pills = reasoningPills(page);
   const groups = [];
@@ -121,14 +163,16 @@ export function expectNoLargeRepeatedBlock(text) {
   const paragraphs = text
     .split(/\n\s*\n/)
     .map((part) => part.replace(/\s+/g, ' ').trim())
-    .filter((part) => part.length >= 40);
+    .filter((part) => part.length >= 10);
   expect(new Set(paragraphs).size, 'A resposta contém parágrafos grandes duplicados.').toBe(
     paragraphs.length,
   );
-  for (let length = 80; length <= Math.floor(normalized.length / 2); length += 1) {
-    expect(
-      normalized.slice(0, length) === normalized.slice(length, length * 2),
-      'A resposta começa com o mesmo bloco repetido.',
-    ).toBeFalsy();
+  const words = normalized.toLocaleLowerCase('pt-BR').split(' ').filter(Boolean);
+  for (let start = 0; start < words.length; start += 1) {
+    for (let size = 3; size <= 80 && start + (size * 2) <= words.length; size += 1) {
+      const first = words.slice(start, start + size).join(' ');
+      const second = words.slice(start + size, start + (size * 2)).join(' ');
+      expect(first === second, `A resposta repete consecutivamente o bloco: ${first}`).toBeFalsy();
+    }
   }
 }
