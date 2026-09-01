@@ -280,3 +280,23 @@ snapshot final.
   publicada nem validada no Railway.
 - Casos 3–14 ainda não executados na suíte nova.
 - Não fazer squash, merge em `main` ou apagar branches nesta tarefa sem pedido.
+
+## Continuação consolidada — 2026-09-01, casos 3–10
+
+Commits publicados em `dev` depois do marco acima:
+
+- `bcc5c6e`: associa atividade e turno à conversa correta e persiste `turn_id` no snapshot frontend.
+- `d50db8a`: não projeta steps do usuário como resposta do assistente.
+- `15c7f7b`: interrompe o stream do navegador antes de aguardar a confirmação durável do cancelamento.
+- `124fc71`: compara somente atividade estável por turno no E2E.
+- `80bcf02`: drena checkpoints do `TurnControl` enquanto `agent.chat()` aguarda a decisão.
+
+Resultados Railway no commit `80bcf02`:
+
+- Casos 1–9: verdes isoladamente.
+- Caso 10: o defeito de produto anterior foi corrigido. O checkpoint real apareceu em cerca de 22 s e o modal abriu automaticamente.
+- A primeira repetição do caso 10 falhou somente porque o runner tentou clicar em `Responder Pergunta` atrás do modal já aberto. O teste está sendo corrigido para aceitar modal automático ou abertura manual.
+- A repetição seguinte alcançou o modal e revelou um segundo defeito real: AGY devolveu 6 opções. Foi criado teste unitário vermelho e o boundary `TurnControl.handle_interaction()` agora limita a projeção pública às três primeiras opções. Suíte HITL/SSE relacionada: `16 passed`.
+- Frontend e backend Railway do commit exato `80bcf02` estão em `SUCCESS`.
+
+Próximo passo exato: commitar/publicar o limite de opções e a correção do runner, aguardar os dois serviços Railway no commit exato e repetir o caso 10; se verde, continuar verticalmente pelos casos 11–14. Ainda não executar a revisão independente até todos os casos e correções desta onda terminarem.

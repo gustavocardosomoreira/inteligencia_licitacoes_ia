@@ -165,6 +165,39 @@ async def test_registry_rejects_answer_after_process_restart():
 
 
 @pytest.mark.asyncio
+async def test_live_interaction_exposes_at_most_three_user_options():
+    control = TurnControl("workspace-control", "turn-three-options")
+    from google.antigravity import types
+
+    interaction = types.AskQuestionInteractionSpec(
+        questions=[
+            types.AskQuestionEntry(
+                question="Qual candidato?",
+                options=[
+                    types.AskQuestionOption(id=str(index), text=f"Candidato {index}")
+                    for index in range(1, 7)
+                ],
+            )
+        ]
+    )
+    hook_task = asyncio.create_task(control.handle_interaction(interaction))
+    pending = await control.input_ready()
+
+    assert pending["options"] == [
+        {"id": "1", "label": "Candidato 1"},
+        {"id": "2", "label": "Candidato 2"},
+        {"id": "3", "label": "Candidato 3"},
+    ]
+
+    assert await control.answer(
+        pending["checkpoint_id"],
+        selected_option_ids=["1"],
+    ) is True
+    result = await hook_task
+    assert result.responses[0].selected_option_ids == ["1"]
+
+
+@pytest.mark.asyncio
 async def test_cancelling_a_pending_input_returns_cancelled_to_agy():
     control = TurnControl("workspace-control", "turn-input-cancel")
     from google.antigravity import types

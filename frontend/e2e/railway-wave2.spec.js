@@ -166,8 +166,11 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
   test('10. checkpoint oferece até três opções, retoma o mesmo turno e persiste', async ({ page }) => {
     await sendMessage(page, 'Faça uma pesquisa de preços completa; antes de prosseguir, solicite uma decisão com até três opções.');
     await expect(page.getByText('Decisão Pendente (HITL)')).toBeVisible({ timeout: liveAgentTimeout });
-    await page.getByText('Responder Pergunta').click();
     const modal = page.getByTestId('agy-question-modal-overlay');
+    if (!(await modal.isVisible())) {
+      await page.getByText('Responder Pergunta').click();
+    }
+    await expect(modal).toBeVisible();
     const options = modal.getByRole('radio');
     expect(await options.count()).toBeGreaterThan(0);
     expect(await options.count()).toBeLessThanOrEqual(3);

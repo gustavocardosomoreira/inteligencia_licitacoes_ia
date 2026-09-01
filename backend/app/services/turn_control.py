@@ -151,7 +151,10 @@ class TurnControl:
         first = questions[0] if questions else None
         question = str(getattr(first, "question", "") or "A execução precisa da sua orientação.")[:2_000]
         options: list[dict[str, str]] = []
-        for option in (getattr(first, "options", []) or [])[:20]:
+        # The public HITL contract deliberately stays small and actionable.
+        # Provider models may ignore the prompt and generate a long candidate
+        # list, so enforce the UI limit at the application boundary.
+        for option in (getattr(first, "options", []) or [])[:3]:
             option_id = str(getattr(option, "id", "") or "")[:120]
             text = str(getattr(option, "text", "") or "")[:200]
             if option_id and text:
