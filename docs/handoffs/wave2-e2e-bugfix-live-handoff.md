@@ -25,8 +25,17 @@ independente Standards + Spec; aplicar apenas achados sustentados e parar.
   - `E2E_ALLOW_WORKSPACE_MUTATION=1`
 - Primeiro corte de produto publicado em `origin/dev`: `7f68283`
   (`fix: preserve chat delta semantics through public SSE`).
-- Ainda falta confirmar que o Railway implantou esse corte e executar o caso 2
-  contra o deploy novo.
+- Railway confirmou `SUCCESS` para frontend/backend contendo o corte.
+
+Atualização Railway: backend e frontend implantaram o corte. A primeira
+reexecução do caso 2 recebeu uma resposta única, sem `oiOi` e sem parágrafos
+repetidos. O teste falhou por uma asserção defeituosa que rejeitava também a
+saudação legítima `Oi!`; a asserção foi restringida ao eco observado `oiOi...`.
+O teardown ainda encontrou `ECONNRESET` ao tentar limpar a conversa depois do
+timeout; isso é efeito secundário da expiração, não a falha funcional original.
+
+Após corrigir o falso positivo, o caso 2 passou no Railway em 23,2 s
+(`1 passed`). Portanto, a regressão de eco/duplicação está fechada no deploy.
 
 ## Feedback loop original já confirmado
 
@@ -79,10 +88,11 @@ Os arquivos de produto/teste deste marco foram commitados e publicados em
 ## Próximo passo exato
 
 1. Rodar os testes backend relacionados a SSE/atividade e `git diff --check`.
-2. Se verdes, commitar e fazer push em `dev` como um corte pequeno.
-3. Aguardar Railway publicar exatamente esse SHA (~2 min) e repetir o caso 2.
-4. Se o caso 2 ficar verde, executar o caso 3 e iniciar novo ciclo
-   vermelho → repro curto → correção mínima.
+2. A correção de produto já foi commitada/pushada; commitar a correção da
+   asserção E2E depois que o caso 2 ficar verde.
+3. O caso 2 já ficou verde; commitar/pushar esta correção do runner.
+4. Executar o caso 3 e iniciar novo ciclo vermelho → repro curto → correção
+   mínima.
 5. Se ainda houver `oiOi` sem blocos repetidos, capturar apenas a sequência dos
    eventos `message` do SSE implantado; não remover prefixos especulativamente.
 
