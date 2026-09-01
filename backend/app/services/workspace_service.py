@@ -2021,7 +2021,7 @@ class WorkspaceService:
                     is_sig = getattr(meta_obj, "sigiloso", False)
 
                     if not val and meta_obj.itens:
-                        val = sum((it.valorUnitarioEstimado or 0.0) * (it.quantidade or 1.0) for it in meta_obj.itens if it.valorUnitarioEstimado)
+                        val = sum((it.get('valorUnitarioEstimado') or 0.0) * (it.get('quantidade') or 1.0) for it in meta_obj.itens if it.get('valorUnitarioEstimado'))
                     if val and (cand.valor_estimado is None or cand.valor_estimado == 0.0):
                         cand.valor_estimado = val
                     if val_hom is not None and cand.valor_homologado is None:
