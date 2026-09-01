@@ -95,7 +95,21 @@ export async function selectConversation(page, conversation) {
   await switcher.click();
   const option = page.getByRole('option').filter({ hasText: conversation.title });
   await expect(option).toBeVisible();
+  const historyResponsePromise = page.waitForResponse((response) => {
+    const pathname = new URL(response.url()).pathname;
+    return response.request().method() === 'GET'
+      && pathname.endsWith(`/conversations/${conversation.id}/chat`);
+  });
   await option.getByRole('button', { name: conversation.title, exact: true }).click();
+  const historyResponse = await historyResponsePromise;
+  expect(historyResponse.ok(), await historyResponse.text()).toBeTruthy();
+  const history = await historyResponse.json();
+  await expect(userMessages(page)).toHaveCount(
+    history.messages.filter((message) => message.role === 'user').length,
+  );
+  await expect(assistantMessages(page)).toHaveCount(
+    history.messages.filter((message) => message.role === 'assistant').length,
+  );
   await expect(switcher).toContainText(conversation.title);
 }
 
@@ -109,7 +123,9 @@ export function userMessages(page) {
 }
 
 export function assistantMessages(page) {
-  return page.locator('[data-testid="chat-message"][data-message-role="assistant"]');
+  return page.locator(
+    '[data-testid="chat-message"][data-message-role="assistant"]:not([data-message-kind="welcome"])',
+  );
 }
 
 export function reasoningPills(page) {

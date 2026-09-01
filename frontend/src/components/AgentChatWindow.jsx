@@ -1174,6 +1174,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                       <div
                         data-testid="chat-message"
                         data-message-role={msg.role}
+                        data-message-kind={msg.id === 'welcome' ? 'welcome' : 'conversation'}
                         data-turn-id={msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id || undefined}
                         data-message-status={msg.status?.type || msg.status || 'complete'}
                         style={{
