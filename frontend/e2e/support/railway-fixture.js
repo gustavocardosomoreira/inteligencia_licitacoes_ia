@@ -143,10 +143,8 @@ export async function waitForAssistantCompletion(page, previousAssistantCount = 
   const messages = assistantMessages(page);
   await expect(messages).toHaveCount(previousAssistantCount + 1, { timeout: liveAgentTimeout });
   const latest = messages.nth(previousAssistantCount);
-  await expect(latest).not.toHaveAttribute('data-message-status', 'in_progress', {
-    timeout: liveAgentTimeout,
-  });
   await expect(latest).not.toHaveText(/^\s*$/, { timeout: liveAgentTimeout });
+  await expect(page.getByTestId('chat-composer-input')).toBeEnabled({ timeout: liveAgentTimeout });
   return latest;
 }
 
