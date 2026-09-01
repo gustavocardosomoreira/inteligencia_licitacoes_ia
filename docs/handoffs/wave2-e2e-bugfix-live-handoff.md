@@ -114,6 +114,27 @@ Com a fixture corrigida, o caso 4 passou no Railway em 20,9 s. Casos 2, 3 e 4
 estão verdes contra o produto implantado; próximo caso é 5 (interrupção durante
 pensamento), seguido de 6 e 7.
 
+Caso 5 vermelho antes do clique: o E2E esperava 30 s que a resposta ficasse
+vazia, dando tempo para o turno terminar com erro do modelo. Essa exigência não
+faz parte do comportamento; foi removida para clicar assim que pill/turno estão
+streaming. A execução também reproduziu o bug de eco do usuário: o assistant
+mostrou o prompt inteiro antes do erro. Causa localizada no boundary AGY:
+`_events_for_step()` trata todo `TEXT_RESPONSE` como saída do assistant, embora
+o SDK exponha `Step.source` e `Step.target`; a própria implementação oficial de
+`receive_chunks()` só publica texto quando `source=MODEL` e
+`target=TARGET_USER`. Foi adicionado repro com um step `source=USER`; deve ser
+filtrado sem depender de comparação textual do prompt.
+
+Repro confirmou vermelho: 3 mensagens em vez de 2, sendo a primeira o step do
+usuário. `_events_for_step()` agora só projeta THINKING/TEXT_RESPONSE/unknown
+textual quando a origem/destino são compatíveis com MODEL→TARGET_USER; campos
+ausentes/UNKNOWN continuam aceitos para compatibilidade, mas USER/SYSTEM e
+targets não públicos são excluídos. Regressão AGY/trajectory: `13 passed`.
+
+Próximo passo: commit/push, aguardar Railway pelo SHA e repetir caso 5 com o
+clique imediato. Se passar, executar 6 e 7; não alterar interrupção com base no
+erro do modelo anterior, pois o teste ainda não chegou ao clique naquela rodada.
+
 ## Feedback loop original já confirmado
 
 ```powershell

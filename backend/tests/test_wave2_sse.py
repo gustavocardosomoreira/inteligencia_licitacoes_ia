@@ -8,9 +8,22 @@ from app.services.maestro_agent import WorkspaceAgentRuntime
 async def test_backend_agy_sse_semantics():
     class FakeConversation:
         async def receive_steps(self):
+            # AGY includes the user input in the low-level trajectory. It is
+            # not assistant output and must never be forwarded as MESSAGE.
+            yield SimpleNamespace(
+                type="TEXT_RESPONSE",
+                source="USER",
+                target="TARGET_USER",
+                trajectory_id="main",
+                step_index=0,
+                content_delta="test",
+                content="test",
+            )
             # Step with empty delta but full content (snapshot re-emit)
             yield SimpleNamespace(
                 type="TEXT_RESPONSE",
+                source="MODEL",
+                target="TARGET_USER",
                 trajectory_id="main",
                 step_index=1,
                 content_delta="",
@@ -19,6 +32,8 @@ async def test_backend_agy_sse_semantics():
             # Step with actual delta
             yield SimpleNamespace(
                 type="TEXT_RESPONSE",
+                source="MODEL",
+                target="TARGET_USER",
                 trajectory_id="main",
                 step_index=2,
                 content_delta=" How are you?",

@@ -268,6 +268,14 @@ class WorkspaceAgentRuntime:
         )
         step_type = getattr(step, "type", None)
         step_type_value = getattr(step_type, "value", step_type)
+        source = getattr(step, "source", None)
+        source_value = getattr(source, "value", source)
+        target = getattr(step, "target", None)
+        target_value = getattr(target, "value", target)
+        public_model_output = (
+            source_value in {None, "", "UNKNOWN", "MODEL"}
+            and target_value in {None, "", "UNKNOWN", "TARGET_USER"}
+        )
         events: list[AgentEvent] = []
 
         def add(event: AgentEvent) -> None:
@@ -282,9 +290,13 @@ class WorkspaceAgentRuntime:
             events.append(event)
 
         if step_type_value == "THINKING":
+            if not public_model_output:
+                return events
             text = getattr(step, "thinking_delta", "") or getattr(step, "thinking", "")
             add(AgentEvent(AgentEventType.THOUGHT, {"text": text}))
         elif step_type_value == "TEXT_RESPONSE":
+            if not public_model_output:
+                return events
             delta = getattr(step, "content_delta", "")
             content = getattr(step, "content", "")
             # Wave 2 regression fix: explicitly send delta flag so frontend knows if it's a snapshot
@@ -312,7 +324,7 @@ class WorkspaceAgentRuntime:
             add(AgentEvent(AgentEventType.ERROR, {"mensagem": getattr(step, "error", "") or "A execução encontrou um erro."}))
         else:
             text = getattr(step, "content_delta", "") or getattr(step, "content", "")
-            if text:
+            if text and public_model_output:
                 add(AgentEvent(AgentEventType.MESSAGE, {"text": text}))
         return events
 

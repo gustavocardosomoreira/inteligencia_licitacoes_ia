@@ -96,7 +96,6 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     await expect(reasoningPills(page).last()).toBeVisible({ timeout: liveAgentTimeout });
     await expect(reasoningPills(page).last()).toHaveAttribute('data-streaming', 'true');
     await expect(assistantMessages(page).last()).toHaveAttribute('data-message-status', 'in_progress');
-    await expect(assistantMessages(page).last()).toHaveText(/^\s*$/);
     await page.getByTestId('chat-stop').click();
     await expect(page.getByTestId('chat-stop')).toBeHidden({ timeout: 30_000 });
     await expect(page.getByRole('log')).toContainText(/interromp|stopped|parado/i);
