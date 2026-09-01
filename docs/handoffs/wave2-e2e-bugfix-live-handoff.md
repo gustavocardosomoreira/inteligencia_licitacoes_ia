@@ -23,6 +23,10 @@ independente Standards + Spec; aplicar apenas achados sustentados e parar.
 - Variáveis:
   - `E2E_WORKSPACE_ID=8c887baa-0cf9-4d56-acb5-29351300b6dd`
   - `E2E_ALLOW_WORKSPACE_MUTATION=1`
+- Primeiro corte de produto publicado em `origin/dev`: `7f68283`
+  (`fix: preserve chat delta semantics through public SSE`).
+- Ainda falta confirmar que o Railway implantou esse corte e executar o caso 2
+  contra o deploy novo.
 
 ## Feedback loop original já confirmado
 
@@ -69,12 +73,8 @@ Verificações locais deste marco:
 - Playwright `--list`: os 14 casos continuam sendo descobertos.
 - `git diff --check`: limpo (somente avisos de conversão LF/CRLF).
 
-Arquivos ainda não commitados neste marco:
-
-- `backend/app/services/turn_activity.py`
-- `backend/tests/test_workspace_endpoints.py`
-- `frontend/e2e/railway-wave2.spec.js`
-- este handoff
+Os arquivos de produto/teste deste marco foram commitados e publicados em
+`7f68283`; somente esta atualização documental é posterior.
 
 ## Próximo passo exato
 
