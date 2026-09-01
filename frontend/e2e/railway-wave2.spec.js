@@ -176,7 +176,9 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     expect(await options.count()).toBeLessThanOrEqual(3);
     const turnId = await reasoningPills(page).last().getAttribute('data-turn-id');
     await options.first().check();
-    const chosenLabel = await modal.locator('label').filter({ has: options.first() }).innerText();
+    const chosenLabel = await options.first().evaluate(
+      (node) => node.closest('label')?.innerText || '',
+    );
     const inputResponsePromise = page.waitForResponse((response) =>
       response.request().method() === 'POST' && /\/turns\/[^/]+\/input$/.test(new URL(response.url()).pathname),
     );

@@ -821,7 +821,12 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     const freeText = customText && typeof customText === 'string' && customText.trim() ? customText.trim() : null;
 
     if (checkpointData?.checkpoint_id && typeof resumeCheckpoint === 'function') {
-      void resumeCheckpoint(checkpointData.checkpoint_id, freeText || decisao);
+      void resumeCheckpoint(
+        checkpointData.checkpoint_id,
+        freeText
+          ? { freeformResponse: freeText }
+          : { selectedOptionIds: [decisao] },
+      );
     } else {
       respondCheckpoint({
         acao: decisao,

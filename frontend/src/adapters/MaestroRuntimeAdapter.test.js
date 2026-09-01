@@ -18,6 +18,7 @@ import {
   hydrateWorkspaceTurns,
   projectLiveTurnActivity,
   completeWorkspaceChatSnapshot,
+  buildCheckpointInputPayload,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
 
@@ -383,6 +384,26 @@ describe('findLiveTurnId', () => {
 
     expect(findLiveTurnId(threads, 'conversation-2')).toBe('needs-input');
     expect(findLiveTurnId(threads, 'missing')).toBeNull();
+  });
+});
+
+describe('buildCheckpointInputPayload', () => {
+  it('sends a modal choice as a selected AGY option instead of freeform text', () => {
+    expect(buildCheckpointInputPayload('checkpoint-1', {
+      selectedOptionIds: ['candidate-101'],
+    })).toEqual({
+      checkpoint_id: 'checkpoint-1',
+      selected_option_ids: ['candidate-101'],
+    });
+  });
+
+  it('keeps typed checkpoint responses as freeform text', () => {
+    expect(buildCheckpointInputPayload('checkpoint-2', {
+      freeformResponse: 'Priorize a região Sul',
+    })).toEqual({
+      checkpoint_id: 'checkpoint-2',
+      freeform_response: 'Priorize a região Sul',
+    });
   });
 });
 

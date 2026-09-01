@@ -49,6 +49,21 @@ export function extractUserText(userContent) {
   return String(userContent).trim();
 }
 
+export function buildCheckpointInputPayload(checkpointId, response) {
+  const payload = { checkpoint_id: checkpointId };
+  if (response && typeof response === 'object') {
+    if (Array.isArray(response.selectedOptionIds) && response.selectedOptionIds.length > 0) {
+      payload.selected_option_ids = response.selectedOptionIds;
+    }
+    if (typeof response.freeformResponse === 'string') {
+      payload.freeform_response = response.freeformResponse;
+    }
+    return payload;
+  }
+  payload.answer = typeof response === 'string' ? response : JSON.stringify(response);
+  return payload;
+}
+
 export function extractReasoningText(content) {
   if (!Array.isArray(content)) return null;
 
@@ -1201,10 +1216,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         const res = await fetch(`${apiBase}/workspace/${workspaceId}/turns/${turnId}/input`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            checkpoint_id: checkpointId,
-            answer: typeof userChoice === 'string' ? userChoice : JSON.stringify(userChoice),
-          })
+          body: JSON.stringify(buildCheckpointInputPayload(checkpointId, userChoice))
         });
 
         if (!res.ok) {
