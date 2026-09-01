@@ -18,19 +18,23 @@ describe('activityForAssistantMessage', () => {
 });
 import { useWorkspaceStore } from '../store/workspaceStore';
 
-// Mock the adapter
+const mockAdapterData = {
+  runtime: {},
+  messages: [
+    { id: 'm1', role: 'user', content: 'Olá Maestro' },
+    { id: 'm2', role: 'assistant', content: '| Órgão | Valor |\n|---|---|\n| Cascavel/PR | R$ 685.000 |' }
+  ],
+  thoughts: [
+    { id: 't1', subagent_id: '42', tool_name: 'ler_documento', text: 'Item 4.2 exige tração 4x4.' }
+  ],
+  turns: [],
+  isRunning: false
+};
+
 const mockOnNewMessage = vi.fn();
 vi.mock('../adapters/MaestroRuntimeAdapter', () => ({
   useMaestroRuntimeAdapter: () => ({
-    runtime: {},
-    messages: [
-      { id: 'm1', role: 'user', content: 'Olá Maestro' },
-      { id: 'm2', role: 'assistant', content: '| Órgão | Valor |\n|---|---|\n| Cascavel/PR | R$ 685.000 |' }
-    ],
-    thoughts: [
-      { id: 't1', subagent_id: '42', tool_name: 'ler_documento', text: 'Item 4.2 exige tração 4x4.' }
-    ],
-    isRunning: false,
+    ...mockAdapterData,
     onNewMessage: mockOnNewMessage
   })
 }));
@@ -429,5 +433,46 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     window.innerWidth = 1024;
     fireEvent(window, new Event('resize'));
+  });
+});
+
+describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
+  const originalMockData = { ...mockAdapterData };
+
+  afterEach(() => {
+    Object.assign(mockAdapterData, originalMockData);
+    cleanup();
+  });
+
+  it('renders distinct pills for 2 turns with distinct activity when passed to the UI', () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'idle',
+      showThinking: true
+    });
+    
+    Object.assign(mockAdapterData, {
+      messages: [],
+      activity: [
+        { id: 'act-1', turn_id: 'turn-1', summary: 'Thinking 1', created_at: new Date().toISOString() },
+        { id: 'act-2', turn_id: 'turn-2', summary: 'Thinking 2', created_at: new Date().toISOString() }
+      ],
+      turns: [
+        { id: 'turn-1', outcome_status: 'failed' },
+        { id: 'turn-2', outcome_status: 'stopped' }
+      ],
+      thoughts: [],
+      isRunning: false
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    // Both pills should be rendered because they are distinct leftover activities grouped by turn_id
+    const failedLabel = screen.getByText(/Failed/);
+    const stoppedLabel = screen.getByText(/Stopped/);
+    
+    expect(failedLabel).toBeDefined();
+    expect(stoppedLabel).toBeDefined();
   });
 });

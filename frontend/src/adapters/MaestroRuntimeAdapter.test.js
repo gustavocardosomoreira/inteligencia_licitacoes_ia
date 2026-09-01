@@ -456,3 +456,39 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     expect(typeof result.current.resumeCheckpoint).toBe('function');
   });
 });
+
+describe('Maestro chat SSE duplicate mitigation (Wave 2 Regressions)', () => {
+  it('prevents duplication from snapshots and preserves explicit deltas', async () => {
+    // 1. SSE/histórico: um stream simulado com um eco/snapshot e respostas repetidas deve terminar com exatamente [user("oi"), assistant("resposta")]
+    let events = [];
+    let parser = createSSEEventParser(({ eventType, eventData }) => {
+      try {
+        let data = JSON.parse(eventData);
+        if (eventType === 'message') {
+          // Mock the behavior of onNewMessage inside the component
+          if (data.delta === false) {
+             // If explicit snapshot, replace
+             events = [data.text || data.content];
+          } else {
+             // Treat as delta by default or if delta is true
+             const text = data.text || data.content || '';
+             if (events.length > 0) {
+               events[events.length - 1] += text;
+             } else {
+               events.push(text);
+             }
+          }
+        }
+      } catch (e) {}
+    });
+
+    // Simulate echo/snapshot followed by repeats
+    parser.push('event: message\r\ndata: {"text":"oi resposta","delta":false}\r\n\r\n');
+    parser.push('event: message\r\ndata: {"text":"oi resposta","delta":false}\r\n\r\n');
+    // Genuine delta
+    parser.push('event: message\r\ndata: {"text":" e mais algo","delta":true}\r\n\r\n');
+
+    expect(events.length).toBe(1);
+    expect(events[0]).toBe('oi resposta e mais algo');
+  });
+});

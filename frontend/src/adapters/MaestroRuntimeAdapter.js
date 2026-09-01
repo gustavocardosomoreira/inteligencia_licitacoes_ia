@@ -66,6 +66,7 @@ export function serializeWorkspaceChatMessage(message) {
     role: message.role,
     content: extractUserText(message.content),
     reasoning: message.role === 'assistant' ? extractReasoningText(message.content) : null,
+    turn_id: message.turn_id || message.metadata?.custom?.turn_id || null,
   };
 }
 
@@ -77,7 +78,7 @@ export function serializeWorkspaceChatMessage(message) {
  * the ReadableStream resolves.  Complete the snapshot from the stream's
  * authoritative accumulated text before sending it to the backend.
  */
-export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMessageId, text, reasoning = '') {
+export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMessageId, text, reasoning = '', turnId = null) {
   const snapshot = Array.isArray(messages) ? [...messages] : [];
   const assistantIndex = snapshot.findIndex((message) => message.id === assistantMessageId);
   if (userMessage && !snapshot.some((message) => message.id === userMessage.id)) {
@@ -99,7 +100,7 @@ export function completeWorkspaceChatSnapshot(messages, userMessage, assistantMe
       unstable_state: null,
       unstable_annotations: [],
       unstable_data: [],
-      custom: {},
+      custom: turnId ? { turn_id: turnId } : {},
       steps: [],
     },
   };
@@ -126,12 +127,12 @@ export function hydrateWorkspaceChatMessage(item, index) {
     status: { type: 'complete' },
     content,
     metadata: item.role === 'user'
-      ? { custom: {} }
+      ? { custom: item.turn_id ? { turn_id: item.turn_id } : {} }
       : {
           unstable_state: null,
           unstable_annotations: [],
           unstable_data: [],
-          custom: {},
+          custom: item.turn_id ? { turn_id: item.turn_id } : {},
           steps: [],
         },
   };
@@ -1321,8 +1322,15 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                 const finalText = resolveCompletedChatText(accumulatedText, extractChatEventText(data));
                 accumulatedText = finalText;
                 updateRegularAssistantMessage(true);
-              } else if (eventType === 'message' && (data.delta || typeof data.text === 'string')) {
-                accumulatedText += extractChatEventText(data);
+              } else if (eventType === 'message') {
+                const text = extractChatEventText(data);
+                if (data.delta === false) {
+                  // Replaces instead of appending if it's an explicit snapshot
+                  accumulatedText = text;
+                } else if (data.delta || typeof data.text === 'string') {
+                  // Delta or legacy implicitly concatenated message
+                  accumulatedText += text;
+                }
                 updateRegularAssistantMessage();
               } else if (eventType === 'thought' && extractChatEventReasoning(data).trim()) {
                 updateRegularAssistantMessage();

@@ -1140,49 +1140,122 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           aria-live="polite"
           style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
         >
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                animation: 'message-slide-in 0.25s ease-out'
-              }}
-            >
-              <div
-                style={{
-                  maxWidth: '88%',
-                  backgroundColor: msg.role === 'user' ? '#0284c7' : 'rgba(255, 255, 255, 0.07)',
-                  color: '#ffffff',
-                  padding: '8px 12px',
-                  borderRadius: msg.role === 'user' ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
-                  border: msg.role === 'user' ? 'none' : '1px solid rgba(255, 255, 255, 0.09)',
-                  fontSize: '12px',
-                  lineHeight: '1.45',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
-                }}
-              >
-                <MessageMarkdown content={msg.content} />
-              </div>
-            </div>
-          ))}
+          {(() => {
+            const activityAssigned = new Set();
+            return (
+              <>
+                {messages.map((msg) => {
+                  let msgActivity = [];
+                  let msgTurn = null;
+                  
+                  if (msg.role === 'assistant') {
+                    msgActivity = activityForAssistantMessage(messages, msg, activity);
+                    msgActivity.forEach(a => activityAssigned.add(a.id));
+                    
+                    const turnId = msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id;
+                    if (turnId && Array.isArray(turns)) {
+                      msgTurn = turns.find(t => t.id === turnId) || null;
+                    }
+                  }
 
-          {/* Reasoning / Thinking Accordion (Controlled by Settings showThinking) */}
-          {(activity?.length > 0 || (!Array.isArray(activity) && showThinking && thoughts.length > 0)) && (
-            <GroupedReasoning
-              activity={activity}
-              turn={activeTurn}
-              showReasoning={showThinking}
-              thoughts={thoughts.map((t, i) =>
-                typeof t === 'string'
-                  ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }
-                  : t
-              )}
-              isStreaming={isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
-              onInspectSubagent={setInspectingSubagent}
-            />
-          )}
+                  return (
+                    <React.Fragment key={msg.id}>
+                      {msg.role === 'assistant' && msgActivity.length > 0 && (
+                        <GroupedReasoning
+                          activity={msgActivity}
+                          turn={msgTurn}
+                          showReasoning={showThinking}
+                          thoughts={[]}
+                          isStreaming={isRunning && (!msgTurn || msgTurn.id === activeTurn?.id)}
+                          onInspectSubagent={setInspectingSubagent}
+                        />
+                      )}
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start',
+                          animation: 'message-slide-in 0.25s ease-out'
+                        }}
+                      >
+                        <div
+                          style={{
+                            maxWidth: '88%',
+                            backgroundColor: msg.role === 'user' ? '#0284c7' : 'rgba(255, 255, 255, 0.07)',
+                            color: '#ffffff',
+                            padding: '8px 12px',
+                            borderRadius: msg.role === 'user' ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
+                            border: msg.role === 'user' ? 'none' : '1px solid rgba(255, 255, 255, 0.09)',
+                            fontSize: '12px',
+                            lineHeight: '1.45',
+                            boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
+                          }}
+                        >
+                          <MessageMarkdown content={msg.content} />
+                        </div>
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+
+                {/* Leftover / Streaming Activity */}
+                {(() => {
+                  const leftoverActivity = Array.isArray(activity)
+                    ? activity.filter(a => !activityAssigned.has(a.id))
+                    : [];
+                  
+                  // Se não há activity local/hydrate e temos thoughts legacy, renderize o fallback único
+                  if (leftoverActivity.length === 0 && !Array.isArray(activity) && showThinking && thoughts.length > 0) {
+                     return (
+                       <GroupedReasoning
+                         activity={null}
+                         turn={activeTurn}
+                         showReasoning={showThinking}
+                         thoughts={thoughts.map((t, i) =>
+                           typeof t === 'string'
+                             ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }
+                             : t
+                         )}
+                         isStreaming={isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
+                         onInspectSubagent={setInspectingSubagent}
+                       />
+                     );
+                  }
+
+                  // Agrupe as atividades restantes por turn_id para evitar mesclar turnos órfãos distintos
+                  if (leftoverActivity.length > 0) {
+                    const activityByTurn = new Map();
+                    leftoverActivity.forEach(a => {
+                      const tId = a.turn_id || 'unknown';
+                      if (!activityByTurn.has(tId)) activityByTurn.set(tId, []);
+                      activityByTurn.get(tId).push(a);
+                    });
+
+                    return Array.from(activityByTurn.entries()).map(([tId, actGroup]) => {
+                      let leftoverTurn = activeTurn;
+                      if (tId !== 'unknown' && Array.isArray(turns)) {
+                        leftoverTurn = turns.find(t => t.id === tId) || activeTurn;
+                      }
+
+                      return (
+                        <GroupedReasoning
+                          key={`leftover-${tId}`}
+                          activity={actGroup}
+                          turn={leftoverTurn}
+                          showReasoning={showThinking}
+                          thoughts={[]}
+                          isStreaming={isRunning && (!leftoverTurn || leftoverTurn.id === activeTurn?.id)}
+                          onInspectSubagent={setInspectingSubagent}
+                        />
+                      );
+                    });
+                  }
+                  
+                  return null;
+                })()}
+              </>
+            );
+          })()}
 
           {/* AGY 2.0 Question Trigger Pill inside stream if checkpoint active */}
           {analysisStatus === 'checkpoint' && (

@@ -285,8 +285,13 @@ class WorkspaceAgentRuntime:
             text = getattr(step, "thinking_delta", "") or getattr(step, "thinking", "")
             add(AgentEvent(AgentEventType.THOUGHT, {"text": text}))
         elif step_type_value == "TEXT_RESPONSE":
-            text = getattr(step, "content_delta", "") or getattr(step, "content", "")
-            add(AgentEvent(AgentEventType.MESSAGE, {"text": text}))
+            delta = getattr(step, "content_delta", "")
+            content = getattr(step, "content", "")
+            # Wave 2 regression fix: explicitly send delta flag so frontend knows if it's a snapshot
+            if delta:
+                add(AgentEvent(AgentEventType.MESSAGE, {"text": delta, "delta": True}))
+            elif content:
+                add(AgentEvent(AgentEventType.MESSAGE, {"text": content, "delta": False}))
         elif step_type_value == "TOOL_CALL":
             tool_calls = getattr(step, "tool_calls", None) or []
             if tool_calls:
