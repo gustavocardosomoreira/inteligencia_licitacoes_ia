@@ -385,6 +385,41 @@ class WorkspaceAgentRuntime:
         bridge = self._bridge_factory(router=self.llm, model="router-maestro")
         response = None
         response_consumer = None
+        main_trajectory_id: Optional[str] = None
+        pending_subagent_launch = False
+        child_trajectory_parents: dict[str, str] = {}
+
+        def events_for_stream_step(step: Any) -> list[AgentEvent]:
+            nonlocal main_trajectory_id, pending_subagent_launch
+
+            trajectory_id = normalize_sdk_trajectory_id(getattr(step, "trajectory_id", None))
+            if main_trajectory_id is None and trajectory_id is not None:
+                main_trajectory_id = trajectory_id
+
+            if trajectory_id == main_trajectory_id:
+                tool_calls = getattr(step, "tool_calls", None) or []
+                if any(
+                    getattr(getattr(tool_call, "name", None), "value", getattr(tool_call, "name", None))
+                    == agy_types.BuiltinTools.START_SUBAGENT.value
+                    for tool_call in tool_calls
+                ):
+                    pending_subagent_launch = True
+            elif trajectory_id is not None and main_trajectory_id is not None:
+                if trajectory_id not in child_trajectory_parents and pending_subagent_launch:
+                    child_trajectory_parents[trajectory_id] = main_trajectory_id
+                    pending_subagent_launch = False
+
+            events = self._events_for_step(step)
+            for event in events:
+                if trajectory_id == main_trajectory_id:
+                    event.payload.setdefault("trajectory_kind", "main")
+                elif trajectory_id in child_trajectory_parents:
+                    event.payload.setdefault("trajectory_kind", "child")
+                    event.payload.setdefault(
+                        "parent_trajectory_id", child_trajectory_parents[trajectory_id]
+                    )
+            return events
+
         try:
             with bridge:
                 harness_base_url = getattr(bridge, "harness_base_url", None)
@@ -492,7 +527,7 @@ class WorkspaceAgentRuntime:
                             if callable(receive_steps):
                                 async for step in receive_steps():
                                     persist_active_identity()
-                                    for event in self._events_for_step(step):
+                                    for event in events_for_stream_step(step):
                                         yield event
                             else:
                                 async for chunk in response.chunks:
@@ -504,7 +539,7 @@ class WorkspaceAgentRuntime:
                                     if callable(receive_steps):
                                         async for step in receive_steps():
                                             persist_active_identity()
-                                            for event in self._events_for_step(step):
+                                            for event in events_for_stream_step(step):
                                                 await turn_control.publish_event(event)
                                     else:
                                         async for chunk in response.chunks:
