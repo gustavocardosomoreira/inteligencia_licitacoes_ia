@@ -369,10 +369,7 @@ async def test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoin
     await asyncio.wait_for(run_turn(), timeout=15)
 
     checkpoints = [
-        event
-        for event in events
-        if event.event_type is AgentEventType.CHECKPOINT
-        and event.payload.get("checkpoint_id")
+        event for event in events if event.event_type is AgentEventType.CHECKPOINT
     ]
     assert len(checkpoints) == 1
     assert any(

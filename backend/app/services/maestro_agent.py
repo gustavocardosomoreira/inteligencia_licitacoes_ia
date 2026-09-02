@@ -319,7 +319,11 @@ class WorkspaceAgentRuntime:
         elif step_type_value == "COMPACTION":
             add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "context", "status": "progress"}))
         elif getattr(getattr(step, "status", None), "value", getattr(step, "status", None)) == "WAITING_FOR_USER":
-            add(AgentEvent(AgentEventType.CHECKPOINT, {"mensagem": "O agente aguarda uma decisão."}))
+            # The application hook already emitted the actionable checkpoint
+            # with its opaque handle, question, and options. receive_steps()
+            # can replay the SDK's historical waiting marker after the answer;
+            # projecting that handle-less marker would reopen a stale modal.
+            return events
         elif getattr(getattr(step, "status", None), "value", getattr(step, "status", None)) in {"ERROR", "CANCELED"}:
             add(AgentEvent(AgentEventType.ERROR, {"mensagem": getattr(step, "error", "") or "A execução encontrou um erro."}))
         else:

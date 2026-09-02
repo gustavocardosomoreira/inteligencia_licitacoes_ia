@@ -365,6 +365,20 @@ Próximo passo exato: publicar o fallback textual compatível, aguardar Railway 
   `MaestroRuntimeAdapter + AgentChatWindow + ReasoningAccordion` ficou em
   `60 passed`. Próximo: revisar o diff, commit/push em `dev`, aguardar o Railway
   no SHA exato e repetir somente o caso 10.
+- O corte foi publicado em `5893bc5`; frontend e backend Railway ficaram em
+  `SUCCESS` para esse SHA. O caso 10 avançou e persistiu exatamente
+  `DECISÃO REGISTRADA` no mesmo turno, mas falhou porque um modal genérico ficou
+  visível depois da conclusão. O trace teve um único POST de input e o modal
+  restante usou a pergunta/opções default, não `Qual prioridade?`.
+- Causa localizada no seam AGY real: além do checkpoint respondível emitido pelo
+  `TurnControl`, `receive_steps()` repassa o step histórico `WAITING_FOR_USER` e
+  `_events_for_step()` o converte em outro `CHECKPOINT` sem `checkpoint_id`, pergunta
+  ou opções. O frontend abre corretamente esse evento inválido como modal default.
+  O repro será endurecido para exigir um único evento `CHECKPOINT` total antes da
+  correção mínima no boundary. O teste ficou vermelho em 3,0 s com dois eventos;
+  a correção descarta somente o replay `WAITING_FOR_USER` sem handle. O repro
+  voltou a verde em 2,5 s e a suíte backend focada repetiu
+  `55 passed, 5 skipped, 1 deselected`.
 
 Próximo passo exato atualizado: commit/push deste corte em `dev`, validar frontend
 e backend Railway no SHA exato e repetir somente o caso 10. Quando verde,
