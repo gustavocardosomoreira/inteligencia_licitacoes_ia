@@ -379,6 +379,16 @@ Próximo passo exato: publicar o fallback textual compatível, aguardar Railway 
   a correção descarta somente o replay `WAITING_FOR_USER` sem handle. O repro
   voltou a verde em 2,5 s e a suíte backend focada repetiu
   `55 passed, 5 skipped, 1 deselected`.
+- O corte foi publicado em `e01af54`; frontend/backend Railway ficaram em
+  `SUCCESS`. Nova repetição do caso 10 voltou a expirar com assistant vazio.
+  O trace mostrou o mesmo `Qual prioridade?` aberto novamente como checkpoint
+  respondível após o primeiro POST 200. O provedor estava saudável e concluiu a
+  chamada em ~8,9 s; a rodada anterior do caso chegou a `DECISÃO REGISTRADA`,
+  confirmando retry/não determinismo do modelo.
+- Próximo repro: o modelo-double AGY real repetirá exatamente uma vez a mesma
+  pergunta mesmo com resposta estruturada válida. O `TurnControl` deverá tornar a
+  interação idempotente por pergunta+opções dentro do mesmo turno, reaplicando a
+  decisão aceita sem publicar outro checkpoint ao usuário.
 
 Próximo passo exato atualizado: commit/push deste corte em `dev`, validar frontend
 e backend Railway no SHA exato e repetir somente o caso 10. Quando verde,
@@ -408,3 +418,115 @@ Se o usuário encontrar qualquer regressão, continuar as correções em `dev`,
 repetir somente os testes afetados e apresentar novamente a checklist. Não
 fazer squash, merge, force-push ou exclusão de branch enquanto essa aprovação
 manual estiver pendente.
+
+## HANDOFF IMEDIATO — 2026-09-02 00:15 BRT
+
+Determinação mais recente do usuário: interromper esta conversa e fazer handoff
+agora. O caso 10 **ainda não está verde**. Não executar casos 11–14 até fechá-lo.
+
+### Estado Git e Railway
+
+- Cópia de trabalho válida:
+  `/home/gustavo/codex-work/inteligencia_licitacoes_ia-20260901`.
+- Branch `dev`; HEAD publicado: `e01af54`
+  (`fix: suppress stale AGY waiting checkpoint replay`).
+- `e01af54` está em `SUCCESS` no frontend e backend Railway.
+- Commit anterior publicado: `5893bc5`
+  (`fix: keep AGY option answers unambiguous`).
+- Dois arquivos preexistentes não rastreados pertencem ao usuário e devem ser
+  preservados: `docs/handoffs/repository-open-issues-closure-plan.md` e
+  `docs/research/agy-sdk-usage-audit-2026-09.md`.
+- No momento do handoff há mudanças deliberadamente **não commitadas** somente em
+  `backend/tests/test_railway_agy_runtime.py` (novo repro vermelho de retry) e
+  neste handoff. Não há mudança de produto não commitada.
+
+### O que os dois cortes resolveram
+
+1. `5893bc5` separou escolha estruturada de texto livre no
+   `TurnControl.answer()`. `selected_option_ids:["1"]` não é mais duplicado como
+   `freeform_response:"1"`; o tool-result deixou de ser ambíguo
+   (`A1: Rapidez, 1`).
+2. O teste usa `WorkspaceAgentRuntime + RouterLLMBridge + Agent` reais e substitui
+   somente o modelo externo. O primeiro ciclo foi vermelho com dois checkpoints
+   e verde após a separação da resposta.
+3. A primeira execução Railway em `5893bc5` persistiu exatamente
+   `DECISÃO REGISTRADA` no mesmo `turn_id`, mas abriu depois um modal default.
+   Causa: `receive_steps()` reemitia um marcador histórico `WAITING_FOR_USER` sem
+   handle; `e01af54` passou a descartar somente esse marcador. Repro real:
+   vermelho com dois eventos CHECKPOINT totais, verde com um.
+
+### Vermelho atual e causa mais provável
+
+A repetição isolada do caso 10 em `e01af54` recebeu o primeiro checkpoint real,
+enviou um único POST `/input` 200 com `selected_option_ids:["1"]`, mas o provedor
+abriu novamente **a mesma pergunta respondível** (`Qual prioridade?`, mesmas duas
+opções) com novo `checkpoint_id`. O runner não responde o segundo checkpoint e
+expirou após 240 s com assistant vazio. O status do provedor estava saudável e a
+última chamada registrada terminou em ~8,9 s. A rodada anterior havia concluído,
+portanto é retry/não determinismo do modelo, não transporte travado.
+
+O repro local foi atualizado, mas ainda não commitado:
+
+```bash
+backend/.venv/bin/pytest -q \
+  backend/tests/test_railway_agy_runtime.py::test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoint
+```
+
+Resultado atual: vermelho em ~2,9 s, `Expected 1 checkpoint, got 2`. O
+`_RetryingChoiceCheckpointRouter` chama a mesma interação exatamente duas vezes e
+depois retorna `DECISÃO REGISTRADA`. Isso reproduz o comportamento Railway pelo
+seam AGY real.
+
+### Próximo passo único
+
+Implementar em TDD a idempotência da interação dentro de uma instância de
+`TurnControl`:
+
+- criar uma chave exata e segura por pergunta + opções normalizadas;
+- quando uma decisão for aceita, guardar o `QuestionHookResult` correspondente
+  somente nessa instância/turno;
+- se `handle_interaction()` receber novamente a mesma chave no mesmo turno,
+  retornar a decisão guardada sem criar `checkpoint_id` novo e sem publicar outro
+  evento ao usuário;
+- perguntas diferentes continuam interrompendo normalmente; não criar cache
+  global/durável e não ampliar `AgentProtocol`, `AgentEventType` ou
+  `AgentInputContext`.
+
+Primeiro observar o repro acima ficar verde. Depois rodar:
+
+```bash
+backend/.venv/bin/pytest -q \
+  backend/tests/test_turn_control.py \
+  backend/tests/test_wave2_sse.py \
+  backend/tests/test_workspace_endpoints.py \
+  backend/tests/test_railway_agy_runtime.py \
+  backend/tests/test_maestro_antigravity_sdk.py \
+  -k 'not test_workspace_runtime_reuses_persisted_sdk_identity_after_restart'
+```
+
+Baseline esperado antes do novo cache: `55 passed, 5 skipped, 1 deselected`. O
+teste deselected fixa `E:/agy-test-storage`, que não é absoluto em Linux e não
+pertence ao caso 10. Frontend relacionado está em `60 passed` e não mudou.
+
+Quando verde: atualizar este documento, commit/push em `dev`, aguardar frontend e
+backend Railway no SHA exato e repetir **somente o caso 10**. Só depois do caso 10
+verde a próxima conversa pode avançar ao caso 11. Não fazer revisão, squash, merge
+em `main` ou exclusão de branch neste ponto.
+
+### Continuação após o handoff — idempotência local verde
+
+- O repro de retry foi confirmado vermelho antes da mudança de produto:
+  `Expected 1 checkpoint, got 2` em ~2,6 s.
+- `TurnControl` agora deriva uma chave efêmera da pergunta projetada e das opções
+  públicas normalizadas (`id` + `label`). Quando uma resposta é aceita, o
+  `QuestionHookResult` fica guardado somente naquela instância/turno.
+- Se o AGY repetir exatamente a mesma interação no mesmo turno, o hook devolve a
+  decisão já aceita sem gerar novo `checkpoint_id` e sem publicar outro evento.
+  Perguntas/opções diferentes continuam seguindo o fluxo HITL normal.
+- O mesmo repro ficou verde em ~2,3 s e terminou com um único checkpoint seguido
+  de `DECISÃO REGISTRADA`.
+- Regressão backend focada: `55 passed, 5 skipped, 1 deselected`; o único teste
+  excluído continua sendo o baseline Windows `E:/agy-test-storage` documentado
+  acima. `git diff --check` limpo.
+- Próximo passo: commit/push deste corte em `dev`, confirmar Railway no SHA exato
+  e repetir somente o caso 10 determinístico.

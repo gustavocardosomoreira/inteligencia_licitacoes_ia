@@ -20,6 +20,7 @@ from app.domain.agent_contract import AgentEvent, AgentEventType
 
 
 _DONE = object()
+_InteractionKey = tuple[str, tuple[tuple[str, str], ...]]
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,9 @@ class TurnControl:
         self._input_ready = asyncio.Event()
         self._events: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         self._pending_input: PendingTurnInput | None = None
+        self._pending_interaction_key: _InteractionKey | None = None
         self._answer_future: asyncio.Future[agy_types.QuestionHookResult] | None = None
+        self._answered_interactions: dict[_InteractionKey, agy_types.QuestionHookResult] = {}
 
     @property
     def pending_input(self) -> PendingTurnInput | None:
@@ -136,16 +139,17 @@ class TurnControl:
             freeform = ""
         if not isinstance(freeform, str):
             freeform = str(freeform)
-        future.set_result(
-            agy_types.QuestionHookResult(
-                responses=[
-                    agy_types.QuestionResponse(
-                        selected_option_ids=selected or None,
-                        freeform_response=freeform[:2_000],
-                    )
-                ]
-            )
+        result = agy_types.QuestionHookResult(
+            responses=[
+                agy_types.QuestionResponse(
+                    selected_option_ids=selected or None,
+                    freeform_response=freeform[:2_000],
+                )
+            ]
         )
+        if self._pending_interaction_key is not None:
+            self._answered_interactions[self._pending_interaction_key] = result
+        future.set_result(result)
         return True
 
     async def handle_interaction(
@@ -169,6 +173,14 @@ class TurnControl:
             if option_id and text:
                 options.append({"id": option_id, "label": text})
 
+        interaction_key: _InteractionKey = (
+            question,
+            tuple((option["id"], option["label"]) for option in options),
+        )
+        answered = self._answered_interactions.get(interaction_key)
+        if answered is not None:
+            return answered
+
         pending = PendingTurnInput(
             checkpoint_id=f"input-{uuid.uuid4().hex}",
             question=question,
@@ -176,6 +188,7 @@ class TurnControl:
         )
         loop = asyncio.get_running_loop()
         self._pending_input = pending
+        self._pending_interaction_key = interaction_key
         self._input_ready.set()
         self._answer_future = loop.create_future()
         if self.cancel_requested:
@@ -192,6 +205,7 @@ class TurnControl:
             return agy_types.QuestionHookResult(responses=[], cancelled=True)
         finally:
             self._pending_input = None
+            self._pending_interaction_key = None
             self._answer_future = None
             self._input_ready.clear()
 

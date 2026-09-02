@@ -261,12 +261,11 @@ async def _collect(stream):
     return [event async for event in stream]
 
 
-class _RepeatedChoiceCheckpointRouter:
+class _RetryingChoiceCheckpointRouter:
     """Provider boundary double for the Railway duplicate-checkpoint failure."""
 
     def __init__(self):
         self.calls = []
-        self.model_results = []
 
     @staticmethod
     def _question_chunk(call_id):
@@ -304,20 +303,12 @@ class _RepeatedChoiceCheckpointRouter:
 
     async def astream_raw(self, messages, **_kwargs):
         self.calls.append(messages)
-        self.model_results.extend(
-            str(message.content)
-            for message in messages
-            if isinstance(message, AIMessage) and message.content
-        )
         call_number = len(self.calls)
-        if call_number == 1:
-            yield self._question_chunk("call-question-1")
-            return
-
-        if call_number == 2 and "A1: Rapidez, 1" in self.model_results:
-            # This is the exact ambiguous transcript observed before Railway
-            # opened the same checkpoint again with a fresh application id.
-            yield self._question_chunk("call-question-2")
+        if call_number <= 2:
+            # Railway's provider may retry the exact interaction even after it
+            # received a valid selected option. The user must not be asked to
+            # make the same decision twice within one live turn.
+            yield self._question_chunk(f"call-question-{call_number}")
             return
 
         yield {
@@ -339,7 +330,7 @@ async def test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoin
         "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
     )
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    router = _RepeatedChoiceCheckpointRouter()
+    router = _RetryingChoiceCheckpointRouter()
     runtime = WorkspaceAgentRuntime(router)
     control = TurnControl("harness-hitl", "turn-hitl")
     context = AgentInputContext(
