@@ -16,6 +16,10 @@ agente sem contexto continue imediatamente caso o agente atual fique sem quota.
   correções e verdes depois. Não houve novo corte backend nesta retomada.
 - Handoff de saída: [wave2-case10-complete-handoff.md](wave2-case10-complete-handoff.md).
   **Encerrar aqui. Casos 11–14 somente na próxima conversa.**
+- Retomada documental conferida às 07:46 BRT: `origin/dev` em `98c6e77`,
+  frontend/backend Railway `SUCCESS`, sem diferença de produto frente a `01eeaf6`.
+  O handoff de saída agora contém o comando isolado do caso 11 e os gates de
+  continuação. Esse comando não foi executado nesta conversa.
 - Nenhum code review, squash, merge ou alteração de `main`; nenhum encerramento
   de issue nesta etapa. O gate manual antes da integração continua obrigatório.
 
