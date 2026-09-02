@@ -3,6 +3,32 @@
 Atualize este arquivo antes de cada mudança relevante. Ele deve permitir que um
 agente sem contexto continue imediatamente caso o agente atual fique sem quota.
 
+## Retomada Windows — 2026-09-02, caso 10 ainda em correção
+
+- Checkout isolado: `E:/gusta/Antigravity Projects/inteligencia_licitacoes_ia_case10_20260902`,
+  baseado em `c471f9ea1473f481e78d626e800d93c5b3bedf9f`, que já estava publicado.
+  Frontend e backend Railway confirmados como `SUCCESS` nesse SHA pelo GitHub.
+- A cópia Linux do handoff anterior não existe no WSL desta máquina. Nenhuma
+  alteração foi feita nos checkouts anteriores ou nos documentos não commitados deles.
+- Caso 10 executado isoladamente: falhou em 1,6 min na linha 191, modal visível
+  após a resposta. A API pública confirmou `DECISÃO REGISTRADA`, um único
+  checkpoint e turno `completed`. O POST da escolha foi 200.
+- Conversa preservada: `035fcd7a-5182-4377-9406-8e310e4b53f1`; turno:
+  `cc57718af67c4e7cbf95d75217d2e9be`. Trace/screenshot em
+  `frontend/test-results/e2e-artifacts/railway-wave2-Railway-Wave-f1b09-ma-o-mesmo-turno-e-persiste-railway-chromium/`.
+- Repro pelo hook real + HTTP/SSE simulado ficou vermelho: depois de aceitar a
+  escolha e receber a resposta, `analysisStatus` volta de `analisando` para
+  `checkpoint`. A projeção local reaplica o checkpoint histórico ainda pendente.
+- Correção local: ao aceitar a escolha, resolver somente a atividade do checkpoint
+  respondido e retomar o turno local. A hidratação só reabre checkpoints cujo
+  turno durável ainda aguarda entrada e preserva `waiting_for_input` como status
+  válido. O caso 10 agora também exige modal fechado depois do reload.
+- TDD: repro SSE vermelho (`checkpoint` em vez de `analisando`) → verde;
+  quatro cenários de hidratação vermelhos → verdes. Suíte frontend relacionada:
+  `65 passed`; build verde; `git diff --check` limpo.
+- Próximo passo: publicar este corte em `dev`, confirmar os dois deploys no SHA
+  exato e repetir somente o caso 10. Quando verde, registrar evidência e encerrar.
+
 ## Objetivo
 
 Corrigir, na branch `dev`, as regressões cobertas pelos 14 testes Playwright em

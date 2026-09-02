@@ -569,6 +569,99 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     expect(state.threads[0].checkpointData).toBeNull();
     expect(state.threads[0].analysisStatus).toBe('analisando');
   });
+
+  it('keeps an accepted checkpoint closed when the original stream delivers the answer', async () => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'conversation-hitl',
+      checkpointData: null,
+      analysisStatus: 'idle',
+      threads: [{
+        id: 'conversation-hitl', messages: [], thoughts: [], activity: [], turns: [],
+        checkpointData: null, analysisStatus: 'idle',
+      }],
+    });
+    let controller;
+    const body = new ReadableStream({ start(value) { controller = value; } });
+    global.fetch.mockImplementation(async (url) => {
+      if (String(url).endsWith('/chat/stream')) return { ok: true, body };
+      if (String(url).endsWith('/turns/turn-hitl/input')) {
+        return { ok: true, json: async () => ({ status: 'accepted', turn_id: 'turn-hitl' }) };
+      }
+      return { ok: true, json: async () => ({ messages: [], activity: [], turns: [] }) };
+    });
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-hitl', apiBase: 'http://test-api',
+    }));
+    const emit = async (eventType, data) => {
+      await act(async () => {
+        controller.enqueue(new TextEncoder().encode(
+          `event: ${eventType}\ndata: ${JSON.stringify({ turn_id: 'turn-hitl', ...data })}\n\n`,
+        ));
+      });
+    };
+    let streamRun;
+    try {
+      await act(async () => { streamRun = result.current.onNewMessage('Qual prioridade?'); });
+      await emit('checkpoint', {
+        checkpoint_id: 'input-hitl', pergunta: 'Qual prioridade?',
+        opcoes: [{ id: '1', label: 'Rapidez' }, { id: '2', label: 'Precisão' }],
+        step_id: 'checkpoint',
+      });
+      expect(result.current.activeCheckpoint?.checkpoint_id).toBe('input-hitl');
+      await act(async () => {
+        await result.current.resumeCheckpoint('input-hitl', { selectedOptionIds: ['1'] });
+      });
+      await emit('message', { text: 'DECISÃO REGISTRADA', delta: false, step_id: 'answer' });
+
+      expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe('analisando');
+      expect(result.current.activeCheckpoint).toBeNull();
+      expect(result.current.messages.at(-1).content).toEqual([{ type: 'text', text: 'DECISÃO REGISTRADA' }]);
+      await emit('pipeline_step', { step: 'agent_run', status: 'completed', step_id: 'agent_run' });
+      expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe('concluido');
+    } finally {
+      await act(async () => { controller.close(); await streamRun; });
+      unmount();
+    }
+  });
+
+  it.each(['completed', 'stopped', 'running', 'waiting_for_input'])(
+    'restores only a live pending question when reloading a %s turn', async (outcome) => {
+      useWorkspaceStore.setState({
+        activeThreadId: 'conversation-reload', checkpointData: null, analysisStatus: 'idle',
+        threads: [{
+          id: 'conversation-reload', messages: [], thoughts: [], activity: [], turns: [],
+          checkpointData: null, analysisStatus: 'idle',
+        }],
+      });
+      global.fetch.mockImplementation(async (url) => ({
+        ok: true,
+        json: async () => String(url).includes('/activity') ? {
+          turns: [{ id: 'turn-reload', outcome_status: outcome }],
+          activity: [{
+            id: 'activity-question', turn_id: 'turn-reload', event_type: 'checkpoint',
+            status: 'awaiting_input', summary: 'Qual prioridade?',
+            metadata: { checkpoint_id: 'input-reload', options: [{ id: '1', label: 'Rapidez' }] },
+          }],
+        } : { messages: [{ role: 'assistant', content: 'DECISÃO REGISTRADA', turn_id: 'turn-reload' }] },
+      }));
+      const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+        workspaceId: 'ws-reload', apiBase: 'http://test-api',
+      }));
+      try {
+        await waitFor(() => expect(result.current.activity).toHaveLength(1));
+        expect(result.current.activeTurn.outcome_status).toBe(outcome);
+        if (outcome === 'waiting_for_input') {
+          expect(result.current.activeCheckpoint?.checkpoint_id).toBe('input-reload');
+          expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe('checkpoint');
+        } else {
+          expect(result.current.activeCheckpoint).toBeNull();
+          expect(useWorkspaceStore.getState().threads[0].analysisStatus).not.toBe('checkpoint');
+        }
+      } finally {
+        unmount();
+      }
+    },
+  );
 });
 
 describe('Maestro chat SSE duplicate mitigation (Wave 2 Regressions)', () => {

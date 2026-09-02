@@ -198,6 +198,7 @@ const SAFE_TURN_STATUSES = new Set([
   'stopped',
   'cancelled',
   'awaiting_input',
+  'waiting_for_input',
 ]);
 
 function safeActivityIdentifier(value, maxLength = 120) {
@@ -672,7 +673,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       };
       const step = item.metadata?.step;
       let outcomeStatus = current.outcome_status;
-      if (item.event_type === 'checkpoint' || item.status === 'awaiting_input') outcomeStatus = 'awaiting_input';
+      if (item.status === 'awaiting_input') outcomeStatus = 'awaiting_input';
       if (item.event_type === 'error' || item.status === 'failed') outcomeStatus = 'failed';
       if (item.status === 'cancelled' || item.status === 'stopped') outcomeStatus = 'stopped';
       if (step === 'agent_run' && item.status === 'completed') outcomeStatus = 'completed';
@@ -926,8 +927,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         if (!isMounted || !data || !Array.isArray(data.activity)) return;
         const hydrated = hydrateWorkspaceTurnActivity(data.activity);
         const hydratedTurns = hydrateWorkspaceTurns(data.turns);
+        const waitingTurnIds = new Set(hydratedTurns
+          .filter((turn) => ['awaiting_input', 'waiting_for_input'].includes(turn.outcome_status))
+          .map((turn) => turn.id));
         const latestCheckpoint = [...hydrated.activity].reverse().find(
           (item) => item.event_type === 'checkpoint' && item.status === 'awaiting_input'
+            && waitingTurnIds.has(item.turn_id)
         );
         const checkpointData = latestCheckpoint?.metadata?.checkpoint_id
           ? {
@@ -939,9 +944,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         updateThreadState(activeThreadId, {
           ...hydrated,
           turns: hydratedTurns,
-          ...(checkpointData
-            ? { checkpointData, analysisStatus: 'checkpoint' }
-            : {}),
+          checkpointData,
+          analysisStatus: checkpointData ? 'checkpoint' : ({
+            completed: 'concluido', stopped: 'parado', cancelled: 'parado',
+            failed: 'erro', running: 'analisando',
+          }[hydratedTurns.at(-1)?.outcome_status] || 'idle'),
         });
       })
       .catch((err) => {
@@ -1228,9 +1235,18 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           // The live AGY response is still on the original stream. The
           // backend only acknowledges the answer; opening another stream
           // would duplicate the turn and lose its lifecycle ownership.
+          const thread = useWorkspaceStore.getState().threads.find((item) => item.id === threadId);
           updateThreadState(threadId, {
             checkpointData: null,
             analysisStatus: 'analisando',
+            turns: (thread?.turns || []).map((turn) => turn.id === turnId
+              ? { ...turn, outcome_status: 'running' }
+              : turn),
+            activity: (thread?.activity || []).map((item) => (
+              item.turn_id === turnId && item.metadata?.checkpoint_id === checkpointId
+                ? { ...item, status: 'completed' }
+                : item
+            )),
           });
           // Clear the legacy root projection too. AgentChatWindow supports
           // both stores during migration and must not fall back to a stale

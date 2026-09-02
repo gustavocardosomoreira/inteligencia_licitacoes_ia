@@ -192,6 +192,7 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     await expect(reasoningPills(page).last()).toHaveAttribute('data-turn-id', turnId);
 
     await reloadConversation(page, conversation);
+    await expect(modal).toBeHidden();
     await expect(reasoningPills(page).last()).toHaveAttribute('data-turn-id', turnId);
     await expect(reasoningPills(page).last()).toContainText(/Trabalhou|Stopped/i);
     const activityResponse = await page.request.get(
