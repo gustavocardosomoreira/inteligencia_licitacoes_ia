@@ -388,6 +388,29 @@ class WorkspaceAgentRuntime:
         main_trajectory_id: Optional[str] = None
         pending_subagent_launch = False
         child_trajectory_parents: dict[str, str] = {}
+        subagent_launch_requested = False
+
+        async def allow_one_subagent_launch_per_turn(tool_call: agy_types.ToolCall):
+            nonlocal subagent_launch_requested
+
+            tool_name = getattr(
+                getattr(tool_call, "name", None),
+                "value",
+                getattr(tool_call, "name", None),
+            )
+            if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
+                return agy_types.HookResult(allow=True)
+            if subagent_launch_requested:
+                return agy_types.HookResult(
+                    allow=False,
+                    message=(
+                        "The deep-analysis subagent was already started in this turn. "
+                        "Use its completed result and finish the parent response without "
+                        "starting another subagent."
+                    ),
+                )
+            subagent_launch_requested = True
+            return agy_types.HookResult(allow=True)
 
         def events_for_stream_step(step: Any) -> list[AgentEvent]:
             nonlocal main_trajectory_id, pending_subagent_launch
@@ -447,11 +470,16 @@ class WorkspaceAgentRuntime:
                     tools=tools,
                     subagents=[self._deep_analysis_subagent(tools)],
                     skills_paths=[default_agent_skills_path()],
-                    hooks=(
-                        [agy_hooks.on_interaction(turn_control.handle_interaction)]
-                        if turn_control is not None
-                        else []
-                    ),
+                    hooks=[
+                        agy_hooks.pre_tool_call_decide(
+                            allow_one_subagent_launch_per_turn
+                        ),
+                        *(
+                            [agy_hooks.on_interaction(turn_control.handle_interaction)]
+                            if turn_control is not None
+                            else []
+                        ),
+                    ],
                     conversation_id=saved_id,
                     save_dir=storage_path,
                     session_continuation_mode=(

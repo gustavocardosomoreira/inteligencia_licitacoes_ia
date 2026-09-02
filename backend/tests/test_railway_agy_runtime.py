@@ -374,9 +374,12 @@ async def test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoin
 class _PromptDirectedDeepAnalysisRouter:
     """Deterministic provider double for the Railway case-11 orchestration seam."""
 
-    def __init__(self):
+    def __init__(self, *, relaunch_after_child=False):
         self.calls = []
         self.decisions = []
+        self.subagent_launched = False
+        self.relaunch_after_child = relaunch_after_child
+        self.subagent_requests = 0
 
     @staticmethod
     def _tool_names(kwargs):
@@ -427,16 +430,19 @@ class _PromptDirectedDeepAnalysisRouter:
     async def astream_raw(self, messages, **kwargs):
         tool_names = self._tool_names(kwargs)
         self.calls.append((messages, tool_names))
-        tool_results = [message for message in messages if message.__class__.__name__ == "ToolMessage"]
+        last_message = messages[-1] if messages else None
+        last_content = str(getattr(last_message, "content", "")) if last_message else ""
         prompt_text = "\n".join(str(getattr(message, "content", "")) for message in messages)
 
         if "invoke_subagent" in tool_names:
-            if not tool_results:
+            if not self.subagent_launched:
                 if (
                     "Deep Path" in prompt_text
                     and "deep-document-analysis" in prompt_text
                     and "análise profunda" in prompt_text.lower()
                 ):
+                    self.subagent_launched = True
+                    self.subagent_requests += 1
                     self.decisions.append("invoke_subagent")
                     yield self._tool_chunk(
                         "invoke_subagent",
@@ -456,12 +462,44 @@ class _PromptDirectedDeepAnalysisRouter:
                 yield self._tool_chunk("listar_candidatos", "call-parent-list", {})
                 return
 
+            if (
+                self.relaunch_after_child
+                and self.subagent_requests > 1
+                and "already started in this turn" in last_content
+            ):
+                self.decisions.append("parent_final")
+                yield self._text_chunk("FINAL: análise profunda concluída com citação ata.pdf p.2")
+                return
+
+            if "<SYSTEM_MESSAGE>" not in last_content:
+                self.decisions.append("parent_wait")
+                yield self._text_chunk("Aguardando o resultado do subagente.")
+                return
+
+            if self.relaunch_after_child and self.subagent_requests == 1:
+                self.subagent_requests += 1
+                self.decisions.append("invoke_subagent")
+                yield self._tool_chunk(
+                    "invoke_subagent",
+                    "call-deep-subagent-again",
+                    {
+                        "Subagents": [
+                            {
+                                "TypeName": "deep-document-analysis",
+                                "Role": "analista documental",
+                                "Prompt": "Analise novamente o mesmo candidato promissor.",
+                            }
+                        ]
+                    },
+                )
+                return
+
             self.decisions.append("parent_final")
             yield self._text_chunk("FINAL: análise profunda concluída com citação ata.pdf p.2")
             return
 
         if "ler_documento" in tool_names:
-            if not tool_results:
+            if "Tool response for ler_documento:" not in last_content:
                 self.decisions.append("ler_documento")
                 yield self._tool_chunk("ler_documento", "call-child-read", {})
                 return
@@ -523,6 +561,62 @@ async def test_real_agy_explicit_deep_analysis_delegates_before_parent_tool_expa
         and "FINAL: análise profunda concluída" in event.payload.get("text", "")
         for event in events
     )
+
+
+@pytest.mark.asyncio
+async def test_real_agy_deep_analysis_allows_only_one_subagent_launch_per_parent_turn(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _PromptDirectedDeepAnalysisRouter(relaunch_after_child=True)
+
+    def listar_candidatos():
+        return [{"id": "cand-1", "potencial": 0.95}]
+
+    def obter_detalhes_candidato():
+        return {"id": "cand-1", "arquivos": ["ata.pdf"]}
+
+    def ler_documento():
+        return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
+
+    context = AgentInputContext(
+        workspace_id="harness-deep-analysis-relaunch",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="aquisição de materiais",
+        criterios={},
+        maestro_instructions="",
+        user_message=(
+            "Faça análise profunda de um candidato promissor nesta conversa "
+            "e apresente o resultado final com citações."
+        ),
+        tools=[listar_candidatos, obter_detalhes_candidato, ler_documento],
+    )
+    context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
+    runtime = WorkspaceAgentRuntime(router)
+
+    events = await asyncio.wait_for(_collect(runtime.stream_run(context)), timeout=15)
+
+    child_read_calls = [
+        event
+        for event in events
+        if event.event_type is AgentEventType.TOOL_CALL
+        and event.payload.get("tool_name") == "ler_documento"
+    ]
+    assert router.decisions.count("invoke_subagent") == 2
+    assert len(child_read_calls) == 1
+    messages = [
+        event.payload.get("text", "")
+        for event in events
+        if event.event_type is AgentEventType.MESSAGE
+    ]
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and "FINAL: análise profunda concluída" in event.payload.get("text", "")
+        for event in events
+    ), (router.decisions, messages)
 
 
 def test_security_projection_allow_lists_all_private_runtime_payloads():
