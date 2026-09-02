@@ -21,6 +21,7 @@ from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputCont
 from app.llm.router_bridge import RouterLLMBridge
 from app.services.maestro_agent import (
     AgentStorageConfigurationError,
+    MaestroAgentService,
     WorkspaceAgentRuntime,
     default_sdk_storage_path,
     validate_agy_storage_configuration,
@@ -366,6 +367,160 @@ async def test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoin
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "DECISÃO REGISTRADA"
+        for event in events
+    )
+
+
+class _PromptDirectedDeepAnalysisRouter:
+    """Deterministic provider double for the Railway case-11 orchestration seam."""
+
+    def __init__(self):
+        self.calls = []
+        self.decisions = []
+
+    @staticmethod
+    def _tool_names(kwargs):
+        names = set()
+        for tool in kwargs.get("tools") or []:
+            if not isinstance(tool, dict):
+                continue
+            function = tool.get("function") or {}
+            if isinstance(function, dict) and function.get("name"):
+                names.add(function["name"])
+        return names
+
+    @staticmethod
+    def _tool_chunk(name, call_id, arguments):
+        return {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": name,
+                                    "arguments": json.dumps(arguments),
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+
+    @staticmethod
+    def _text_chunk(text):
+        return {
+            "choices": [
+                {
+                    "delta": {"role": "assistant", "content": text},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+    async def astream_raw(self, messages, **kwargs):
+        tool_names = self._tool_names(kwargs)
+        self.calls.append((messages, tool_names))
+        tool_results = [message for message in messages if message.__class__.__name__ == "ToolMessage"]
+        prompt_text = "\n".join(str(getattr(message, "content", "")) for message in messages)
+
+        if "invoke_subagent" in tool_names:
+            if not tool_results:
+                if (
+                    "Deep Path" in prompt_text
+                    and "deep-document-analysis" in prompt_text
+                    and "análise profunda" in prompt_text.lower()
+                ):
+                    self.decisions.append("invoke_subagent")
+                    yield self._tool_chunk(
+                        "invoke_subagent",
+                        "call-deep-subagent",
+                        {
+                            "Subagents": [
+                                {
+                                    "TypeName": "deep-document-analysis",
+                                    "Role": "analista documental",
+                                    "Prompt": "Analise profundamente o candidato promissor e cite a evidência.",
+                                }
+                            ]
+                        },
+                    )
+                    return
+                self.decisions.append("listar_candidatos")
+                yield self._tool_chunk("listar_candidatos", "call-parent-list", {})
+                return
+
+            self.decisions.append("parent_final")
+            yield self._text_chunk("FINAL: análise profunda concluída com citação ata.pdf p.2")
+            return
+
+        if "ler_documento" in tool_names:
+            if not tool_results:
+                self.decisions.append("ler_documento")
+                yield self._tool_chunk("ler_documento", "call-child-read", {})
+                return
+            self.decisions.append("child_final")
+            yield self._text_chunk("Achado: preço verificado em ata.pdf p.2")
+            return
+
+        self.decisions.append("fallback_final")
+        yield self._text_chunk("fim")
+
+
+@pytest.mark.asyncio
+async def test_real_agy_explicit_deep_analysis_delegates_before_parent_tool_expansion(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _PromptDirectedDeepAnalysisRouter()
+
+    def listar_candidatos():
+        return [{"id": "cand-1", "potencial": 0.95}]
+
+    def obter_detalhes_candidato():
+        return {"id": "cand-1", "arquivos": ["ata.pdf"]}
+
+    def ler_documento():
+        return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
+
+    context = AgentInputContext(
+        workspace_id="harness-deep-analysis",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="aquisição de materiais",
+        criterios={},
+        maestro_instructions="",
+        user_message=(
+            "Faça análise profunda de um candidato promissor nesta conversa "
+            "e apresente o resultado final com citações."
+        ),
+        tools=[listar_candidatos, obter_detalhes_candidato, ler_documento],
+    )
+    context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
+    runtime = WorkspaceAgentRuntime(router)
+
+    events = await asyncio.wait_for(_collect(runtime.stream_run(context)), timeout=15)
+
+    logical_tool_calls = {
+        (event.payload.get("tool_name"), event.payload.get("call_id"))
+        for event in events
+        if event.event_type is AgentEventType.TOOL_CALL
+    }
+    assert router.decisions[0] == "invoke_subagent"
+    assert router.decisions.count("invoke_subagent") == 1
+    assert not any(name == "listar_candidatos" for name, _ in logical_tool_calls)
+    assert any(name == "ler_documento" for name, _ in logical_tool_calls)
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and "FINAL: análise profunda concluída" in event.payload.get("text", "")
         for event in events
     )
 
