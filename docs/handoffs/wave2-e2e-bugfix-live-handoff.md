@@ -3,7 +3,39 @@
 Atualize este arquivo antes de cada mudança relevante. Ele deve permitir que um
 agente sem contexto continue imediatamente caso o agente atual fique sem quota.
 
-## Estado vigente — caso 10 verde, 2026-09-02 07:30 BRT
+## Estado vigente — caso 11 vermelho; checkpoint local, 2026-09-02 12:28 BRT
+
+- O usuário pediu handoff para um contexto limpo. Retomar pelo
+  [handoff do caso 11](wave2-case11-document-tools-handoff.md).
+- `origin/dev` permanece em `3869f265d3e7a0c6cdea4b4e522c622f6defc65c`, com
+  frontend/backend Railway SUCCESS. O caso 11 ainda não passou nesse SHA.
+- A tentativa preservada `f6059134-14c5-468c-a7ad-17bfccb5c566` terminou
+  `stopped`; houve uma delegação, seguida de leituras/extrações. O screenshot
+  mostra somente o aviso de espera pelo subagente, não uma resposta final.
+- Repetição diagnóstica com prazo ampliado: **1 failed (11.3m)**, timeout total
+  660 s, composer desabilitado. Conversa `9ae19d8a-6fb0-4ff0-985f-d4692708da51`,
+  turno `66cb9c2e6bf74097b502bfdf0c593207`, já `stopped` pela API pública.
+  Essa execução expandiu busca na trajetória principal e repetiu leitura/extração;
+  a projeção não mostrou trajetória filha. Nenhum prazo permanente foi alterado.
+- Repros novos usam ferramentas públicas, `RouterLLM` real, SQLite e PDF reais;
+  somente LiteLLM externo é substituído. Extração falhou em `.chat()` inexistente,
+  depois na resolução de revisão por import ausente; comparação retornou erro pelo
+  mesmo `.chat()`; leitura automática de 21 páginas retornou `nao_implementado`.
+- Correção local: usar `.invoke().content` nos fallbacks de extração/comparação,
+  validar o resumo opcional do JSON, importar `CandidateDecisionState`, e manter
+  leitura `auto` no `full_context` já implementado e limitado. **59 testes afetados
+  passaram**. Esses ajustes ainda não foram publicados nem testados no Railway.
+- O próximo contexto deve conferir Git, publicar o checkpoint local por avanço
+  normal de `HEAD` para `dev`, confirmar ambos os deploys no SHA exato e repetir
+  somente o caso 11. Se continuar vermelho, construir o próximo repro a partir
+  das novas evidências; não assumir que os erros documentais explicam tudo.
+- Casos 12–14 não iniciados. Caso 10 mantém seu verde anterior. Revisão
+  independente Standards + Spec ainda não executada. Gate manual para `main`,
+  squash, merge, encerramento de issues e remoção de `dev` continua obrigatório.
+
+As seções abaixo são histórico e não substituem o estado vigente acima.
+
+## Histórico — caso 10 verde, 2026-09-02 07:30 BRT
 
 - Produto publicado em `dev`: `01eeaf6132045aa3cc8a1b3e9dc9cbffe48abac1`.
 - Frontend e backend Railway: `SUCCESS` no SHA exato.

@@ -19,6 +19,7 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
+from app.db.candidate_decision_models import CandidateDecisionState
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.models import DocumentoLicitatorio
 from app.services.ingestion import IngestionService
@@ -502,10 +503,9 @@ def create_domain_tools(
             }
 
         if estrategia == "auto":
-            if bundle.paginas_processadas <= 20:
-                estrategia = "full_context"
-            else:
-                estrategia = "rag"
+            # Automatic reads must use an implemented retrieval strategy.
+            # full_context already bounds the source returned to the AGY turn.
+            estrategia = "full_context"
 
         if estrategia == "rag":
             return {
@@ -1169,12 +1169,12 @@ def create_domain_tools(
             except Exception as e:
                 logger.warning(f"Falha no with_structured_output: {e}. Fazendo fallback para raw JSON.")
                 # Tentativa via LLM com parse fallback
-                resposta = llm.chat([
+                resposta = llm.invoke([
                     {"role": "system", "content": "Você é um assistente especializado em extração de preços de editais. Retorne um JSON estrito com uma lista 'itens' contendo: descricao, quantidade, unidade, valor_unitario, valor_total, modo_adjudicacao, e evidence_quote."},
                     {"role": "user", "content": prompt}
                 ])
                 
-                texto_resp = resposta.get("content", resposta) if isinstance(resposta, dict) else str(resposta)
+                texto_resp = resposta.content
                 
                 try:
                     if "```json" in texto_resp:
@@ -1186,7 +1186,10 @@ def create_domain_tools(
                     itens_extraidos = parsed_json.get("itens", [])
                     
                     # Enforce schema on fallback
-                    itens_validados = ItensList(itens=itens_extraidos)
+                    itens_validados = ItensList(
+                        resumo_contextual=parsed_json.get("resumo_contextual", ""),
+                        itens=itens_extraidos,
+                    )
                     itens_extraidos = [i.model_dump() for i in itens_validados.itens]
                 except Exception as ex:
                     logger.warning(f"Falha ao parsear JSON fallback da extração: {ex}")
@@ -1376,8 +1379,8 @@ def create_domain_tools(
         parsed = None
         for attempt in range(2):
             try:
-                resposta = llm.chat([{"role": "user", "content": prompt}])
-                texto = resposta.get("content", resposta) if isinstance(resposta, dict) else str(resposta)
+                resposta = llm.invoke([{"role": "user", "content": prompt}])
+                texto = resposta.content
                 
                 if "```json" in texto:
                     texto = texto.split("```json")[1].split("```")[0].strip()
