@@ -3,7 +3,26 @@
 Atualize este arquivo antes de cada mudança relevante. Ele deve permitir que um
 agente sem contexto continue imediatamente caso o agente atual fique sem quota.
 
-## Retomada Windows — 2026-09-02, caso 10 ainda em correção
+## Estado vigente — caso 10 verde, 2026-09-02 07:30 BRT
+
+- Produto publicado em `dev`: `01eeaf6132045aa3cc8a1b3e9dc9cbffe48abac1`.
+- Frontend e backend Railway: `SUCCESS` no SHA exato.
+- Caso 10 isolado: **`1 passed (29.1s)`**, incluindo modal fechado antes e
+  depois do reload, POST de escolha 200, mesmo turno e estado durável `completed`.
+- Conversa verde preservada: `20328698-eb1d-48f5-9cf7-92a0c58f8474`;
+  turno `7e98348ea73e4f45b56259f7803e8bb9`;
+  resposta persistida: `DECISÃO REGISTRADA`.
+- Regressão frontend: `65 passed`; build verde; repros TDD vermelhos antes das
+  correções e verdes depois. Não houve novo corte backend nesta retomada.
+- Handoff de saída: [wave2-case10-complete-handoff.md](wave2-case10-complete-handoff.md).
+  **Encerrar aqui. Casos 11–14 somente na próxima conversa.**
+- Nenhum code review, squash, merge ou alteração de `main`; nenhum encerramento
+  de issue nesta etapa. O gate manual antes da integração continua obrigatório.
+
+As seções seguintes preservam a investigação histórica; não substituem este
+estado vigente nem autorizam repetir trabalho já concluído.
+
+## Retomada Windows — investigação e correção do caso 10
 
 - Checkout isolado: `E:/gusta/Antigravity Projects/inteligencia_licitacoes_ia_case10_20260902`,
   baseado em `c471f9ea1473f481e78d626e800d93c5b3bedf9f`, que já estava publicado.
@@ -26,8 +45,8 @@ agente sem contexto continue imediatamente caso o agente atual fique sem quota.
 - TDD: repro SSE vermelho (`checkpoint` em vez de `analisando`) → verde;
   quatro cenários de hidratação vermelhos → verdes. Suíte frontend relacionada:
   `65 passed`; build verde; `git diff --check` limpo.
-- Próximo passo: publicar este corte em `dev`, confirmar os dois deploys no SHA
-  exato e repetir somente o caso 10. Quando verde, registrar evidência e encerrar.
+- Corte publicado em `01eeaf6`; os dois deploys e o caso 10 ficaram verdes,
+  conforme o estado vigente acima. Não há próximo trabalho nesta conversa.
 
 ## Objetivo
 
