@@ -3,8 +3,59 @@
 Atualize este arquivo antes de cada mudança relevante. Ele deve permitir que um
 agente sem contexto continue imediatamente caso o agente atual fique sem quota.
 
-## Estado vigente — caso 11: delegação e atribuição pelo hook público, 2026-09-02
+## Estado vigente — caso 12: ferramentas documentais expostas ao pai, 2026-09-02
 
+- Publicado continua `83221ef8d974388df2d38a71a916ce54294e5322`: caso 11 verde,
+  caso 12 vermelho por timeout; IDs e artefatos detalhados no histórico abaixo.
+- Repro atualizado no seam AGY real: provedor externo double repete a leitura
+  enquanto a ferramenta estiver no menu do pai, ignorando a rejeição do hook.
+  Os prompts exatos de 11 e 12 ficaram vermelhos (`2 failed`, 8,26 s), sem filha.
+  Isso prova que rejeição textual não limita as opções do modelo; não prova por
+  si só que cada tentativa da rodada Railway chegou a executar a ferramenta.
+- Wheels oficiais Windows/Linux 0.1.8 comparados: zero arquivos Python diferentes.
+  Artefatos de comparação em `case12-83221ef-20260902-191830/sdk-comparison/`.
+- Correção local: em comandos diretos de análise profunda, o pai recebe somente
+  seleção de candidato e capacidades AGY; a filha mantém o conjunto documental.
+  O SDK exige o registro compartilhado e volta a expor tools da filha mesmo após
+  filtrar HarnessConfig. Esse experimento foi removido. A política está agora em
+  `_DeepAnalysisInference`, dentro da implementação do Maestro: filtra apenas as
+  definições de ferramentas nas chamadas do pai, identificado pela capacidade
+  `invoke_subagent` (filhas não a possuem). Mensagens, resultados, opções restantes
+  e execução continuam no mesmo RouterLLM/AGY. Sem mudança no contrato público,
+  no bridge HTTP ou no loop do SDK. Repros reais: `6 passed` (21,98 s).
+- Suíte backend focada: `73 passed, 5 skipped` em 42,40 s; contrato congelado
+  aprovado e `git diff --check` limpo. Nada deste corte foi publicado ainda.
+  Próximo: publicar, validar ambos os deployments pelo SHA e repetir caso 12;
+  repetir 11 depois, pois o novo corte afeta ambos. Casos 13–14/revisão pendentes.
+
+## Histórico — caso 11: delegação e atribuição pelo hook público, 2026-09-02
+
+- Corte publicado: `83221ef8d974388df2d38a71a916ce54294e5322`. Frontend e backend
+  Railway SUCCESS no SHA completo, deployments `fae00dfb-5192-4e5f-9f3c-de0872454c16`
+  e `d2df07a2-52aa-4536-a57a-e234978af281`, antes do E2E.
+- Caso 11 iniciado às 19:14 BRT, prazo normal e conversas preservadas. Artefatos:
+  `frontend/test-results/case11-83221ef-20260902-191417/`. **1 passed (3.1m)**,
+  incluindo resposta única, filha visível e persistência após reload. Conversa
+  `5daa8ed5-23ce-4995-a7e3-2e5b3bbf69c5`, pai `66f6938e2cb343dcb686b326d11fa804`,
+  filha `45adc7b8a2b24661a101eecfe7bf2a5a`; ambos `completed` às 19:17:19 BRT.
+  Atividade e chat públicos preservados na pasta da rodada. Próximo: caso 12.
+- Limite do verde do caso 11: a resposta final relata ausência de arquivos nos
+  candidatos consultados e divergência entre candidato pedido pelo pai (104) e
+  candidato analisado pela filha (101). Essas são afirmações do modelo, não uma
+  auditoria independente de seus argumentos. O E2E prova término, UI e persistência,
+  mas não exige citações verificadas nem valida a qualidade documental. Registrar
+  essa limitação na aceitação manual; não declarar análise substantiva completa.
+- Caso 12 iniciado no mesmo SHA; artefatos
+  `frontend/test-results/case12-83221ef-20260902-191830/`.
+  **1 failed (4.7m)**: composer desabilitado por 240 s; conversa
+  `aa340380-6f59-436f-933a-f116a9b3cc33`, pai `9d30d5ab901b4ba78861976c3193c923`,
+  já `stopped` às 19:23:16 BRT quando inspecionado. Histórico vazio, nenhuma filha
+  pública. Atividade/chat e trace preservados; nenhum turno de teste ativo.
+  As tentativas de ler/extrair podem ter sido bloqueadas pelo hook (a projeção
+  atual não distingue isso). Investigar obediência à rejeição, diferenças do SDK
+  e destino do proxy antes de concluir que as ferramentas realmente executaram.
+  Painel Railway no navegador interno não está autenticado; statuses GitHub
+  confirmam ambos os deployments no SHA. Casos 13–14 ainda não iniciados.
 - Corte frontend `3795c27106bb1e00719a21295a9125e71f525319` publicado em `dev`;
   frontend/backend Railway SUCCESS antes do E2E. Deployments
   `3745950e-941b-4664-a715-e5308f609f3f` e `37ef7107-113f-404b-add2-8cfd09b35888`.

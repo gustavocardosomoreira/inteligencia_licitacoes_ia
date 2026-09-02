@@ -160,6 +160,35 @@ def default_agent_skills_path() -> str:
     return str((Path(__file__).resolve().parents[1] / "skills").resolve())
 
 
+class _DeepAnalysisInference:
+    """Agent-owned tool visibility for the pinned AGY shared tool registry.
+
+    AGY 0.1.8 registers child custom tools on the parent too. Limit the parent's
+    inference menu without changing the child menu, model output, or SDK loop.
+    Only the parent has invoke_subagent: nested children are disabled in config.
+    """
+
+    def __init__(self, router: Any, document_tool_names: set[str]):
+        self.router = router
+        self.document_tool_names = document_tool_names
+
+    def _options(self, options: Dict[str, Any]) -> Dict[str, Any]:
+        tools = options.get("tools") or []
+        if not any(tool.get("function", {}).get("name") == "invoke_subagent" for tool in tools):
+            return options
+        return {**options, "tools": [
+            tool for tool in tools
+            if tool.get("function", {}).get("name") not in self.document_tool_names
+        ]}
+
+    async def ainvoke(self, messages, **options):
+        return await self.router.ainvoke(messages, **self._options(options))
+
+    async def astream_raw(self, messages, **options):
+        async for chunk in self.router.astream_raw(messages, **self._options(options)):
+            yield chunk
+
+
 class WorkspaceAgentRuntime:
     """AGY-backed runtime for one workspace turn.
 
@@ -382,21 +411,29 @@ class WorkspaceAgentRuntime:
         validate_saved_agent_conversation_id(saved_id)
         if turn_control is None:
             turn_control = turn_execution_registry.get(context.metadata.get("turn_id"))
-        bridge = self._bridge_factory(router=self.llm, model="router-maestro")
         response = None
         response_consumer = None
         main_trajectory_id: Optional[str] = None
         pending_subagent_launch = False
         child_trajectory_parents: dict[str, str] = {}
         subagent_launch_requested = False
-        # Enforce only direct deep-analysis commands, not mentions/questions or
-        # negated requests. AGY still selects the candidate and launches the child.
+        # Direct deep-analysis commands give the parent only candidate selection
+        # tools; document work belongs to the child. Other turns keep all tools.
         explicit_deep_analysis = bool(re.match(
             r"\s*(?:por\s+favor[,;:]?\s+)?(?:fa[çc]a|execute|realize|inicie)"
             r"\s+(?:uma\s+)?an[áa]lise\s+profunda\b",
             context.user_message or "",
             flags=re.IGNORECASE,
         ))
+        inference = self.llm
+        if explicit_deep_analysis:
+            inference = _DeepAnalysisInference(self.llm, {
+                tool.__name__ for tool in tools
+                if getattr(tool, "__name__", None) not in {
+                    "listar_candidatos", "obter_detalhes_candidato",
+                }
+            })
+        bridge = self._bridge_factory(router=inference, model="router-maestro")
 
         async def allow_one_subagent_launch_per_turn(tool_call: agy_types.ToolCall):
             nonlocal subagent_launch_requested, pending_subagent_launch
@@ -407,20 +444,6 @@ class WorkspaceAgentRuntime:
                 getattr(tool_call, "name", None),
             )
             if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
-                if (explicit_deep_analysis and not subagent_launch_requested
-                        and tool_name in {
-                            "ler_documento", "extrair_tabela_de_precos",
-                            "comparar_candidato", "buscar_evidencias_preco", "buscar_pncp",
-                        }):
-                    return agy_types.HookResult(
-                        allow=False,
-                        message=(
-                            "Delegate this deep-analysis request to deep-document-analysis "
-                            "using start_subagent before reading documents or expanding "
-                            "the parent research. Select the candidate from the workspace "
-                            "directory or its details, then let the child analyze its files."
-                        ),
-                    )
                 return agy_types.HookResult(allow=True)
             if subagent_launch_requested:
                 return agy_types.HookResult(

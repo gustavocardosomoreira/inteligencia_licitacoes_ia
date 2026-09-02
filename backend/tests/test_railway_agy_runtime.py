@@ -620,35 +620,41 @@ async def test_real_agy_deep_analysis_allows_only_one_subagent_launch_per_parent
 
 
 class _ExpansionFirstDeepAnalysisRouter(_PromptDirectedDeepAnalysisRouter):
-    """The provider first ignores the deep-path prompt, as observed on Railway."""
+    """The provider repeats an offered document tool even after hook rejection."""
 
     def __init__(self):
         super().__init__()
-        self.parent_lookup_attempted = False
+        self.parent_lookup_attempts = 0
 
     async def astream_raw(self, messages, **kwargs):
-        if "invoke_subagent" in self._tool_names(kwargs) and not self.subagent_launched:
-            if not self.parent_lookup_attempted:
-                self.parent_lookup_attempted = True
+        tool_names = self._tool_names(kwargs)
+        if ("invoke_subagent" in tool_names and "ler_documento" in tool_names
+                and not self.subagent_launched):
+            self.parent_lookup_attempts += 1
+            if self.parent_lookup_attempts <= 2:
                 self.decisions.append("parent_read_attempt")
-                yield self._tool_chunk("ler_documento", "parent-read-before-delegation", {})
+                yield self._tool_chunk("ler_documento", f"parent-read-{self.parent_lookup_attempts}", {})
                 return
-            last_content = str(getattr(messages[-1], "content", ""))
-            if "Delegate this deep-analysis request" not in last_content:
-                yield self._text_chunk("PARENT_ONLY: continuing document research without a child")
-                return
-            self.decisions.append("blocked_parent_lookup")
+            yield self._text_chunk("PARENT_ONLY: continuing document research without a child")
+            return
         async for chunk in super().astream_raw(messages, **kwargs):
             yield chunk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("user_message", [
+    "Faça análise profunda de um candidato promissor nesta conversa e apresente o resultado final com citações.",
+    "Faça análise profunda de um candidato e mostre o progresso da trajetória filha.",
+])
 async def test_real_agy_explicit_deep_analysis_blocks_parent_read_before_delegation(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, user_message
 ):
     monkeypatch.setattr("app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy"))
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
     router = _ExpansionFirstDeepAnalysisRouter()
+
+    def listar_candidatos():
+        return [{"id": "cand-1", "arquivos": ["ata.pdf"]}]
 
     def ler_documento():
         return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
@@ -659,8 +665,8 @@ async def test_real_agy_explicit_deep_analysis_blocks_parent_read_before_delegat
         descricao_necessidade="aquisição de materiais",
         criterios={},
         maestro_instructions="",
-        user_message="Faça análise profunda de um candidato promissor nesta conversa e apresente o resultado final com citações.",
-        tools=[ler_documento],
+        user_message=user_message,
+        tools=[listar_candidatos, ler_documento],
     )
     context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
     events = await asyncio.wait_for(_collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15)
