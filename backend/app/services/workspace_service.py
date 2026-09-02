@@ -2385,6 +2385,7 @@ class WorkspaceService:
             content = getattr(msg, "content", None) if hasattr(msg, "content") else (msg.get("content") if isinstance(msg, dict) else None)
             candidate_id = getattr(msg, "candidate_id", None) if hasattr(msg, "candidate_id") else (msg.get("candidate_id") if isinstance(msg, dict) else None)
             reasoning = getattr(msg, "reasoning", None) if hasattr(msg, "reasoning") else (msg.get("reasoning") if isinstance(msg, dict) else None)
+            turn_id = getattr(msg, "turn_id", None) if hasattr(msg, "turn_id") else (msg.get("turn_id") if isinstance(msg, dict) else None)
 
             chat_item = WorkspaceChat(
                 workspace_id=workspace_id,
@@ -2393,6 +2394,7 @@ class WorkspaceService:
                 role=role,
                 content=content,
                 reasoning=reasoning if role == "assistant" else None,
+                turn_id=turn_id if role == "assistant" else None,
             )
             db.add(chat_item)
             new_chats.append(chat_item)
@@ -2403,4 +2405,3 @@ class WorkspaceService:
 
         db.refresh(ws)
         return new_chats
-
