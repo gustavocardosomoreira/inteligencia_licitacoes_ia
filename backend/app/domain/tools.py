@@ -55,6 +55,7 @@ def create_domain_tools(
     file_enrichment_svc = FileEnrichmentService(pncp_client=pncp_client, db=db)
     price_evidence_svc = PriceEvidenceService()
     decision_svc = CandidateDecisionService()
+    document_extraction_cache: Dict[tuple[int, str, int, str], Dict[str, Any]] = {}
 
     memory_categories = {
         "especificacao",
@@ -425,9 +426,16 @@ def create_domain_tools(
         if not file_path or not os.path.exists(file_path):
             return {"status": "erro", "erro": f"Arquivo {file_id} não pôde ser baixado para candidato {cand_id}."}
 
-        # Extract text using universal extraction (handles PDFs and ZIPs)
+        # Extract text using universal extraction (handles PDFs and ZIPs). The
+        # same bound tool set is shared by the parent and deep-analysis child
+        # for one turn, so repeated reads of the exact local document can reuse
+        # the extraction work without introducing persistent cross-turn state.
         from app.services.pdf_extraction import extrair_de_arquivo
-        extraction = extrair_de_arquivo(file_path)
+        extraction_key = (cand_id, source_type, file_id, file_path)
+        extraction = document_extraction_cache.get(extraction_key)
+        if extraction is None:
+            extraction = extrair_de_arquivo(file_path)
+            document_extraction_cache[extraction_key] = extraction
         texto = extraction.get("texto", "")
         paginas = extraction.get("paginas_processadas", 0)
         ocr = extraction.get("ocr_aplicado", False)

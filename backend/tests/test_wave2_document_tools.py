@@ -80,6 +80,47 @@ def test_extraction_uses_the_runtime_router_and_verifies_source_prices(document_
     assert len(provider_calls) == 1
 
 
+def test_price_extraction_reuses_document_text_read_earlier_in_the_same_tool_session(
+    document_tools, monkeypatch
+):
+    tools, candidate_id, _ = document_tools
+    from app.services import pdf_extraction
+
+    original_extract = pdf_extraction.extrair_de_arquivo
+    extraction_calls = []
+
+    def counting_extract(path):
+        extraction_calls.append(path)
+        return original_extract(path)
+
+    def completion(**kwargs):
+        return litellm.ModelResponse(choices=[{"message": {"role": "assistant", "content": json.dumps({
+            "itens": [{
+                "descricao": "Papel A4", "quantidade": 10, "unidade": "resma",
+                "valor_unitario": 20, "valor_total": 200, "modo_adjudicacao": "Por Item",
+                "evidence_quote": "Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.",
+            }],
+        })}}])
+
+    monkeypatch.setattr(pdf_extraction, "extrair_de_arquivo", counting_extract)
+    monkeypatch.setattr(litellm, "completion", completion)
+
+    first = tools["ler_documento"](
+        candidate_id=candidate_id,
+        arquivo="compra__1",
+        pergunta="Quais preços aparecem no documento?",
+        estrategia="full_context",
+    )
+    second = tools["extrair_tabela_de_precos"](
+        candidate_id=candidate_id,
+        arquivo="compra__1",
+    )
+
+    assert first["status"] == "sucesso"
+    assert second["status"] == "sucesso"
+    assert len(extraction_calls) == 1
+
+
 def test_extracted_candidate_can_be_compared_with_the_runtime_router(document_tools, monkeypatch):
     tools, candidate_id, _ = document_tools
     responses = iter([
