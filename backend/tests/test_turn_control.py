@@ -195,7 +195,7 @@ async def test_live_interaction_exposes_at_most_three_user_options():
     ) is True
     result = await hook_task
     assert result.responses[0].selected_option_ids == ["1"]
-    assert result.responses[0].freeform_response == "1"
+    assert result.responses[0].freeform_response == ""
 
 
 @pytest.mark.asyncio

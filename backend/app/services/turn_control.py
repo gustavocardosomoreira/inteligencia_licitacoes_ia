@@ -129,10 +129,11 @@ class TurnControl:
         elif answer is not None:
             freeform = answer
         else:
-            # The local AGY harness consumes the selected numeric index, but
-            # some provider paths only continue when the answer also carries
-            # a textual value. Preserve both representations at this boundary.
-            freeform = selected[0] if selected else ""
+            # A selected option and a write-in answer are distinct SDK inputs.
+            # Sending the numeric option id as both makes the tool result
+            # ambiguous (for example, ``A1: Rapidez, 1``) and can cause the
+            # provider to reopen the same checkpoint.
+            freeform = ""
         if not isinstance(freeform, str):
             freeform = str(freeform)
         future.set_result(

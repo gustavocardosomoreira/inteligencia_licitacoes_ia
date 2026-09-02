@@ -261,6 +261,127 @@ async def _collect(stream):
     return [event async for event in stream]
 
 
+class _RepeatedChoiceCheckpointRouter:
+    """Provider boundary double for the Railway duplicate-checkpoint failure."""
+
+    def __init__(self):
+        self.calls = []
+        self.model_results = []
+
+    @staticmethod
+    def _question_chunk(call_id):
+        return {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": "ask_question",
+                                    "arguments": json.dumps(
+                                        {
+                                            "questions": [
+                                                {
+                                                    "question": "Qual prioridade?",
+                                                    "options": ["Rapidez", "Precisão"],
+                                                    "is_multi_select": False,
+                                                }
+                                            ]
+                                        }
+                                    ),
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        self.model_results.extend(
+            str(message.content)
+            for message in messages
+            if isinstance(message, AIMessage) and message.content
+        )
+        call_number = len(self.calls)
+        if call_number == 1:
+            yield self._question_chunk("call-question-1")
+            return
+
+        if call_number == 2 and "A1: Rapidez, 1" in self.model_results:
+            # This is the exact ambiguous transcript observed before Railway
+            # opened the same checkpoint again with a fresh application id.
+            yield self._question_chunk("call-question-2")
+            return
+
+        yield {
+            "choices": [
+                {
+                    "delta": {"role": "assistant", "content": "DECISÃO REGISTRADA"},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
+@pytest.mark.asyncio
+async def test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoint(
+    tmp_path, monkeypatch
+):
+    """A selected option is one answer, not an option plus a write-in answer."""
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _RepeatedChoiceCheckpointRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    control = TurnControl("harness-hitl", "turn-hitl")
+    context = AgentInputContext(
+        workspace_id="harness-hitl",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Pergunte uma vez e continue.",
+        metadata={"system_prompt": "Pergunte uma vez e continue."},
+    )
+    events = []
+
+    async def run_turn():
+        async for event in runtime.stream_run(context, turn_control=control):
+            events.append(event)
+            if (
+                event.event_type is AgentEventType.CHECKPOINT
+                and event.payload.get("checkpoint_id")
+            ):
+                accepted = await control.answer(
+                    event.payload["checkpoint_id"],
+                    selected_option_ids=["1"],
+                )
+                assert accepted is True
+
+    await asyncio.wait_for(run_turn(), timeout=15)
+
+    checkpoints = [
+        event
+        for event in events
+        if event.event_type is AgentEventType.CHECKPOINT
+        and event.payload.get("checkpoint_id")
+    ]
+    assert len(checkpoints) == 1
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "DECISÃO REGISTRADA"
+        for event in events
+    )
+
+
 def test_security_projection_allow_lists_all_private_runtime_payloads():
     private_values = (
         "Bearer top-secret",

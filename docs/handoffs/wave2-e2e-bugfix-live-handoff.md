@@ -12,6 +12,19 @@ Corrigir, na branch `dev`, as regressões cobertas pelos 14 testes Playwright em
 Não rodar code review em loop. Ao terminar a onda, fazer um único passe
 independente Standards + Spec; aplicar apenas achados sustentados e parar.
 
+## Ordem terminal desta conversa
+
+Determinação explícita do usuário: **terminar somente o caso 10 e fazer handoff
+imediatamente depois que ele ficar verde**. Atualizar este documento com o SHA,
+o repro, a correção, os testes e a evidência Railway; então criar o handoff para
+uma conversa limpa e encerrar. O caso 11 e os seguintes pertencem à próxima
+conversa, mesmo que ainda haja contexto ou quota disponível.
+
+O objetivo posterior continua sendo fechar todas as issues abertas do
+repositório, não apenas a Wave 2. A fila-mestra e os gates estão em
+`docs/handoffs/repository-open-issues-closure-plan.md`; carregá-la somente após
+o handoff do caso 10.
+
 ## Estado atual (2026-09-01)
 
 - Worktree: `E:\gusta\Antigravity Projects\inteligencia_licitacoes_ia_dev`
@@ -304,4 +317,80 @@ Resultados Railway no commit `80bcf02`:
 - No Railway `bf3ea5d`, o modal deixou de reaparecer, mas a resposta pós-hook ainda não veio. O trace confirmou body correto `selected_option_ids:["1"]`. A inspeção do SDK mostrou que ele converte o ID em índice; a comparação com execuções anteriores mostrou que este harness só continuou quando também recebeu conteúdo livre. `TurnControl.answer()` agora preserva ambas as representações, usando o primeiro ID selecionado como fallback textual quando não há resposta livre. TDD vermelho/verde; HITL/SSE: `16 passed`.
 - Frontend e backend Railway do commit exato `80bcf02` estão em `SUCCESS`.
 
-Próximo passo exato: publicar o fallback textual compatível, aguardar Railway no commit exato e repetir o caso 10 determinístico. Se verde, seguir aos casos 11–14. Ainda não executar a revisão independente até todos os casos e correções desta onda terminarem.
+Próximo passo exato: publicar o fallback textual compatível, aguardar Railway no commit exato e repetir o caso 10 determinístico. Se verde, atualizar este arquivo, gerar um handoff para uma conversa limpa e parar. Os casos 11–14 começam somente nessa próxima conversa. Ainda não executar a revisão independente até todos os casos e correções desta onda terminarem.
+
+### Continuação do caso 10 após `7edc933`
+
+- O fallback textual foi publicado em `7edc933` e o Railway confirmou frontend e
+  backend em `SUCCESS` para o commit exato. O corte posterior `0b12727` corrigiu
+  somente a associação do turno do assistente e também foi implantado com sucesso.
+- A repetição isolada do caso 10 ainda falhou. O primeiro checkpoint apareceu com
+  `Qual prioridade?`, opções `Rapidez`/`Precisão`, e o POST da escolha retornou 200
+  no mesmo turno com `selected_option_ids:["1"]`.
+- O trace mostrou que o provedor concluiu uma segunda chamada, mas abriu novamente
+  a mesma pergunta com um novo `checkpoint_id`; por isso o assistant permaneceu
+  vazio e o runner expirou após 240 s. O 404 e `context canceled` posteriores são
+  efeitos do teardown.
+- Um probe local com o agente AGY real mostrou que a representação dupla vira o
+  resultado de tool `A1: Rapidez, 1`; o mesmo harness consegue continuar quando o
+  modelo tolera esse formato, portanto a serialização dupla isolada não explica
+  todos os provedores. A captura Railway, porém, torna falsificável a sensibilidade
+  do provedor ao resultado ambíguo.
+- Está sendo criado um repro curto no seam real
+  `WorkspaceAgentRuntime + RouterLLMBridge + Agent`, substituindo somente o modelo
+  externo. Ele repete o checkpoint quando recebe `A1: Rapidez, 1` e exige que uma
+  escolha produza um único checkpoint seguido de `DECISÃO REGISTRADA`. A primeira
+  execução atingiu o SDK mas usou o wire shape incorreto para opções; a fixture foi
+  corrigida para strings. A execução seguinte alcançou a pergunta real e revelou
+  também o evento genérico `WAITING_FOR_USER`, sem `checkpoint_id`; o driver passa
+  a responder e contar somente checkpoints com handle de aplicação antes de medir
+  a duplicação. O primeiro detector procurou um `ToolMessage`, mas o resultado do
+  hook atravessa o bridge como mensagem de assistente (`A1: Rapidez, 1`), conforme
+  o probe real anterior; a fixture foi alinhada a esse formato. Nenhuma mudança de
+  produto havia sido feita nesse ponto. O repro correto ficou vermelho em 2,9 s
+  com dois checkpoints respondíveis em vez de um. A correção mínima em andamento
+  separa escolha estruturada de resposta livre: `selected_option_ids` continua
+  carregando a escolha e `freeform_response` só é preenchido por texto realmente
+  enviado pelo usuário. O mesmo repro AGY real ficou verde em 2,3 s após essa
+  mudança; a asserção unitária antiga que exigia o ID duplicado como texto livre
+  foi alinhada ao contrato corrigido.
+- A primeira suíte backend ampliada após o green teve `55 passed, 5 skipped` e
+  uma falha independente em
+  `test_workspace_runtime_reuses_persisted_sdk_identity_after_restart`: o teste
+  fixa `E:/agy-test-storage`, que é relativo sob `pathlib` no Linux desta cópia.
+  Não expandir o caso 10 para essa fixture Windows; rerodar o conjunto excluindo
+  somente esse baseline e manter a evidência explícita.
+- Verificação local focada concluída: backend `55 passed, 5 skipped, 1 deselected`
+  ao excluir somente o baseline Windows acima; frontend
+  `MaestroRuntimeAdapter + AgentChatWindow + ReasoningAccordion` ficou em
+  `60 passed`. Próximo: revisar o diff, commit/push em `dev`, aguardar o Railway
+  no SHA exato e repetir somente o caso 10.
+
+Próximo passo exato atualizado: commit/push deste corte em `dev`, validar frontend
+e backend Railway no SHA exato e repetir somente o caso 10. Quando verde,
+completar este handoff, criar a conversa limpa e encerrar conforme a ordem
+terminal acima.
+
+## Gate manual obrigatório antes da integração em `main`
+
+Quando os casos 10–14 estiverem verdes, congelar o SHA de `dev`, executar as
+suítes locais focadas e fazer o único passe independente Standards + Spec
+previsto para a onda. Em seguida, **parar e entregar ao usuário uma checklist
+de testes locais**.
+
+O usuário executará esses testes no próprio ambiente e dará feedback. E2E
+Railway verde, testes automatizados verdes e code review não substituem essa
+aceitação. Somente uma aprovação explícita do usuário depois dos testes locais
+autoriza:
+
+1. consolidar os commits `main..dev` por squash;
+2. integrar o resultado em `main`;
+3. publicar e validar o SHA definitivo de `main` no Railway;
+4. fechar as issues Wave 2 restantes com evidência do SHA permanente;
+5. remover a branch remota `dev`, depois de confirmar que `main` contém toda a
+   árvore de produto validada.
+
+Se o usuário encontrar qualquer regressão, continuar as correções em `dev`,
+repetir somente os testes afetados e apresentar novamente a checklist. Não
+fazer squash, merge, force-push ou exclusão de branch enquanto essa aprovação
+manual estiver pendente.
