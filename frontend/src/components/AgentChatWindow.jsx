@@ -43,7 +43,10 @@ export function activityForAssistantMessage(messages, message, activity) {
   if (message?.role !== 'assistant' || !Array.isArray(activity)) return [];
 
   const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id;
-  if (turnId) return activity.filter((item) => item?.turn_id === turnId);
+  if (turnId) return activity.filter((item) => item?.turn_id === turnId
+    || (item?.parent_turn_id === turnId
+      && item.trajectory_kind === 'child'
+      && item.trajectory_attribution === 'verified'));
 
   const assistantMessages = (Array.isArray(messages) ? messages : [])
     .filter((entry) => entry?.role === 'assistant');

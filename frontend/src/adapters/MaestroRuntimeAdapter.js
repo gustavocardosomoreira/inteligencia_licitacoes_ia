@@ -633,7 +633,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     const projectedActivity = hydrateWorkspaceTurnActivity(nextActivity).activity;
     const byStep = new Map();
     projectedActivity.forEach((item) => {
-      const key = `${item.turn_id || item.id}:${item.step_id}`;
+      const key = `${item.turn_id || item.id}:${item.trajectory_id || 'main'}:${item.step_id}`;
       byStep.set(key, item);
     });
     const safeActivity = Array.from(byStep.values()).sort((left, right) => {

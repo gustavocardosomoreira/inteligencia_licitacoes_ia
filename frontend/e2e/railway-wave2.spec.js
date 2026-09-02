@@ -217,13 +217,24 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     expect(toolLabels, 'ler_documento entrou em loop').toBeLessThanOrEqual(8);
     await expect(pill.getByTestId('subagent-trajectory').first()).toBeVisible();
 
+    const renderedAnswer = (await assistant.innerText()).trim();
+    const turnId = await pill.getAttribute('data-turn-id');
     const persisted = await page.request.get(
       `/api/workspace/${workspaceId}/conversations/${conversation.id}/chat`,
     );
     expect(persisted.ok()).toBeTruthy();
     const history = await persisted.json();
     const persistedAssistant = [...history.messages].reverse().find((message) => message.role === 'assistant');
-    expect(persistedAssistant?.content.trim()).toBe((await assistant.innerText()).trim());
+    expect(persistedAssistant?.content.trim()).not.toBe('');
+    expect(persistedAssistant?.turn_id).toBe(turnId);
+    // The API stores Markdown; compare the user's rendered answer across a
+    // reload instead of comparing Markdown source with its plain-text DOM.
+    await reloadConversation(page, conversation);
+    await expect(assistantMessages(page)).toHaveCount(1);
+    expect((await assistantMessages(page).first().innerText()).trim()).toBe(renderedAnswer);
+    const reloadedPill = reasoningPills(page).last();
+    await expect(reloadedPill).toHaveAttribute('data-turn-id', turnId);
+    await expect(reloadedPill.getByTestId('subagent-trajectory').first()).toBeVisible();
   });
 
   test('12. relação pai/filho só aparece quando verificada', async ({ page }) => {

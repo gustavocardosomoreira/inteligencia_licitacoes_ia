@@ -3,7 +3,43 @@
 Atualize este arquivo antes de cada mudança relevante. Ele deve permitir que um
 agente sem contexto continue imediatamente caso o agente atual fique sem quota.
 
-## Estado vigente — caso 11 vermelho; checkpoint local, 2026-09-02 12:28 BRT
+## Estado vigente — caso 11: associação visual pai/filha, 2026-09-02 15:06 BRT
+
+- Checkpoint publicado por push normal em `dev`:
+  `faafb5fcf314308f436eb85705585c15857c833a`.
+- Frontend e backend Railway confirmados como `SUCCESS` no SHA completo antes
+  do E2E; deployments `00012458-a27d-4790-b0cf-641623321183` (frontend) e
+  `80e84b3d-56f6-48c5-9a1a-ae967a7ef7a7` (backend).
+- Caso 11 isolado iniciado com prazo normal, workspace E2E autorizado e
+  conversas preservadas. Artefatos novos em
+  `frontend/test-results/case11-faafb5f-20260902-145240/`.
+- Conversa `c7b49466-0211-4dd6-8253-244962aad83b`; turno principal
+  `0fa43670f50a43468af8ed09c7a9dd7a`. A projeção pública mostra uma filha
+  verificada. Ambos concluíram `completed` às 14:55:07 BRT, sem turno ativo.
+- E2E: `1 failed (2.7m)` na linha 218, filha ausente dentro do pill. A resposta
+  final e o composer chegaram antes do prazo; leitura foi observada. A API
+  persistiu a resposta, mas ela relata limitações por candidato 115 sem arquivos
+  e sugere candidato 103. Não declarar análise documental completa por esse texto.
+- Evidências `public-activity.json` e `public-chat.json` estão na pasta da rodada.
+- Novo repro HTTP → adapter → componente reais em
+  `frontend/src/components/AgentChatWindow.trajectories.test.jsx`: vermelho em
+  5,6 s (`expected 1 pill, got 2`). A filha usa seu próprio `turn_id`, e o filtro
+  da mensagem pai omitia `parent_turn_id` verificado. Correção mínima verde.
+- Segundo repro HTTP/SSE → chat real: vermelho com filha ausente quando pai e
+  filha compartilham step `response`. A chave de atualização agora inclui a
+  trajetória, preservando ambas as atividades. Dois repros verdes; regressão
+  frontend focada `67 passed`, build verde, `git diff --check` limpo.
+- Asserção de persistência do caso 11 corrigida: a API contém Markdown, portanto
+  compara-se texto renderizado antes/depois do reload, mantendo vínculo do mesmo
+  turno, resposta única e filha visível após recarga. A rodada preservada já
+  mostrou títulos/listas, que tornavam inválida a antiga comparação com Markdown.
+- Próximo: publicar esse corte frontend em `dev`, aguardar ambos os deploys pelo
+  SHA completo e repetir somente o caso 11 no prazo normal.
+- Checkout limpo antes da execução na branch `codex/wave2-case10-checkpoint`.
+  Outros checkouts preservados. Casos 12–14 ainda não iniciados; gate manual
+  de squash, integração/publicação em `main`, issues e remoção de `dev` mantido.
+
+## Histórico — caso 11 vermelho; checkpoint local, 2026-09-02 12:28 BRT
 
 - O usuário pediu handoff para um contexto limpo. Retomar pelo
   [handoff do caso 11](wave2-case11-document-tools-handoff.md).

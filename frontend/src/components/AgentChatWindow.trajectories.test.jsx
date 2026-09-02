@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { AgentChatWindow } from './AgentChatWindow';
+import { useWorkspaceStore } from '../store/workspaceStore';
+
+describe('chat with durable verified child activity', () => {
+  const initialState = useWorkspaceStore.getState();
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    useWorkspaceStore.setState({
+      ...initialState,
+      currentWorkspace: { id: 'workspace-test', descricao_necessidade: 'Equipamentos' },
+      activeThreadId: 'conversation-test',
+      threads: [{ id: 'conversation-test', title: 'Análise', messages: [], activity: [], turns: [] }],
+      showThinking: false,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useWorkspaceStore.setState(initialState, true);
+  });
+
+  it('keeps the verified child inside its parent answer pill after hydration', async () => {
+    const timestamp = '2026-09-02T17:55:07Z';
+    const projection = {
+      turns: [
+        { id: 'turn-parent', trajectory_id: 'turn-parent', trajectory_kind: 'main', outcome_status: 'completed' },
+        { id: 'turn-child', trajectory_id: 'child-public', trajectory_kind: 'child', parent_turn_id: 'turn-parent', outcome_status: 'completed' },
+      ],
+      activity: [
+        { id: 1, turn_id: 'turn-parent', event_type: 'tool', status: 'completed', summary: 'Documento lido.', metadata: { tool_name: 'ler_documento' }, created_at: timestamp },
+        { id: 2, turn_id: 'turn-child', parent_turn_id: 'turn-parent', trajectory_id: 'child-public', trajectory_kind: 'child', trajectory_attribution: 'verified', subagent_id: 'child-public', event_type: 'message', status: 'updated', summary: 'Resposta atualizada.', created_at: timestamp },
+      ],
+    };
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (String(url).includes('/activity?')) return Response.json(projection);
+      if (String(url).endsWith('/conversations/conversation-test/chat')) {
+        return Response.json({ messages: [
+          { id: 1, role: 'user', content: 'Analise o documento.', created_at: timestamp },
+          { id: 2, role: 'assistant', turn_id: 'turn-parent', content: 'Análise final com limitações.', created_at: timestamp },
+        ] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    render(<AgentChatWindow isOpen />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    await screen.findByText('Análise final com limitações.');
+    await screen.findByText('ler_documento concluída.');
+
+    await waitFor(() => expect(screen.getAllByTestId('reasoning-pill')).toHaveLength(1));
+    const parentPill = screen.getByTestId('reasoning-pill');
+    expect(parentPill.getAttribute('data-turn-id')).toBe('turn-parent');
+    expect(within(parentPill).getByTestId('subagent-trajectory').getAttribute('data-attribution')).toBe('verified');
+    expect(within(parentPill).getByRole('button', { name: /Trajetória filha/ })).toBeTruthy();
+  });
+  it('retains verified child activity when live parent and child share a response step', async () => {
+    const parent = { turn_id: 'turn-parent', trajectory_id: 'turn-parent', trajectory_kind: 'main', trajectory_attribution: 'verified' };
+    const child = { turn_id: 'turn-parent', trajectory_id: 'child-public', trajectory_kind: 'child', parent_turn_id: 'turn-parent', trajectory_attribution: 'verified' };
+    const frames = [
+      ['tool_call', { ...parent, activity_id: 1, step_id: 'tool:ler_documento', tool_name: 'ler_documento' }],
+      ['message', { ...parent, activity_id: 2, step_id: 'response', text: 'Analisando.', delta: false }],
+      ['message', { ...child, activity_id: 3, step_id: 'response', text: 'Resumo exclusivo da filha.', delta: false }],
+      ['message', { ...parent, activity_id: 2, step_id: 'response', text: 'Análise final do pai.', delta: false }],
+      ['pipeline_step', { ...parent, activity_id: 4, step_id: 'pipeline:agent_run', step: 'agent_run', status: 'completed' }],
+    ].map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('');
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [] });
+      if (String(url).endsWith('/conversations/conversation-test/chat')) return Response.json({ messages: [] });
+      if (String(url).endsWith('/chat/stream') && options.method === 'POST') {
+        return new Response(frames, { headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    await act(async () => { render(<AgentChatWindow isOpen />); });
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    fireEvent.change(screen.getByTestId('chat-composer-input'), { target: { value: 'Faça análise profunda.' } });
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await screen.findByText('Análise final do pai.');
+    await waitFor(() => expect(screen.getByTestId('chat-composer-input').disabled).toBe(false));
+
+    const parentPill = screen.getByTestId('reasoning-pill');
+    expect(parentPill.getAttribute('data-turn-id')).toBe('turn-parent');
+    expect(within(parentPill).getByTestId('subagent-trajectory').getAttribute('data-attribution')).toBe('verified');
+  });
+});
