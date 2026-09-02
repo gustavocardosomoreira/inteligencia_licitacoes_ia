@@ -389,9 +389,17 @@ class WorkspaceAgentRuntime:
         pending_subagent_launch = False
         child_trajectory_parents: dict[str, str] = {}
         subagent_launch_requested = False
+        # Enforce only direct deep-analysis commands, not mentions/questions or
+        # negated requests. AGY still selects the candidate and launches the child.
+        explicit_deep_analysis = bool(re.match(
+            r"\s*(?:por\s+favor[,;:]?\s+)?(?:fa[çc]a|execute|realize|inicie)"
+            r"\s+(?:uma\s+)?an[áa]lise\s+profunda\b",
+            context.user_message or "",
+            flags=re.IGNORECASE,
+        ))
 
         async def allow_one_subagent_launch_per_turn(tool_call: agy_types.ToolCall):
-            nonlocal subagent_launch_requested
+            nonlocal subagent_launch_requested, pending_subagent_launch
 
             tool_name = getattr(
                 getattr(tool_call, "name", None),
@@ -399,6 +407,20 @@ class WorkspaceAgentRuntime:
                 getattr(tool_call, "name", None),
             )
             if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
+                if (explicit_deep_analysis and not subagent_launch_requested
+                        and tool_name in {
+                            "ler_documento", "extrair_tabela_de_precos",
+                            "comparar_candidato", "buscar_evidencias_preco", "buscar_pncp",
+                        }):
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            "Delegate this deep-analysis request to deep-document-analysis "
+                            "using start_subagent before reading documents or expanding "
+                            "the parent research. Select the candidate from the workspace "
+                            "directory or its details, then let the child analyze its files."
+                        ),
+                    )
                 return agy_types.HookResult(allow=True)
             if subagent_launch_requested:
                 return agy_types.HookResult(
@@ -410,6 +432,9 @@ class WorkspaceAgentRuntime:
                     ),
                 )
             subagent_launch_requested = True
+            # AGY 0.1.8 may omit the launch from receive_steps(). The public
+            # decision hook still observes it before the child can execute.
+            pending_subagent_launch = True
             return agy_types.HookResult(allow=True)
 
         def events_for_stream_step(step: Any) -> list[AgentEvent]:

@@ -109,9 +109,13 @@ async def test_live_interaction_emits_generic_checkpoint_and_resumes_with_answer
             return None
 
         async def chat(self, _prompt):
+            from google.antigravity import hooks
             from google.antigravity import types
 
-            hook = self.config.hooks[0]
+            hook = next(
+                hook for hook in self.config.hooks
+                if isinstance(hook, hooks.OnInteractionHook)
+            )
             interaction = types.AskQuestionInteractionSpec(
                 questions=[
                     types.AskQuestionEntry(
@@ -131,7 +135,7 @@ async def test_live_interaction_emits_generic_checkpoint_and_resumes_with_answer
     task = asyncio.create_task(
         _collect(runtime.stream_run(_context("turn-input"), turn_control=control))
     )
-    pending = await control.input_ready()
+    pending = await asyncio.wait_for(control.input_ready(), timeout=5)
 
     assert pending["question"] == "Qual escopo?"
     assert pending["options"] == [{"id": "1", "label": "Completo"}]

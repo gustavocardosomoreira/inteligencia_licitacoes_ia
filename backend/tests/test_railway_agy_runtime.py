@@ -619,6 +619,101 @@ async def test_real_agy_deep_analysis_allows_only_one_subagent_launch_per_parent
     ), (router.decisions, messages)
 
 
+class _ExpansionFirstDeepAnalysisRouter(_PromptDirectedDeepAnalysisRouter):
+    """The provider first ignores the deep-path prompt, as observed on Railway."""
+
+    def __init__(self):
+        super().__init__()
+        self.parent_lookup_attempted = False
+
+    async def astream_raw(self, messages, **kwargs):
+        if "invoke_subagent" in self._tool_names(kwargs) and not self.subagent_launched:
+            if not self.parent_lookup_attempted:
+                self.parent_lookup_attempted = True
+                self.decisions.append("parent_read_attempt")
+                yield self._tool_chunk("ler_documento", "parent-read-before-delegation", {})
+                return
+            last_content = str(getattr(messages[-1], "content", ""))
+            if "Delegate this deep-analysis request" not in last_content:
+                yield self._text_chunk("PARENT_ONLY: continuing document research without a child")
+                return
+            self.decisions.append("blocked_parent_lookup")
+        async for chunk in super().astream_raw(messages, **kwargs):
+            yield chunk
+
+
+@pytest.mark.asyncio
+async def test_real_agy_explicit_deep_analysis_blocks_parent_read_before_delegation(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy"))
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _ExpansionFirstDeepAnalysisRouter()
+
+    def ler_documento():
+        return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
+
+    context = AgentInputContext(
+        workspace_id="harness-deep-analysis-parent-expansion",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="aquisição de materiais",
+        criterios={},
+        maestro_instructions="",
+        user_message="Faça análise profunda de um candidato promissor nesta conversa e apresente o resultado final com citações.",
+        tools=[ler_documento],
+    )
+    context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
+    events = await asyncio.wait_for(_collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15)
+
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("trajectory_kind") == "child"
+        and event.payload.get("parent_trajectory_id")
+        and "Achado: preço verificado" in event.payload.get("text", "")
+        for event in events
+    ), "Deep analysis must return findings attributed to the child trajectory"
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and "FINAL: análise profunda concluída" in event.payload.get("text", "")
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_message", [
+    "Leia o documento e resuma o preço.",
+    "Não faça análise profunda; leia somente este documento.",
+])
+async def test_real_agy_document_read_without_deep_request_stays_in_parent(
+    tmp_path, monkeypatch, user_message
+):
+    monkeypatch.setattr("app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy"))
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _ExpansionFirstDeepAnalysisRouter()
+
+    def ler_documento():
+        return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
+
+    context = AgentInputContext(
+        workspace_id="harness-parent-document-read",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="aquisição de materiais",
+        criterios={},
+        maestro_instructions="",
+        user_message=user_message,
+        tools=[ler_documento],
+    )
+    context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
+    events = await asyncio.wait_for(_collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15)
+
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and "PARENT_ONLY:" in event.payload.get("text", "")
+        for event in events
+    )
+    assert not any(event.payload.get("trajectory_kind") == "child" for event in events)
+
+
 def test_security_projection_allow_lists_all_private_runtime_payloads():
     private_values = (
         "Bearer top-secret",

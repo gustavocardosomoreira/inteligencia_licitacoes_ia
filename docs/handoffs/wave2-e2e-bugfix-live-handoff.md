@@ -3,7 +3,47 @@
 Atualize este arquivo antes de cada mudança relevante. Ele deve permitir que um
 agente sem contexto continue imediatamente caso o agente atual fique sem quota.
 
-## Estado vigente — caso 11: associação visual pai/filha, 2026-09-02 15:06 BRT
+## Estado vigente — caso 11: delegação e atribuição pelo hook público, 2026-09-02
+
+- Corte frontend `3795c27106bb1e00719a21295a9125e71f525319` publicado em `dev`;
+  frontend/backend Railway SUCCESS antes do E2E. Deployments
+  `3745950e-941b-4664-a715-e5308f609f3f` e `37ef7107-113f-404b-add2-8cfd09b35888`.
+- Caso 11: `1 failed (4.8m)`, composer desabilitado por 240 s. Conversa
+  `0dfeb7bd-aa22-43f8-86ae-28b6199a4ed2`, turno
+  `520b45da2be84af98cbbf10196d1256a`, confirmado `stopped` às 16:29:05 BRT.
+  A projeção registrou apenas o pai com leitura/extração/expansão; não mostrou filha.
+  Isso não prova ausência de execução filha: o repro abaixo identificou também
+  perda de atribuição quando o SDK omite o lançamento no stream de steps.
+  Artefatos em `frontend/test-results/case11-3795c27-20260902-162413/`, incluindo
+  atividade antes/depois e histórico público (vazio). Nenhum turno ficou ativo.
+- Novo repro AGY real com provedor externo double que ignora inicialmente a
+  instrução e lê no pai: vermelho em 6,4 s, concluindo sem filha. O cenário
+  anterior de prompt-double não provava obediência do provedor real.
+- Correção local: hook público impede ferramentas documentais/expansão
+  antes da primeira delegação somente em comandos diretos de análise profunda;
+  permite escolher candidato via diretório/detalhes e libera o trabalho da filha
+  após o lançamento. AGY continua dono da escolha/delegação e do loop. Sem mudança
+  em AgentProtocol/AgentEventType/AgentInputContext. Ainda não publicado.
+- Instrumentação restrita a nomes/tipos/IDs de teste confirmou que AGY chama
+  `pre_tool_call_decide(start_subagent)`, mas pode omitir esse lançamento de
+  `receive_steps()`. A filha lê e retorna, porém ficava sem atribuição porque a
+  associação dependia exclusivamente do step ausente. O hook aceito agora arma
+  a mesma associação de trajetória já existente; nenhum transcript privado é lido.
+- Repro real AGY agora exige achado atribuído à filha e resposta final do pai:
+  vermelho com atribuição ausente → verde em 5,1 s. Desativando somente o bloqueio
+  de expansão pré-delegação, voltou a vermelho em 5,2 s; bloqueio restaurado.
+  Leituras comuns e pedidos negando análise profunda têm regressões próprias.
+  Logs temporários `[DEBUG-case11-*]` removidos.
+- Validação backend em dois blocos: runtime/trajetórias/SDK/contrato `43 passed`;
+  controle/SSE/endpoints `29 passed, 5 skipped` (72 passed no total).
+  O primeiro conjunto ampliado foi interrompido porque um teste antigo escolhia
+  `config.hooks[0]` como interação. Ele agora seleciona `OnInteractionHook` pelo
+  tipo e limita a espera a 5 s; o teste passou. Nenhuma mudança de produto nesse
+  ajuste da fixture. `git diff --check` limpo, apenas aviso LF/CRLF.
+- Próximo: publicar o corte por push normal em `dev`, confirmar ambos os
+  deployments no SHA completo e repetir somente o caso 11 no prazo normal.
+
+## Histórico — associação visual pai/filha, 2026-09-02 15:06 BRT
 
 - Checkpoint publicado por push normal em `dev`:
   `faafb5fcf314308f436eb85705585c15857c833a`.
