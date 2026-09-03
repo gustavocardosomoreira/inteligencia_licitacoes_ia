@@ -1220,6 +1220,7 @@ async def workspace_chat_stream(
         from app.services.maestro_agent import MaestroAgentService
 
         turn_status = "completed"
+        stream_exhausted = False
         try:
             async for event in MaestroAgentService().stream_run(
                 _workspace_agent_context(
@@ -1278,10 +1279,13 @@ async def workspace_chat_stream(
                 })
                 yield {"event": event.event_type.value,
                        "data": json.dumps(payload, ensure_ascii=False)}
+            stream_exhausted = True
         except asyncio.CancelledError:
             turn_status = "stopped"
             raise
         finally:
+            if not stream_exhausted and turn_status == "completed":
+                turn_status = "stopped"
             control = turn_execution_registry.get(turn_id)
             if control is not None and control.cancel_requested:
                 turn_status = "stopped"

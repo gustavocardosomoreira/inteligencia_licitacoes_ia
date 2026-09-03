@@ -584,6 +584,51 @@ def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client
     assert '"trajectory_attribution": "unverified"' in response.text
 
 
+@pytest.mark.asyncio
+async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_releases_lease(
+    db_session,
+):
+    workspace = Workspace(
+        id="ws-stream-disconnect",
+        descricao_necessidade="Aquisição de Camisetas",
+        criterios_json=json.dumps({"objeto": "camisetas"}),
+        status="ready",
+    )
+    conversation = WorkspaceConversation(
+        id="conversation-stream-disconnect",
+        workspace_id=workspace.id,
+    )
+    db_session.add_all([workspace, conversation])
+    db_session.commit()
+    service = WorkspaceService(ingestion_service=MagicMock())
+    never = asyncio.Event()
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro evento"})
+        await never.wait()
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = await workspace_chat_stream(
+            workspace.id,
+            WorkspaceChatRequest(
+                message="Pesquise",
+                conversation_id=conversation.id,
+            ),
+            db=db_session,
+            service=service,
+        )
+        iterator = response.body_iterator
+        first = await anext(iterator)
+        assert first["event"] == "message"
+        await iterator.aclose()
+
+    turn = db_session.query(WorkspaceTurn).one()
+    assert turn.outcome_status == "stopped"
+    assert turn.completed_at is not None
+    assert db_session.query(WorkspaceConversationLease).one_or_none() is None
+
+
 def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",

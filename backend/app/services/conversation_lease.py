@@ -70,4 +70,13 @@ async def leased_event_stream(
         async for event in events:
             yield event
     finally:
-        await lease.close()
+        # Closing an async generator from the outside does not implicitly
+        # close the generator consumed by ``async for``. The workspace stream
+        # owns turn finalization in that inner generator, so close it before
+        # releasing the lease when a client disconnects mid-response.
+        try:
+            close_events = getattr(events, "aclose", None)
+            if callable(close_events):
+                await close_events()
+        finally:
+            await lease.close()
