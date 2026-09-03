@@ -80,6 +80,39 @@ def test_extraction_uses_the_runtime_router_and_verifies_source_prices(document_
     assert len(provider_calls) == 1
 
 
+def test_extraction_accepts_brazilian_number_strings_from_json_fallback(document_tools, monkeypatch):
+    tools, candidate_id, pdf_path = document_tools
+    quote = "Papel A4 R$ 4.000,00 total R$ 140.000,00."
+    pdf_path.unlink()
+    with fitz.open() as pdf:
+        pdf.new_page().insert_text(
+            (72, 72), quote + " Registro de preços válido para fornecimento administrativo."
+        )
+        pdf.save(pdf_path)
+
+    provider_calls = []
+
+    def completion(**kwargs):
+        provider_calls.append(kwargs)
+        return litellm.ModelResponse(choices=[{"message": {
+            "role": "assistant", "content": json.dumps({"itens": [{
+                "descricao": "Papel A4", "quantidade": "35", "unidade": "resma",
+                "valor_unitario": "4.000,00", "valor_total": "140.000,00",
+                "modo_adjudicacao": "Por Item", "evidence_quote": quote,
+            }]}),
+        }}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    result = tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
+
+    assert result["status"] == "sucesso"
+    assert result["todos_verificados"] is True
+    assert result["itens"][0]["quantidade"] == 35
+    assert result["itens"][0]["valor_unitario"] == 4000
+    assert result["itens"][0]["valor_total"] == 140000
+    assert len(provider_calls) == 1
+
+
 def test_price_extraction_reuses_document_text_read_earlier_in_the_same_tool_session(
     document_tools, monkeypatch
 ):

@@ -9,6 +9,18 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 
 
+def _normalize_brazilian_number(value: Any) -> Any:
+    """Convert Brazilian decimal strings emitted by LLM JSON to numbers."""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if re.fullmatch(r"[+-]?\d{1,3}(?:\.\d{3})*,\d+", text) or re.fullmatch(
+        r"[+-]?\d+,\d+", text
+    ):
+        return float(text.replace(".", "").replace(",", "."))
+    return value
+
+
 def _document_pages(extraction: Dict[str, Any], pdf_path: str) -> List[Dict[str, Any]]:
     # Legacy/OCR/archive extractors may have text without a page map. Keep it;
     # an unknown page is a provenance limitation, not a reason to omit a source.
@@ -1324,6 +1336,12 @@ def create_domain_tools(
                     
                     parsed_json = json.loads(texto_resp)
                     itens_extraidos = parsed_json.get("itens", [])
+
+                    for item in itens_extraidos:
+                        if not isinstance(item, dict):
+                            continue
+                        for field in ("quantidade", "valor_unitario", "valor_total"):
+                            item[field] = _normalize_brazilian_number(item.get(field))
                     
                     # Enforce schema on fallback
                     itens_validados = ItensList(
