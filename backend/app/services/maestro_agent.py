@@ -1,6 +1,9 @@
 import os
 import asyncio
 import contextlib
+import copy
+import functools
+import inspect
 import json
 import logging
 import re
@@ -387,6 +390,29 @@ class WorkspaceAgentRuntime:
                     or context.metadata.get("referential_revision")
                 ),
             )
+        # Reuse completed extraction results within this turn. Rejecting a
+        # duplicate in AGY's decision hook emits a technical denial as assistant
+        # text and leaves the model without the result it is trying to recover.
+        def reuse_price_extraction(tool):
+            results = {}
+            signature = inspect.signature(tool)
+
+            @functools.wraps(tool)
+            def cached(*args, **kwargs):
+                bound = signature.bind(*args, **kwargs)
+                bound.apply_defaults()
+                key = json.dumps(bound.arguments, sort_keys=True, ensure_ascii=False)
+                if key not in results:
+                    results[key] = copy.deepcopy(tool(*args, **kwargs))
+                return copy.deepcopy(results[key])
+
+            return cached
+
+        tools = [
+            reuse_price_extraction(tool)
+            if getattr(tool, "__name__", None) == "extrair_tabela_de_precos" else tool
+            for tool in tools
+        ]
         db_ws = None
         db_conversation = None
         storage_path = None
@@ -428,7 +454,6 @@ class WorkspaceAgentRuntime:
         pending_subagent_launch = False
         child_trajectory_parents: dict[str, str] = {}
         subagent_launch_requested = False
-        price_extraction_requests: set[str] = set()
         # Direct deep-analysis commands give the parent only candidate selection
         # tools; document work belongs to the child. Other turns keep all tools.
         explicit_deep_analysis = bool(re.match(
@@ -455,26 +480,6 @@ class WorkspaceAgentRuntime:
                 "value",
                 getattr(tool_call, "name", None),
             )
-            if tool_name == "extrair_tabela_de_precos":
-                tool_args = getattr(tool_call, "args", None)
-                extraction_key = json.dumps(
-                    tool_args if tool_args is not None else {},
-                    sort_keys=True,
-                    ensure_ascii=False,
-                    default=str,
-                )
-                if extraction_key in price_extraction_requests:
-                    return agy_types.HookResult(
-                        allow=False,
-                        message=(
-                            "This exact price extraction already ran in this turn. "
-                            "Reuse its result, record a limitation when it contains no "
-                            "verified price evidence, and continue without calling "
-                            "extrair_tabela_de_precos again with the same arguments."
-                        ),
-                    )
-                price_extraction_requests.add(extraction_key)
-                return agy_types.HookResult(allow=True)
             if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
                 return agy_types.HookResult(allow=True)
             if subagent_launch_requested:

@@ -680,6 +680,11 @@ async def test_real_agy_case12_executes_identical_child_price_extraction_once_pe
 
     assert router.extraction_attempts == 3
     assert extraction_executions == [("cand-1", "compra__1", "estimated")]
+    assert not any(
+        event.event_type is AgentEventType.MESSAGE
+        and "denied by pre-tool hook" in event.payload.get("text", "")
+        for event in events
+    ), "Repeated extraction must reuse its result without leaking an SDK denial into the answer"
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and "extração sem preço verificável" in event.payload.get("text", "")
