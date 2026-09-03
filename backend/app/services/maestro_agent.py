@@ -859,10 +859,15 @@ class MaestroAgentService:
         """
         from app.db.session import SessionLocal
         session = db or SessionLocal()
+        # AGY may keep a child tool running while the parent trajectory emits
+        # another stream event. SQLAlchemy Session is not safe for that
+        # cross-thread overlap, so domain tools must never share the request /
+        # activity session used by the parent stream.
+        domain_tool_session = SessionLocal()
 
         try:
             domain_tools = create_domain_tools(
-                db=session,
+                db=domain_tool_session,
                 workspace_id=context.workspace_id,
                 router_llm=self.llm,
                 referential_revision=(
@@ -923,6 +928,7 @@ class MaestroAgentService:
                 payload={"mensagem": str(e)}
             )
         finally:
+            domain_tool_session.close()
             if not db:
                 session.close()
 

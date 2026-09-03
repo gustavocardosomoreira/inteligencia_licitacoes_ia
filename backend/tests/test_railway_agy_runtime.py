@@ -9,6 +9,7 @@ credentials or a Railway deployment.
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,7 +17,10 @@ from urllib.request import Request, urlopen
 
 import pytest
 from langchain_core.messages import AIMessage
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import sessionmaker
 
+from app.db.models import Base
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.llm.router_bridge import RouterLLMBridge
 from app.services.maestro_agent import (
@@ -587,6 +591,150 @@ class _RepeatingChildExtractionRouter(_CandidateSelectingDeepAnalysisRouter):
 
         async for chunk in super().astream_raw(messages, **kwargs):
             yield chunk
+
+
+class _ParentChildSessionOverlapRouter:
+    """Keep a child tool commit open while the parent emits a visible response."""
+
+    def __init__(self, commit_started):
+        self.commit_started = commit_started
+        self.subagent_launched = False
+        self.child_tool_requested = False
+
+    async def astream_raw(self, messages, **kwargs):
+        tool_names = _PromptDirectedDeepAnalysisRouter._tool_names(kwargs)
+        last_message = messages[-1] if messages else None
+        last_content = str(getattr(last_message, "content", "")) if last_message else ""
+
+        if "invoke_subagent" in tool_names:
+            if not self.subagent_launched:
+                self.subagent_launched = True
+                yield _PromptDirectedDeepAnalysisRouter._tool_chunk(
+                    "invoke_subagent",
+                    "call-overlap-subagent",
+                    {
+                        "Subagents": [{
+                            "TypeName": "deep-document-analysis",
+                            "Role": "analista documental",
+                            "Prompt": "Salve a análise e retorne o achado.",
+                        }]
+                    },
+                )
+                return
+            if "<SYSTEM_MESSAGE>" in last_content:
+                yield _PromptDirectedDeepAnalysisRouter._text_chunk("síntese final")
+                return
+            await asyncio.to_thread(self.commit_started.wait, 2)
+            yield _PromptDirectedDeepAnalysisRouter._text_chunk(
+                "resposta intermediária visível"
+            )
+            return
+
+        if "salvar_analise" in tool_names:
+            if not self.child_tool_requested:
+                self.child_tool_requested = True
+                yield _PromptDirectedDeepAnalysisRouter._tool_chunk(
+                    "salvar_analise", "call-child-save", {}
+                )
+                return
+            yield _PromptDirectedDeepAnalysisRouter._text_chunk("achado filho")
+            return
+
+        yield _PromptDirectedDeepAnalysisRouter._text_chunk("fim")
+
+
+@pytest.mark.asyncio
+async def test_real_agy_parent_events_do_not_share_the_child_tool_database_session(
+    tmp_path, monkeypatch
+):
+    """A child tool may commit while the parent stream keeps projecting events."""
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'wave2-session-overlap.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    request_session = Session()
+    request_session.execute(text("SELECT 1"))
+    request_session.commit()
+    created_sessions = []
+    commit_enabled = threading.Event()
+    commit_started = threading.Event()
+    release_commit = threading.Event()
+    session_errors = []
+
+    def new_session():
+        session = Session()
+        created_sessions.append(session)
+        return session
+
+    monkeypatch.setattr("app.db.session.SessionLocal", new_session)
+
+    @event.listens_for(engine, "commit")
+    def hold_child_commit(_connection):
+        if commit_enabled.is_set():
+            commit_started.set()
+            release_commit.wait(timeout=2)
+
+    def fake_create_domain_tools(db, **_kwargs):
+        def salvar_analise():
+            db.execute(text("SELECT 1"))
+            commit_enabled.set()
+            db.commit()
+            return {"status": "salvo"}
+
+        return [salvar_analise]
+
+    monkeypatch.setattr(
+        "app.services.maestro_agent.create_domain_tools", fake_create_domain_tools
+    )
+    router = _ParentChildSessionOverlapRouter(commit_started)
+    context = AgentInputContext(
+        workspace_id="harness-parent-child-session-overlap",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Faça análise profunda de um candidato.",
+    )
+    events = []
+
+    try:
+        async def consume_turn():
+            async for item in MaestroAgentService(router).stream_run(
+                context, db=request_session
+            ):
+                events.append(item)
+                if (
+                    item.event_type is AgentEventType.MESSAGE
+                    and item.payload.get("text") == "resposta intermediária visível"
+                ):
+                    try:
+                        request_session.execute(text("SELECT 1"))
+                    except Exception as exc:
+                        session_errors.append(str(exc))
+                    finally:
+                        release_commit.set()
+
+        await asyncio.wait_for(consume_turn(), timeout=8)
+    finally:
+        release_commit.set()
+        for session in created_sessions:
+            session.close()
+        request_session.close()
+        engine.dispose()
+
+    assert commit_started.is_set()
+    assert any(
+        item.event_type is AgentEventType.PIPELINE_STEP
+        and item.payload == {"step": "agent_run", "status": "completed"}
+        for item in events
+    )
+    assert session_errors == []
 
 
 @pytest.mark.asyncio
