@@ -350,6 +350,8 @@ class RouterLLM(BaseChatModel):
         )
         
         active_configs = self._get_active_configs()
+        if self.no_fallback and not self.forced_model:
+            active_configs = active_configs[:1]
         estimated_tokens = self._estimate_tokens(messages)
         logger.info(f"RouterLLM prompt token estimation: {estimated_tokens} tokens")
         
@@ -412,10 +414,11 @@ class RouterLLM(BaseChatModel):
                 model_params.pop("input_token_limit", None)
                 model_params.pop("output_token_limit", None)
                 model_params.pop("retries", None)
-                max_retries = 1000 if (self.no_fallback or self.forced_model) else model_params.pop("max_retries", 3)
+                max_retries = model_params.pop("max_retries", 3)
                 base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
                 merged_params = {**model_params, **kwargs}
+                merged_params["num_retries"] = 0
                 timeout = merged_params.pop("timeout", 30)
 
                 logger.info(f"Routing request to model {provider_model} (Attempt {idx+1}/{len(active_configs)})")
@@ -474,48 +477,43 @@ class RouterLLM(BaseChatModel):
                         return ChatResult(generations=[ChatGeneration(message=ai_message)])
                         
                     except RETRYABLE_EXCEPTIONS as e:
-                        delay = min(base_backoff * (2 ** min(retry, 6)) + random.uniform(0.0, 0.5), 60.0)
-                        print(f"⏳ [Rate Limit Backoff] Modelo '{provider_model}' com erro temporário ({type(e).__name__}). Tentando novamente em {delay:.1f}s (Tentativa {retry+1})...", flush=True)
-                        time.sleep(delay)
-                        continue
+                        if retry < max_retries:
+                            delay = min(base_backoff * (2 ** min(retry, 6)) + random.uniform(0.0, 0.5), 60.0)
+                            print(f"⏳ [Rate Limit Backoff] Modelo '{provider_model}' com erro temporário ({type(e).__name__}). Tentando novamente em {delay:.1f}s (Tentativa {retry+1}/{max_retries})...", flush=True)
+                            time.sleep(delay)
+                            continue
+                        last_exception = e
+                        circuit_breaker.record_failure(provider_model)
+                        self._update_log_entry(
+                            log_id,
+                            status="failed",
+                            error=f"{type(e).__name__}: {str(e)}"
+                        )
+                        break
                     except FALLBACK_EXCEPTIONS as e:
-                        if self.no_fallback or self.forced_model:
-                            delay = 10.0
-                            print(f"⏳ [Model Lock Retry] Modelo '{provider_model}' falhou com {type(e).__name__}: {e}. Retentando em {delay:.1f}s...", flush=True)
-                            time.sleep(delay)
-                            continue
-                        else:
-                            last_exception = e
-                            circuit_breaker.record_failure(provider_model)
-                            self._update_log_entry(
-                                log_id,
-                                status="failed",
-                                error=f"{type(e).__name__}: {str(e)}"
-                            )
-                            break
+                        last_exception = e
+                        circuit_breaker.record_failure(provider_model)
+                        self._update_log_entry(
+                            log_id,
+                            status="failed",
+                            error=f"{type(e).__name__}: {str(e)}"
+                        )
+                        break
                     except Exception as e:
-                        if self.no_fallback or self.forced_model:
-                            delay = 10.0
-                            print(f"⏳ [Model Lock Retry] Exceção genérica no modelo '{provider_model}': {e}. Retentando em {delay:.1f}s...", flush=True)
-                            time.sleep(delay)
-                            continue
-                        else:
-                            last_exception = e
-                            circuit_breaker.record_failure(provider_model)
-                            self._update_log_entry(
-                                log_id,
-                                status="failed",
-                                error=f"{type(e).__name__}: {str(e)}"
-                            )
-                            break
+                        last_exception = e
+                        circuit_breaker.record_failure(provider_model)
+                        self._update_log_entry(
+                            log_id,
+                            status="failed",
+                            error=f"{type(e).__name__}: {str(e)}"
+                        )
+                        break
 
-            if not (self.no_fallback or self.forced_model):
-                break
+            break
 
-        if last_exception and not (self.no_fallback or self.forced_model):
+        if last_exception:
             raise last_exception
-        if not (self.no_fallback or self.forced_model):
-            raise RuntimeError("All models failed and no exception was caught or all were skipped.")
+        raise RuntimeError("All models failed and no exception was caught or all were skipped.")
 
 
     async def _agenerate(
@@ -607,6 +605,7 @@ class RouterLLM(BaseChatModel):
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
             merged_params = {**model_params, **kwargs}
+            merged_params["num_retries"] = 0
             timeout = merged_params.pop("timeout", 30)
 
             logger.info(f"Routing async request to model {provider_model} (Attempt {idx+1}/{len(active_configs)})")
@@ -782,6 +781,7 @@ class RouterLLM(BaseChatModel):
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
             timeout = model_params.pop("timeout", 30)
             model_params.update(kwargs)
+            model_params["num_retries"] = 0
             litellm_model = "xai/" + provider_model[5:] if provider_model.lower().startswith("grok/") else provider_model
             started_at = time.time()
             emitted_output = False
@@ -898,6 +898,7 @@ class RouterLLM(BaseChatModel):
             max_retries = model_params.pop("max_retries", 3)
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
             timeout = model_params.pop("timeout", 30)
+            model_params["num_retries"] = 0
             litellm_model = "xai/" + provider_model[5:] if provider_model.lower().startswith("grok/") else provider_model
             started_at = time.time()
             has_emitted_output = False
