@@ -410,14 +410,12 @@ class RouterLLM(BaseChatModel):
                 model_params = config.copy()
                 model_params.pop("model", None)
                 model_params.pop("input_token_limit", None)
-                output_token_limit = model_params.pop("output_token_limit", None)
+                model_params.pop("output_token_limit", None)
                 model_params.pop("retries", None)
                 max_retries = 1000 if (self.no_fallback or self.forced_model) else model_params.pop("max_retries", 3)
                 base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
                 merged_params = {**model_params, **kwargs}
-                if output_token_limit and "max_tokens" not in merged_params:
-                    merged_params["max_tokens"] = output_token_limit
                 timeout = merged_params.pop("timeout", 30)
 
                 logger.info(f"Routing request to model {provider_model} (Attempt {idx+1}/{len(active_configs)})")
@@ -603,14 +601,12 @@ class RouterLLM(BaseChatModel):
             model_params = config.copy()
             model_params.pop("model", None)
             model_params.pop("input_token_limit", None)
-            output_token_limit = model_params.pop("output_token_limit", None)
+            model_params.pop("output_token_limit", None)
             model_params.pop("retries", None)
             max_retries = model_params.pop("max_retries", 3)
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
             merged_params = {**model_params, **kwargs}
-            if output_token_limit and "max_tokens" not in merged_params:
-                merged_params["max_tokens"] = output_token_limit
             timeout = merged_params.pop("timeout", 30)
 
             logger.info(f"Routing async request to model {provider_model} (Attempt {idx+1}/{len(active_configs)})")
@@ -780,14 +776,12 @@ class RouterLLM(BaseChatModel):
             model_params = config.copy()
             model_params.pop("model", None)
             model_params.pop("input_token_limit", None)
-            output_token_limit = model_params.pop("output_token_limit", None)
+            model_params.pop("output_token_limit", None)
             model_params.pop("retries", None)
             max_retries = model_params.pop("max_retries", 3)
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
             timeout = model_params.pop("timeout", 30)
             model_params.update(kwargs)
-            if output_token_limit and "max_tokens" not in model_params:
-                model_params["max_tokens"] = output_token_limit
             litellm_model = "xai/" + provider_model[5:] if provider_model.lower().startswith("grok/") else provider_model
             started_at = time.time()
             emitted_output = False
@@ -899,13 +893,11 @@ class RouterLLM(BaseChatModel):
             model_params = config.copy()
             model_params.pop("model", None)
             model_params.pop("input_token_limit", None)
-            output_token_limit = model_params.pop("output_token_limit", None)
+            model_params.pop("output_token_limit", None)
             model_params.pop("retries", None)
             max_retries = model_params.pop("max_retries", 3)
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
             timeout = model_params.pop("timeout", 30)
-            if output_token_limit and "max_tokens" not in model_params:
-                model_params["max_tokens"] = output_token_limit
             litellm_model = "xai/" + provider_model[5:] if provider_model.lower().startswith("grok/") else provider_model
             started_at = time.time()
             has_emitted_output = False

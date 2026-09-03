@@ -38,23 +38,6 @@ def test_real_router_happy_path(mock_completion, temp_db):
 
 
 @patch("litellm.completion")
-def test_real_router_honors_configured_output_token_limit(mock_completion, temp_db):
-    mock_completion.return_value = MockModelResponse("Bounded response", "openai/gpt-4o")
-    router = RouterLLM(models_config=[{
-        "model": "openai/gpt-4o",
-        "api_key": "test-key",
-        "output_token_limit": 321,
-    }])
-
-    res = router.invoke([HumanMessage(content="Hello")])
-
-    assert res.content == "Bounded response"
-    called_kwargs = mock_completion.call_args.kwargs
-    assert called_kwargs["max_tokens"] == 321
-    assert "output_token_limit" not in called_kwargs
-
-
-@patch("litellm.completion")
 def test_real_router_failover(mock_completion, temp_db):
     mock_response = MockModelResponse("Fallback content", "ollama/llama3")
     
