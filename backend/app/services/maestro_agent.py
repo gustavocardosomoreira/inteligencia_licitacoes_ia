@@ -235,7 +235,10 @@ class WorkspaceAgentRuntime:
                 "com extrair_tabela_de_precos, informando o price_basis explícito "
                 "da fonte e a referential_revision confirmada; depois use "
                 "comparar_candidato com a mesma revisão para registrar a "
-                "avaliação revisionada. Retorne "
+                "avaliação revisionada. Para a mesma combinação de candidato e "
+                "arquivo, chame extrair_tabela_de_precos no máximo uma vez por "
+                "turno; se o resultado vier vazio, não verificado ou com erro, "
+                "registre a limitação e prossiga sem repetir a extração. Retorne "
                 "achados estruturados e limitações; "
                 "não inicie subagentes adicionais."
             ),
@@ -417,6 +420,7 @@ class WorkspaceAgentRuntime:
         pending_subagent_launch = False
         child_trajectory_parents: dict[str, str] = {}
         subagent_launch_requested = False
+        price_extraction_requests: set[str] = set()
         # Direct deep-analysis commands give the parent only candidate selection
         # tools; document work belongs to the child. Other turns keep all tools.
         explicit_deep_analysis = bool(re.match(
@@ -435,7 +439,7 @@ class WorkspaceAgentRuntime:
             })
         bridge = self._bridge_factory(router=inference, model="router-maestro")
 
-        async def allow_one_subagent_launch_per_turn(tool_call: agy_types.ToolCall):
+        async def guard_turn_tool_calls(tool_call: agy_types.ToolCall):
             nonlocal subagent_launch_requested, pending_subagent_launch
 
             tool_name = getattr(
@@ -443,6 +447,26 @@ class WorkspaceAgentRuntime:
                 "value",
                 getattr(tool_call, "name", None),
             )
+            if tool_name == "extrair_tabela_de_precos":
+                tool_args = getattr(tool_call, "args", None)
+                extraction_key = json.dumps(
+                    tool_args if tool_args is not None else {},
+                    sort_keys=True,
+                    ensure_ascii=False,
+                    default=str,
+                )
+                if extraction_key in price_extraction_requests:
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            "This exact price extraction already ran in this turn. "
+                            "Reuse its result, record a limitation when it contains no "
+                            "verified price evidence, and continue without calling "
+                            "extrair_tabela_de_precos again with the same arguments."
+                        ),
+                    )
+                price_extraction_requests.add(extraction_key)
+                return agy_types.HookResult(allow=True)
             if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
                 return agy_types.HookResult(allow=True)
             if subagent_launch_requested:
@@ -550,7 +574,7 @@ class WorkspaceAgentRuntime:
                     skills_paths=[default_agent_skills_path()],
                     hooks=[
                         agy_hooks.pre_tool_call_decide(
-                            allow_one_subagent_launch_per_turn
+                            guard_turn_tool_calls
                         ),
                         *(
                             [agy_hooks.on_interaction(turn_control.handle_interaction)]
