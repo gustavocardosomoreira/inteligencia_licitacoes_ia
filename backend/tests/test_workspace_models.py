@@ -55,3 +55,29 @@ def test_workspace_candidate_relationship(db_session):
     assert len(retrieved_ws.candidates) == 1
     assert retrieved_ws.candidates[0].numero_controle_pncp == "12345678000199-1-000001/2026"
     assert retrieved_ws.candidates[0].triagem_resultado == "MATCH"
+
+
+def test_workspace_candidate_extractions_persist_across_sessions(db_session):
+    ws = Workspace(
+        descricao_necessidade="Estações de trabalho",
+        criterios_json='{"objeto": "computadores"}',
+    )
+    db_session.add(ws)
+    db_session.flush()
+
+    candidate = WorkspaceCandidate(
+        workspace_id=ws.id,
+        numero_controle_pncp="12345678000199-1-000002/2026",
+        extracoes_json='[{"descricao": "Desktop", "preco_unitario": 1249.0}]',
+    )
+    db_session.add(candidate)
+    db_session.commit()
+    candidate_id = candidate.id
+
+    other_session = sessionmaker(bind=db_session.get_bind())()
+    try:
+        persisted = other_session.get(WorkspaceCandidate, candidate_id)
+        assert persisted is not None
+        assert persisted.extracoes_json == candidate.extracoes_json
+    finally:
+        other_session.close()

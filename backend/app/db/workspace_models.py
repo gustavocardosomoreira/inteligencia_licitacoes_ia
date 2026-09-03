@@ -115,6 +115,7 @@ class WorkspaceCandidate(Base):
     metadata_json = Column(Text, nullable=True)        # Cached metadados_contratacao
     metadata_fetched_at = Column(DateTime(timezone=True), nullable=True)
     arquivos_json = Column(Text, nullable=True)        # Cached list of attached files
+    extracoes_json = Column(Text, nullable=True)       # Persisted document extraction results
     embedding_json = Column(Text, nullable=True)       # Vector embedding serialized as JSON list
 
     atas_json = Column(Text, nullable=True)              # Cached list of ata file metadata (raw PNCP)
