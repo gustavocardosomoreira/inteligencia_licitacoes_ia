@@ -171,15 +171,23 @@ class _DeepAnalysisInference:
     def __init__(self, router: Any, document_tool_names: set[str]):
         self.router = router
         self.document_tool_names = document_tool_names
+        self._initial_delegation_forced = False
 
     def _options(self, options: Dict[str, Any]) -> Dict[str, Any]:
         tools = options.get("tools") or []
         if not any(tool.get("function", {}).get("name") == "invoke_subagent" for tool in tools):
             return options
-        return {**options, "tools": [
+        filtered = {**options, "tools": [
             tool for tool in tools
             if tool.get("function", {}).get("name") not in self.document_tool_names
         ]}
+        if not self._initial_delegation_forced:
+            self._initial_delegation_forced = True
+            filtered["tool_choice"] = {
+                "type": "function",
+                "function": {"name": "invoke_subagent"},
+            }
+        return filtered
 
     async def ainvoke(self, messages, **options):
         return await self.router.ainvoke(messages, **self._options(options))

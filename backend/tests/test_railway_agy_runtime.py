@@ -511,6 +511,21 @@ class _PromptDirectedDeepAnalysisRouter:
         yield self._text_chunk("fim")
 
 
+class _ForcedDelegationProbeRouter(_PromptDirectedDeepAnalysisRouter):
+    """Observe whether explicit Deep Path forces only the launch decision."""
+
+    def __init__(self):
+        super().__init__()
+        self.parent_tool_choices = []
+
+    async def astream_raw(self, messages, **kwargs):
+        tool_names = self._tool_names(kwargs)
+        if "invoke_subagent" in tool_names:
+            self.parent_tool_choices.append(kwargs.get("tool_choice"))
+        async for chunk in super().astream_raw(messages, **kwargs):
+            yield chunk
+
+
 class _CandidateSelectingDeepAnalysisRouter(_PromptDirectedDeepAnalysisRouter):
     """Match case 12: parent selects a candidate before launching the child."""
 
@@ -717,6 +732,58 @@ async def test_real_agy_explicit_deep_analysis_delegates_before_parent_tool_expa
     assert router.decisions.count("invoke_subagent") == 1
     assert not any(name == "listar_candidatos" for name, _ in logical_tool_calls)
     assert any(name == "ler_documento" for name, _ in logical_tool_calls)
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and "FINAL: análise profunda concluída" in event.payload.get("text", "")
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_real_agy_explicit_deep_analysis_forces_only_first_parent_launch_decision(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _ForcedDelegationProbeRouter()
+
+    def listar_candidatos():
+        return [{"id": "cand-1", "potencial": 0.95}]
+
+    def obter_detalhes_candidato(candidate_id: str = "cand-1"):
+        return {"id": candidate_id, "arquivos": ["ata.pdf"]}
+
+    def ler_documento():
+        return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
+
+    context = AgentInputContext(
+        workspace_id="harness-deep-analysis-forced-launch",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="aquisição de materiais",
+        criterios={},
+        maestro_instructions="",
+        user_message="Faça análise profunda de um candidato e mostre o progresso da trajetória filha.",
+        tools=[listar_candidatos, obter_detalhes_candidato, ler_documento],
+        metadata={
+            "workspace_context": {
+                "directory": [{"id": "cand-1", "potencial": 0.95}],
+            }
+        },
+    )
+    context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
+
+    events = await asyncio.wait_for(
+        _collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15
+    )
+
+    assert router.parent_tool_choices[0] == {
+        "type": "function",
+        "function": {"name": "invoke_subagent"},
+    }
+    assert all(choice == "auto" for choice in router.parent_tool_choices[1:])
+    assert router.decisions[0] == "invoke_subagent"
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and "FINAL: análise profunda concluída" in event.payload.get("text", "")
