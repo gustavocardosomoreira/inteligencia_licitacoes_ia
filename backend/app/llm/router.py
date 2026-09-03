@@ -20,6 +20,26 @@ OLLAMA_LOCK = threading.Lock()
 ASYNC_OLLAMA_LOCK = asyncio.Lock()
 
 
+def _completion_with_hard_timeout(litellm_module, *, timeout, **kwargs):
+    """Enforce the configured deadline even if the sync HTTP client stalls.
+
+    LiteLLM forwards ``timeout`` to provider clients, but that is not a hard
+    wall-clock bound for every transport. Its own timeout wrapper runs the
+    blocking call in a daemon thread and returns control to the router at the
+    configured deadline.
+    """
+    try:
+        timeout_seconds = float(timeout)
+    except (TypeError, ValueError):
+        timeout_seconds = 0.0
+    completion = litellm_module.completion
+    if timeout_seconds > 0:
+        from litellm.timeout import timeout as enforce_timeout
+
+        completion = enforce_timeout(timeout_seconds)(completion)
+    return completion(timeout=timeout, **kwargs)
+
+
 def convert_to_litellm_messages(messages: List[BaseMessage]) -> List[Dict[str, Any]]:
     if isinstance(messages, str):
         from langchain_core.messages import HumanMessage
@@ -429,14 +449,16 @@ class RouterLLM(BaseChatModel):
                     try:
                         if "ollama" in litellm_model.lower():
                             with OLLAMA_LOCK:
-                                response = litellm.completion(
+                                response = _completion_with_hard_timeout(
+                                    litellm,
                                     model=litellm_model,
                                     messages=litellm_messages,
                                     timeout=timeout,
                                     **merged_params
                                 )
                         else:
-                            response = litellm.completion(
+                            response = _completion_with_hard_timeout(
+                                litellm,
                                 model=litellm_model,
                                 messages=litellm_messages,
                                 timeout=timeout,

@@ -1,9 +1,10 @@
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from langchain_core.messages import HumanMessage
-from litellm.exceptions import ServiceUnavailableError
+from litellm.exceptions import ServiceUnavailableError, Timeout
 
 from app.llm.router import RouterLLM
 
@@ -50,6 +51,31 @@ class _RecoverOnThirdRequestHandler(BaseHTTPRequestHandler):
         return
 
 
+class _SlowSuccessHandler(BaseHTTPRequestHandler):
+    request_count = 0
+
+    def do_POST(self):
+        type(self).request_count += 1
+        time.sleep(1.5)
+        body = (
+            b'{"id":"chatcmpl-slow","object":"chat.completion","created":0,'
+            b'"model":"router-timeout-probe","choices":[{"index":0,"message":'
+            b'{"role":"assistant","content":"too late"},"finish_reason":"stop"}],'
+            b'"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}'
+        )
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            pass
+
+    def log_message(self, format, *args):
+        return
+
+
 @pytest.fixture
 def unavailable_openai_endpoint():
     _AlwaysUnavailableHandler.request_count = 0
@@ -78,6 +104,21 @@ def recover_on_third_openai_endpoint():
         thread.join(timeout=2)
 
 
+@pytest.fixture
+def slow_openai_endpoint():
+    _SlowSuccessHandler.request_count = 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _SlowSuccessHandler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", _SlowSuccessHandler
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_invoke_one_router_attempt_makes_one_provider_request(unavailable_openai_endpoint):
     api_base, handler = unavailable_openai_endpoint
     router = RouterLLM(
@@ -97,6 +138,26 @@ def test_invoke_one_router_attempt_makes_one_provider_request(unavailable_openai
         router.invoke("retry probe")
 
     assert handler.request_count == 1
+
+
+def test_sync_invoke_enforces_the_configured_provider_timeout(slow_openai_endpoint):
+    api_base, _handler = slow_openai_endpoint
+    router = RouterLLM(
+        models_config=[{
+            "model": "openai/router-timeout-probe",
+            "api_base": api_base,
+            "api_key": "test-key",
+            "max_retries": 0,
+            "timeout": 0.1,
+        }]
+    )
+
+    started_at = time.monotonic()
+    with pytest.raises(Timeout):
+        router.invoke("timeout probe")
+    elapsed = time.monotonic() - started_at
+
+    assert elapsed < 0.8
 
 
 def test_forced_model_respects_configured_retry_bound(recover_on_third_openai_endpoint, monkeypatch):
