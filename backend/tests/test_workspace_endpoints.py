@@ -681,6 +681,29 @@ def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_ses
     assert response.json() == {"detail": "Já existe um turno ativo nesta conversa."}
 
 
+def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    db_session.add(WorkspaceConversationLease(
+        workspace_id=workspace_id,
+        lease_token="other-turn",
+        acquired_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    ))
+    db_session.commit()
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/chat/stream",
+        json={"message": "Esta mensagem é concorrente."},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Já existe um turno ativo nesta conversa."}
+
+
 def test_workspace_chat_releases_its_lease_after_completion(client, db_session):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",

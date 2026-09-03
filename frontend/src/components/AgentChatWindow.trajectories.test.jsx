@@ -89,4 +89,34 @@ describe('chat with durable verified child activity', () => {
     expect(parentPill.getAttribute('data-turn-id')).toBe('turn-parent');
     expect(within(parentPill).getByTestId('subagent-trajectory').getAttribute('data-attribution')).toBe('verified');
   });
+
+  it('keeps a concurrent stream 409 visible and leaves the conversation reusable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [] });
+      if (String(url).endsWith('/conversations/conversation-test/chat') && options.method !== 'PUT') {
+        return Response.json({ messages: [] });
+      }
+      if (String(url).endsWith('/chat/stream') && options.method === 'POST') {
+        return Response.json(
+          { detail: 'Já existe um turno ativo nesta conversa.' },
+          { status: 409 },
+        );
+      }
+      if (String(url).endsWith('/conversations/conversation-test/chat') && options.method === 'PUT') {
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    render(<AgentChatWindow isOpen />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    fireEvent.change(screen.getByTestId('chat-composer-input'), { target: { value: 'Esta mensagem é concorrente.' } });
+    fireEvent.click(screen.getByTestId('chat-send'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('log').textContent).toMatch(/Erro.*409/i);
+    });
+    await waitFor(() => expect(screen.getByTestId('chat-composer-input').disabled).toBe(false));
+    expect(screen.getByTestId('active-chat-window')).toBeTruthy();
+  });
 });

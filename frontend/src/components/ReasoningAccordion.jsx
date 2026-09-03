@@ -197,6 +197,15 @@ export function GroupedReasoning({
   const hasActivityProjection = Array.isArray(activity);
   const normalizedActivity = useMemo(() => (hasActivityProjection ? activity : [])
     .filter((item) => showReasoning || item.event_type !== 'reasoning')
+    .filter((item) => item.event_type !== 'message' || (
+      item.trajectory_kind === 'child'
+      && item.trajectory_attribution === 'verified'
+    ))
+    .filter((item) => !(
+      item.event_type === 'progress'
+      && item.metadata?.step === 'agent_run'
+      && item.status === 'completed'
+    ))
     .map((item) => ({
       id: `activity-${item.id}`,
       text: item.summary,

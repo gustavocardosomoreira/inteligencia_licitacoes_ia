@@ -1441,10 +1441,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         } catch (err) {
           console.error('Erro no chat stream:', err);
           if (err?.name !== 'AbortError') {
+            accumulatedText = `Erro: ${err.message}`;
             updateThreadMessages(streamThreadId, (prev) =>
               prev.map((msg) =>
                 msg.id === assistantMsgId
-                  ? { ...msg, content: [{ type: 'text', text: `Erro: ${err.message}` }], status: { type: 'complete' } }
+                  ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
                   : msg
               )
             );

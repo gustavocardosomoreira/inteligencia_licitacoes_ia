@@ -24,6 +24,40 @@ describe('ReasoningAccordion live activity lifecycle', () => {
 });
 
 describe('GroupedReasoning safe activity visibility', () => {
+  it('does not render a reasoning pill for a reply with only message and terminal agent progress', () => {
+    const { container } = render(
+      <GroupedReasoning
+        activity={[
+          {
+            id: 1,
+            turn_id: 'turn-no-activity',
+            event_type: 'message',
+            status: 'completed',
+            summary: 'Resposta atualizada.',
+            created_at: '2026-09-03T17:10:31Z',
+          },
+          {
+            id: 2,
+            turn_id: 'turn-no-activity',
+            event_type: 'progress',
+            status: 'completed',
+            summary: 'Execução do agente concluída.',
+            metadata: { step: 'agent_run', status: 'completed' },
+            created_at: '2026-09-03T17:10:32Z',
+          },
+        ]}
+        turn={{
+          id: 'turn-no-activity',
+          outcome_status: 'completed',
+          started_at: '2026-09-03T17:10:27Z',
+          completed_at: '2026-09-03T17:10:32Z',
+        }}
+      />
+    );
+
+    expect(container.querySelector('[data-testid="reasoning-pill"]')).toBeNull();
+  });
+
   it('hides reasoning activity without hiding tools and does not render a pill without activity', () => {
     const { rerender, container } = render(
       <GroupedReasoning
