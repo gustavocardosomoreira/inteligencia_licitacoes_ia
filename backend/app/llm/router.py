@@ -2,6 +2,7 @@ import logging
 import time
 import threading
 import asyncio
+import contextlib
 import random
 from datetime import datetime, timedelta
 from typing import Any, AsyncIterator, List, Dict, Optional, Tuple
@@ -815,32 +816,41 @@ class RouterLLM(BaseChatModel):
                         if stream_lock:
                             await stream_lock.acquire()
                         try:
-                            stream = await litellm.acompletion(
-                                model=litellm_model,
-                                messages=litellm_messages,
-                                stream=True,
-                                timeout=timeout,
-                                **model_params,
-                            )
-                            async for chunk in stream:
-                                choices = getattr(chunk, "choices", None)
-                                if choices is None and isinstance(chunk, dict):
-                                    choices = chunk.get("choices", [])
-                                if choices:
-                                    choice = choices[0]
-                                    delta = getattr(choice, "delta", None)
-                                    if delta is None and isinstance(choice, dict):
-                                        delta = choice.get("delta", {})
-                                    if extract_reasoning_deltas(delta):
-                                        emitted_output = True
-                                    content = getattr(delta, "content", None)
-                                    if content is None and isinstance(delta, dict):
-                                        content = delta.get("content")
-                                    if content:
-                                        emitted_output = True
-                                    if getattr(delta, "tool_calls", None) or (isinstance(delta, dict) and delta.get("tool_calls")):
-                                        emitted_output = True
-                                yield chunk
+                            async with contextlib.AsyncExitStack() as timeout_stack:
+                                try:
+                                    timeout_seconds = float(timeout)
+                                except (TypeError, ValueError):
+                                    timeout_seconds = 0.0
+                                if timeout_seconds > 0:
+                                    await timeout_stack.enter_async_context(
+                                        asyncio.timeout(timeout_seconds)
+                                    )
+                                stream = await litellm.acompletion(
+                                    model=litellm_model,
+                                    messages=litellm_messages,
+                                    stream=True,
+                                    timeout=timeout,
+                                    **model_params,
+                                )
+                                async for chunk in stream:
+                                    choices = getattr(chunk, "choices", None)
+                                    if choices is None and isinstance(chunk, dict):
+                                        choices = chunk.get("choices", [])
+                                    if choices:
+                                        choice = choices[0]
+                                        delta = getattr(choice, "delta", None)
+                                        if delta is None and isinstance(choice, dict):
+                                            delta = choice.get("delta", {})
+                                        if extract_reasoning_deltas(delta):
+                                            emitted_output = True
+                                        content = getattr(delta, "content", None)
+                                        if content is None and isinstance(delta, dict):
+                                            content = delta.get("content")
+                                        if content:
+                                            emitted_output = True
+                                        if getattr(delta, "tool_calls", None) or (isinstance(delta, dict) and delta.get("tool_calls")):
+                                            emitted_output = True
+                                    yield chunk
                             break
                         finally:
                             if stream_lock and stream_lock.locked():

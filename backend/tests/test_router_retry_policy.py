@@ -1,3 +1,4 @@
+import asyncio
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -258,6 +259,39 @@ async def test_astream_raw_one_router_attempt_makes_one_provider_request(unavail
             pass
 
     assert handler.request_count == 1
+
+
+@pytest.mark.asyncio
+async def test_astream_raw_enforces_timeout_while_provider_stream_is_stalled(monkeypatch):
+    provider_started_at = None
+
+    async def stalled_stream():
+        await asyncio.sleep(0.3)
+        if False:
+            yield None
+
+    async def fake_acompletion(**_kwargs):
+        nonlocal provider_started_at
+        provider_started_at = time.monotonic()
+        return stalled_stream()
+
+    monkeypatch.setattr("litellm.acompletion", fake_acompletion)
+    router = RouterLLM(
+        models_config=[{
+            "model": "openai/router-stream-timeout-probe",
+            "api_key": "test-key",
+            "max_retries": 0,
+            "timeout": 0.03,
+        }],
+        no_fallback=True,
+    )
+
+    with pytest.raises(TimeoutError):
+        async for _ in router.astream_raw([HumanMessage(content="stalled stream timeout probe")]):
+            pass
+    elapsed = time.monotonic() - provider_started_at
+
+    assert elapsed < 0.15
 
 
 @pytest.mark.asyncio
