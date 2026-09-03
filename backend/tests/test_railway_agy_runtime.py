@@ -511,6 +511,82 @@ class _PromptDirectedDeepAnalysisRouter:
         yield self._text_chunk("fim")
 
 
+class _CandidateSelectingDeepAnalysisRouter(_PromptDirectedDeepAnalysisRouter):
+    """Match case 12: parent selects a candidate before launching the child."""
+
+    async def astream_raw(self, messages, **kwargs):
+        tool_names = self._tool_names(kwargs)
+        prompt_text = "\n".join(str(getattr(message, "content", "")) for message in messages)
+
+        if "invoke_subagent" in tool_names and not self.subagent_launched:
+            if "Tool response for listar_candidatos:" not in prompt_text:
+                self.decisions.append("listar_candidatos")
+                yield self._tool_chunk("listar_candidatos", "call-parent-list", {})
+                return
+            if "Tool response for obter_detalhes_candidato:" not in prompt_text:
+                self.decisions.append("obter_detalhes_candidato")
+                yield self._tool_chunk(
+                    "obter_detalhes_candidato", "call-parent-detail", {"candidate_id": "cand-1"}
+                )
+                return
+
+        async for chunk in super().astream_raw(messages, **kwargs):
+            yield chunk
+
+
+@pytest.mark.asyncio
+async def test_real_agy_case12_child_is_attributed_after_parent_candidate_selection(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _CandidateSelectingDeepAnalysisRouter()
+
+    def listar_candidatos():
+        return [{"id": "cand-1", "potencial": 0.95}]
+
+    def obter_detalhes_candidato(candidate_id: str):
+        return {"id": candidate_id, "arquivos": ["ata.pdf"]}
+
+    def ler_documento():
+        return {"arquivo": "ata.pdf", "pagina": 2, "texto": "Preço unitário: R$ 10,00"}
+
+    context = AgentInputContext(
+        workspace_id="harness-case12-parent-selection",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="aquisição de materiais",
+        criterios={},
+        maestro_instructions="",
+        user_message="Faça análise profunda de um candidato e mostre o progresso da trajetória filha.",
+        tools=[listar_candidatos, obter_detalhes_candidato, ler_documento],
+    )
+    context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
+
+    events = await asyncio.wait_for(
+        _collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15
+    )
+
+    assert router.decisions[:3] == [
+        "listar_candidatos",
+        "obter_detalhes_candidato",
+        "invoke_subagent",
+    ]
+    child_events = [
+        event
+        for event in events
+        if event.payload.get("trajectory_kind") == "child"
+        and event.payload.get("parent_trajectory_id")
+    ]
+    assert child_events, "Case 12 must expose a verified child after parent candidate selection"
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and "Achado: preço verificado" in event.payload.get("text", "")
+        for event in child_events
+    )
+
+
 @pytest.mark.asyncio
 async def test_real_agy_explicit_deep_analysis_delegates_before_parent_tool_expansion(
     tmp_path, monkeypatch

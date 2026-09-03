@@ -491,6 +491,36 @@ class WorkspaceAgentRuntime:
                     )
             return events
 
+        def events_for_omitted_child_trajectory() -> list[AgentEvent]:
+            """Preserve a verified launch when AGY omits every child trajectory id.
+
+            The accepted ``start_subagent`` hook is the public launch boundary.
+            Prefer a real child trajectory whenever AGY supplies one; only fall
+            back after the stream is exhausted and no distinct child id was
+            observed.  The synthetic id is scoped by the application parent
+            turn in persistence and is never exposed by the public API.
+            """
+            if (
+                not subagent_launch_requested
+                or child_trajectory_parents
+                or main_trajectory_id is None
+            ):
+                return []
+            fallback_child_id = "agy-child:accepted-start_subagent"
+            return [
+                AgentEvent(
+                    AgentEventType.PIPELINE_STEP,
+                    {
+                        "step": "subagent",
+                        "status": "completed",
+                        "trajectory_id": fallback_child_id,
+                        "trajectory_kind": "child",
+                        "parent_trajectory_id": main_trajectory_id,
+                        "step_id": f"agy:{fallback_child_id}:launch",
+                    },
+                )
+            ]
+
         try:
             with bridge:
                 harness_base_url = getattr(bridge, "harness_base_url", None)
@@ -605,6 +635,8 @@ class WorkspaceAgentRuntime:
                                     persist_active_identity()
                                     for event in events_for_stream_step(step):
                                         yield event
+                                for event in events_for_omitted_child_trajectory():
+                                    yield event
                             else:
                                 async for chunk in response.chunks:
                                     persist_active_identity()
@@ -617,6 +649,8 @@ class WorkspaceAgentRuntime:
                                             persist_active_identity()
                                             for event in events_for_stream_step(step):
                                                 await turn_control.publish_event(event)
+                                        for event in events_for_omitted_child_trajectory():
+                                            await turn_control.publish_event(event)
                                     else:
                                         async for chunk in response.chunks:
                                             persist_active_identity()
