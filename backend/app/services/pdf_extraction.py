@@ -268,6 +268,7 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
         return {"texto": "", "paginas_processadas": 0, "ocr_aplicado": False, "metodo": "erro_arquivo_nao_encontrado"}
 
     paginas_texto = []
+    total_paginas = None
     ocr_necessario = False
     
     # 1. Extração Nativa com pdfplumber
@@ -293,6 +294,12 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
                 return {
                     "texto": texto_compilado,
                     "paginas_processadas": limite,
+                    "paginas_total": total_paginas,
+                    "limite_paginas": max_pages,
+                    "paginas": [
+                        {"pagina": i + 1, "texto": text}
+                        for i, text in enumerate(paginas_texto)
+                    ],
                     "ocr_aplicado": False,
                     "metodo": "pdfplumber"
                 }
@@ -304,17 +311,22 @@ def extrair_texto_pdf(filepath: str, max_pages: int = 100) -> Dict[str, Any]:
     if ocr_necessario:
         gcp_res = _extrair_ocr_gcp_vision(filepath, max_pages=max_pages)
         if gcp_res and gcp_res.get("texto"):
+            gcp_res.update(paginas_total=total_paginas, limite_paginas=max_pages)
             return gcp_res
         
         # Fallback para Tesseract
         tess_res = _extrair_ocr_tesseract(filepath, max_pages=max_pages)
         if tess_res:
+            tess_res.update(paginas_total=total_paginas, limite_paginas=max_pages)
             return tess_res
 
     # Se tudo falhar, retorna o texto nativo (mesmo que parcial/vazio)
     return {
         "texto": "\n".join(paginas_texto).strip(),
         "paginas_processadas": len(paginas_texto),
+        "paginas_total": total_paginas,
+        "limite_paginas": max_pages,
+        "paginas": [{"pagina": i + 1, "texto": text} for i, text in enumerate(paginas_texto)],
         "ocr_aplicado": False,
         "metodo": "pdfplumber_parcial"
     }

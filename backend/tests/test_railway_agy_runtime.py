@@ -552,9 +552,10 @@ class _CandidateSelectingDeepAnalysisRouter(_PromptDirectedDeepAnalysisRouter):
 class _RepeatingChildExtractionRouter(_CandidateSelectingDeepAnalysisRouter):
     """Provider double that repeats the same expensive child extraction."""
 
-    def __init__(self):
+    def __init__(self, parallel=False):
         super().__init__()
         self.extraction_attempts = 0
+        self.parallel = parallel
 
     async def astream_raw(self, messages, **kwargs):
         tool_names = self._tool_names(kwargs)
@@ -562,7 +563,7 @@ class _RepeatingChildExtractionRouter(_CandidateSelectingDeepAnalysisRouter):
             if self.extraction_attempts < 3:
                 self.extraction_attempts += 1
                 self.decisions.append("extrair_tabela_de_precos")
-                yield self._tool_chunk(
+                chunk = self._tool_chunk(
                     "extrair_tabela_de_precos",
                     f"call-child-extract-{self.extraction_attempts}",
                     {
@@ -571,6 +572,14 @@ class _RepeatingChildExtractionRouter(_CandidateSelectingDeepAnalysisRouter):
                         "price_basis": "estimated",
                     },
                 )
+                if self.parallel:
+                    calls = chunk["choices"][0]["delta"]["tool_calls"]
+                    calls.extend([
+                        {**calls[0], "index": index, "id": f"parallel-{index}"}
+                        for index in (1, 2)
+                    ])
+                    self.extraction_attempts = 3
+                yield chunk
                 return
             self.decisions.append("child_final")
             yield self._text_chunk("Achado limitado: extração sem preço verificável.")
@@ -634,14 +643,15 @@ async def test_real_agy_case12_child_is_attributed_after_parent_candidate_select
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("parallel", [False, True])
 async def test_real_agy_case12_executes_identical_child_price_extraction_once_per_turn(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, parallel
 ):
     monkeypatch.setattr(
         "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
     )
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    router = _RepeatingChildExtractionRouter()
+    router = _RepeatingChildExtractionRouter(parallel=parallel)
     extraction_executions = []
 
     def listar_candidatos():
@@ -656,6 +666,10 @@ async def test_real_agy_case12_executes_identical_child_price_extraction_once_pe
         price_basis: str | None = None,
     ):
         extraction_executions.append((candidate_id, arquivo, price_basis))
+        if parallel:
+            # Keep the real SDK's batch calls in flight together.
+            import time
+            time.sleep(0.1)
         return {
             "status": "sucesso",
             "candidate_id": candidate_id,
