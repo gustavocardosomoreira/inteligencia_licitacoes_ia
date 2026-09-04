@@ -1883,6 +1883,23 @@ class WorkspaceService:
             ordered_candidates = self._decision_service.schedule_candidates(
                 db, workspace_id
             )
+            # The workspace candidates endpoint is the complete directory, not
+            # the transient automatic focus queue. User-excluded candidates
+            # therefore remain visible (and reversible) even though the
+            # scheduler intentionally omits them from automatic work.
+            scheduled_ids = {candidate.id for candidate in ordered_candidates}
+            excluded_candidates = [
+                candidate
+                for candidate in query.all()
+                if candidate.id not in scheduled_ids
+            ]
+            excluded_candidates.sort(
+                key=lambda candidate: (
+                    candidate.es_rank if candidate.es_rank is not None else 2**31 - 1,
+                    candidate.id,
+                )
+            )
+            ordered_candidates.extend(excluded_candidates)
             if effective_filter:
                 requested_triage = effective_filter.upper()
                 ordered_candidates = [

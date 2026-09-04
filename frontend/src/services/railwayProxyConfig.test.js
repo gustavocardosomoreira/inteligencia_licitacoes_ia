@@ -21,7 +21,7 @@ describe('Railway frontend proxy contract', () => {
     expect(entrypoint).toContain('DNS_RESOLVER="$(awk');
     expect(entrypoint).toContain('*:*) DNS_RESOLVER="[$DNS_RESOLVER]" ;;');
     expect(backendDockerfile).toContain('EXPOSE 8080');
-    expect(backendDockerfile).toContain('--port ${PORT:-8080}');
+    expect(backendDockerfile).toContain('--port \\"${PORT:-8080}\\"');
     expect(nginxTemplate).toContain('resolver ${DNS_RESOLVER} valid=10s ipv6=on;');
     expect(nginxTemplate).toContain('proxy_pass http://$backend_upstream;');
   });

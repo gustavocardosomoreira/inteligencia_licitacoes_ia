@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, it, expect } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { cleanup, render, screen, fireEvent } from '@testing-library/react';
 import { CandidateCard } from './CandidateCard';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
@@ -46,6 +46,10 @@ const dummyCandidateC = {
 };
 
 describe('CandidateCard Component - Scope Isolation TDD', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   beforeEach(() => {
     useWorkspaceStore.setState({ expandedCandidateId: null });
   });
@@ -95,5 +99,74 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     fireEvent.click(cardB);
     expect(screen.getByText(/Notebook High-End 16GB RAM/i)).toBeDefined();
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
+  });
+
+  it('keeps machine triage visible while allowing an excluded candidate to be reintroduced', () => {
+    const setCandidateDisposition = vi.fn().mockResolvedValue({});
+    useWorkspaceStore.setState({
+      setCandidateDisposition,
+      candidateDecisionStates: {
+        1: {
+          candidate_id: 1,
+          semantic_triage: 'MATCH',
+          user_disposition: 'excluded',
+          current_referential_revision: 'rev-7',
+        },
+      },
+    });
+
+    render(
+      <CandidateCard
+        candidate={{
+          ...dummyCandidateA,
+          semantic_triage: 'MATCH',
+          user_disposition: 'excluded',
+        }}
+        isHighlighted={false}
+        variant="B"
+      />
+    );
+
+    expect(screen.getByText('Triagem IA:')).toBeDefined();
+    expect(screen.getByText('MATCH')).toBeDefined();
+    expect(screen.getByText(/Excluído pelo usuário/i)).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: /Reintroduzir/i }));
+    expect(setCandidateDisposition).toHaveBeenCalledWith(
+      1,
+      'neutral',
+      'Reintroduzido pelo usuário na fila de pesquisa',
+    );
+  });
+
+  it('allows a candidate without prior state to use the workspace active revision', () => {
+    const setCandidateDisposition = vi.fn().mockResolvedValue({});
+    useWorkspaceStore.setState({
+      setCandidateDisposition,
+      candidateDecisionStates: {
+        2: {
+          candidate_id: 2,
+          current_referential_revision: 'rev-shared',
+          user_disposition: 'neutral',
+        },
+      },
+    });
+
+    render(
+      <CandidateCard
+        candidate={{ ...dummyCandidateA, user_disposition: 'neutral' }}
+        isHighlighted={false}
+        variant="B"
+      />
+    );
+
+    const prioritizeButton = screen.getByRole('button', { name: /Priorizar/i });
+    expect(prioritizeButton.disabled).toBe(false);
+    fireEvent.click(prioritizeButton);
+    expect(setCandidateDisposition).toHaveBeenCalledWith(
+      1,
+      'prioritized',
+      'Priorizado pelo usuário para pesquisa',
+    );
   });
 });

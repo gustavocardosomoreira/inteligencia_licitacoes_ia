@@ -73,6 +73,122 @@ describe('workspace candidate metadata hydration', () => {
       evidence_eligibility: 'unknown',
     });
   });
+
+  it('updates only user disposition through the modern candidate-decisions endpoint', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      candidateDecisionStates: {
+        1: {
+          candidate_id: 1,
+          semantic_triage: 'MATCH',
+          user_disposition: 'neutral',
+          evidence_eligibility: 'eligible',
+          current_referential_revision: 'rev-7',
+        },
+      },
+      candidates: [{
+        id: 1,
+        title: 'Servidor A',
+        semantic_triage: 'MATCH',
+        user_disposition: 'neutral',
+        evidence_eligibility: 'eligible',
+      }],
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidate_id: 1,
+        semantic_triage: 'MATCH',
+        user_disposition: 'excluded',
+        disposition_reason: 'Fora do escopo confirmado',
+        disposition_actor: 'user',
+        evidence_eligibility: 'eligible',
+        current_referential_revision: 'rev-7',
+      }),
+    }));
+
+    await useWorkspaceStore.getState().setCandidateDisposition(
+      1,
+      'excluded',
+      'Fora do escopo confirmado',
+    );
+
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/workspace/workspace-1/candidate-decisions/disposition',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          candidate_id: 1,
+          disposition: 'excluded',
+          reason: 'Fora do escopo confirmado',
+          actor: 'user',
+          referential_revision: 'rev-7',
+        }),
+      }),
+    );
+    expect(useWorkspaceStore.getState().candidates[0]).toMatchObject({
+      semantic_triage: 'MATCH',
+      user_disposition: 'excluded',
+      evidence_eligibility: 'eligible',
+    });
+  });
+
+  it('uses the workspace active referential revision for a candidate without prior decision state', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      candidateDecisionStates: {
+        1: {
+          candidate_id: 1,
+          current_referential_revision: 'rev-shared',
+          user_disposition: 'neutral',
+        },
+      },
+      candidates: [
+        { id: 1, title: 'Com estado', user_disposition: 'neutral' },
+        { id: 2, title: 'Sem estado', user_disposition: 'neutral' },
+      ],
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidate_id: 2,
+        user_disposition: 'prioritized',
+        current_referential_revision: 'rev-shared',
+      }),
+    }));
+
+    await useWorkspaceStore.getState().setCandidateDisposition(
+      2,
+      'prioritized',
+      'Selecionado para revisão prioritária',
+    );
+
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
+      candidate_id: 2,
+      disposition: 'prioritized',
+      referential_revision: 'rev-shared',
+    });
+  });
+
+  it('omits user-excluded candidates from automatic batch evaluation', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1', llm_batch_enabled: false },
+      candidates: [
+        { id: 1, triagem_resultado: null, user_disposition: 'excluded' },
+        { id: 2, triagem_resultado: null, user_disposition: 'neutral' },
+      ],
+      isEvaluatingBatch: false,
+      evaluatingCandidateIds: [],
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+
+    await useWorkspaceStore.getState().evaluateBatch(20);
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
+      candidate_ids: [2],
+    });
+  });
 });
 
 describe('durable workspace conversation lifecycle', () => {

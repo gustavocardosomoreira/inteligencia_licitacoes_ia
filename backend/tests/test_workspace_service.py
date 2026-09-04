@@ -136,6 +136,37 @@ def test_flag_candidate_and_active_learning(db_session, mock_ingestion):
     assert len(flagged) == 1
     assert flagged[0].id == first_cand.id
 
+
+def test_candidate_directory_keeps_user_exclusion_visible_while_focus_queue_omits_it(
+    db_session, mock_ingestion
+):
+    service = WorkspaceService(ingestion_service=mock_ingestion)
+    ws = service.create_workspace(
+        db=db_session,
+        descricao_necessidade="Água mineral",
+        criterios={"objeto": "água mineral"},
+        max_pncp_results=10,
+    )
+    candidates = service.get_candidates(db_session, ws.id)
+    excluded_id = candidates[0].id
+
+    service.decision_service.set_user_disposition(
+        db_session,
+        ws.id,
+        excluded_id,
+        disposition="excluded",
+        reason="Fora do escopo confirmado",
+        actor="user",
+        referential_revision="rev-1",
+    )
+
+    visible_ids = [candidate.id for candidate in service.get_candidates(db_session, ws.id)]
+    focus_ids = [candidate.id for candidate in service.decision_service.get_focus_queue(db_session, ws.id)]
+
+    assert excluded_id in visible_ids
+    assert len(visible_ids) == 2
+    assert excluded_id not in focus_ids
+
 def test_update_criteria(db_session, mock_ingestion):
     service = WorkspaceService(ingestion_service=mock_ingestion)
     
