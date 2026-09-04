@@ -1454,7 +1454,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           if (ownsStreamLifecycle && activeStreamThreadIdRef.current === streamThreadId) {
             activeStreamTurnIdRef.current = null;
           }
-          if (ownsStreamLifecycle) setIsRunning(false);
           // The stream may finish before React commits the latest store update.
           // Complete the persisted snapshot from the authoritative stream text.
           if (!rejectedConcurrentTurn) {
@@ -1466,8 +1465,9 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               accumulatedText,
               '',
             );
-            saveChatHistory(finalMessages, streamThreadId);
+            await saveChatHistory(finalMessages, streamThreadId);
           }
+          if (ownsStreamLifecycle) setIsRunning(false);
         }
     },
     [workspaceId, apiBase, connectStream, appendLiveActivity, saveChatHistory, updateThreadMessages, updateThreadState]

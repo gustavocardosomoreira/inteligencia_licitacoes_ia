@@ -53,9 +53,10 @@ test('E2E-06 — interrupção durante resposta impede novos deltas e conclui co
     const textAtStop = await assistantBodyText(assistant);
     const activityAtStop = await activityCount(request, workspace);
 
-    // The deterministic scenario emits every 200 ms; 700 ms is longer than
-    // three emission intervals and proves the cancelled stream is quiescent.
-    await page.waitForTimeout(700);
+    // The deterministic Railway-safe scenario emits every 1.5 s; 4.7 s is
+    // longer than three emission intervals and proves the cancelled stream
+    // is quiescent rather than merely delayed in transit.
+    await page.waitForTimeout(4700);
     expect(await assistantBodyText(assistant)).toBe(textAtStop);
     expect(await activityCount(request, workspace)).toBe(activityAtStop);
     await expect(assistant).not.toContainText('Delta 3.');

@@ -458,6 +458,97 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
   });
 });
 
+describe('MaestroRuntimeAdapter - terminal persistence ordering (E2E-02)', () => {
+  beforeEach(() => {
+    useWorkspaceStore.setState({
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+      activeThreadId: 'default',
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('keeps the runtime running until the terminal chat snapshot is persisted', async () => {
+    let releasePersist;
+    const persistGate = new Promise((resolve) => {
+      releasePersist = resolve;
+    });
+    const terminalChunk = new TextEncoder().encode(
+      'event: message\r\ndata: {"text":"Resposta persistida.","complete":true}\r\n\r\n'
+      + 'event: pipeline_step\r\ndata: {"turn_id":"turn-persist","step":"agent_run","status":"completed"}\r\n\r\n'
+    );
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-persist/chat' && !options.method) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-persist/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-persist/chat/stream' && options.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: terminalChunk })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-persist/chat' && options.method === 'PUT') {
+        await persistGate;
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-persist',
+      apiBase: 'http://test-api',
+    }));
+
+    let sendPromise;
+    act(() => {
+      sendPromise = result.current.onNewMessage('Persistir antes de concluir');
+    });
+
+    await waitFor(() => {
+      const writes = global.fetch.mock.calls.filter(([url, options = {}]) => (
+        url === 'http://test-api/workspace/ws-persist/chat' && options.method === 'PUT'
+      ));
+      expect(writes).toHaveLength(1);
+    });
+
+    expect(result.current.isRunning).toBe(true);
+    let sendSettled = false;
+    sendPromise.finally(() => {
+      sendSettled = true;
+    });
+    await Promise.resolve();
+    expect(sendSettled).toBe(false);
+
+    releasePersist();
+    await act(async () => {
+      await sendPromise;
+    });
+    expect(result.current.isRunning).toBe(false);
+  });
+});
+
 describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
   const existingMessages = [
     {

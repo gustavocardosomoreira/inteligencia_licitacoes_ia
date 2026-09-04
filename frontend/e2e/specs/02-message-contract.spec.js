@@ -21,6 +21,7 @@ test('E2E-02 — mensagem simples não ecoa nem duplica e persiste após reload'
     const log = page.getByRole('log');
     await expect(log.getByText(`oi-e2e-${runId}`, { exact: true })).toHaveCount(1);
     await expect(log.getByText('Resposta E2E única.', { exact: true })).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Interromper' })).toHaveCount(0);
 
     const history = await request.get(
       `/api/workspace/${workspace.workspace_id}/chat?conversation_id=${workspace.conversation_id}`,

@@ -91,7 +91,11 @@ class E2EAgentService:
                     AgentEventType.MESSAGE,
                     {"text": f"Delta {index}. "},
                 )
-                await asyncio.sleep(0.20)
+                # Railway adds browser/edge/backend round-trip latency around
+                # the stop action. Keep the deterministic chunks far enough
+                # apart that E2E-06 can truly cancel after Delta 2, while still
+                # exercising the real SSE and cancellation path.
+                await asyncio.sleep(1.50)
             if control is not None and control.cancel_requested:
                 yield AgentEvent(
                     AgentEventType.PIPELINE_STEP,
