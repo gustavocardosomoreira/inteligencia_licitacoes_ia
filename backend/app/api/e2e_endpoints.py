@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.db.workspace_models import Workspace, WorkspaceConversation
+from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease
 from app.services.e2e_agent import require_e2e_request
 
 
@@ -72,6 +72,11 @@ def delete_e2e_workspace(
     workspace = db.query(Workspace).filter(Workspace.id == workspace_id).one_or_none()
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace E2E não encontrado.")
+    (
+        db.query(WorkspaceConversationLease)
+        .filter_by(workspace_id=workspace_id)
+        .delete(synchronize_session=False)
+    )
     db.delete(workspace)
     db.commit()
     return None

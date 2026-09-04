@@ -1412,7 +1412,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             updateThreadState(streamThreadId, {
               analysisStatus: 'erro',
               checkpointData: null,
-              analysisMessage: 'Erro 409: já existe uma interação em andamento nesta conversa. Aguarde a conclusão e tente novamente.',
+              analysisMessage: 'Erro 409: Já existe uma interação em andamento nesta conversa. Aguarde a conclusão e tente novamente.',
             });
             return;
           }

@@ -215,6 +215,7 @@ export function GroupedReasoning({
       id: `activity-${item.id}`,
       text: item.summary,
       timestamp: item.created_at,
+      turn_id: item.turn_id,
       subagent_id: item.trajectory_kind === 'child'
         && item.trajectory_attribution === 'verified'
         ? item.trajectory_id
@@ -253,41 +254,66 @@ export function GroupedReasoning({
 
   if (visibleThoughts.length === 0) return null;
 
+  const mainThoughts = visibleThoughts.filter((thought) => !thought.subagent_id);
+  const mainTrajectory = mainThoughts.find((thought) => thought.trajectory_id) || {};
+
   return (
-    <div
-      className="grouped-reasoning"
-      data-testid="reasoning-pill"
-      data-turn-id={turn?.id || activity?.[0]?.turn_id || undefined}
-      data-streaming={isStreaming ? 'true' : 'false'}
-    >
+    <div className="grouped-reasoning">
       {/* Main agent thoughts */}
-      <ReasoningAccordion
-        thoughts={visibleThoughts}
-        subagentId={null}
-        turnId={turn?.id}
-        isStreaming={isStreaming}
-        outcomeStatus={outcomeStatus}
-        startedAt={turn?.started_at}
-        completedAt={turn?.completed_at}
-        onCitationClick={onCitationClick}
-        onInspectSubagent={onInspectSubagent}
-      />
+      {mainThoughts.length > 0 && (
+        <div
+          data-testid="reasoning-pill"
+          data-turn-id={mainThoughts[0]?.turn_id || turn?.id || undefined}
+          data-streaming={isStreaming ? 'true' : 'false'}
+          data-trajectory-id={mainTrajectory.trajectory_id || undefined}
+          data-parent-turn-id={mainTrajectory.parent_turn_id || undefined}
+          data-trajectory-kind={mainTrajectory.trajectory_kind || undefined}
+          data-attribution={mainTrajectory.trajectory_attribution || undefined}
+        >
+          <ReasoningAccordion
+            thoughts={visibleThoughts}
+            subagentId={null}
+            turnId={mainThoughts[0]?.turn_id || turn?.id}
+            isStreaming={isStreaming}
+            outcomeStatus={outcomeStatus}
+            startedAt={turn?.started_at}
+            completedAt={turn?.completed_at}
+            onCitationClick={onCitationClick}
+            onInspectSubagent={onInspectSubagent}
+          />
+        </div>
+      )}
 
       {/* Subagent groups */}
-      {subagentIds.map((id) => (
-        <ReasoningAccordion
-          key={id}
-          thoughts={visibleThoughts}
-          subagentId={id}
-          turnId={turn?.id}
-          isStreaming={isStreaming}
-          outcomeStatus={outcomeStatus}
-          startedAt={turn?.started_at}
-          completedAt={turn?.completed_at}
-          onCitationClick={onCitationClick}
-          onInspectSubagent={onInspectSubagent}
-        />
-      ))}
+      {subagentIds.map((id) => {
+        const childThoughts = visibleThoughts.filter((thought) => thought.subagent_id === id);
+        const trajectory = childThoughts.find((thought) => thought.trajectory_id) || {};
+        const childTurnId = childThoughts[0]?.turn_id || turn?.id;
+        return (
+          <div
+            key={id}
+            data-testid="reasoning-pill"
+            data-turn-id={childTurnId || undefined}
+            data-streaming={isStreaming ? 'true' : 'false'}
+            data-trajectory-id={trajectory.trajectory_id || undefined}
+            data-parent-turn-id={trajectory.parent_turn_id || undefined}
+            data-trajectory-kind={trajectory.trajectory_kind || undefined}
+            data-attribution={trajectory.trajectory_attribution || undefined}
+          >
+            <ReasoningAccordion
+              thoughts={visibleThoughts}
+              subagentId={id}
+              turnId={childTurnId}
+              isStreaming={isStreaming}
+              outcomeStatus={outcomeStatus}
+              startedAt={turn?.started_at}
+              completedAt={turn?.completed_at}
+              onCitationClick={onCitationClick}
+              onInspectSubagent={onInspectSubagent}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 }

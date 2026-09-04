@@ -173,7 +173,12 @@ class E2EAgentService:
             selected = ""
             responses = getattr(answer, "responses", None) or []
             if responses:
-                selected = str(getattr(responses[0], "freeform_response", "") or "")
+                selected_ids = getattr(responses[0], "selected_option_ids", None) or []
+                selected = str(
+                    selected_ids[0]
+                    if selected_ids
+                    else (getattr(responses[0], "freeform_response", "") or "")
+                )
             step = "checkpoint_option_2" if selected == "opt-2" else "checkpoint_other_option"
             yield AgentEvent(
                 AgentEventType.PIPELINE_STEP,

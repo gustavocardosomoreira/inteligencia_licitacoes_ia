@@ -4,8 +4,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.domain.agent_contract import AgentEventType, AgentInputContext
+from app.services.e2e_agent import E2EAgentService
 from app.services.maestro_agent import WorkspaceAgentRuntime
-from app.services.turn_control import TurnControl, TurnExecutionRegistry
+from app.services.turn_control import TurnControl, TurnExecutionRegistry, turn_execution_registry
 
 
 class _Bridge:
@@ -200,6 +201,34 @@ async def test_live_interaction_exposes_at_most_three_user_options():
     result = await hook_task
     assert result.responses[0].selected_option_ids == ["1"]
     assert result.responses[0].freeform_response == ""
+
+
+@pytest.mark.asyncio
+async def test_e2e_checkpoint_fixture_honors_selected_option_ids(monkeypatch):
+    turn_id = "turn-e2e-selected-option"
+    control = TurnControl("workspace-control", turn_id)
+    monkeypatch.setattr(
+        turn_execution_registry,
+        "get",
+        lambda candidate_turn_id: control if candidate_turn_id == turn_id else None,
+    )
+
+    task = asyncio.create_task(
+        _collect(E2EAgentService("checkpoint_three_options").stream_run(_context(turn_id)))
+    )
+    pending = await asyncio.wait_for(control.input_ready(), timeout=5)
+
+    assert await control.answer(
+        pending["checkpoint_id"],
+        selected_option_ids=["opt-2"],
+    ) is True
+    events = await asyncio.wait_for(task, timeout=5)
+
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload["text"] == "Continuação E2E após opção 2."
+        for event in events
+    )
 
 
 @pytest.mark.asyncio

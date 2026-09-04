@@ -549,6 +549,46 @@ def test_workspace_chat_stream_uses_authenticated_e2e_agent_boundary(client, mon
     assert '"status": "completed"' in response.text
 
 
+def test_e2e_workspace_cleanup_removes_residual_conversation_lease(
+    client,
+    db_session,
+    monkeypatch,
+):
+    monkeypatch.setenv("E2E_TEST_MODE", "true")
+    monkeypatch.setenv("E2E_TEST_TOKEN", "test-secret")
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "development")
+    headers = {"X-E2E-Token": "test-secret"}
+
+    created = client.post(
+        "/api/e2e/workspaces",
+        headers=headers,
+        json={"name": "Workspace E2E cleanup"},
+    )
+    assert created.status_code == 201
+    workspace_id = created.json()["workspace_id"]
+    conversation_id = created.json()["conversation_id"]
+    db_session.add(
+        WorkspaceConversationLease(
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            lease_token="residual-e2e-lease",
+            acquired_at=datetime.now(timezone.utc),
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+    )
+    db_session.commit()
+
+    deleted = client.delete(f"/api/e2e/workspaces/{workspace_id}", headers=headers)
+
+    assert deleted.status_code == 204
+    assert (
+        db_session.query(WorkspaceConversationLease)
+        .filter_by(workspace_id=workspace_id)
+        .one_or_none()
+        is None
+    )
+
+
 def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",

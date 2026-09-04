@@ -53,11 +53,14 @@ describe('chat with durable verified child activity', () => {
     await screen.findByText('Análise final com limitações.');
     await screen.findByText('ler_documento concluída.');
 
-    await waitFor(() => expect(screen.getAllByTestId('reasoning-pill')).toHaveLength(1));
-    const parentPill = screen.getByTestId('reasoning-pill');
+    await waitFor(() => expect(screen.getAllByTestId('reasoning-pill')).toHaveLength(2));
+    const pills = screen.getAllByTestId('reasoning-pill');
+    const parentPill = pills.find((pill) => pill.getAttribute('data-trajectory-kind') !== 'child');
+    const childPill = pills.find((pill) => pill.getAttribute('data-trajectory-kind') === 'child');
     expect(parentPill.getAttribute('data-turn-id')).toBe('turn-parent');
-    expect(within(parentPill).getByTestId('subagent-trajectory').getAttribute('data-attribution')).toBe('verified');
-    expect(within(parentPill).getByRole('button', { name: /Trajetória filha/ })).toBeTruthy();
+    expect(childPill.getAttribute('data-attribution')).toBe('verified');
+    expect(within(childPill).getByTestId('subagent-trajectory').getAttribute('data-attribution')).toBe('verified');
+    expect(within(childPill).getByRole('button', { name: /Trajetória filha/ })).toBeTruthy();
   });
   it('retains verified child activity when live parent and child share a response step', async () => {
     const parent = { turn_id: 'turn-parent', trajectory_id: 'turn-parent', trajectory_kind: 'main', trajectory_attribution: 'verified' };
@@ -85,9 +88,12 @@ describe('chat with durable verified child activity', () => {
     await screen.findByText('Análise final do pai.');
     await waitFor(() => expect(screen.getByTestId('chat-composer-input').disabled).toBe(false));
 
-    const parentPill = screen.getByTestId('reasoning-pill');
+    await waitFor(() => expect(screen.getAllByTestId('reasoning-pill')).toHaveLength(2));
+    const pills = screen.getAllByTestId('reasoning-pill');
+    const parentPill = pills.find((pill) => pill.getAttribute('data-trajectory-kind') !== 'child');
+    const childPill = pills.find((pill) => pill.getAttribute('data-trajectory-kind') === 'child');
     expect(parentPill.getAttribute('data-turn-id')).toBe('turn-parent');
-    expect(within(parentPill).getByTestId('subagent-trajectory').getAttribute('data-attribution')).toBe('verified');
+    expect(within(childPill).getByTestId('subagent-trajectory').getAttribute('data-attribution')).toBe('verified');
   });
 
   it('keeps a concurrent stream 409 visible and leaves the conversation reusable', async () => {
