@@ -548,6 +548,67 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
+  setCandidateDisposition: async (candidateId, disposition, reason) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return null;
+
+    const currentState = get().candidateDecisionStates?.[candidateId];
+    const workspaceRevisions = [...new Set(
+      Object.values(get().candidateDecisionStates || {})
+        .flatMap(state => [
+          state?.current_referential_revision,
+          state?.semantic_triage_referential_revision,
+          state?.disposition_referential_revision,
+        ])
+        .filter(Boolean)
+    )];
+    const referentialRevision = currentState?.current_referential_revision
+      || currentState?.semantic_triage_referential_revision
+      || currentState?.disposition_referential_revision
+      || (workspaceRevisions.length === 1 ? workspaceRevisions[0] : null);
+    if (!referentialRevision) {
+      const message = 'Não há revisão referencial ativa para registrar esta decisão.';
+      set({ error: message });
+      throw new Error(message);
+    }
+
+    const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate-decisions/disposition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        candidate_id: candidateId,
+        disposition,
+        reason,
+        actor: 'user',
+        referential_revision: referentialRevision,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Erro ao registrar decisão do candidato: ${res.status}`);
+    }
+
+    const updatedState = await res.json();
+    set(state => ({
+      candidateDecisionStates: {
+        ...state.candidateDecisionStates,
+        [candidateId]: updatedState,
+      },
+      candidates: state.candidates.map(candidate => (
+        candidate.id === candidateId
+          ? {
+              ...candidate,
+              decision_state: updatedState,
+              semantic_triage: updatedState.semantic_triage,
+              user_disposition: updatedState.user_disposition,
+              analysis_lifecycle: updatedState.analysis_lifecycle,
+              evidence_eligibility: updatedState.evidence_eligibility,
+            }
+          : candidate
+      )),
+    }));
+    return updatedState;
+  },
+
   evaluateBatch: async (limit = 20, candidateIds = null) => {
     const ws = get().currentWorkspace;
     if (!ws) return;
@@ -556,7 +617,10 @@ export const useWorkspaceStore = create((set, get) => ({
     if (!targetIds) {
       const candidates = get().candidates;
       targetIds = candidates
-        .filter((c) => (c.triagem_resultado ?? c.slm_tier) === null || (c.triagem_resultado ?? c.slm_tier) === undefined)
+        .filter((c) => (
+          c.user_disposition !== 'excluded'
+          && ((c.triagem_resultado ?? c.slm_tier) === null || (c.triagem_resultado ?? c.slm_tier) === undefined)
+        ))
         .slice(0, limit)
         .map((c) => c.id);
     }

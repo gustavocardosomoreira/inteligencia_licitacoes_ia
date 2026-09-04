@@ -651,10 +651,12 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   
   const globalAnalysisStatus = useWorkspaceStore((state) => state.analysisStatus);
   const globalAnalysisProgress = useWorkspaceStore((state) => state.analysisProgress);
+  const globalAnalysisMessage = useWorkspaceStore((state) => state.analysisMessage);
   const globalCheckpointData = useWorkspaceStore((state) => state.checkpointData);
 
   const analysisStatus = activeThread?.analysisStatus || globalAnalysisStatus;
   const analysisProgress = activeThread?.analysisProgress || globalAnalysisProgress;
+  const analysisMessage = activeThread?.analysisMessage || globalAnalysisMessage;
   const checkpointData = activeThread?.checkpointData || globalCheckpointData;
 
   const showThinking = useWorkspaceStore((state) => state.showThinking);
@@ -1149,6 +1151,26 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           aria-live="polite"
           style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
         >
+          {analysisStatus === 'erro' && analysisMessage && (
+            <div
+              role="alert"
+              style={{
+                padding: '8px 10px',
+                borderRadius: '8px',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                color: '#fecaca',
+                fontSize: '11px',
+                lineHeight: '1.4',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '6px',
+              }}
+            >
+              <AlertCircle size={13} style={{ marginTop: '1px', flexShrink: 0 }} />
+              <span>{analysisMessage}</span>
+            </div>
+          )}
           {(() => {
             const activityAssigned = new Set();
             return (
@@ -1182,6 +1204,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                       <div
                         data-testid="chat-message"
                         data-message-role={msg.role}
+                        data-message-id={msg.id}
                         data-message-kind={msg.id === 'welcome' ? 'welcome' : 'conversation'}
                         data-turn-id={msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id || undefined}
                         data-message-status={msg.status?.type || msg.status || 'complete'}

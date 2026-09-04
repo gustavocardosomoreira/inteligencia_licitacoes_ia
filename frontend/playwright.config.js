@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const baseURL = process.env.E2E_BASE_URL || 'https://frontend-dev-5151.up.railway.app/';
+const remoteBaseURL = process.env.E2E_BASE_URL?.trim();
+const baseURL = remoteBaseURL || 'http://127.0.0.1:5173';
 
 export default defineConfig({
   testDir: './e2e',
@@ -26,4 +27,22 @@ export default defineConfig({
     },
   ],
   outputDir: 'test-results/e2e-artifacts',
+  webServer: remoteBaseURL
+    ? undefined
+    : [
+        {
+          command: 'python e2e_server.py',
+          cwd: '../backend',
+          url: 'http://127.0.0.1:8000/health',
+          reuseExistingServer: false,
+          timeout: 120_000,
+        },
+        {
+          command: 'npm run dev -- --host 127.0.0.1 --port 5173',
+          cwd: '.',
+          url: 'http://127.0.0.1:5173',
+          reuseExistingServer: false,
+          timeout: 120_000,
+        },
+      ],
 });

@@ -699,3 +699,318 @@ describe('Maestro chat SSE duplicate mitigation (Wave 2 Regressions)', () => {
     expect(events[0]).toBe('oi resposta e mais algo');
   });
 });
+
+describe('MaestroRuntimeAdapter - terminal persistence ordering (E2E-02)', () => {
+  beforeEach(() => {
+    useWorkspaceStore.setState({
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+      activeThreadId: 'default',
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('keeps the runtime running until the terminal chat snapshot is persisted', async () => {
+    let releasePersist;
+    const persistGate = new Promise((resolve) => {
+      releasePersist = resolve;
+    });
+    const terminalChunk = new TextEncoder().encode(
+      'event: message\r\ndata: {"text":"Resposta persistida.","complete":true}\r\n\r\n'
+      + 'event: pipeline_step\r\ndata: {"turn_id":"turn-persist","step":"agent_run","status":"completed"}\r\n\r\n'
+    );
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-persist/chat' && !options.method) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-persist/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-persist/chat/stream' && options.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: terminalChunk })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-persist/chat' && options.method === 'PUT') {
+        await persistGate;
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-persist',
+      apiBase: 'http://test-api',
+    }));
+
+    let sendPromise;
+    act(() => {
+      sendPromise = result.current.onNewMessage('Persistir antes de concluir');
+    });
+
+    await waitFor(() => {
+      const writes = global.fetch.mock.calls.filter(([url, options = {}]) => (
+        url === 'http://test-api/workspace/ws-persist/chat' && options.method === 'PUT'
+      ));
+      expect(writes).toHaveLength(1);
+    });
+
+    expect(result.current.isRunning).toBe(true);
+    let sendSettled = false;
+    sendPromise.finally(() => {
+      sendSettled = true;
+    });
+    await Promise.resolve();
+    expect(sendSettled).toBe(false);
+
+    releasePersist();
+    await act(async () => {
+      await sendPromise;
+    });
+    expect(result.current.isRunning).toBe(false);
+  });
+});
+
+describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
+  const existingMessages = [
+    {
+      id: 'user-first',
+      role: 'user',
+      status: { type: 'complete' },
+      content: [{ type: 'text', text: 'Primeiro turno' }],
+      metadata: { custom: {} },
+    },
+    {
+      id: 'assistant-first',
+      role: 'assistant',
+      status: { type: 'in_progress' },
+      content: [{ type: 'text', text: 'Ainda processando' }],
+      metadata: { custom: {} },
+    },
+  ];
+
+  beforeEach(() => {
+    useWorkspaceStore.setState({
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: existingMessages,
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+      activeThreadId: 'default',
+    });
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-conflict/activity') {
+        return {
+          ok: true,
+          json: async () => ({ activity: [], turns: [] }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat/stream' && options.method === 'POST') {
+        return { ok: false, status: 409 };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat' && options.method === 'PUT') {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('rejects a concurrent send without creating or persisting a fake assistant message', async () => {
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-conflict',
+      apiBase: 'http://test-api',
+    }));
+
+    await act(async () => {
+      await result.current.onNewMessage('Segundo turno concorrente');
+    });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === 'default');
+    expect(thread.messages).toEqual(existingMessages);
+    expect(thread.analysisStatus).toBe('erro');
+    expect(thread.analysisMessage).toMatch(/intera(?:ç|c)ão.*andamento|409/i);
+
+    const persistedWrites = global.fetch.mock.calls.filter(([url, options = {}]) => (
+      url === 'http://test-api/workspace/ws-conflict/chat' && options.method === 'PUT'
+    ));
+    expect(persistedWrites).toHaveLength(0);
+    expect(result.current.isRunning).toBe(false);
+  });
+
+  it('preserves ownership of the first local stream when an overlapping send is rejected', async () => {
+    let streamAttempts = 0;
+    let releaseFirstRead;
+    let firstSignal;
+    const firstRead = new Promise((resolve) => {
+      releaseFirstRead = resolve;
+    });
+    let now = 1000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now++);
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-conflict/activity') {
+        return {
+          ok: true,
+          json: async () => ({ activity: [], turns: [] }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat/stream' && options.method === 'POST') {
+        streamAttempts += 1;
+        if (streamAttempts === 1) {
+          firstSignal = options.signal;
+          return {
+            ok: true,
+            status: 200,
+            body: {
+              getReader: () => ({
+                read: vi.fn(() => firstRead),
+              }),
+            },
+          };
+        }
+        return { ok: false, status: 409 };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat' && options.method === 'PUT') {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-conflict',
+      apiBase: 'http://test-api',
+    }));
+
+    let firstSend;
+    act(() => {
+      firstSend = result.current.onNewMessage('Primeiro turno local');
+    });
+    await waitFor(() => expect(streamAttempts).toBe(1));
+
+    await act(async () => {
+      await result.current.onNewMessage('Segundo turno concorrente');
+    });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === 'default');
+    expect(result.current.isRunning).toBe(true);
+    expect(firstSignal.aborted).toBe(false);
+    expect(thread.messages.some((message) => (
+      message.role === 'user'
+      && message.content?.some?.((part) => part.text === 'Primeiro turno local')
+    ))).toBe(true);
+    expect(thread.messages.some((message) => (
+      message.content?.some?.((part) => part.text === 'Segundo turno concorrente')
+    ))).toBe(false);
+
+    act(() => {
+      result.current.stopStream();
+    });
+    expect(firstSignal.aborted).toBe(true);
+
+    await act(async () => {
+      releaseFirstRead({ done: true, value: undefined });
+      await firstSend;
+    });
+  });
+
+  it('accepts a new message normally after the conflicting turn has finished', async () => {
+    let streamAttempts = 0;
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-conflict/activity') {
+        return {
+          ok: true,
+          json: async () => ({ activity: [], turns: [] }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat/stream' && options.method === 'POST') {
+        streamAttempts += 1;
+        if (streamAttempts === 1) return { ok: false, status: 409 };
+
+        const chunks = [
+          new TextEncoder().encode(
+            'event: message\r\ndata: {"text":"Agora foi","complete":true}\r\n\r\n'
+            + 'event: pipeline_step\r\ndata: {"turn_id":"turn-2","step":"agent_run","status":"completed"}\r\n\r\n'
+          ),
+        ];
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: chunks[0] })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat' && options.method === 'PUT') {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-conflict',
+      apiBase: 'http://test-api',
+    }));
+
+    await act(async () => {
+      await result.current.onNewMessage('Segundo turno concorrente');
+    });
+
+    useWorkspaceStore.getState().updateThreadState('default', {
+      messages: existingMessages.map((message) => (
+        message.id === 'assistant-first'
+          ? { ...message, status: { type: 'complete' } }
+          : message
+      )),
+    });
+
+    await act(async () => {
+      await result.current.onNewMessage('Novo turno depois da conclusão');
+    });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === 'default');
+    expect(streamAttempts).toBe(2);
+    expect(thread.messages.some((message) => (
+      message.role === 'assistant'
+      && message.content?.some?.((part) => part.text === 'Agora foi')
+    ))).toBe(true);
+    expect(thread.messages.some((message) => (
+      message.role === 'assistant'
+      && JSON.stringify(message.content).includes('HTTP 409')
+    ))).toBe(false);
+    expect(thread.analysisStatus).toBe('concluido');
+  });
+});

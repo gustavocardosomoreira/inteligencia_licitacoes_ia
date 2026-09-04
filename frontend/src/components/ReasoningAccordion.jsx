@@ -20,6 +20,7 @@ function formatElapsed(milliseconds) {
 export default function ReasoningAccordion({
   thoughts = [],
   subagentId = null,
+  turnId = null,
   defaultExpanded = false,
   isStreaming = false,
   outcomeStatus = null,
@@ -110,7 +111,11 @@ export default function ReasoningAccordion({
       className="reasoning-accordion"
       aria-label={subagentId ? `Raciocínio de ${displayLabel}` : 'Raciocínio do agente'}
       data-testid={subagentId ? 'subagent-trajectory' : 'reasoning-accordion'}
-      data-attribution={subagentId ? trajectory.trajectory_attribution : undefined}
+      data-turn-id={turnId || undefined}
+      data-trajectory-id={trajectory.trajectory_id || undefined}
+      data-parent-turn-id={trajectory.parent_turn_id || undefined}
+      data-trajectory-kind={trajectory.trajectory_kind || undefined}
+      data-attribution={trajectory.trajectory_attribution || undefined}
     >
       <div className="reasoning-accordion__header">
         <button
@@ -259,6 +264,7 @@ export function GroupedReasoning({
       <ReasoningAccordion
         thoughts={visibleThoughts}
         subagentId={null}
+        turnId={turn?.id}
         isStreaming={isStreaming}
         outcomeStatus={outcomeStatus}
         startedAt={turn?.started_at}
@@ -273,6 +279,7 @@ export function GroupedReasoning({
           key={id}
           thoughts={visibleThoughts}
           subagentId={id}
+          turnId={turn?.id}
           isStreaming={isStreaming}
           outcomeStatus={outcomeStatus}
           startedAt={turn?.started_at}
