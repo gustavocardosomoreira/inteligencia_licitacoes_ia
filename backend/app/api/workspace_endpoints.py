@@ -4,7 +4,7 @@ import asyncio
 import re
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
@@ -1182,6 +1182,7 @@ async def workspace_chat(
 async def workspace_chat_stream(
     workspace_id: str,
     req: WorkspaceChatRequest,
+    request: Request,
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
@@ -1215,13 +1216,16 @@ async def workspace_chat_stream(
         conversation_id=conversation.id,
     )
     turn_execution_registry.register(workspace_id, turn_id)
+    from app.services.e2e_agent import resolve_e2e_agent_service
+    e2e_agent = resolve_e2e_agent_service(request)
 
     async def chat_event_generator() -> AsyncGenerator[dict, None]:
         from app.services.maestro_agent import MaestroAgentService
 
         turn_status = "completed"
         try:
-            async for event in MaestroAgentService().stream_run(
+            agent_service = e2e_agent or MaestroAgentService()
+            async for event in agent_service.stream_run(
                 _workspace_agent_context(
                     ws,
                     req.message,

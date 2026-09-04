@@ -20,6 +20,7 @@ function formatElapsed(milliseconds) {
 export default function ReasoningAccordion({
   thoughts = [],
   subagentId = null,
+  turnId = null,
   defaultExpanded = false,
   isStreaming = false,
   outcomeStatus = null,
@@ -106,7 +107,16 @@ export default function ReasoningAccordion({
     || (trajectory.trajectory_id ? 'Trajetória filha' : (subagentId ? `Subagente ${subagentId}` : 'Agente'));
 
   return (
-    <section className="reasoning-accordion" aria-label={subagentId ? `Raciocínio de ${displayLabel}` : 'Raciocínio do agente'}>
+    <section
+      data-testid="reasoning-pill"
+      data-turn-id={turnId || undefined}
+      data-trajectory-id={trajectory.trajectory_id || undefined}
+      data-parent-turn-id={trajectory.parent_turn_id || undefined}
+      data-trajectory-kind={trajectory.trajectory_kind || undefined}
+      data-attribution={trajectory.trajectory_attribution || undefined}
+      className="reasoning-accordion"
+      aria-label={subagentId ? `Raciocínio de ${displayLabel}` : 'Raciocínio do agente'}
+    >
       <div className="reasoning-accordion__header">
         <button
           className="reasoning-accordion__trigger"
@@ -191,6 +201,7 @@ export function GroupedReasoning({
 }) {
   const hasActivityProjection = Array.isArray(activity);
   const normalizedActivity = useMemo(() => (hasActivityProjection ? activity : [])
+    .filter((item) => item.event_type !== 'message')
     .filter((item) => showReasoning || item.event_type !== 'reasoning')
     .map((item) => ({
       id: `activity-${item.id}`,
@@ -240,6 +251,7 @@ export function GroupedReasoning({
       <ReasoningAccordion
         thoughts={visibleThoughts}
         subagentId={null}
+        turnId={turn?.id}
         isStreaming={isStreaming}
         outcomeStatus={outcomeStatus}
         startedAt={turn?.started_at}
@@ -254,6 +266,7 @@ export function GroupedReasoning({
           key={id}
           thoughts={visibleThoughts}
           subagentId={id}
+          turnId={turn?.id}
           isStreaming={isStreaming}
           outcomeStatus={outcomeStatus}
           startedAt={turn?.started_at}

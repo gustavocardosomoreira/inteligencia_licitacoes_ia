@@ -43,7 +43,11 @@ export function activityForAssistantMessage(messages, message, activity) {
   if (message?.role !== 'assistant' || !Array.isArray(activity)) return [];
 
   const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id;
-  if (turnId) return activity.filter((item) => item?.turn_id === turnId);
+  if (turnId) {
+    return activity.filter(
+      (item) => item?.turn_id === turnId || item?.parent_turn_id === turnId
+    );
+  }
 
   const assistantMessages = (Array.isArray(messages) ? messages : [])
     .filter((entry) => entry?.role === 'assistant');
@@ -648,10 +652,12 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   
   const globalAnalysisStatus = useWorkspaceStore((state) => state.analysisStatus);
   const globalAnalysisProgress = useWorkspaceStore((state) => state.analysisProgress);
+  const globalAnalysisMessage = useWorkspaceStore((state) => state.analysisMessage);
   const globalCheckpointData = useWorkspaceStore((state) => state.checkpointData);
 
   const analysisStatus = activeThread?.analysisStatus || globalAnalysisStatus;
   const analysisProgress = activeThread?.analysisProgress || globalAnalysisProgress;
+  const analysisMessage = activeThread?.analysisMessage || globalAnalysisMessage;
   const checkpointData = activeThread?.checkpointData || globalCheckpointData;
 
   const showThinking = useWorkspaceStore((state) => state.showThinking);
@@ -1134,55 +1140,80 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           </div>
         )}
 
+        {analysisStatus === 'erro' && analysisMessage && (
+          <div
+            role="alert"
+            style={{
+              margin: '8px 14px 0',
+              padding: '8px 10px',
+              borderRadius: '8px',
+              border: '1px solid rgba(239, 68, 68, 0.35)',
+              backgroundColor: 'rgba(239, 68, 68, 0.08)',
+              color: '#fecaca',
+              fontSize: '11px',
+              lineHeight: '1.4',
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '6px',
+            }}
+          >
+            <AlertCircle size={13} style={{ marginTop: '1px', flexShrink: 0 }} />
+            <span>{analysisMessage}</span>
+          </div>
+        )}
+
         {/* Message Feed */}
         <div
           role="log"
           aria-live="polite"
           style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
         >
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                animation: 'message-slide-in 0.25s ease-out'
-              }}
-            >
+          {messages.map((msg) => {
+            const messageTurnId = msg.turn_id || msg.metadata?.custom?.turn_id || msg.metadata?.turn_id;
+            const messageActivity = activityForAssistantMessage(messages, msg, activity);
+            const messageTurn = turns.find((turn) => turn.id === messageTurnId) || null;
+            return (
               <div
+                key={msg.id}
+                data-testid="chat-message"
+                data-message-role={msg.role}
+                data-message-id={msg.id}
+                data-turn-id={messageTurnId || undefined}
                 style={{
-                  maxWidth: '88%',
-                  backgroundColor: msg.role === 'user' ? '#0284c7' : 'rgba(255, 255, 255, 0.07)',
-                  color: '#ffffff',
-                  padding: '8px 12px',
-                  borderRadius: msg.role === 'user' ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
-                  border: msg.role === 'user' ? 'none' : '1px solid rgba(255, 255, 255, 0.09)',
-                  fontSize: '12px',
-                  lineHeight: '1.45',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start',
+                  animation: 'message-slide-in 0.25s ease-out',
+                  gap: '6px',
                 }}
               >
-                <MessageMarkdown content={msg.content} />
+                <div
+                  style={{
+                    maxWidth: '88%',
+                    backgroundColor: msg.role === 'user' ? '#0284c7' : 'rgba(255, 255, 255, 0.07)',
+                    color: '#ffffff',
+                    padding: '8px 12px',
+                    borderRadius: msg.role === 'user' ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
+                    border: msg.role === 'user' ? 'none' : '1px solid rgba(255, 255, 255, 0.09)',
+                    fontSize: '12px',
+                    lineHeight: '1.45',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
+                  }}
+                >
+                  <MessageMarkdown content={msg.content} />
+                </div>
+                {msg.role === 'assistant' && messageActivity.length > 0 && (
+                  <GroupedReasoning
+                    activity={messageActivity}
+                    turn={messageTurn}
+                    showReasoning={showThinking}
+                    isStreaming={msg.status?.type === 'in_progress' && (isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando')}
+                    onInspectSubagent={setInspectingSubagent}
+                  />
+                )}
               </div>
-            </div>
-          ))}
-
-          {/* Reasoning / Thinking Accordion (Controlled by Settings showThinking) */}
-          {(activity?.length > 0 || (!Array.isArray(activity) && showThinking && thoughts.length > 0)) && (
-            <GroupedReasoning
-              activity={activity}
-              turn={activeTurn}
-              showReasoning={showThinking}
-              thoughts={thoughts.map((t, i) =>
-                typeof t === 'string'
-                  ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }
-                  : t
-              )}
-              isStreaming={isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
-              onInspectSubagent={setInspectingSubagent}
-            />
-          )}
+            );
+          })}
 
           {/* AGY 2.0 Question Trigger Pill inside stream if checkpoint active */}
           {analysisStatus === 'checkpoint' && (

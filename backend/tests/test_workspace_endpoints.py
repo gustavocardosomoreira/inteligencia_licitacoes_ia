@@ -498,6 +498,31 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
     assert '"status": "completed"' in response.text
 
 
+def test_workspace_chat_stream_uses_authenticated_e2e_agent_boundary(client, monkeypatch):
+    monkeypatch.setenv("E2E_TEST_MODE", "true")
+    monkeypatch.setenv("E2E_TEST_TOKEN", "test-secret")
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "development")
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Workspace E2E",
+        "criterios": {"objeto": "teste e2e"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/chat/stream",
+        headers={
+            "X-E2E-Token": "test-secret",
+            "X-E2E-Scenario": "simple",
+        },
+        json={"message": "olá"},
+    )
+
+    assert response.status_code == 200
+    assert response.text.count('"text": "Resposta E2E única."') == 1
+    assert '"step": "agent_run"' in response.text
+    assert '"status": "completed"' in response.text
+
+
 def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",

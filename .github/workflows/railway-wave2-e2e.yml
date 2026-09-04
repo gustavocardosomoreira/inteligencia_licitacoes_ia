@@ -1,0 +1,117 @@
+name: Railway Wave 2 E2E
+
+on:
+  push:
+    branches: [codex/railway-wave2-e2e]
+  workflow_dispatch:
+
+jobs:
+  deploy-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+      E2E_BASE_URL: https://frontend-dev-5151.up.railway.app
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+
+      - name: Verify Railway target is non-production
+        shell: bash
+        run: |
+          set -euo pipefail
+          railway status --json > railway-status.json
+          node <<'NODE'
+          const fs = require('fs');
+          const status = JSON.parse(fs.readFileSync('railway-status.json', 'utf8'));
+          const name = status.environment?.name || status.environment || status.environmentName || '';
+          if (!name) {
+            console.error('Could not determine Railway environment from status output.');
+            process.exit(1);
+          }
+          console.log(`Railway environment: ${name}`);
+          if (String(name).toLowerCase() === 'production' || String(name).toLowerCase() === 'prod') {
+            console.error('Refusing to enable E2E mode in production.');
+            process.exit(1);
+          }
+          NODE
+
+      - name: Generate ephemeral E2E credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          token="$(openssl rand -hex 32)"
+          echo "::add-mask::$token"
+          echo "E2E_TEST_TOKEN=$token" >> "$GITHUB_ENV"
+
+      - name: Configure deterministic E2E boundary
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          railway variable --service backend \
+            --set "E2E_TEST_MODE=true" \
+            --set "E2E_TEST_TOKEN=$E2E_TEST_TOKEN" \
+            --set "APP_COMMIT_SHA=$GITHUB_SHA" \
+            --skip-deploys
+
+      - name: Deploy backend
+        working-directory: backend
+        run: railway up --service backend --detach --yes --message "Wave 2 E2E $GITHUB_SHA"
+
+      - name: Deploy frontend
+        working-directory: frontend
+        run: railway up --service frontend --detach --yes --message "Wave 2 E2E $GITHUB_SHA"
+
+      - name: Wait for matching Railway deployment identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 90); do
+            body="$(curl -fsS -H "X-E2E-Token: $E2E_TEST_TOKEN" "$E2E_BASE_URL/api/e2e/identity" 2>/dev/null || true)"
+            sha="$(printf '%s' "$body" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{process.stdout.write(JSON.parse(s).sha||'')}catch{}})" || true)"
+            if [ "$sha" = "$GITHUB_SHA" ]; then
+              echo "Railway identity matches $GITHUB_SHA"
+              exit 0
+            fi
+            echo "Waiting for matching deploy identity (attempt $attempt/90)..."
+            sleep 5
+          done
+          echo "Railway never exposed the expected SHA $GITHUB_SHA" >&2
+          exit 1
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run all 14 Wave 2 contract scenarios on Railway
+        working-directory: frontend
+        env:
+          E2E_BASE_URL: ${{ env.E2E_BASE_URL }}
+          E2E_TEST_TOKEN: ${{ env.E2E_TEST_TOKEN }}
+        run: npm run test:e2e:contract
+
+      - name: Disable deterministic E2E mode
+        if: always() && env.E2E_TEST_TOKEN != ''
+        working-directory: backend
+        shell: bash
+        run: |
+          set +e
+          railway variable --service backend \
+            --set "E2E_TEST_MODE=false" \
+            --set "E2E_TEST_TOKEN=disabled-after-wave2-e2e" \
+            --skip-deploys
+          railway up --service backend --detach --yes --message "Disable Wave 2 E2E mode $GITHUB_SHA"

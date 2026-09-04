@@ -20,16 +20,27 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 
 // Mock the adapter
 const mockOnNewMessage = vi.fn();
+const mockAdapterState = {
+  activity: [],
+  turns: [],
+};
 vi.mock('../adapters/MaestroRuntimeAdapter', () => ({
   useMaestroRuntimeAdapter: () => ({
     runtime: {},
     messages: [
       { id: 'm1', role: 'user', content: 'Olá Maestro' },
-      { id: 'm2', role: 'assistant', content: '| Órgão | Valor |\n|---|---|\n| Cascavel/PR | R$ 685.000 |' }
+      {
+        id: 'm2',
+        role: 'assistant',
+        content: '| Órgão | Valor |\n|---|---|\n| Cascavel/PR | R$ 685.000 |',
+        metadata: { custom: { turn_id: 'turn-1' } },
+      }
     ],
+    activity: mockAdapterState.activity,
     thoughts: [
       { id: 't1', subagent_id: '42', tool_name: 'ler_documento', text: 'Item 4.2 exige tração 4x4.' }
     ],
+    turns: mockAdapterState.turns,
     isRunning: false,
     onNewMessage: mockOnNewMessage
   })
@@ -43,6 +54,8 @@ vi.mock('@assistant-ui/react', () => ({
 describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite)', () => {
   beforeEach(() => {
     mockOnNewMessage.mockClear();
+    mockAdapterState.activity = [];
+    mockAdapterState.turns = [];
     window.innerWidth = 1024;
     window.localStorage.clear();
     useWorkspaceStore.setState({
@@ -79,6 +92,27 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.getByText('Conversa Principal')).toBeDefined();
     expect(screen.getByText('Cascavel/PR')).toBeDefined();
     expect(screen.getByText('R$ 685.000')).toBeDefined();
+  });
+
+  it('shows the safe thread error message for a rejected concurrent turn', () => {
+    useWorkspaceStore.setState({
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        messages: [],
+        thoughts: [],
+        activity: [],
+        sdkConversationId: null,
+        analysisStatus: 'erro',
+        analysisMessage: 'Já existe uma interação em andamento nesta conversa. Aguarde a conclusão e tente novamente.',
+      }],
+      activeThreadId: 'default',
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    expect(screen.getByRole('alert').textContent).toContain('Já existe uma interação em andamento');
   });
 
   it('exposes rename/delete controls and confirms deletion before calling the server', () => {
@@ -311,6 +345,25 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
   });
 
   it('opens and closes the rich Subagent Inspector modal with timeline steps', () => {
+    mockAdapterState.activity = [{
+      id: 'activity-child-1',
+      turn_id: 'turn-1',
+      event_type: 'tool',
+      summary: 'Item 4.2 exige tração 4x4.',
+      created_at: '2026-09-03T20:00:00Z',
+      status: 'completed',
+      trajectory_id: '42',
+      trajectory_kind: 'child',
+      trajectory_attribution: 'verified',
+      trajectory_label: 'Subagente 42',
+      metadata: { tool_name: 'ler_documento' },
+    }];
+    mockAdapterState.turns = [{
+      id: 'turn-1',
+      outcome_status: 'completed',
+      started_at: '2026-09-03T20:00:00Z',
+      completed_at: '2026-09-03T20:00:01Z',
+    }];
     useWorkspaceStore.setState({
       showThinking: true
     });
