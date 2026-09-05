@@ -495,6 +495,111 @@ describe('MaestroRuntimeAdapter - Message Status Property (Regression TDD)', () 
   });
 });
 
+describe('MaestroRuntimeAdapter - cancellation race', () => {
+  beforeEach(() => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'conversation-cancel',
+      threads: [{
+        id: 'conversation-cancel',
+        messages: [],
+        thoughts: [],
+        activity: [{
+          id: 'activity-running',
+          turn_id: 'turn-cancel',
+          sequence: 0,
+          event_type: 'reasoning',
+          status: 'progress',
+          summary: 'Pensando.',
+          metadata: {},
+          created_at: '2026-09-05T10:00:00Z',
+        }],
+        turns: [{
+          id: 'turn-cancel',
+          conversation_id: 'conversation-cancel',
+          outcome_status: 'running',
+          started_at: '2026-09-05T10:00:00Z',
+          completed_at: null,
+        }],
+        checkpointData: null,
+        analysisStatus: 'analisando',
+      }],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useWorkspaceStore.setState({
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+    });
+  });
+
+  it('reconciles an already-stopped turn when cancellation races with stream abort', async () => {
+    let activityReads = 0;
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-cancel/conversations/conversation-cancel/chat' && !options.method) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-cancel/activity?conversation_id=conversation-cancel' && !options.method) {
+        activityReads += 1;
+        const stopped = activityReads > 1;
+        return {
+          ok: true,
+          json: async () => ({
+            activity: [{
+              id: stopped ? 'activity-stopped' : 'activity-running',
+              turn_id: 'turn-cancel',
+              sequence: stopped ? 1 : 0,
+              event_type: stopped ? 'progress' : 'reasoning',
+              status: stopped ? 'stopped' : 'progress',
+              summary: stopped ? 'Turno interrompido.' : 'Pensando.',
+              metadata: stopped ? { step: 'turn', status: 'stopped' } : {},
+              created_at: stopped ? '2026-09-05T10:00:02Z' : '2026-09-05T10:00:00Z',
+            }],
+            turns: [{
+              id: 'turn-cancel',
+              conversation_id: 'conversation-cancel',
+              outcome_status: stopped ? 'stopped' : 'running',
+              started_at: '2026-09-05T10:00:00Z',
+              completed_at: stopped ? '2026-09-05T10:00:02Z' : null,
+            }],
+          }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-cancel/turns/turn-cancel/cancel' && options.method === 'POST') {
+        return { ok: false, status: 409, json: async () => ({ detail: 'O turno já foi finalizado.' }) };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-cancel',
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(activityReads).toBe(1));
+
+    let cancelled;
+    await act(async () => {
+      cancelled = await result.current.cancelTurn();
+    });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === 'conversation-cancel');
+    expect(cancelled).toBe(true);
+    expect(activityReads).toBe(2);
+    expect(thread.turns.find((turn) => turn.id === 'turn-cancel')?.outcome_status).toBe('stopped');
+    expect(thread.analysisStatus).toBe('parado');
+  });
+});
+
 describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => {
   beforeEach(() => {
     global.fetch = vi.fn();

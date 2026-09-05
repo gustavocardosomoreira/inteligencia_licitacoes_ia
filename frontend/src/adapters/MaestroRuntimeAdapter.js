@@ -816,15 +816,68 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     // refs until the stream finally block persists this exact snapshot.
     stopStream({ preserveTurnContext: true });
 
+    let cancelResponse = null;
     try {
       const response = await fetch(`${apiBase}/workspace/${workspaceId}/turns/${turnId}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });
-      if (!response.ok) throw new Error(`Turn cancellation failed HTTP ${response.status}`);
+      cancelResponse = response;
+      if (!response.ok && response.status !== 409) {
+        throw new Error(`Turn cancellation failed HTTP ${response.status}`);
+      }
     } catch (error) {
       console.warn('Aviso ao cancelar turno do workspace:', error);
       return false;
+    }
+
+    if (cancelResponse?.status === 409) {
+      try {
+        const conversationQuery = targetThreadId && targetThreadId !== 'default'
+          ? `?conversation_id=${encodeURIComponent(targetThreadId)}`
+          : '';
+        const activityResponse = await fetch(
+          `${apiBase}/workspace/${workspaceId}/activity${conversationQuery}`
+        );
+        if (!activityResponse.ok) {
+          console.warn(`Aviso ao reconciliar cancelamento do workspace: HTTP ${activityResponse.status}`);
+          return false;
+        }
+        const activityData = await activityResponse.json();
+        const hydrated = hydrateWorkspaceTurnActivity(activityData?.activity);
+        const hydratedTurns = hydrateWorkspaceTurns(activityData?.turns);
+        const reconciledTurn = hydratedTurns.find((turn) => turn.id === turnId);
+        if (!reconciledTurn) return false;
+
+        const reconciledStatus = reconciledTurn.outcome_status;
+        const analysisStatus = ['stopped', 'cancelled'].includes(reconciledStatus)
+          ? 'parado'
+          : reconciledStatus === 'completed'
+            ? 'concluido'
+            : reconciledStatus === 'failed'
+              ? 'erro'
+              : ['awaiting_input', 'waiting_for_input'].includes(reconciledStatus)
+                ? 'checkpoint'
+                : 'analisando';
+        updateThreadState(targetThreadId, {
+          ...hydrated,
+          turns: hydratedTurns,
+          analysisStatus,
+          ...(['stopped', 'cancelled', 'completed', 'failed'].includes(reconciledStatus)
+            ? { checkpointData: null }
+            : {}),
+        });
+
+        if (!['stopped', 'cancelled'].includes(reconciledStatus)) {
+          return false;
+        }
+        activeStreamThreadIdRef.current = null;
+        setActiveStreamTurn(null);
+        return true;
+      } catch (error) {
+        console.warn('Aviso ao reconciliar cancelamento do workspace:', error);
+        return false;
+      }
     }
 
     appendLiveActivity(targetThreadId, 'pipeline_step', {
@@ -838,7 +891,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       updateThreadState(targetThreadId, { analysisStatus: 'parado', checkpointData: null });
     }
     return true;
-  }, [workspaceId, apiBase, appendLiveActivity, stopStream, updateThreadState]);
+  }, [workspaceId, apiBase, appendLiveActivity, setActiveStreamTurn, stopStream, updateThreadState]);
 
   // Clean up only when workspaceId changes or component unmounts (NOT on activeThreadId switch)
   useEffect(() => {
