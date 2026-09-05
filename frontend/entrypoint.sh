@@ -1,6 +1,8 @@
 #!/bin/sh
 set -e
 
+# Keep this script LF-only; CRLF breaks the container entrypoint shebang.
+
 : "${BACKEND_URL:?BACKEND_URL must be set}"
 # Railway web services use 8080 by default. BACKEND_PORT remains overridable
 # for deployments that explicitly configure a different backend PORT.
