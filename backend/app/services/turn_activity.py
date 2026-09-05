@@ -8,6 +8,7 @@ does not serialize SDK event payloads.
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import uuid
 from datetime import datetime, timezone
@@ -169,7 +170,11 @@ def _safe_activity_summary(
 
 
 def _safe_step_id(payload: dict[str, Any], fallback: str) -> str:
-    """Use an application-provided stable step id when one is available."""
+    """Use a stable application id without exposing provider call handles."""
+    call_id = payload.get("call_id")
+    if isinstance(call_id, str) and call_id:
+        digest = hashlib.sha256(call_id.encode("utf-8")).hexdigest()[:16]
+        return f"tool-call:{digest}"
     return _safe_identifier(payload.get("step_id"), limit=180) or fallback
 
 
@@ -321,7 +326,13 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
             payload.get("tool_name") or payload.get("name") or payload.get("tool"),
             limit=_MAX_TOOL_NAME_LENGTH,
         )
-        result = {"tool_name": tool_name, "status": "started"} if tool_name else {"status": "started"}
+        label = tool_name or "ferramenta"
+        result = {
+            "status": "started",
+            "step_id": _safe_step_id(payload, f"tool:{label}"),
+        }
+        if tool_name:
+            result["tool_name"] = tool_name
         if attribution:
             result["trajectory_attribution"] = attribution
         return result
@@ -331,7 +342,11 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
             limit=_MAX_TOOL_NAME_LENGTH,
         )
         failed = payload.get("status") in {"error", "failed", "erro", "falhou"} or bool(payload.get("error"))
-        result = {"status": "failed" if failed else "completed"}
+        label = tool_name or "ferramenta"
+        result = {
+            "status": "failed" if failed else "completed",
+            "step_id": _safe_step_id(payload, f"tool:{label}"),
+        }
         if tool_name:
             result["tool_name"] = tool_name
         if attribution:

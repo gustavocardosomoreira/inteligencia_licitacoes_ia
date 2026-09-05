@@ -326,6 +326,87 @@ class _RetryingChoiceCheckpointRouter:
         }
 
 
+class _MultiStageChoiceCheckpointRouter:
+    """Provider double for A -> tool -> different B -> final in one live turn."""
+
+    def __init__(self):
+        self.calls = []
+
+    @staticmethod
+    def _tool_chunk(name, call_id, arguments):
+        return {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": name,
+                                    "arguments": json.dumps(arguments),
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        call_number = len(self.calls)
+        if call_number == 1:
+            yield self._tool_chunk(
+                "ask_question",
+                "call-question-a",
+                {
+                    "questions": [
+                        {
+                            "question": "Qual prioridade?",
+                            "options": ["Rapidez", "Precisão"],
+                            "is_multi_select": False,
+                        }
+                    ]
+                },
+            )
+            return
+        if call_number == 2:
+            yield self._tool_chunk(
+                "ferramenta_simples",
+                "call-simple-tool",
+                {"value": "A"},
+            )
+            return
+        if call_number == 3:
+            yield self._tool_chunk(
+                "ask_question",
+                "call-question-b",
+                {
+                    "questions": [
+                        {
+                            "question": "Qual formato?",
+                            "options": ["Curto", "Detalhado"],
+                            "is_multi_select": False,
+                        }
+                    ]
+                },
+            )
+            return
+
+        yield {
+            "choices": [
+                {
+                    "delta": {"role": "assistant", "content": "FLUXO CONCLUÍDO"},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
 @pytest.mark.asyncio
 async def test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoint(
     tmp_path, monkeypatch
@@ -373,6 +454,69 @@ async def test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoin
         and event.payload.get("text") == "DECISÃO REGISTRADA"
         for event in events
     )
+
+
+@pytest.mark.asyncio
+async def test_real_agy_choice_can_continue_through_tool_and_different_checkpoint_same_turn(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _MultiStageChoiceCheckpointRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    control = TurnControl("harness-hitl-multi", "turn-hitl-multi")
+    tool_calls = []
+
+    def ferramenta_simples(value: str) -> dict:
+        tool_calls.append(value)
+        return {"ok": True, "value": value}
+
+    context = AgentInputContext(
+        workspace_id="harness-hitl-multi",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Pergunte A, execute a ferramenta, pergunte B e finalize.",
+        tools=[ferramenta_simples],
+        metadata={"system_prompt": "Execute a sequência solicitada."},
+    )
+    events = []
+
+    async def run_turn():
+        async for event in runtime.stream_run(context, turn_control=control):
+            events.append(event)
+            if event.event_type is not AgentEventType.CHECKPOINT:
+                continue
+            selected = "1" if event.payload["pergunta"] == "Qual prioridade?" else "2"
+            accepted = await control.answer(
+                event.payload["checkpoint_id"], selected_option_ids=[selected]
+            )
+            assert accepted is True
+
+    await asyncio.wait_for(run_turn(), timeout=15)
+
+    checkpoints = [
+        event for event in events if event.event_type is AgentEventType.CHECKPOINT
+    ]
+    assert [event.payload["pergunta"] for event in checkpoints] == [
+        "Qual prioridade?",
+        "Qual formato?",
+    ]
+    assert tool_calls == ["A"]
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "FLUXO CONCLUÍDO"
+        for event in events
+    )
+    assert sum(
+        1
+        for event in events
+        if event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload == {"step": "agent_run", "status": "completed"}
+    ) == 1
 
 
 class _PromptDirectedDeepAnalysisRouter:

@@ -595,6 +595,44 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     expect(pill.textContent).not.toContain('Pensando');
   });
 
+  it('does not render an empty assistant bubble while preserving its turn activity pill', () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'idle',
+      showThinking: true,
+    });
+
+    Object.assign(mockAdapterData, {
+      messages: [{
+        id: 'assistant-stopped-empty',
+        role: 'assistant',
+        content: '   ',
+        metadata: { custom: { turn_id: 'turn-stopped-empty' } },
+      }],
+      activity: [{
+        id: 'act-stopped-empty',
+        turn_id: 'turn-stopped-empty',
+        summary: 'Execução interrompida.',
+        created_at: '2026-09-05T12:00:00Z',
+      }],
+      turns: [{
+        id: 'turn-stopped-empty',
+        outcome_status: 'stopped',
+        started_at: '2026-09-05T12:00:00Z',
+        completed_at: '2026-09-05T12:00:08Z',
+      }],
+      activeTurn: null,
+      activeStreamTurnId: null,
+      isRunning: false,
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    expect(screen.getByTestId('reasoning-pill').textContent).toContain('Stopped');
+    expect(screen.queryByTestId('chat-message')).toBeNull();
+  });
+
   it('marks only the explicitly active stream turn pill as streaming', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-123', name: 'Test' },

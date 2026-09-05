@@ -1,5 +1,7 @@
 import pytest
 import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -41,6 +43,116 @@ def test_persistent_config_passes_session_continuation_mode_to_agy_strategy(tmp_
 
     strategy = config.create_strategy(tool_runner=None, hook_runner=None)
     assert strategy._session_continuation_mode is agy_types.SessionContinuationMode.RESUME
+
+
+def test_tool_step_without_concrete_calls_does_not_emit_generic_tool_activity():
+    step = type(
+        "ToolStep",
+        (),
+        {
+            "type": "TOOL_CALL",
+            "trajectory_id": "main",
+            "step_index": 7,
+            "tool_calls": [],
+        },
+    )()
+
+    events = WorkspaceAgentRuntime._events_for_step(step)
+
+    assert events == []
+
+
+def test_tool_step_keeps_repeated_same_name_calls_distinct_by_call_id():
+    step = type(
+        "ToolStep",
+        (),
+        {
+            "type": "TOOL_CALL",
+            "trajectory_id": "main",
+            "step_index": 8,
+            "tool_calls": [
+                agy_types.ToolCall(name="obter_detalhes_candidato", id="call-a", args={}),
+                agy_types.ToolCall(name="obter_detalhes_candidato", id="call-b", args={}),
+            ],
+        },
+    )()
+
+    events = WorkspaceAgentRuntime._events_for_step(step)
+
+    assert [event.event_type for event in events] == [
+        AgentEventType.TOOL_CALL,
+        AgentEventType.TOOL_CALL,
+    ]
+    assert [event.payload["tool_name"] for event in events] == [
+        "obter_detalhes_candidato",
+        "obter_detalhes_candidato",
+    ]
+    assert [event.payload["call_id"] for event in events] == ["call-a", "call-b"]
+
+
+def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
+    created_sessions = []
+    barrier = threading.Barrier(2)
+
+    class FakeSession:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    def session_factory():
+        session = FakeSession()
+        created_sessions.append(session)
+        return session
+
+    def fake_create_domain_tools(db, **_kwargs):
+        def ferramenta_simples(value):
+            barrier.wait(timeout=2)
+            return {"value": value, "session": id(db)}
+
+        return [ferramenta_simples]
+
+    monkeypatch.setattr(
+        "app.services.maestro_agent.create_domain_tools",
+        fake_create_domain_tools,
+    )
+    context = AgentInputContext(
+        workspace_id="isolated-tool-sessions",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="execute duas chamadas",
+    )
+    tool = MaestroAgentService(MagicMock())._create_isolated_domain_tools(
+        session_factory,
+        context,
+    )[0]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(tool, ["A", "B"]))
+
+    assert {result["value"] for result in results} == {"A", "B"}
+    assert len({result["session"] for result in results}) == 2
+    assert len(created_sessions) == 3  # prototype + one per invocation
+    assert all(session.closed for session in created_sessions)
+
+
+def test_system_prompt_keeps_trivial_chat_off_domain_tools():
+    context = AgentInputContext(
+        workspace_id="direct-chat",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="oi",
+    )
+
+    prompt = MaestroAgentService(MagicMock()).build_system_prompt(context)
+
+    assert "# CHAT DIRETO" in prompt
+    assert "Não chame ferramentas de domínio nem peça HITL nesses casos" in prompt
 
 
 def test_build_system_prompt(db_session):

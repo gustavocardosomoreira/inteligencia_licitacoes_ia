@@ -364,12 +364,9 @@ class WorkspaceAgentRuntime:
                 add(AgentEvent(AgentEventType.MESSAGE, {"text": content, "delta": False}))
         elif step_type_value == "TOOL_CALL":
             tool_calls = getattr(step, "tool_calls", None) or []
-            if tool_calls:
-                for tool_call in tool_calls:
-                    event = cls._event_for(tool_call)
-                    add(event)
-            else:
-                add(AgentEvent(AgentEventType.TOOL_CALL, {"tool_name": "ferramenta"}))
+            for tool_call in tool_calls:
+                event = cls._event_for(tool_call)
+                add(event)
         elif step_type_value == "FINISH":
             add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"}))
         elif step_type_value == "SYSTEM_MESSAGE":
@@ -836,6 +833,14 @@ class MaestroAgentService:
             base_prompt = "Você é o Maestro Especialista em Pesquisa de Preços (Art. 23 da Lei 14.133/2021)."
 
         system_parts = [base_prompt]
+        system_parts.append(
+            "\n\n# CHAT DIRETO\n"
+            "Saudações, confirmações, pedidos de explicação e outras mensagens que possam "
+            "ser respondidas sem consultar ou alterar dados do workspace devem receber uma "
+            "resposta direta. Não chame ferramentas de domínio nem peça HITL nesses casos. "
+            "Use ferramentas somente quando a solicitação realmente exigir dados ou uma ação "
+            "do workspace."
+        )
         system_parts.append(f"\n\n# CONTEXTO DO WORKSPACE\nWorkspace ID: {context.workspace_id}")
         system_parts.append(f"Descrição da Necessidade: {context.descricao_necessidade}")
         if context.criterios:
@@ -871,6 +876,58 @@ class MaestroAgentService:
 
         return "\n".join(system_parts)
 
+    def _create_isolated_domain_tools(self, session_factory, context: AgentInputContext) -> List[Any]:
+        """Bind each domain-tool invocation to its own SQLAlchemy session."""
+        referential_revision = (
+            context.metadata.get("active_referential_revision")
+            or context.metadata.get("referential_revision")
+        )
+
+        prototype_session = session_factory()
+        try:
+            prototypes = create_domain_tools(
+                db=prototype_session,
+                workspace_id=context.workspace_id,
+                router_llm=self.llm,
+                referential_revision=referential_revision,
+            )
+        finally:
+            prototype_session.close()
+
+        isolated_tools = []
+        for prototype in prototypes:
+            tool_name = getattr(prototype, "__name__", None)
+            if not tool_name:
+                continue
+
+            @functools.wraps(prototype)
+            def isolated_tool(*args, __tool_name=tool_name, **kwargs):
+                tool_session = session_factory()
+                try:
+                    tools = create_domain_tools(
+                        db=tool_session,
+                        workspace_id=context.workspace_id,
+                        router_llm=self.llm,
+                        referential_revision=referential_revision,
+                    )
+                    target = next(
+                        (
+                            tool
+                            for tool in tools
+                            if getattr(tool, "__name__", None) == __tool_name
+                        ),
+                        None,
+                    )
+                    if target is None:
+                        raise RuntimeError(f"Ferramenta indisponível: {__tool_name}")
+                    return target(*args, **kwargs)
+                finally:
+                    tool_session.close()
+
+            isolated_tools.append(isolated_tool)
+
+        return isolated_tools
+
     async def stream_run(
         self,
         context: AgentInputContext,
@@ -882,11 +939,6 @@ class MaestroAgentService:
         """
         from app.db.session import SessionLocal
         session = db or SessionLocal()
-        # AGY may keep a child tool running while the parent trajectory emits
-        # another stream event. SQLAlchemy Session is not safe for that
-        # cross-thread overlap, so domain tools must never share the request /
-        # activity session used by the parent stream.
-        domain_tool_session = SessionLocal()
 
         try:
             if (
@@ -903,15 +955,10 @@ class MaestroAgentService:
                 )
                 return
 
-            domain_tools = create_domain_tools(
-                db=domain_tool_session,
-                workspace_id=context.workspace_id,
-                router_llm=self.llm,
-                referential_revision=(
-                    context.metadata.get("active_referential_revision")
-                    or context.metadata.get("referential_revision")
-                ),
-            )
+            # AGY may execute independent tool calls concurrently. Each
+            # invocation therefore owns a fresh SQLAlchemy Session instead of
+            # sharing the request/activity session or another tool's session.
+            domain_tools = self._create_isolated_domain_tools(SessionLocal, context)
             system_prompt = self.build_system_prompt(context)
 
             history = context.chat_history or []
@@ -966,7 +1013,6 @@ class MaestroAgentService:
                 payload={"mensagem": str(e)}
             )
         finally:
-            domain_tool_session.close()
             if not db:
                 session.close()
 

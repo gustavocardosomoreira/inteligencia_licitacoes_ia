@@ -670,6 +670,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     thoughts,
     turns,
     isRunning,
+    sendError,
     activeStreamTurnId,
     onNewMessage,
     cancelTurn,
@@ -1178,6 +1179,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 {messages.map((msg) => {
                   let msgActivity = [];
                   let msgTurn = null;
+                  const hasVisibleMessage = msg.role !== 'assistant'
+                    || extractMessageText(msg.content).trim().length > 0;
                   
                   if (msg.role === 'assistant') {
                     msgActivity = activityForAssistantMessage(messages, msg, activity);
@@ -1201,36 +1204,38 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                           onInspectSubagent={setInspectingSubagent}
                         />
                       )}
-                      <div
-                        data-testid="chat-message"
-                        data-message-role={msg.role}
-                        data-message-id={msg.id}
-                        data-message-kind={msg.id === 'welcome' ? 'welcome' : 'conversation'}
-                        data-turn-id={msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id || undefined}
-                        data-message-status={msg.status?.type || msg.status || 'complete'}
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                          animation: 'message-slide-in 0.25s ease-out'
-                        }}
-                      >
+                      {hasVisibleMessage && (
                         <div
+                          data-testid="chat-message"
+                          data-message-role={msg.role}
+                          data-message-id={msg.id}
+                          data-message-kind={msg.id === 'welcome' ? 'welcome' : 'conversation'}
+                          data-turn-id={msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id || undefined}
+                          data-message-status={msg.status?.type || msg.status || 'complete'}
                           style={{
-                            maxWidth: '88%',
-                            backgroundColor: msg.role === 'user' ? '#0284c7' : 'rgba(255, 255, 255, 0.07)',
-                            color: '#ffffff',
-                            padding: '8px 12px',
-                            borderRadius: msg.role === 'user' ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
-                            border: msg.role === 'user' ? 'none' : '1px solid rgba(255, 255, 255, 0.09)',
-                            fontSize: '12px',
-                            lineHeight: '1.45',
-                            boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start',
+                            animation: 'message-slide-in 0.25s ease-out'
                           }}
                         >
-                          <MessageMarkdown content={msg.content} />
+                          <div
+                            style={{
+                              maxWidth: '88%',
+                              backgroundColor: msg.role === 'user' ? '#0284c7' : 'rgba(255, 255, 255, 0.07)',
+                              color: '#ffffff',
+                              padding: '8px 12px',
+                              borderRadius: msg.role === 'user' ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
+                              border: msg.role === 'user' ? 'none' : '1px solid rgba(255, 255, 255, 0.09)',
+                              fontSize: '12px',
+                              lineHeight: '1.45',
+                              boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
+                            }}
+                          >
+                            <MessageMarkdown content={msg.content} />
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </React.Fragment>
                   );
                 })}
@@ -1300,6 +1305,28 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               <Sparkles size={13} color="#38bdf8" />
               <span>Agente Maestro digitando</span>
               <span aria-hidden="true" style={{ display: 'inline-block', width: '2px', height: '14px', backgroundColor: '#38bdf8', animation: 'pulse-caret 1s infinite' }} />
+            </div>
+          )}
+
+          {sendError && (
+            <div
+              role="alert"
+              data-testid="chat-send-error"
+              style={{
+                padding: '8px 10px',
+                borderRadius: '8px',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                color: '#fecaca',
+                fontSize: '11px',
+                lineHeight: '1.4',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '6px',
+              }}
+            >
+              <AlertCircle size={13} style={{ marginTop: '1px', flexShrink: 0 }} />
+              <span>{sendError}</span>
             </div>
           )}
 

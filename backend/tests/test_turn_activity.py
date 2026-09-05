@@ -71,6 +71,63 @@ def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload
     assert "provider-signature" not in json.dumps(tool_call)
 
 
+def test_repeated_same_tool_calls_keep_distinct_safe_activity_rows(db_session):
+    workspace = Workspace(
+        id="repeated-tool-workspace",
+        descricao_necessidade="sedans",
+        criterios_json="{}",
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn("repeated-tool-workspace")
+
+    for call_id in ("provider-call-one", "provider-call-two"):
+        service.record_event(
+            "repeated-tool-workspace",
+            turn_id,
+            AgentEvent(
+                AgentEventType.TOOL_CALL,
+                {
+                    "tool_name": "obter_detalhes_candidato",
+                    "call_id": call_id,
+                },
+            ),
+        )
+        service.record_event(
+            "repeated-tool-workspace",
+            turn_id,
+            AgentEvent(
+                AgentEventType.TOOL_RESULT,
+                {
+                    "tool_name": "obter_detalhes_candidato",
+                    "call_id": call_id,
+                    "status": "completed",
+                },
+            ),
+        )
+
+    rows = service.list_activity("repeated-tool-workspace", turn_id=turn_id)
+    tool_rows = [row for row in rows if row.event_type == "tool"]
+
+    assert len(tool_rows) == 2
+    assert [row.sequence for row in tool_rows] == [0, 1]
+    assert len({row.step_id for row in tool_rows}) == 2
+    assert [row.status for row in tool_rows] == ["completed", "completed"]
+    assert all(
+        json.loads(row.metadata_json) == {"tool_name": "obter_detalhes_candidato"}
+        for row in tool_rows
+    )
+    serialized = json.dumps(
+        [serialize_activity(row) for row in tool_rows],
+        ensure_ascii=False,
+        default=str,
+    )
+    assert "provider-call-one" not in serialized
+    assert "provider-call-two" not in serialized
+
+
 def test_live_checkpoint_projection_keeps_only_safe_application_handle():
     safe = public_agent_event_payload(
         AgentEvent(
