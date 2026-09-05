@@ -99,3 +99,32 @@ test('E2E-01 — workspace e conversa sobrevivem a hard refresh sem erros', asyn
     await deleteWorkspace(request, workspace.workspace_id);
   }
 });
+
+test('E2E-01b — hard refresh restaura a conversa selecionada, não a primeira conversa', async ({ page, request }) => {
+  const runId = `${Date.now()}`;
+  const workspace = await createWorkspace(request, `E2E-01b ${runId}`);
+  const secondConversationResponse = await request.post(
+    `/api/workspace/${workspace.workspace_id}/conversations`,
+    { data: { title: 'Nova Conversa' } },
+  );
+  expect(secondConversationResponse.status()).toBe(201);
+  const secondConversation = await secondConversationResponse.json();
+
+  try {
+    await openWorkspace(page, workspace);
+    const switcher = page.getByRole('combobox', { name: 'Selecionar ou criar conversa' });
+    await switcher.click();
+    const listbox = page.getByRole('listbox', { name: 'Lista de conversas do workspace' });
+    await listbox.getByText(secondConversation.title, { exact: true }).click();
+    await expect(switcher).toContainText(secondConversation.title);
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.getByText(workspace.name, { exact: true }).click();
+    await page.getByTestId('resting-chat-pill').click();
+
+    await expect(page.getByRole('combobox', { name: 'Selecionar ou criar conversa' }))
+      .toContainText(secondConversation.title);
+  } finally {
+    await deleteWorkspace(request, workspace.workspace_id);
+  }
+});

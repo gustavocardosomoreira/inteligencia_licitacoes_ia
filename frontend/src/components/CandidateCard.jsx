@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+
+const DEEP_ANALYSIS_ENABLED = import.meta.env.VITE_DEEP_ANALYSIS_ENABLED === 'true';
 import { DeepAnalysisView } from './DeepAnalysisView';
 
 function formatDateOnly(isoString) {
@@ -370,8 +372,10 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
           )}
 
           <button
+            disabled={!DEEP_ANALYSIS_ENABLED}
             onClick={(e) => {
               e.stopPropagation();
+              if (!DEEP_ANALYSIS_ENABLED) return;
               startDeepAnalysis([candidate.id]);
             }}
             style={{
@@ -383,13 +387,18 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
               color: '#ffffff',
               border: 'none',
               borderRadius: '4px',
-              cursor: 'pointer',
+              cursor: DEEP_ANALYSIS_ENABLED ? 'pointer' : 'not-allowed',
+              opacity: DEEP_ANALYSIS_ENABLED ? 1 : 0.6,
               textAlign: 'center',
               width: '100%'
             }}
-            title="Executar análise profunda com o Maestro"
+            title={DEEP_ANALYSIS_ENABLED
+              ? 'Executar análise profunda com o Maestro'
+              : 'Análise profunda temporariamente indisponível durante a estabilização do agente'}
           >
-            {candidate.analise_profunda_status === 'analyzed' ? (isOutdated ? 'Reanalisar Maestro' : 'Reanalisar') : 'Análise Maestro'}
+            {DEEP_ANALYSIS_ENABLED
+              ? (candidate.analise_profunda_status === 'analyzed' ? (isOutdated ? 'Reanalisar Maestro' : 'Reanalisar') : 'Análise Maestro')
+              : 'Análise profunda em implementação'}
           </button>
 
           <button

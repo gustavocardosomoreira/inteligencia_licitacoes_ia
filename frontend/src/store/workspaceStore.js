@@ -2,6 +2,31 @@ import { create } from 'zustand';
 import { PNCPQueueEngine } from '../services/pncpQueueEngine';
 import { API_BASE } from '../config/api';
 
+const ACTIVE_CONVERSATION_STORAGE_PREFIX = 'maestro_active_conversation:';
+
+function activeConversationStorageKey(workspaceId) {
+  return `${ACTIVE_CONVERSATION_STORAGE_PREFIX}${workspaceId}`;
+}
+
+function readStoredActiveConversation(workspaceId) {
+  if (!workspaceId || typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    return window.localStorage.getItem(activeConversationStorageKey(workspaceId));
+  } catch {
+    return null;
+  }
+}
+
+function persistActiveConversation(workspaceId, conversationId) {
+  if (!workspaceId || !conversationId || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(activeConversationStorageKey(workspaceId), conversationId);
+  } catch {
+    // Browser storage is a convenience for restoring UI focus. Durable chat
+    // data remains server-owned, so storage failures must not block the app.
+  }
+}
+
 /**
  * Helper to trigger browser download of a generated blob.
  */
@@ -164,13 +189,19 @@ export const useWorkspaceStore = create((set, get) => ({
       const data = await res.json();
       const threads = (Array.isArray(data) ? data : []).map(createThreadStateFromConversation);
       if (threads.length > 0) {
-        set(state => ({
+        const currentActiveThreadId = get().activeThreadId;
+        const storedActiveThreadId = readStoredActiveConversation(workspaceId);
+        const nextActiveThreadId = threads.some(t => t.id === storedActiveThreadId)
+          ? storedActiveThreadId
+          : threads.some(t => t.id === currentActiveThreadId)
+            ? currentActiveThreadId
+            : threads[0].id;
+        set({
           threads,
-          activeThreadId: threads.some(t => t.id === state.activeThreadId)
-            ? state.activeThreadId
-            : threads[0].id,
+          activeThreadId: nextActiveThreadId,
           conversationsLoadedForWorkspace: workspaceId,
-        }));
+        });
+        persistActiveConversation(workspaceId, nextActiveThreadId);
       }
       return threads;
     } catch (err) {
@@ -224,6 +255,7 @@ export const useWorkspaceStore = create((set, get) => ({
         threads: [...state.threads, newThread],
         activeThreadId: newThread.id,
       }));
+      persistActiveConversation(workspaceId, newThread.id);
       return newThread;
     } catch (err) {
       console.error('Error creating workspace conversation:', err);
@@ -231,9 +263,12 @@ export const useWorkspaceStore = create((set, get) => ({
       return null;
     }
   },
-  switchThread: (threadId) => set(state => (
-    state.threads.some(t => t.id === threadId) ? { activeThreadId: threadId } : state
-  )),
+  switchThread: (threadId) => {
+    const state = get();
+    if (!state.threads.some(t => t.id === threadId)) return;
+    set({ activeThreadId: threadId });
+    persistActiveConversation(state.currentWorkspace?.id, threadId);
+  },
   deleteThread: async (threadId) => {
     const workspaceId = get().currentWorkspace?.id;
     if (!workspaceId || !threadId) return false;
@@ -259,6 +294,7 @@ export const useWorkspaceStore = create((set, get) => ({
             : state.activeThreadId,
         };
       });
+      persistActiveConversation(workspaceId, get().activeThreadId);
       return true;
     } catch (err) {
       console.error('Error deleting workspace conversation:', err);

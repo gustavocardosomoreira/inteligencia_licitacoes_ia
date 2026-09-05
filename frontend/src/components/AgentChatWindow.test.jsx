@@ -34,7 +34,8 @@ const mockAdapterData = {
   ],
   turns: [],
   thoughts: [],
-  isRunning: false
+  isRunning: false,
+  activeStreamTurnId: null,
 };
 
 const mockOnNewMessage = vi.fn();
@@ -554,5 +555,78 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     
     expect(failedLabel).toBeDefined();
     expect(stoppedLabel).toBeDefined();
+  });
+
+  it('does not mark a completed historical pill as streaming while a new turn has no id yet', () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'idle',
+      showThinking: true,
+    });
+
+    Object.assign(mockAdapterData, {
+      messages: [{
+        id: 'assistant-turn-1',
+        role: 'assistant',
+        content: 'SIM',
+        metadata: { custom: { turn_id: 'turn-1' } },
+      }],
+      activity: [{
+        id: 'act-1',
+        turn_id: 'turn-1',
+        summary: 'Ferramenta concluída.',
+        created_at: '2026-09-05T12:00:00Z',
+      }],
+      turns: [{
+        id: 'turn-1',
+        outcome_status: 'completed',
+        started_at: '2026-09-05T12:00:00Z',
+        completed_at: '2026-09-05T12:00:03Z',
+      }],
+      activeTurn: { id: 'turn-1', outcome_status: 'completed' },
+      isRunning: true,
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    const pill = screen.getByTestId('reasoning-pill');
+    expect(pill.textContent).toContain('Trabalhou por');
+    expect(pill.textContent).not.toContain('Pensando');
+  });
+
+  it('marks only the explicitly active stream turn pill as streaming', () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'idle',
+      showThinking: true,
+    });
+
+    Object.assign(mockAdapterData, {
+      messages: [{
+        id: 'assistant-turn-1',
+        role: 'assistant',
+        content: '',
+        metadata: { custom: { turn_id: 'turn-1' } },
+      }],
+      activity: [{
+        id: 'act-1',
+        turn_id: 'turn-1',
+        summary: 'Consultando candidatos.',
+        created_at: '2026-09-05T12:00:00Z',
+      }],
+      turns: [{
+        id: 'turn-1',
+        outcome_status: 'running',
+        started_at: '2026-09-05T12:00:00Z',
+      }],
+      activeStreamTurnId: 'turn-1',
+      isRunning: true,
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    expect(screen.getByTestId('reasoning-pill').textContent).toContain('Pensando');
   });
 });

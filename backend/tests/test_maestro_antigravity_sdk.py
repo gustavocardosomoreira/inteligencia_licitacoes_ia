@@ -151,6 +151,51 @@ async def test_stream_run_catches_hitl_interrupt(db_session):
     assert restored_state.pergunta == "Aprovar contratação parcial?"
 
 
+@pytest.mark.asyncio
+async def test_stream_run_returns_deep_analysis_placeholder_when_feature_is_disabled(db_session, monkeypatch):
+    ws = Workspace(
+        id="ws-deep-placeholder",
+        descricao_necessidade="Locação de veículo sedan",
+        criterios_json='{"objeto": "veículo sedan"}',
+    )
+    db_session.add(ws)
+    db_session.commit()
+
+    context = AgentInputContext(
+        workspace_id=ws.id,
+        workspace_type="pesquisa_precos",
+        descricao_necessidade=ws.descricao_necessidade,
+        criterios={"objeto": "veículo sedan"},
+        maestro_instructions="",
+        user_message="Faça uma análise profunda do candidato mais promissor.",
+    )
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.DEEP_ANALYSIS_ENABLED",
+        False,
+        raising=False,
+    )
+    service = MaestroAgentService()
+    runtime_called = False
+
+    class UnexpectedRuntime:
+        async def stream_run(self, *_args, **_kwargs):
+            nonlocal runtime_called
+            runtime_called = True
+            yield AgentEventType.MESSAGE
+
+    service.runtime = UnexpectedRuntime()
+
+    events = [event async for event in service.stream_run(context, db=db_session)]
+
+    assert runtime_called is False
+    assert [event.event_type for event in events] == [
+        AgentEventType.MESSAGE,
+        AgentEventType.PIPELINE_STEP,
+    ]
+    assert "temporariamente indisponível" in events[0].payload["text"].lower()
+    assert events[1].payload == {"step": "agent_run", "status": "completed"}
+
+
 def test_build_resume_history(db_session):
     hitl_state = HitlState(
         checkpoint_id="cp_test_99",

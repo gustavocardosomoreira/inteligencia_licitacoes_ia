@@ -617,10 +617,17 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const sdkConversationId = activeThread?.sdkConversationId || null;
 
   const [isRunning, setIsRunning] = useState(false);
+  const [activeStreamTurnId, setActiveStreamTurnId] = useState(null);
   const eventSourceRef = useRef(null);
   const regularAbortControllerRef = useRef(null);
   const activeStreamThreadIdRef = useRef(null);
   const activeStreamTurnIdRef = useRef(null);
+
+  const setActiveStreamTurn = useCallback((turnId) => {
+    const nextTurnId = turnId || null;
+    activeStreamTurnIdRef.current = nextTurnId;
+    setActiveStreamTurnId(nextTurnId);
+  }, []);
 
   const updateThreadMessages = useCallback((targetThreadId, updater) => {
     if (!targetThreadId) return;
@@ -769,9 +776,9 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     }
     if (!preserveTurnContext) {
       activeStreamThreadIdRef.current = null;
-      activeStreamTurnIdRef.current = null;
+      setActiveStreamTurn(null);
     }
-  }, [updateThreadMessages]);
+  }, [setActiveStreamTurn, updateThreadMessages]);
 
   const cancelTurn = useCallback(async () => {
     if (!workspaceId) return false;
@@ -989,7 +996,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       stopStream();
       setIsRunning(true);
       activeStreamThreadIdRef.current = streamThreadId;
-      activeStreamTurnIdRef.current = null;
+      setActiveStreamTurn(null);
       if (streamThreadId) {
         updateThreadState(streamThreadId, { checkpointData: null, analysisStatus: 'analisando' });
       }
@@ -1029,7 +1036,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       let activityIndex = 0;
 
       const recordLiveActivity = (eventType, data) => {
-        if (data?.turn_id) activeStreamTurnIdRef.current = data.turn_id;
+        if (data?.turn_id) setActiveStreamTurn(data.turn_id);
         appendLiveActivity(streamThreadId, eventType, data, activityIndex);
         activityIndex += 1;
       };
@@ -1223,7 +1230,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
       if (responsePromise) es.start();
     },
-    [workspaceId, apiBase, stopStream, updateThreadMessages, appendLiveActivity, updateThreadState]
+    [workspaceId, apiBase, stopStream, setActiveStreamTurn, updateThreadMessages, appendLiveActivity, updateThreadState]
   );
 
   const resumeCheckpoint = useCallback(
@@ -1321,11 +1328,11 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       const abortController = new AbortController();
       const ownsStreamLifecycle = regularAbortControllerRef.current == null;
       setIsRunning(true);
-        if (ownsStreamLifecycle) {
-          activeStreamThreadIdRef.current = streamThreadId;
-          activeStreamTurnIdRef.current = null;
-          regularAbortControllerRef.current = abortController;
-        }
+      if (ownsStreamLifecycle) {
+        activeStreamThreadIdRef.current = streamThreadId;
+        setActiveStreamTurn(null);
+        regularAbortControllerRef.current = abortController;
+      }
         const assistantMsgId = `assistant-${Date.now()}`;
 
         // Add placeholder assistant message
@@ -1351,7 +1358,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         let rejectedConcurrentTurn = false;
         const recordLiveActivity = (eventType, data) => {
           if (data?.turn_id) {
-            if (ownsStreamLifecycle) activeStreamTurnIdRef.current = data.turn_id;
+            if (ownsStreamLifecycle) setActiveStreamTurn(data.turn_id);
             updateThreadMessages(streamThreadId, (prev) =>
               prev.map((msg) => msg.id === assistantMsgId
                 ? {
@@ -1511,7 +1518,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             regularAbortControllerRef.current = null;
           }
           if (ownsStreamLifecycle && activeStreamThreadIdRef.current === streamThreadId) {
-            activeStreamTurnIdRef.current = null;
+            setActiveStreamTurn(null);
           }
           // The stream may finish before React commits the latest store update.
           // Complete the persisted snapshot from the authoritative stream text.
@@ -1531,7 +1538,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           if (ownsStreamLifecycle) setIsRunning(false);
         }
     },
-    [workspaceId, apiBase, connectStream, appendLiveActivity, saveChatHistory, updateThreadMessages, updateThreadState]
+    [workspaceId, apiBase, connectStream, appendLiveActivity, saveChatHistory, setActiveStreamTurn, updateThreadMessages, updateThreadState]
   );
 
   const runtime = useExternalStoreRuntime({
@@ -1549,6 +1556,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     activeCheckpoint,
     sdkConversationId,
     activeTurn,
+    activeStreamTurnId,
     setMessages,
     setThoughts,
     setSdkConversationId,

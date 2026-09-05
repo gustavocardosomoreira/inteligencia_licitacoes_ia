@@ -302,6 +302,63 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
 
 
 @pytest.mark.asyncio
+async def test_runtime_disables_deep_analysis_capability_when_feature_gate_is_off():
+    configs = []
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Response:
+        @property
+        def chunks(self):
+            async def stream():
+                yield agy_types.Text(step_index=0, text="ok")
+
+            return stream()
+
+    class FakeAgent:
+        def __init__(self, config):
+            configs.append(config)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, _prompt):
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id="trajectory-runtime-disabled",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="continue a conversa",
+        metadata={"system_prompt": "prompt", "deep_analysis_enabled": False},
+        tools=[],
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+
+    _ = [event async for event in runtime.stream_run(context)]
+
+    config = configs[0]
+    assert config.capabilities.enable_subagents is False
+    assert agy_types.BuiltinTools.START_SUBAGENT not in config.capabilities.enabled_tools
+    assert config.subagents == []
+
+
+@pytest.mark.asyncio
 async def test_runtime_maps_public_trajectory_id_from_low_level_steps():
     configs = []
 

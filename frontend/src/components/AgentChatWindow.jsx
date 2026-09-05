@@ -670,7 +670,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     thoughts,
     turns,
     isRunning,
-    activeTurn,
+    activeStreamTurnId,
     onNewMessage,
     cancelTurn,
     resumeCheckpoint,
@@ -1197,7 +1197,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                           turn={msgTurn}
                           showReasoning={showThinking}
                           thoughts={[]}
-                          isStreaming={isRunning && (!msgTurn || msgTurn.id === activeTurn?.id)}
+                          isStreaming={isRunning && Boolean(activeStreamTurnId) && msgTurn?.id === activeStreamTurnId}
                           onInspectSubagent={setInspectingSubagent}
                         />
                       )}
@@ -1254,10 +1254,9 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                     });
 
                     return Array.from(activityByTurn.entries()).map(([tId, actGroup]) => {
-                      let leftoverTurn = activeTurn;
-                      if (tId !== 'unknown' && Array.isArray(turns)) {
-                        leftoverTurn = turns.find(t => t.id === tId) || activeTurn;
-                      }
+                      const leftoverTurn = tId !== 'unknown' && Array.isArray(turns)
+                        ? turns.find(t => t.id === tId) || null
+                        : null;
 
                       return (
                         <GroupedReasoning
@@ -1266,7 +1265,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                           turn={leftoverTurn}
                           showReasoning={showThinking}
                           thoughts={[]}
-                          isStreaming={isRunning && (!leftoverTurn || leftoverTurn.id === activeTurn?.id)}
+                          isStreaming={isRunning && Boolean(activeStreamTurnId) && tId !== 'unknown' && tId === activeStreamTurnId}
                           onInspectSubagent={setInspectingSubagent}
                         />
                       );

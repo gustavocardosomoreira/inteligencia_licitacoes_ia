@@ -193,6 +193,7 @@ describe('workspace candidate metadata hydration', () => {
 
 describe('durable workspace conversation lifecycle', () => {
   afterEach(() => {
+    window.localStorage.clear();
     useWorkspaceStore.setState({
       currentWorkspace: null,
       threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
@@ -295,5 +296,26 @@ describe('durable workspace conversation lifecycle', () => {
     ]);
     expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-1');
     expect(fetch).toHaveBeenNthCalledWith(2, '/api/workspace/workspace-1/conversations');
+  });
+
+  it('restores the last selected conversation for the workspace after a browser reload', async () => {
+    window.localStorage.setItem('maestro_active_conversation:workspace-1', 'conversation-2');
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'default',
+      conversationsLoadedForWorkspace: null,
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ([
+        { id: 'conversation-1', title: 'Conversa Principal', created_at: null, updated_at: null, sdk_conversation_id: null },
+        { id: 'conversation-2', title: 'Nova Conversa', created_at: null, updated_at: null, sdk_conversation_id: null },
+      ]),
+    }));
+
+    await useWorkspaceStore.getState().loadConversations('workspace-1');
+
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
   });
 });

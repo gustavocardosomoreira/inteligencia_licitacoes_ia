@@ -84,6 +84,18 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     unmount();
   });
 
+  it('shows a disabled deep-analysis placeholder while the feature gate is off', () => {
+    const startDeepAnalysis = vi.fn();
+    useWorkspaceStore.setState({ startDeepAnalysis });
+
+    render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
+
+    const button = screen.getByRole('button', { name: /Análise profunda em implementação/i });
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(startDeepAnalysis).not.toHaveBeenCalled();
+  });
+
   it('collapses the previously expanded card when another card opens', () => {
     render(
       <>

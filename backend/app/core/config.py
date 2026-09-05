@@ -13,6 +13,11 @@ class Settings(BaseSettings):
     # this at its mounted volume; the application derives one directory per
     # workspace and persists that exact path alongside the conversation ID.
     AGY_STORAGE_DIR: Optional[str] = None
+
+    # Temporary product gate while #94/#95/#97 are reconciled and accepted on
+    # Railway DEV. Keep the normal Maestro chat available while deep document
+    # analysis is explicitly out of scope for the current Wave 2 acceptance.
+    DEEP_ANALYSIS_ENABLED: bool = False
     
     # Origens de CORS permitidas (separadas por vírgula)
     ALLOWED_ORIGINS: str = "http://localhost:5173,http://localhost:3000"

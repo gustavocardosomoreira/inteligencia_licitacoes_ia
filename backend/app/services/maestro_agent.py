@@ -33,6 +33,21 @@ from google.antigravity.hooks import hooks as agy_hooks
 
 logger = logging.getLogger(__name__)
 
+DEEP_ANALYSIS_PLACEHOLDER_TEXT = (
+    "A análise profunda está temporariamente indisponível enquanto o fluxo de "
+    "documentos e subagentes é concluído. O chat normal continua disponível."
+)
+
+_DEEP_ANALYSIS_REQUEST_RE = re.compile(
+    r"\s*(?:por\s+favor[,;:]?\s+)?(?:fa[çc]a|execute|realize|inicie)"
+    r"\s+(?:uma\s+)?an[áa]lise\s+profunda\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_explicit_deep_analysis_request(message: Optional[str]) -> bool:
+    return bool(_DEEP_ANALYSIS_REQUEST_RE.match(message or ""))
+
 
 class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
     """AGY config that preserves the requested continuation mode.
@@ -454,14 +469,13 @@ class WorkspaceAgentRuntime:
         pending_subagent_launch = False
         child_trajectory_parents: dict[str, str] = {}
         subagent_launch_requested = False
+        deep_analysis_enabled = context.metadata.get("deep_analysis_enabled", True) is not False
         # Direct deep-analysis commands give the parent only candidate selection
         # tools; document work belongs to the child. Other turns keep all tools.
-        explicit_deep_analysis = bool(re.match(
-            r"\s*(?:por\s+favor[,;:]?\s+)?(?:fa[çc]a|execute|realize|inicie)"
-            r"\s+(?:uma\s+)?an[áa]lise\s+profunda\b",
-            context.user_message or "",
-            flags=re.IGNORECASE,
-        ))
+        explicit_deep_analysis = (
+            deep_analysis_enabled
+            and _is_explicit_deep_analysis_request(context.user_message)
+        )
         inference = self.llm
         if explicit_deep_analysis:
             inference = _DeepAnalysisInference(self.llm, {
@@ -571,9 +585,9 @@ class WorkspaceAgentRuntime:
                     base_url=harness_base_url,
                     system_instructions=context.metadata.get("system_prompt", ""),
                     capabilities=CapabilitiesConfig(
-                        enable_subagents=True,
+                        enable_subagents=deep_analysis_enabled,
                         enabled_tools=(
-                            [agy_types.BuiltinTools.START_SUBAGENT]
+                            ([agy_types.BuiltinTools.START_SUBAGENT] if deep_analysis_enabled else [])
                             + (
                                 [agy_types.BuiltinTools.ASK_QUESTION]
                                 if turn_control is not None
@@ -583,7 +597,7 @@ class WorkspaceAgentRuntime:
                         compaction_threshold=50000,
                     ),
                     tools=tools,
-                    subagents=[self._deep_analysis_subagent(tools)],
+                    subagents=[self._deep_analysis_subagent(tools)] if deep_analysis_enabled else [],
                     skills_paths=[default_agent_skills_path()],
                     hooks=[
                         agy_hooks.pre_tool_call_decide(
@@ -846,6 +860,15 @@ class MaestroAgentService:
                 f"{workspace_context}"
             )
 
+        if not settings.DEEP_ANALYSIS_ENABLED:
+            system_parts.append(
+                "\n\n# DISPONIBILIDADE TEMPORÁRIA\n"
+                "A análise profunda e a criação de subagentes estão temporariamente "
+                "desabilitadas neste ambiente. Não ofereça nem tente iniciar uma "
+                "trajetória filha. Se uma escolha do usuário pedir análise profunda, "
+                "explique a indisponibilidade e continue apenas com o chat normal."
+            )
+
         return "\n".join(system_parts)
 
     async def stream_run(
@@ -866,6 +889,20 @@ class MaestroAgentService:
         domain_tool_session = SessionLocal()
 
         try:
+            if (
+                not settings.DEEP_ANALYSIS_ENABLED
+                and _is_explicit_deep_analysis_request(context.user_message)
+            ):
+                yield AgentEvent(
+                    event_type=AgentEventType.MESSAGE,
+                    payload={"text": DEEP_ANALYSIS_PLACEHOLDER_TEXT},
+                )
+                yield AgentEvent(
+                    event_type=AgentEventType.PIPELINE_STEP,
+                    payload={"step": "agent_run", "status": "completed"},
+                )
+                return
+
             domain_tools = create_domain_tools(
                 db=domain_tool_session,
                 workspace_id=context.workspace_id,
@@ -885,6 +922,7 @@ class MaestroAgentService:
                 runtime_context = context
                 runtime_context.metadata = dict(context.metadata)
                 runtime_context.metadata["system_prompt"] = system_prompt
+                runtime_context.metadata["deep_analysis_enabled"] = settings.DEEP_ANALYSIS_ENABLED
                 runtime_context.tools = domain_tools
                 async for event in self.runtime.stream_run(
                     runtime_context,

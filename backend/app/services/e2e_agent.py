@@ -141,6 +141,27 @@ class E2EAgentService:
             )
             return
 
+        if self.scenario == "delayed_tool_activity":
+            # Reproduce the real-runtime gap between starting a turn and receiving
+            # its first displayable activity event. During this interval the UI
+            # must not mark a previous turn's reasoning pill as running.
+            await asyncio.sleep(1.0)
+            yield AgentEvent(
+                AgentEventType.TOOL_CALL,
+                {"tool_name": "ler_candidatos_e2e"},
+            )
+            await asyncio.sleep(0.5)
+            yield AgentEvent(
+                AgentEventType.TOOL_RESULT,
+                {"tool_name": "ler_candidatos_e2e", "status": "completed"},
+            )
+            yield AgentEvent(AgentEventType.MESSAGE, {"text": "SIM"})
+            yield AgentEvent(
+                AgentEventType.PIPELINE_STEP,
+                {"step": "agent_run", "status": "completed"},
+            )
+            return
+
         if self.scenario == "checkpoint_three_options":
             from google.antigravity import types as agy_types
 
