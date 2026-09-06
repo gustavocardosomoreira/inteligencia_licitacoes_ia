@@ -530,41 +530,34 @@ class WorkspaceAgentRuntime:
             pending_subagent_launch = True
             return agy_types.HookResult(allow=True)
 
-        async def capture_local_tool_completion(step: Any) -> None:
-            """Capture terminal custom-tool IDs hidden from receive_steps by AGY 0.1.8."""
-            step_type = getattr(step, "type", None)
-            step_type_value = getattr(step_type, "value", step_type)
-            step_status = getattr(step, "status", None)
-            step_status_value = getattr(step_status, "value", step_status)
-            if step_type_value != "TOOL_CALL" or step_status_value not in {
-                "DONE", "ERROR", "CANCELED",
-            }:
+        async def capture_local_tool_completion(result: Any) -> None:
+            """Capture exact local custom-tool completion IDs from AGY's public hook."""
+            tool_name = getattr(
+                getattr(result, "name", None),
+                "value",
+                getattr(result, "name", None),
+            )
+            call_id = getattr(result, "id", None)
+            if (
+                tool_name not in local_tool_names
+                or not isinstance(call_id, str)
+                or not call_id
+                or call_id in emitted_local_tool_results
+            ):
                 return
-
-            for tool_call in getattr(step, "tool_calls", None) or []:
-                tool_name = getattr(
-                    getattr(tool_call, "name", None),
-                    "value",
-                    getattr(tool_call, "name", None),
-                )
-                call_id = getattr(tool_call, "id", None)
-                if (
-                    tool_name not in local_tool_names
-                    or not isinstance(call_id, str)
-                    or not call_id
-                    or call_id in emitted_local_tool_results
-                ):
-                    continue
-                pending_local_tool_results[call_id] = AgentEvent(
-                    AgentEventType.TOOL_RESULT,
-                    {
-                        "tool_name": str(tool_name),
-                        "call_id": call_id,
-                        "status": (
-                            "completed" if step_status_value == "DONE" else "error"
-                        ),
-                    },
-                )
+            pending_local_tool_results[call_id] = AgentEvent(
+                AgentEventType.TOOL_RESULT,
+                {
+                    "tool_name": str(tool_name),
+                    "call_id": call_id,
+                    "status": (
+                        "error"
+                        if getattr(result, "error", None) is not None
+                        or getattr(result, "exception", None) is not None
+                        else "completed"
+                    ),
+                },
+            )
 
         def attach_local_tool_start_attribution(
             result: AgentEvent, start_payload: dict[str, Any]
@@ -707,7 +700,7 @@ class WorkspaceAgentRuntime:
                         agy_hooks.pre_tool_call_decide(
                             guard_turn_tool_calls
                         ),
-                        agy_hooks._post_step(capture_local_tool_completion),
+                        agy_hooks.post_tool_call(capture_local_tool_completion),
                         *(
                             [agy_hooks.on_interaction(turn_control.handle_interaction)]
                             if turn_control is not None

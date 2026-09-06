@@ -117,7 +117,7 @@ def test_completed_tool_step_projects_results_for_the_same_call_ids():
 
 
 @pytest.mark.asyncio
-async def test_workspace_runtime_completes_repeated_local_tools_when_terminal_steps_are_suppressed():
+async def test_workspace_runtime_completes_repeated_local_tools_from_post_tool_hook_when_terminal_steps_are_suppressed():
     class Bridge:
         model = "router-maestro"
         base_url = "http://127.0.0.1:1234/v1"
@@ -200,14 +200,25 @@ async def test_workspace_runtime_completes_repeated_local_tools_when_terminal_st
             pass
 
         async def chat(self, _prompt):
-            post_step_hooks = [
+            post_tool_hooks = [
                 hook
                 for hook in self.config.hooks
-                if any(cls.__name__ == "_PostStepHook" for cls in type(hook).__mro__)
+                if any(cls.__name__ == "PostToolCallHook" for cls in type(hook).__mro__)
             ]
-            assert len(post_step_hooks) == 1
-            await post_step_hooks[0](tool_step("call-a", status=agy_types.StepStatus.DONE))
-            await post_step_hooks[0](tool_step("call-b", status=agy_types.StepStatus.DONE))
+            assert len(post_tool_hooks) == 1
+            hook_context = MagicMock()
+            await post_tool_hooks[0].run(
+                hook_context,
+                agy_types.ToolResult(
+                    name="listar_candidatos", id="call-a", result={"private": "omit"}
+                ),
+            )
+            await post_tool_hooks[0].run(
+                hook_context,
+                agy_types.ToolResult(
+                    name="listar_candidatos", id="call-b", result={"private": "omit"}
+                ),
+            )
             return Response()
 
     context = AgentInputContext(
