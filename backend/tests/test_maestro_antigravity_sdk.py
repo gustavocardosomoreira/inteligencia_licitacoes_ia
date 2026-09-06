@@ -90,6 +90,32 @@ def test_tool_step_keeps_repeated_same_name_calls_distinct_by_call_id():
     assert [event.payload["call_id"] for event in events] == ["call-a", "call-b"]
 
 
+def test_completed_tool_step_projects_results_for_the_same_call_ids():
+    step = type(
+        "ToolStep",
+        (),
+        {
+            "type": agy_types.StepType.TOOL_CALL,
+            "status": agy_types.StepStatus.DONE,
+            "trajectory_id": "main",
+            "step_index": 9,
+            "tool_calls": [
+                agy_types.ToolCall(name="listar_candidatos", id="call-a", args={}),
+                agy_types.ToolCall(name="listar_candidatos", id="call-b", args={}),
+            ],
+        },
+    )()
+
+    events = WorkspaceAgentRuntime._events_for_step(step)
+
+    assert [event.event_type for event in events] == [
+        AgentEventType.TOOL_RESULT,
+        AgentEventType.TOOL_RESULT,
+    ]
+    assert [event.payload["call_id"] for event in events] == ["call-a", "call-b"]
+    assert [event.payload["status"] for event in events] == ["completed", "completed"]
+
+
 def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
     created_sessions = []
     barrier = threading.Barrier(2)

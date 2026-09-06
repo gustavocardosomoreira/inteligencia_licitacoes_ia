@@ -326,6 +326,8 @@ class WorkspaceAgentRuntime:
         )
         step_type = getattr(step, "type", None)
         step_type_value = getattr(step_type, "value", step_type)
+        step_status = getattr(step, "status", None)
+        step_status_value = getattr(step_status, "value", step_status)
         source = getattr(step, "source", None)
         source_value = getattr(source, "value", source)
         target = getattr(step, "target", None)
@@ -365,7 +367,19 @@ class WorkspaceAgentRuntime:
         elif step_type_value == "TOOL_CALL":
             tool_calls = getattr(step, "tool_calls", None) or []
             for tool_call in tool_calls:
-                event = cls._event_for(tool_call)
+                if step_status_value in {"DONE", "ERROR", "CANCELED"}:
+                    event = AgentEvent(
+                        AgentEventType.TOOL_RESULT,
+                        {
+                            "tool_name": str(tool_call.name),
+                            "call_id": tool_call.id,
+                            "status": (
+                                "completed" if step_status_value == "DONE" else "error"
+                            ),
+                        },
+                    )
+                else:
+                    event = cls._event_for(tool_call)
                 add(event)
         elif step_type_value == "FINISH":
             add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"}))
@@ -373,13 +387,13 @@ class WorkspaceAgentRuntime:
             add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "progress"}))
         elif step_type_value == "COMPACTION":
             add(AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "context", "status": "progress"}))
-        elif getattr(getattr(step, "status", None), "value", getattr(step, "status", None)) == "WAITING_FOR_USER":
+        elif step_status_value == "WAITING_FOR_USER":
             # The application hook already emitted the actionable checkpoint
             # with its opaque handle, question, and options. receive_steps()
             # can replay the SDK's historical waiting marker after the answer;
             # projecting that handle-less marker would reopen a stale modal.
             return events
-        elif getattr(getattr(step, "status", None), "value", getattr(step, "status", None)) in {"ERROR", "CANCELED"}:
+        elif step_status_value in {"ERROR", "CANCELED"}:
             add(AgentEvent(AgentEventType.ERROR, {"mensagem": getattr(step, "error", "") or "A execução encontrou um erro."}))
         else:
             text = getattr(step, "content_delta", "") or getattr(step, "content", "")
