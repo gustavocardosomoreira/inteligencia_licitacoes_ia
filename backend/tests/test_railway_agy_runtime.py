@@ -120,6 +120,62 @@ class _ContractConversation:
         )
 
 
+class _SystemErrorThenHangConversation:
+    """SDK seam that reproduces HTTP-0 system error without terminal idle."""
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    async def receive_steps(self):
+        if self.agent.chat_calls == 1:
+            yield SimpleNamespace(
+                type="SYSTEM_MESSAGE",
+                status="ERROR",
+                source="SYSTEM",
+                target="UNKNOWN",
+                http_code=0,
+                error="Model produced invalid output.",
+                trajectory_id="main",
+                step_index=0,
+            )
+            await asyncio.Event().wait()
+            return
+
+        yield SimpleNamespace(
+            type="TEXT_RESPONSE",
+            status="DONE",
+            source="MODEL",
+            target="TARGET_USER",
+            trajectory_id="main",
+            step_index=1,
+            content_delta="REPLAY OK",
+        )
+
+
+class _SystemErrorThenHangAgent:
+    instances = []
+
+    def __init__(self, config):
+        self.config = config
+        self.chat_calls = 0
+        self.conversation_id = config.conversation_id or "h" * 32
+        self.conversation = _SystemErrorThenHangConversation(self)
+        self.responses = []
+        self.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return None
+
+    async def chat(self, _prompt):
+        self.chat_calls += 1
+        response = _HarnessResponse()
+        self.responses.append(response)
+        return response
+
+
 class _PackagedHarnessAgent:
     configs = []
     responses = []
@@ -259,6 +315,54 @@ async def test_packaged_harness_contract_inference_continuation_compaction_child
         event.event_type is AgentEventType.PIPELINE_STEP
         and event.payload == {"step": "agent_run", "status": "completed"}
         for event in cancelled_events
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_recovers_when_system_http0_error_never_reaches_terminal_idle(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(
+        "app.services.maestro_agent.SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS",
+        0.05,
+        raising=False,
+    )
+    _SystemErrorThenHangAgent.instances = []
+    runtime = WorkspaceAgentRuntime(
+        _ContractRouter(),
+        agent_factory=_SystemErrorThenHangAgent,
+    )
+    control = TurnControl("harness-http0-hang", "turn-http0-hang")
+    context = AgentInputContext(
+        workspace_id="harness-http0-hang",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Continue a execução até REPLAY OK.",
+        metadata={"system_prompt": "Finalize com REPLAY OK."},
+    )
+
+    events = await asyncio.wait_for(
+        _collect(runtime.stream_run(context, turn_control=control)), timeout=1
+    )
+
+    agent = _SystemErrorThenHangAgent.instances[-1]
+    assert agent.chat_calls == 2
+    assert agent.responses[0].cancel.await_count == 1
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "REPLAY OK"
+        for event in events
+    )
+    assert not any(
+        event.event_type is AgentEventType.ERROR
+        and "invalid output" in event.payload.get("mensagem", "").lower()
+        for event in events
     )
 
 

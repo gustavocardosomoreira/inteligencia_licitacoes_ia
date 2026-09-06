@@ -33,6 +33,10 @@ from google.antigravity.hooks import hooks as agy_hooks
 
 logger = logging.getLogger(__name__)
 
+SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS = 50.0
+SYSTEM_ERROR_CANCEL_GRACE_SECONDS = 5.0
+SYSTEM_ERROR_RECOVERY_LIMIT = 2
+
 DEEP_ANALYSIS_PLACEHOLDER_TEXT = (
     "A análise profunda está temporariamente indisponível enquanto o fluxo de "
     "documentos e subagentes é concluído. O chat normal continua disponível."
@@ -47,6 +51,15 @@ _DEEP_ANALYSIS_REQUEST_RE = re.compile(
 
 def _is_explicit_deep_analysis_request(message: Optional[str]) -> bool:
     return bool(_DEEP_ANALYSIS_REQUEST_RE.match(message or ""))
+
+
+def _is_retryable_system_error_step(step: Any) -> bool:
+    status = getattr(step, "status", None)
+    status_value = getattr(status, "value", status)
+    source = getattr(step, "source", None)
+    source_value = getattr(source, "value", source)
+    http_code = getattr(step, "http_code", 0)
+    return status_value == "ERROR" and source_value == "SYSTEM" and http_code == 0
 
 
 class _LocalToolCompletionStrategy:
@@ -847,12 +860,97 @@ class WorkspaceAgentRuntime:
                                     yield self._event_for(chunk)
                         else:
                             async def consume_response():
+                                nonlocal response
                                 try:
                                     if callable(receive_steps):
-                                        async for step in receive_steps():
+                                        recovery_attempts = 0
+                                        while True:
+                                            active_conversation = getattr(agent, "conversation", None)
+                                            active_receive_steps = getattr(
+                                                active_conversation, "receive_steps", None
+                                            )
+                                            if not callable(active_receive_steps):
+                                                raise RuntimeError(
+                                                    "A conversa do agente perdeu o fluxo de eventos."
+                                                )
+
+                                            step_stream = active_receive_steps().__aiter__()
+                                            pending_system_error = False
+                                            should_recover = False
+                                            while True:
+                                                try:
+                                                    next_step = anext(step_stream)
+                                                    if pending_system_error:
+                                                        step = await asyncio.wait_for(
+                                                            next_step,
+                                                            timeout=SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS,
+                                                        )
+                                                    else:
+                                                        step = await next_step
+                                                except StopAsyncIteration:
+                                                    should_recover = pending_system_error
+                                                    break
+                                                except asyncio.TimeoutError:
+                                                    should_recover = pending_system_error
+                                                    if not should_recover:
+                                                        raise
+                                                    break
+
+                                                persist_active_identity()
+                                                if _is_retryable_system_error_step(step):
+                                                    pending_system_error = True
+                                                    continue
+
+                                                pending_system_error = False
+                                                for event in events_for_stream_step(step):
+                                                    await turn_control.publish_event(event)
+
+                                            if not should_recover:
+                                                break
+                                            if recovery_attempts >= SYSTEM_ERROR_RECOVERY_LIMIT:
+                                                raise RuntimeError(
+                                                    "A execução do agente não conseguiu se recuperar "
+                                                    "de uma falha temporária."
+                                                )
+
+                                            recovery_attempts += 1
+                                            logger.warning(
+                                                "AGY system HTTP-0 stream stalled; recovering turn (%s/%s)",
+                                                recovery_attempts,
+                                                SYSTEM_ERROR_RECOVERY_LIMIT,
+                                            )
+                                            aclose = getattr(step_stream, "aclose", None)
+                                            if callable(aclose):
+                                                with contextlib.suppress(
+                                                    asyncio.CancelledError, Exception
+                                                ):
+                                                    await aclose()
+
+                                            if response is not None:
+                                                with contextlib.suppress(
+                                                    asyncio.CancelledError, Exception
+                                                ):
+                                                    await asyncio.wait_for(
+                                                        response.cancel(),
+                                                        timeout=SYSTEM_ERROR_CANCEL_GRACE_SECONDS,
+                                                    )
+
+                                            connection = getattr(
+                                                active_conversation, "_connection", None
+                                            )
+                                            is_idle = getattr(connection, "is_idle", None)
+                                            wait_until_idle = getattr(is_idle, "wait", None)
+                                            if callable(wait_until_idle):
+                                                with contextlib.suppress(asyncio.TimeoutError):
+                                                    await asyncio.wait_for(
+                                                        wait_until_idle(),
+                                                        timeout=SYSTEM_ERROR_CANCEL_GRACE_SECONDS,
+                                                    )
+
+                                            response = await agent.chat(None)
+                                            await turn_control.attach_response(response)
                                             persist_active_identity()
-                                            for event in events_for_stream_step(step):
-                                                await turn_control.publish_event(event)
+
                                         for event in flush_pending_local_tool_results():
                                             await turn_control.publish_event(event)
                                         for event in events_for_omitted_child_trajectory():
