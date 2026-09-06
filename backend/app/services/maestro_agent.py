@@ -69,29 +69,38 @@ def _is_retryable_system_error_step(step: Any) -> bool:
     return status_value == "ERROR" and source_value == "SYSTEM" and http_code == 0
 
 
-def _is_retryable_empty_hitl_tool_error(exc: BaseException) -> bool:
-    if not isinstance(exc, agy_types.AntigravityExecutionError):
+def _is_retryable_hitl_validation_message(message: str) -> bool:
+    normalized = message.lower()
+    if "invalid tool call" not in normalized:
         return False
-    message = str(exc).lower()
+    if (
+        "invalid_args" in normalized
+        and "at least one question is required" in normalized
+    ):
+        return True
     return (
-        "invalid tool call" in message
-        and "invalid_args" in message
-        and "at least one question is required" in message
+        "invalid_signature" in normalized
+        and "cannot unmarshal string" in normalized
+        and "askquestionargs.questions." in normalized
+        and ".is_multi_select" in normalized
+        and "type bool" in normalized
     )
 
 
-def _is_retryable_empty_hitl_system_error_step(step: Any) -> bool:
+def _is_retryable_hitl_validation_tool_error(exc: BaseException) -> bool:
+    if not isinstance(exc, agy_types.AntigravityExecutionError):
+        return False
+    return _is_retryable_hitl_validation_message(str(exc))
+
+
+def _is_retryable_hitl_validation_system_error_step(step: Any) -> bool:
     if not _is_retryable_system_error_step(step):
         return False
     message = " ".join(
         str(getattr(step, field, ""))
         for field in ("error", "message", "content")
-    ).lower()
-    return (
-        "invalid tool call" in message
-        and "invalid_args" in message
-        and "at least one question is required" in message
     )
+    return _is_retryable_hitl_validation_message(message)
 
 
 def _empty_hitl_recovery_prompt(turn_control: TurnControl) -> str:
@@ -1060,7 +1069,7 @@ class WorkspaceAgentRuntime:
                                                         raise
                                                     break
                                                 except agy_types.AntigravityExecutionError as exc:
-                                                    if not _is_retryable_empty_hitl_tool_error(exc):
+                                                    if not _is_retryable_hitl_validation_tool_error(exc):
                                                         raise
                                                     should_recover = True
                                                     hitl_recovery_prompt = _empty_hitl_recovery_prompt(
@@ -1072,7 +1081,7 @@ class WorkspaceAgentRuntime:
 
                                                 persist_active_identity()
                                                 if _is_retryable_system_error_step(step):
-                                                    if _is_retryable_empty_hitl_system_error_step(step):
+                                                    if _is_retryable_hitl_validation_system_error_step(step):
                                                         hitl_recovery_prompt = _empty_hitl_recovery_prompt(
                                                             turn_control
                                                         )

@@ -310,6 +310,52 @@ class _EmptyHitlSystemErrorAgent:
         return response
 
 
+class _InvalidHitlSignatureSystemErrorConversation:
+    """SDK seam for a deterministic malformed ask_question signature."""
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    async def receive_steps(self):
+        if not self.agent.is_resumed:
+            self.agent.system_error_at = asyncio.get_running_loop().time()
+            yield SimpleNamespace(
+                type="SYSTEM_MESSAGE",
+                status="ERROR",
+                source="SYSTEM",
+                target="UNKNOWN",
+                http_code=0,
+                error=(
+                    "The model produced an invalid tool call. "
+                    "(model output error: invalid tool call error (invalid_signature) "
+                    "json: cannot unmarshal string into Go struct field "
+                    "askQuestionArgs.questions.0.is_multi_select of type bool)"
+                ),
+                trajectory_id="main",
+                step_index=0,
+            )
+            await asyncio.Event().wait()
+            return
+
+        yield SimpleNamespace(
+            type="TEXT_RESPONSE",
+            status="DONE",
+            source="MODEL",
+            target="TARGET_USER",
+            trajectory_id="main",
+            step_index=1,
+            content_delta="REPLAY OK",
+        )
+
+
+class _InvalidHitlSignatureSystemErrorAgent(_EmptyHitlSystemErrorAgent):
+    instances = []
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.conversation = _InvalidHitlSignatureSystemErrorConversation(self)
+
+
 class _RepeatedSystemErrorConversation:
     """SDK seam for a provider retry loop that keeps emitting HTTP-0 errors."""
 
@@ -638,6 +684,51 @@ async def test_empty_hitl_system_error_recovers_immediately_without_generic_watc
 
     assert len(_EmptyHitlSystemErrorAgent.instances) == 2
     first, resumed = _EmptyHitlSystemErrorAgent.instances
+    assert first.system_error_at is not None
+    assert resumed.chat_at is not None
+    assert resumed.chat_at - first.system_error_at < 0.2
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "REPLAY OK"
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_invalid_hitl_signature_system_error_recovers_immediately_without_generic_watchdog(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(
+        "app.services.maestro_agent.SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS",
+        10.0,
+        raising=False,
+    )
+    _InvalidHitlSignatureSystemErrorAgent.instances = []
+    runtime = WorkspaceAgentRuntime(
+        _ContractRouter(),
+        agent_factory=_InvalidHitlSignatureSystemErrorAgent,
+    )
+    control = TurnControl("harness-invalid-hitl-signature", "turn-invalid-hitl-signature")
+    context = AgentInputContext(
+        workspace_id="harness-invalid-hitl-signature",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Continue a execução até REPLAY OK.",
+        metadata={"system_prompt": "Finalize com REPLAY OK."},
+    )
+
+    events = await asyncio.wait_for(
+        _collect(runtime.stream_run(context, turn_control=control)), timeout=0.5
+    )
+
+    assert len(_InvalidHitlSignatureSystemErrorAgent.instances) == 2
+    first, resumed = _InvalidHitlSignatureSystemErrorAgent.instances
     assert first.system_error_at is not None
     assert resumed.chat_at is not None
     assert resumed.chat_at - first.system_error_at < 0.2
