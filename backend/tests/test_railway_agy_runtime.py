@@ -243,6 +243,73 @@ class _SystemErrorThenCancellationResistantAgent(_SystemErrorThenHangAgent):
         return response
 
 
+class _EmptyHitlSystemErrorConversation:
+    """SDK seam for the deterministic empty ask_question system error."""
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    async def receive_steps(self):
+        if not self.agent.is_resumed:
+            self.agent.system_error_at = asyncio.get_running_loop().time()
+            yield SimpleNamespace(
+                type="SYSTEM_MESSAGE",
+                status="ERROR",
+                source="SYSTEM",
+                target="UNKNOWN",
+                http_code=0,
+                error=(
+                    "The model produced an invalid tool call. "
+                    "(model output error: invalid tool call error (invalid_args) "
+                    "at least one question is required)"
+                ),
+                trajectory_id="main",
+                step_index=0,
+            )
+            await asyncio.Event().wait()
+            return
+
+        yield SimpleNamespace(
+            type="TEXT_RESPONSE",
+            status="DONE",
+            source="MODEL",
+            target="TARGET_USER",
+            trajectory_id="main",
+            step_index=1,
+            content_delta="REPLAY OK",
+        )
+
+
+class _EmptyHitlSystemErrorAgent:
+    instances = []
+
+    def __init__(self, config):
+        self.config = config
+        self.chat_calls = 0
+        self.conversation_id = config.conversation_id or "e" * 32
+        self.is_resumed = (
+            config.session_continuation_mode is agy_types.SessionContinuationMode.RESUME
+        )
+        self.conversation = _EmptyHitlSystemErrorConversation(self)
+        self.responses = []
+        self.system_error_at = None
+        self.chat_at = None
+        self.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return None
+
+    async def chat(self, _prompt):
+        self.chat_calls += 1
+        self.chat_at = asyncio.get_running_loop().time()
+        response = _HarnessResponse()
+        self.responses.append(response)
+        return response
+
+
 class _RepeatedSystemErrorConversation:
     """SDK seam for a provider retry loop that keeps emitting HTTP-0 errors."""
 
@@ -529,6 +596,51 @@ async def test_runtime_http0_watchdog_does_not_wait_for_cancellation_resistant_s
     assert agent.system_error_at is not None
     assert agent.recovery_chat_at is not None
     assert agent.recovery_chat_at - agent.system_error_at < 0.2
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "REPLAY OK"
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_empty_hitl_system_error_recovers_immediately_without_generic_watchdog(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(
+        "app.services.maestro_agent.SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS",
+        10.0,
+        raising=False,
+    )
+    _EmptyHitlSystemErrorAgent.instances = []
+    runtime = WorkspaceAgentRuntime(
+        _ContractRouter(),
+        agent_factory=_EmptyHitlSystemErrorAgent,
+    )
+    control = TurnControl("harness-empty-hitl", "turn-empty-hitl")
+    context = AgentInputContext(
+        workspace_id="harness-empty-hitl",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Continue a execução até REPLAY OK.",
+        metadata={"system_prompt": "Finalize com REPLAY OK."},
+    )
+
+    events = await asyncio.wait_for(
+        _collect(runtime.stream_run(context, turn_control=control)), timeout=0.5
+    )
+
+    assert len(_EmptyHitlSystemErrorAgent.instances) == 2
+    first, resumed = _EmptyHitlSystemErrorAgent.instances
+    assert first.system_error_at is not None
+    assert resumed.chat_at is not None
+    assert resumed.chat_at - first.system_error_at < 0.2
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "REPLAY OK"
