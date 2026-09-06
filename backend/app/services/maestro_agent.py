@@ -1105,6 +1105,14 @@ class WorkspaceAgentRuntime:
                                                     if _is_retryable_empty_model_output_system_error_step(step):
                                                         should_recover = True
                                                         break
+                                                    if turn_control.latest_answered_interaction() is not None:
+                                                        hitl_recovery_prompt = _empty_hitl_recovery_prompt(
+                                                            turn_control
+                                                        )
+                                                        recovery_prompt = hitl_recovery_prompt
+                                                        requires_agent_resume = True
+                                                        should_recover = True
+                                                        break
                                                     if not pending_system_error:
                                                         pending_system_error = True
                                                         system_error_recovery_deadline = (

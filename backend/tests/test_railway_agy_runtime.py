@@ -467,6 +467,69 @@ class _EmptyModelOutputSystemErrorAgent(_RepeatedSystemErrorAgent):
         return response
 
 
+class _PostHitlGenericSystemErrorConversation:
+    """SDK seam for a generic HTTP-0 emitted after an accepted HITL answer."""
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    async def receive_steps(self):
+        if not self.agent.is_resumed:
+            self.agent.system_error_at = asyncio.get_running_loop().time()
+            yield SimpleNamespace(
+                type="SYSTEM_MESSAGE",
+                status="ERROR",
+                source="SYSTEM",
+                target="UNKNOWN",
+                http_code=0,
+                error="Model produced invalid output.",
+                trajectory_id="main",
+                step_index=0,
+            )
+            await asyncio.Event().wait()
+            return
+
+        yield SimpleNamespace(
+            type="TEXT_RESPONSE",
+            status="DONE",
+            source="MODEL",
+            target="TARGET_USER",
+            trajectory_id="main",
+            step_index=1,
+            content_delta="REPLAY OK",
+        )
+
+
+class _PostHitlGenericSystemErrorAgent:
+    instances = []
+
+    def __init__(self, config):
+        self.config = config
+        self.conversation_id = config.conversation_id or "p" * 32
+        self.is_resumed = (
+            config.session_continuation_mode is agy_types.SessionContinuationMode.RESUME
+        )
+        self.conversation = _PostHitlGenericSystemErrorConversation(self)
+        self.responses = []
+        self.system_error_at = None
+        self.chat_at = None
+        self.chat_prompt = None
+        self.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return None
+
+    async def chat(self, prompt):
+        self.chat_at = asyncio.get_running_loop().time()
+        self.chat_prompt = prompt
+        response = _HarnessResponse()
+        self.responses.append(response)
+        return response
+
+
 class _PackagedHarnessAgent:
     configs = []
     responses = []
@@ -873,6 +936,76 @@ async def test_empty_model_output_system_error_recovers_immediately_without_gene
     assert agent.chat_at is not None
     assert agent.chat_at - agent.system_error_at < 0.2
     assert agent.chat_calls == 2
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "REPLAY OK"
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_generic_system_http0_after_accepted_hitl_recovers_immediately_with_replay_context(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(
+        "app.services.maestro_agent.SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS",
+        10.0,
+        raising=False,
+    )
+    _PostHitlGenericSystemErrorAgent.instances = []
+    runtime = WorkspaceAgentRuntime(
+        _ContractRouter(),
+        agent_factory=_PostHitlGenericSystemErrorAgent,
+    )
+    control = TurnControl("harness-post-hitl-http0", "turn-post-hitl-http0")
+
+    interaction = agy_types.AskQuestionInteractionSpec(
+        questions=[
+            agy_types.AskQuestionEntry(
+                question="Qual prioridade?",
+                options=[
+                    agy_types.AskQuestionOption(id="fast", text="Rapidez"),
+                    agy_types.AskQuestionOption(id="safe", text="Precisão"),
+                ],
+            )
+        ]
+    )
+    interaction_task = asyncio.create_task(control.handle_interaction(interaction))
+    pending = await asyncio.wait_for(control.input_ready(), timeout=0.2)
+    event_kind, _ = await asyncio.wait_for(control.next_event(), timeout=0.2)
+    assert event_kind == "event"
+    assert await control.answer(
+        pending["checkpoint_id"], selected_option_ids=["safe"]
+    ) is True
+    await asyncio.wait_for(interaction_task, timeout=0.2)
+
+    context = AgentInputContext(
+        workspace_id="harness-post-hitl-http0",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Continue após a resposta aceita até REPLAY OK.",
+        metadata={"system_prompt": "Finalize com REPLAY OK."},
+    )
+
+    events = await asyncio.wait_for(
+        _collect(runtime.stream_run(context, turn_control=control)), timeout=0.5
+    )
+
+    assert len(_PostHitlGenericSystemErrorAgent.instances) == 2
+    first, resumed = _PostHitlGenericSystemErrorAgent.instances
+    assert first.system_error_at is not None
+    assert resumed.is_resumed is True
+    assert resumed.chat_at is not None
+    assert resumed.chat_at - first.system_error_at < 0.2
+    assert resumed.chat_prompt is not None
+    assert "Qual prioridade?" in resumed.chat_prompt
+    assert '"Precisão"' in resumed.chat_prompt
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "REPLAY OK"
