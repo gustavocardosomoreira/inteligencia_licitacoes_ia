@@ -189,6 +189,60 @@ class _SystemErrorThenHangAgent:
         return response
 
 
+class _SystemErrorThenCancellationResistantConversation:
+    """SDK seam where the pending read delays cancellation after HTTP-0."""
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    async def receive_steps(self):
+        if self.agent.chat_calls == 1:
+            self.agent.system_error_at = asyncio.get_running_loop().time()
+            yield SimpleNamespace(
+                type="SYSTEM_MESSAGE",
+                status="ERROR",
+                source="SYSTEM",
+                target="UNKNOWN",
+                http_code=0,
+                error="Model produced invalid output.",
+                trajectory_id="main",
+                step_index=0,
+            )
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # asyncio.wait_for waits for this cancellation path to settle,
+                # which can postpone recovery well past the liveness deadline.
+                await asyncio.sleep(0.25)
+                return
+
+        yield SimpleNamespace(
+            type="TEXT_RESPONSE",
+            status="DONE",
+            source="MODEL",
+            target="TARGET_USER",
+            trajectory_id="main",
+            step_index=1,
+            content_delta="REPLAY OK",
+        )
+
+
+class _SystemErrorThenCancellationResistantAgent(_SystemErrorThenHangAgent):
+    instances = []
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.conversation = _SystemErrorThenCancellationResistantConversation(self)
+        self.system_error_at = None
+        self.recovery_chat_at = None
+
+    async def chat(self, prompt):
+        response = await super().chat(prompt)
+        if self.chat_calls == 2:
+            self.recovery_chat_at = asyncio.get_running_loop().time()
+        return response
+
+
 class _RepeatedSystemErrorConversation:
     """SDK seam for a provider retry loop that keeps emitting HTTP-0 errors."""
 
@@ -433,6 +487,51 @@ async def test_runtime_recovers_when_system_http0_error_never_reaches_terminal_i
     assert not any(
         event.event_type is AgentEventType.ERROR
         and "invalid output" in event.payload.get("mensagem", "").lower()
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_http0_watchdog_does_not_wait_for_cancellation_resistant_step_read(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(
+        "app.services.maestro_agent.SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS",
+        0.05,
+        raising=False,
+    )
+    _SystemErrorThenCancellationResistantAgent.instances = []
+    runtime = WorkspaceAgentRuntime(
+        _ContractRouter(),
+        agent_factory=_SystemErrorThenCancellationResistantAgent,
+    )
+    control = TurnControl("harness-http0-resistant", "turn-http0-resistant")
+    context = AgentInputContext(
+        workspace_id="harness-http0-resistant",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Continue a execução até REPLAY OK.",
+        metadata={"system_prompt": "Finalize com REPLAY OK."},
+    )
+
+    events = await asyncio.wait_for(
+        _collect(runtime.stream_run(context, turn_control=control)), timeout=1
+    )
+
+    agent = _SystemErrorThenCancellationResistantAgent.instances[-1]
+    assert agent.chat_calls == 2
+    assert agent.system_error_at is not None
+    assert agent.recovery_chat_at is not None
+    assert agent.recovery_chat_at - agent.system_error_at < 0.2
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "REPLAY OK"
         for event in events
     )
 

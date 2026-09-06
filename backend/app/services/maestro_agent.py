@@ -105,6 +105,29 @@ def _proves_system_error_recovery(step: Any) -> bool:
     return step_type_value == "FINISH" and status_value == "DONE"
 
 
+def _detach_stale_step_read(task: asyncio.Task, step_stream: Any) -> None:
+    """Cancel a timed-out SDK read without blocking the recovery path on it."""
+
+    def cleanup(done_task: asyncio.Task) -> None:
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            done_task.result()
+
+        aclose = getattr(step_stream, "aclose", None)
+        if not callable(aclose):
+            return
+
+        close_task = asyncio.create_task(aclose())
+
+        def consume_close_result(done_close_task: asyncio.Task) -> None:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                done_close_task.result()
+
+        close_task.add_done_callback(consume_close_result)
+
+    task.add_done_callback(cleanup)
+    task.cancel()
+
+
 class _LocalToolCompletionStrategy:
     """Observe terminal local tool results without widening the public agent contract."""
 
@@ -945,6 +968,7 @@ class WorkspaceAgentRuntime:
                                             should_recover = False
                                             recovery_prompt = None
                                             requires_agent_resume = False
+                                            stale_step_read = None
                                             while True:
                                                 try:
                                                     if pending_system_error:
@@ -956,10 +980,27 @@ class WorkspaceAgentRuntime:
                                                         if remaining_recovery_time <= 0:
                                                             should_recover = True
                                                             break
-                                                        step = await asyncio.wait_for(
-                                                            anext(step_stream),
-                                                            timeout=remaining_recovery_time,
+                                                        step_read = asyncio.create_task(
+                                                            anext(step_stream)
                                                         )
+                                                        try:
+                                                            done_reads, _ = await asyncio.wait(
+                                                                {step_read},
+                                                                timeout=remaining_recovery_time,
+                                                            )
+                                                        except asyncio.CancelledError:
+                                                            _detach_stale_step_read(
+                                                                step_read, step_stream
+                                                            )
+                                                            raise
+                                                        if not done_reads:
+                                                            stale_step_read = step_read
+                                                            _detach_stale_step_read(
+                                                                step_read, step_stream
+                                                            )
+                                                            should_recover = True
+                                                            break
+                                                        step = step_read.result()
                                                     else:
                                                         step = await anext(step_stream)
                                                 except StopAsyncIteration:
@@ -1008,12 +1049,13 @@ class WorkspaceAgentRuntime:
                                                 recovery_attempts,
                                                 SYSTEM_ERROR_RECOVERY_LIMIT,
                                             )
-                                            aclose = getattr(step_stream, "aclose", None)
-                                            if callable(aclose):
-                                                with contextlib.suppress(
-                                                    asyncio.CancelledError, Exception
-                                                ):
-                                                    await aclose()
+                                            if stale_step_read is None:
+                                                aclose = getattr(step_stream, "aclose", None)
+                                                if callable(aclose):
+                                                    with contextlib.suppress(
+                                                        asyncio.CancelledError, Exception
+                                                    ):
+                                                        await aclose()
 
                                             if response is not None:
                                                 with contextlib.suppress(
