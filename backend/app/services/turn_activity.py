@@ -178,6 +178,15 @@ def _safe_step_id(payload: dict[str, Any], fallback: str) -> str:
     return _safe_identifier(payload.get("step_id"), limit=180) or fallback
 
 
+def _checkpoint_step_id(payload: dict[str, Any]) -> str:
+    """Give each application checkpoint a stable, non-provider activity key."""
+    checkpoint_id = _safe_identifier(payload.get("checkpoint_id"), limit=200)
+    if checkpoint_id:
+        digest = hashlib.sha256(checkpoint_id.encode("utf-8")).hexdigest()[:16]
+        return f"checkpoint:{digest}"
+    return "checkpoint"
+
+
 def _with_trajectory(payload: dict[str, Any], projection: dict[str, Any]) -> dict[str, Any]:
     """Attach only safe attribution state; never copy an SDK trajectory id."""
     attribution = event_trajectory_attribution(payload)
@@ -266,7 +275,7 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
             metadata["options"] = options
         return _with_trajectory(payload, {
             "event_type": "checkpoint",
-            "step_id": "checkpoint",
+            "step_id": _checkpoint_step_id(payload),
             "status": "awaiting_input",
             "summary": question,
             "metadata": metadata,

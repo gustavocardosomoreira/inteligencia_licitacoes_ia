@@ -188,6 +188,70 @@ def test_checkpoint_activity_keeps_safe_resume_handle_and_options(db_session):
     assert "provider_payload" not in json.dumps(serialized, default=str)
 
 
+def test_distinct_checkpoints_in_one_turn_keep_distinct_ordered_activity_rows(db_session):
+    workspace = Workspace(
+        id="multi-checkpoint-workspace",
+        descricao_necessidade="notebooks",
+        criterios_json="{}",
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn("multi-checkpoint-workspace")
+
+    for checkpoint_id, question in (
+        ("input-priority", "Qual prioridade?"),
+        ("input-format", "Qual formato?"),
+    ):
+        service.record_event(
+            "multi-checkpoint-workspace",
+            turn_id,
+            AgentEvent(
+                AgentEventType.CHECKPOINT,
+                {
+                    "checkpoint_id": checkpoint_id,
+                    "pergunta": question,
+                    "opcoes": [{"id": "1", "label": "Primeira"}],
+                },
+            ),
+        )
+
+    rows = [
+        row
+        for row in service.list_activity("multi-checkpoint-workspace", turn_id=turn_id)
+        if row.event_type == "checkpoint"
+    ]
+    assert len(rows) == 2
+    assert [row.sequence for row in rows] == [0, 1]
+    assert len({row.step_id for row in rows}) == 2
+    assert all(row.step_id.startswith("checkpoint:") for row in rows)
+    assert [json.loads(row.metadata_json)["checkpoint_id"] for row in rows] == [
+        "input-priority",
+        "input-format",
+    ]
+
+    # Replaying the same application checkpoint remains idempotent.
+    service.record_event(
+        "multi-checkpoint-workspace",
+        turn_id,
+        AgentEvent(
+            AgentEventType.CHECKPOINT,
+            {
+                "checkpoint_id": "input-format",
+                "pergunta": "Qual formato?",
+                "opcoes": [{"id": "1", "label": "Primeira"}],
+            },
+        ),
+    )
+    replayed = [
+        row
+        for row in service.list_activity("multi-checkpoint-workspace", turn_id=turn_id)
+        if row.event_type == "checkpoint"
+    ]
+    assert len(replayed) == 2
+    assert [row.sequence for row in replayed] == [0, 1]
+
+
 def test_activity_service_assigns_ordered_turn_events_and_safe_metadata(db_session):
     workspace = Workspace(
         id="activity-workspace",
