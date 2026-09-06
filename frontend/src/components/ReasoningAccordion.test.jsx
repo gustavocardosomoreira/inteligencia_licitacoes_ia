@@ -97,6 +97,32 @@ describe('GroupedReasoning safe activity visibility', () => {
     expect(screen.getByRole('button', { name: /Stopped · 2s/i })).toBeTruthy();
   });
 
+  it('keeps the durable elapsed clock anchored to the first visible activity', () => {
+    render(
+      <GroupedReasoning
+        activity={[
+          {
+            id: 1,
+            turn_id: 'turn-delayed-activity',
+            event_type: 'tool',
+            status: 'completed',
+            summary: 'listar_candidatos concluída.',
+            metadata: { tool_name: 'listar_candidatos' },
+            created_at: '2026-08-30T10:00:10Z',
+          },
+        ]}
+        turn={{
+          id: 'turn-delayed-activity',
+          outcome_status: 'completed',
+          started_at: '2026-08-30T10:00:00Z',
+          completed_at: '2026-08-30T10:00:12Z',
+        }}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /Trabalhou por 2s/i })).toBeTruthy();
+  });
+
   it('labels a live checkpoint as Needs your input', () => {
     render(
       <GroupedReasoning

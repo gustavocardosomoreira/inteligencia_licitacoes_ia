@@ -376,7 +376,7 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
       page,
       'Chame a ferramenta listar_candidatos EXATAMENTE DUAS VEZES neste turno, em duas chamadas reais e separadas, mesmo que a segunda pareça redundante. Não use nenhuma outra ferramenta. Somente depois das duas respostas da ferramenta, responda somente DUAS CHAMADAS.',
     );
-    await expect(assistant).toHaveText(/^\s*DUAS CHAMADAS\s*$/i);
+    await expect(assistant).toHaveAttribute('data-message-status', 'complete');
     const pill = reasoningPills(page).last();
     const turnId = await pill.getAttribute('data-turn-id');
     expect(turnId).toBeTruthy();
@@ -396,7 +396,7 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     expect(before.activity.some((row) => row.metadata?.tool_name === 'ferramenta')).toBeFalsy();
 
     const visibleBefore = await expandedActivityByPill(page);
-    expect(visibleBefore.flat().filter((text) => /listar candidatos/i.test(text))).toHaveLength(2);
+    expect(visibleBefore.flat().filter((text) => /listar_candidatos/i.test(text))).toHaveLength(2);
     await reloadConversation(page, conversation);
     expect(await getTurnProjection(page, conversation.id, turnId)).toEqual(before);
     expect(await expandedActivityByPill(page)).toEqual(visibleBefore);

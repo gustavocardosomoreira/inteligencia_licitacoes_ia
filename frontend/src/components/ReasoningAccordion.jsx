@@ -90,7 +90,10 @@ export default function ReasoningAccordion({
 
   if (filteredThoughts.length === 0) return null;
 
-  const firstThoughtAt = new Date(startedAt || filteredThoughts[0].timestamp || Date.now()).getTime();
+  // The live pill starts when the first displayable activity reaches the UI.
+  // Keep that same clock origin after hydration; the durable turn itself can
+  // start earlier while the provider is still preparing its first activity.
+  const firstThoughtAt = new Date(filteredThoughts[0].timestamp || startedAt || Date.now()).getTime();
   const completedAtValue = completedAt ? new Date(completedAt).getTime() : completedAtRef.current;
   const elapsed = formatElapsed(Math.max(0, (isStreaming ? now : (completedAtValue || now)) - firstThoughtAt));
   const statusLabel = isStreaming || outcomeStatus === 'running'
