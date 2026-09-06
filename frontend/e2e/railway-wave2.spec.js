@@ -19,6 +19,33 @@ import {
   workspaceId,
 } from './support/railway-fixture.js';
 
+async function getTurnProjection(page, conversationId, turnId) {
+  const response = await page.request.get(
+    `/api/workspace/${workspaceId}/activity?conversation_id=${conversationId}&turn_id=${turnId}`,
+  );
+  expect(response.ok(), await response.text()).toBeTruthy();
+  return response.json();
+}
+
+async function answerPendingHitl(page, expectedQuestion, optionIndex = 0) {
+  const modal = page.getByTestId('agy-question-modal-overlay');
+  await expect(modal).toBeVisible({ timeout: liveAgentTimeout });
+  await expect(modal).toContainText(expectedQuestion);
+  const options = modal.getByRole('radio');
+  expect(await options.count()).toBeGreaterThan(optionIndex);
+  await options.nth(optionIndex).check();
+  const responsePromise = page.waitForResponse((response) =>
+    response.request().method() === 'POST'
+      && /\/turns\/[^/]+\/input$/.test(new URL(response.url()).pathname),
+  );
+  await modal.getByRole('button', { name: 'Confirmar Decisão' }).click();
+  const response = await responsePromise;
+  expect(response.status()).toBe(200);
+  const body = await response.json();
+  await expect(modal).toBeHidden({ timeout: 10_000 });
+  return body;
+}
+
 test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
   let conversation;
 
@@ -284,5 +311,155 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     } finally {
       await secondPage.close();
     }
+  });
+
+  test('15. HITL multi-etapas continua no mesmo turno através de ferramenta e segunda pergunta', async ({ page }) => {
+    await sendMessage(
+      page,
+      'No MESMO TURNO, siga exatamente esta sequência: (1) use a interface HITL para perguntar "Qual prioridade?" com as opções "Rapidez" e "Precisão"; (2) depois da minha escolha, chame listar_candidatos exatamente uma vez; (3) depois pergunte via HITL "Qual formato?" com as opções "Curto" e "Detalhado"; (4) depois da segunda escolha, responda somente FLUXO CONCLUÍDO. Não faça outras perguntas nem use outra ferramenta.',
+    );
+    const pill = reasoningPills(page).last();
+    await expect(pill).toBeVisible({ timeout: liveAgentTimeout });
+    const turnId = await pill.getAttribute('data-turn-id');
+    expect(turnId).toBeTruthy();
+
+    const first = await answerPendingHitl(page, 'Qual prioridade?', 0);
+    expect(first).toMatchObject({ status: 'accepted', turn_id: turnId });
+    const second = await answerPendingHitl(page, 'Qual formato?', 1);
+    expect(second).toMatchObject({ status: 'accepted', turn_id: turnId });
+
+    const assistant = await waitForAssistantCompletion(page, 0);
+    await expect(assistant).toHaveText(/^\s*FLUXO CONCLUÍDO\s*$/i);
+    await expect(reasoningPills(page).last()).toHaveAttribute('data-turn-id', turnId);
+
+    const before = await getTurnProjection(page, conversation.id, turnId);
+    expect(before.turns).toHaveLength(1);
+    expect(before.turns[0]).toMatchObject({ id: turnId, outcome_status: 'completed' });
+    expect(before.activity.filter((row) => row.event_type === 'checkpoint')).toHaveLength(2);
+    const tools = before.activity.filter((row) => row.event_type === 'tool');
+    expect(tools).toHaveLength(1);
+    expect(tools[0]).toMatchObject({ status: 'completed', metadata: { tool_name: 'listar_candidatos' } });
+
+    await reloadConversation(page, conversation);
+    await expect(assistantMessages(page)).toHaveCount(1);
+    await expect(assistantMessages(page).first()).toHaveText(/^\s*FLUXO CONCLUÍDO\s*$/i);
+    await expect(reasoningPills(page).last()).toHaveAttribute('data-turn-id', turnId);
+    expect(await getTurnProjection(page, conversation.id, turnId)).toEqual(before);
+  });
+
+  test('16. replay HITL idêntico reutiliza a resposta sem abrir um segundo checkpoint', async ({ page }) => {
+    await sendMessage(
+      page,
+      'No mesmo turno: primeiro use HITL para perguntar exatamente "Qual prioridade?" com as opções "Rapidez" e "Precisão". Depois que eu responder, faça uma SEGUNDA chamada a ask_question com EXATAMENTE a mesma pergunta e as mesmas opções. A segunda chamada deve reutilizar a decisão já aceita, sem pedir nova entrada. Em seguida responda somente REPLAY OK.',
+    );
+    const pill = reasoningPills(page).last();
+    await expect(pill).toBeVisible({ timeout: liveAgentTimeout });
+    const turnId = await pill.getAttribute('data-turn-id');
+    expect(turnId).toBeTruthy();
+
+    const accepted = await answerPendingHitl(page, 'Qual prioridade?', 0);
+    expect(accepted).toMatchObject({ status: 'accepted', turn_id: turnId });
+    const assistant = await waitForAssistantCompletion(page, 0);
+    await expect(assistant).toHaveText(/^\s*REPLAY OK\s*$/i);
+    await expect(page.getByTestId('agy-question-modal-overlay')).toBeHidden();
+
+    const projection = await getTurnProjection(page, conversation.id, turnId);
+    expect(projection.turns[0]).toMatchObject({ id: turnId, outcome_status: 'completed' });
+    expect(projection.activity.filter((row) => row.event_type === 'checkpoint')).toHaveLength(1);
+    await reloadConversation(page, conversation);
+    await expect(page.getByTestId('agy-question-modal-overlay')).toBeHidden();
+    await expect(assistantMessages(page).first()).toHaveText(/^\s*REPLAY OK\s*$/i);
+  });
+
+  test('17. duas chamadas reais de listar_candidatos geram duas atividades canônicas distintas', async ({ page }) => {
+    const assistant = await sendAndWait(
+      page,
+      'Chame a ferramenta listar_candidatos EXATAMENTE DUAS VEZES neste turno, em duas chamadas reais e separadas, mesmo que a segunda pareça redundante. Não use nenhuma outra ferramenta. Somente depois das duas respostas da ferramenta, responda somente DUAS CHAMADAS.',
+    );
+    await expect(assistant).toHaveText(/^\s*DUAS CHAMADAS\s*$/i);
+    const pill = reasoningPills(page).last();
+    const turnId = await pill.getAttribute('data-turn-id');
+    expect(turnId).toBeTruthy();
+
+    const before = await getTurnProjection(page, conversation.id, turnId);
+    const tools = before.activity.filter((row) => row.event_type === 'tool');
+    expect(tools).toHaveLength(2);
+    expect(tools.map((row) => row.metadata?.tool_name)).toEqual([
+      'listar_candidatos',
+      'listar_candidatos',
+    ]);
+    expect(tools.map((row) => row.status)).toEqual(['completed', 'completed']);
+    expect(new Set(tools.map((row) => row.step_id)).size).toBe(2);
+    expect(tools[0].sequence).toBeLessThan(tools[1].sequence);
+    const serialized = JSON.stringify(before);
+    expect(serialized).not.toMatch(/provider|call[_-]?id|api[_-]?key|authorization|bearer\s+|trajectory_id|workspace_id|\{\s*"arguments"/i);
+    expect(before.activity.some((row) => row.metadata?.tool_name === 'ferramenta')).toBeFalsy();
+
+    const visibleBefore = await expandedActivityByPill(page);
+    expect(visibleBefore.flat().filter((text) => /listar candidatos/i.test(text))).toHaveLength(2);
+    await reloadConversation(page, conversation);
+    expect(await getTurnProjection(page, conversation.id, turnId)).toEqual(before);
+    expect(await expandedActivityByPill(page)).toEqual(visibleBefore);
+  });
+
+  test('18. conversa B executa enquanto conversa A mantém o mesmo stream aguardando HITL', async ({ page, request, browser }) => {
+    const second = await createConversation(request, 'E2E concorrência conversa B');
+    const secondPage = await browser.newPage();
+    try {
+      await openConversation(secondPage, second);
+      await sendMessage(
+        page,
+        'Use HITL exatamente uma vez para perguntar "Manter A aberta?" com as opções "Sim" e "Não". Depois da resposta, responda somente A CONCLUÍDA.',
+      );
+      const modalA = page.getByTestId('agy-question-modal-overlay');
+      await expect(modalA).toBeVisible({ timeout: liveAgentTimeout });
+      await expect(modalA).toContainText('Manter A aberta?');
+      const turnA = await reasoningPills(page).last().getAttribute('data-turn-id');
+      expect(turnA).toBeTruthy();
+
+      const assistantB = await sendAndWait(secondPage, 'Responda somente B LIVRE, sem ferramentas nem HITL.');
+      await expect(assistantB).toHaveText(/^\s*B LIVRE\s*$/i);
+      await expect(modalA).toBeVisible();
+      const projectionAWaiting = await getTurnProjection(page, conversation.id, turnA);
+      expect(projectionAWaiting.turns[0]?.outcome_status).toMatch(/awaiting_input|waiting_for_input/);
+
+      const accepted = await answerPendingHitl(page, 'Manter A aberta?', 0);
+      expect(accepted).toMatchObject({ status: 'accepted', turn_id: turnA });
+      const assistantA = await waitForAssistantCompletion(page, 0);
+      await expect(assistantA).toHaveText(/^\s*A CONCLUÍDA\s*$/i);
+      expect((await getTurnProjection(page, conversation.id, turnA)).turns[0]).toMatchObject({
+        id: turnA,
+        outcome_status: 'completed',
+      });
+      await reloadConversation(secondPage, second);
+      await expect(assistantMessages(secondPage).first()).toHaveText(/^\s*B LIVRE\s*$/i);
+    } finally {
+      await secondPage.close();
+      await deleteConversation(request, second.id);
+    }
+  });
+
+  test('19. timer congela após conclusão e novo turno funciona após reload', async ({ page }) => {
+    await sendAndWait(page, 'Use listar_candidatos exatamente uma vez e depois responda somente PRIMEIRO OK.');
+    const pill = reasoningPills(page).last();
+    const turnId = await pill.getAttribute('data-turn-id');
+    expect(turnId).toBeTruthy();
+    const trigger = pill.getByRole('button').first();
+    const statusLabel = trigger.locator('.reasoning-accordion__label');
+    const frozenLabel = await statusLabel.innerText();
+    expect(frozenLabel).toMatch(/Trabalhou por \d/);
+    const before = await getTurnProjection(page, conversation.id, turnId);
+    await page.waitForTimeout(3_000);
+    await expect(statusLabel).toHaveText(frozenLabel);
+
+    await reloadConversation(page, conversation);
+    await expect(
+      reasoningPills(page).last().getByRole('button').first().locator('.reasoning-accordion__label'),
+    ).toHaveText(frozenLabel);
+    expect(await getTurnProjection(page, conversation.id, turnId)).toEqual(before);
+
+    const retry = await sendAndWait(page, 'Responda somente RETRY OK, sem ferramentas nem HITL.');
+    await expect(retry).toHaveText(/^\s*RETRY OK\s*$/i);
+    await expect(assistantMessages(page)).toHaveCount(2);
   });
 });

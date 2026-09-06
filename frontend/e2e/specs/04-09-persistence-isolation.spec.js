@@ -39,7 +39,9 @@ test('E2E-04/09 — reload preserva três pills e conversas permanecem isoladas'
     await send(page, `Marcador B ${runId}`, 'Resposta B.');
     await send(page, `Marcador C ${runId}`, 'Resposta C.');
 
-    let assistantMessages = page.locator('[data-testid="chat-message"][data-message-role="assistant"]');
+    let assistantMessages = page.locator(
+      '[data-testid="chat-message"][data-message-role="assistant"]:not([data-message-kind="welcome"])',
+    );
     await expect(assistantMessages).toHaveCount(3);
     const beforeTurnIds = await assistantMessages.evaluateAll((nodes) => nodes.map((node) => node.dataset.turnId));
     expect(new Set(beforeTurnIds).size).toBe(3);
@@ -49,7 +51,9 @@ test('E2E-04/09 — reload preserva três pills e conversas permanecem isoladas'
     await page.getByText(workspace.name, { exact: true }).click();
     await page.getByTestId('resting-chat-pill').click();
 
-    assistantMessages = page.locator('[data-testid="chat-message"][data-message-role="assistant"]');
+    assistantMessages = page.locator(
+      '[data-testid="chat-message"][data-message-role="assistant"]:not([data-message-kind="welcome"])',
+    );
     await expect(assistantMessages).toHaveCount(3);
     await expect(page.getByTestId('reasoning-pill')).toHaveCount(3);
     const afterTurnIds = await assistantMessages.evaluateAll((nodes) => nodes.map((node) => node.dataset.turnId));

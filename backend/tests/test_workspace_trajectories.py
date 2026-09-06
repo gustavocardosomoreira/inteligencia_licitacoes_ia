@@ -146,7 +146,9 @@ def test_activity_routes_child_events_and_parent_completion_to_safe_child_turn(d
     child_payload = serialize_activity(child_row)
     assert child_payload["trajectory_kind"] == "child"
     assert child_payload["parent_turn_id"] == parent.id
-    assert child_payload["trajectory_id"] == child_row.turn.trajectory_id
+    assert child_payload["subagent_id"] == child_row.turn.trajectory_id
+    assert "trajectory_id" not in child_payload
+    assert "workspace_id" not in child_payload
     assert child_payload["trajectory_attribution"] == "verified"
 
     activity.finish_turn(
@@ -184,7 +186,8 @@ def test_unrelated_sdk_trajectory_is_not_inferred_as_a_verified_child(db_session
     assert parent.sdk_trajectory_id is None
     assert payload["trajectory_kind"] == "main"
     assert payload["trajectory_attribution"] == "unverified"
-    assert payload["trajectory_id"] == parent.trajectory_id
+    assert "trajectory_id" not in payload
+    assert "workspace_id" not in payload
 
 
 def test_explicit_parent_trajectory_signal_is_required_for_child_creation(db_session):

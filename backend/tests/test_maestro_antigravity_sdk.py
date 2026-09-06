@@ -49,7 +49,10 @@ def test_persistent_config_passes_session_continuation_mode_to_agy_strategy(tmp_
 async def test_persistent_config_captures_real_local_tool_completion_by_exact_call_id(
     monkeypatch, tmp_path
 ):
-    from google.antigravity.connections.local import event_processor, litert_connection
+    from google.antigravity.connections.local import (
+        event_processor,
+        local_openai_connection,
+    )
     from google.antigravity.tools.tool_runner import ToolRunner
 
     sent_input_events = []
@@ -84,7 +87,7 @@ async def test_persistent_config_captures_real_local_tool_completion_by_exact_ca
             return self._connection
 
     monkeypatch.setattr(
-        litert_connection,
+        local_openai_connection,
         "LocalOpenAIConnectionStrategy",
         FakeStrategy,
     )

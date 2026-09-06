@@ -289,6 +289,11 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     assert [item["sequence"] for item in payload["activity"]] == [0]
     assert payload["activity"][0]["step_id"] == "tool:buscar_pncp"
     assert payload["activity"][0]["metadata"] == {"tool_name": "buscar_pncp"}
+    assert "workspace_id" not in payload
+    assert all("workspace_id" not in item for item in payload["turns"])
+    assert all("workspace_id" not in item for item in payload["activity"])
+    assert all("trajectory_id" not in item for item in payload["turns"])
+    assert all("trajectory_id" not in item for item in payload["activity"])
     assert "secret" not in response.text
     assert "arguments" not in response.text
 

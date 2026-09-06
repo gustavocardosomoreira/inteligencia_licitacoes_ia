@@ -60,7 +60,7 @@ test('E2E-13b — histórico misto preserva pills somente nos turnos com ativida
     const streamResponse = await streamResponsePromise;
     expect(streamResponse.status()).toBe(200);
     await expect(assistants).toHaveCount(previousCount + 1);
-    await expect(page.getByRole('log').getByText(expectedResponse, { exact: true })).toHaveCount(1);
+    await expect(assistants.nth(previousCount)).toHaveText(expectedResponse);
     await expect(input).toBeEnabled();
   };
 

@@ -29,9 +29,9 @@ test('E2E-07 — reload preserva interrupção, pill e turn_id', async ({ page, 
     await page.getByRole('button', { name: /Enviar/ }).click();
     await expect(page.getByTestId('reasoning-pill')).toHaveCount(1);
 
-    const assistant = page.locator('[data-testid="chat-message"][data-message-role="assistant"]').last();
-    await expect(assistant).toHaveAttribute('data-turn-id', /.+/);
-    const turnId = await assistant.getAttribute('data-turn-id');
+    const pill = page.getByTestId('reasoning-pill');
+    await expect(pill).toHaveAttribute('data-turn-id', /.+/);
+    const turnId = await pill.getAttribute('data-turn-id');
 
     await page.getByRole('button', { name: 'Interromper' }).click();
     await expect.poll(async () => (await latestTurn(request, workspace))?.outcome_status).toBe('stopped');
@@ -40,9 +40,10 @@ test('E2E-07 — reload preserva interrupção, pill e turn_id', async ({ page, 
     await page.getByText(workspace.name, { exact: true }).click();
     await page.getByTestId('resting-chat-pill').click();
 
-    const hydratedAssistant = page.locator('[data-testid="chat-message"][data-message-role="assistant"]').last();
-    await expect(hydratedAssistant).toHaveAttribute('data-turn-id', turnId);
-    const pill = page.getByTestId('reasoning-pill');
+    const hydratedAssistants = page.locator(
+      '[data-testid="chat-message"][data-message-role="assistant"]:not([data-message-kind="welcome"])',
+    );
+    await expect(hydratedAssistants).toHaveCount(0);
     await expect(pill).toHaveCount(1);
     await expect(pill).toHaveAttribute('data-turn-id', turnId);
     await expect(pill).toContainText('Stopped');

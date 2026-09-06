@@ -709,6 +709,76 @@ class _MalformedReplayCheckpointRouter(_RetryingChoiceCheckpointRouter):
         }
 
 
+class _MalformedReplayThenEmptyOutputRouter(_MalformedReplayCheckpointRouter):
+    """Provider double for the full Railway replay failure sequence."""
+
+    def __init__(self):
+        super().__init__()
+        self.empty_output_seen = False
+        self.recovery_counts = []
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        call_number = len(self.calls)
+        message_text = "\n".join(
+            str(getattr(message, "content", "")) for message in messages
+        )
+        recovery_count = message_text.count(self.RECOVERY_MARKER)
+        self.recovery_counts.append(recovery_count)
+
+        if call_number == 1:
+            yield self._question_chunk("call-question-first")
+            return
+
+        if recovery_count == 1 and not self.recovery_seen:
+            self.recovery_seen = True
+            yield self._question_chunk("call-question-replayed")
+            return
+
+        if recovery_count == 2:
+            self.empty_output_seen = True
+            return
+
+        if recovery_count >= 3:
+            yield {
+                "choices": [
+                    {
+                        "delta": {"role": "assistant", "content": "REPLAY OK"},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+            return
+
+        # Before the first runtime RESUME, and after the accepted replay within
+        # the first recovery session, keep reproducing Railway's empty
+        # ask_question provider fault. SDK-level retries may hit this branch
+        # more than once before the runtime owns the recovery decision.
+        if recovery_count <= 1:
+            yield {
+                "choices": [
+                    {
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": f"call-question-invalid-{call_number}",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "ask_question",
+                                        "arguments": json.dumps({"questions": []}),
+                                    },
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            }
+            return
+
+
 class _MultiStageChoiceCheckpointRouter:
     """Provider double for A -> tool -> different B -> final in one live turn."""
 
@@ -887,6 +957,56 @@ async def test_real_agy_choice_recovers_from_empty_replay_tool_call_without_seco
         and event.payload.get("text") == "REPLAY OK"
         for event in events
     )
+
+
+@pytest.mark.asyncio
+async def test_real_agy_choice_recovers_when_replay_faults_end_in_empty_model_output(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(
+        "app.services.maestro_agent.SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS",
+        0.05,
+        raising=False,
+    )
+    router = _MalformedReplayThenEmptyOutputRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    control = TurnControl("harness-hitl-invalid-empty", "turn-hitl-invalid-empty")
+    context = AgentInputContext(
+        workspace_id="harness-hitl-invalid-empty",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Pergunte, repita a mesma pergunta e finalize com REPLAY OK.",
+        metadata={"system_prompt": "Repita a mesma pergunta e finalize com REPLAY OK."},
+    )
+    events = []
+
+    async def run_turn():
+        async for event in runtime.stream_run(context, turn_control=control):
+            events.append(event)
+            if event.event_type is AgentEventType.CHECKPOINT:
+                accepted = await control.answer(
+                    event.payload["checkpoint_id"], selected_option_ids=["1"]
+                )
+                assert accepted is True
+
+    await asyncio.wait_for(run_turn(), timeout=15)
+
+    checkpoints = [
+        event for event in events if event.event_type is AgentEventType.CHECKPOINT
+    ]
+    assert len(checkpoints) == 1
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "REPLAY OK"
+        for event in events
+    )
+    assert router.empty_output_seen is True
 
 
 @pytest.mark.asyncio
@@ -1229,6 +1349,9 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
         "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
     )
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.DEEP_ANALYSIS_ENABLED", True
+    )
     engine = create_engine(
         f"sqlite:///{tmp_path / 'wave2-session-overlap.db'}",
         connect_args={"check_same_thread": False},

@@ -136,7 +136,7 @@ describe('workspace chat persistence', () => {
       {
         id: 'activity-child',
         turn_id: 'turn-child',
-        trajectory_id: 'child-public-1',
+        subagent_id: 'child-public-1',
         parent_turn_id: 'turn-parent',
         trajectory_kind: 'child',
         trajectory_attribution: 'verified',
@@ -207,7 +207,7 @@ describe('workspace chat persistence', () => {
         id: 'turn-child',
         workspace_id: 'workspace',
         conversation_id: 'conversation',
-        trajectory_id: 'child-public-1',
+        subagent_id: 'child-public-1',
         parent_turn_id: 'turn-parent',
         trajectory_kind: 'child',
         outcome_status: 'stopped',

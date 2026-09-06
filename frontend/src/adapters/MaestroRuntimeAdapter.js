@@ -295,7 +295,9 @@ export function hydrateWorkspaceTurns(items) {
         started_at: item.started_at || null,
         completed_at: item.completed_at || null,
       };
-      const trajectoryId = safeActivityIdentifier(item.trajectory_id);
+      const trajectoryId = safeActivityIdentifier(
+        item.trajectory_id || (item.trajectory_kind === 'child' ? item.subagent_id : null),
+      );
       const parentTurnId = safeActivityIdentifier(item.parent_turn_id, 200);
       const trajectoryKind = safeActivityIdentifier(item.trajectory_kind, 40);
       const trajectoryLabel = typeof item.trajectory_label === 'string'
@@ -338,7 +340,9 @@ export function hydrateWorkspaceTurnActivity(items) {
       if (trajectoryAttribution === 'verified' || trajectoryAttribution === 'unverified') {
         hydratedItem.trajectory_attribution = trajectoryAttribution;
       }
-      const trajectoryId = safeActivityIdentifier(item.trajectory_id);
+      const trajectoryId = safeActivityIdentifier(
+        item.trajectory_id || (item.trajectory_kind === 'child' ? item.subagent_id : null),
+      );
       const parentTurnId = safeActivityIdentifier(item.parent_turn_id, 200);
       const trajectoryKind = safeActivityIdentifier(item.trajectory_kind, 40);
       const trajectoryLabel = typeof item.trajectory_label === 'string'

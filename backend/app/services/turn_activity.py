@@ -717,9 +717,6 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
     step_id = _safe_identifier(row.step_id, limit=180) or f"{event_type}:activity"
     summary = _safe_activity_summary(event_type, status, metadata, row.summary)
     turn = row.turn
-    trajectory_id = _safe_identifier(
-        getattr(turn, "trajectory_id", None), limit=_MAX_SUBAGENT_ID_LENGTH
-    )
     parent_turn_id = _safe_identifier(
         getattr(turn, "parent_turn_id", None), limit=180
     )
@@ -736,7 +733,6 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         trajectory_attribution = "unverified" if trajectory_kind == "child" else None
     result = {
         "id": row.id,
-        "workspace_id": row.workspace_id,
         "conversation_id": row.conversation_id,
         "turn_id": row.turn_id,
         "sequence": row.sequence,
@@ -748,7 +744,6 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         "label": metadata.get("tool_name") or event_type,
         "detail": summary,
         "subagent_id": _safe_identifier(row.subagent_id, limit=_MAX_SUBAGENT_ID_LENGTH),
-        "trajectory_id": trajectory_id,
         "parent_turn_id": parent_turn_id,
         "trajectory_kind": trajectory_kind,
         "trajectory_label": trajectory_label,
@@ -780,16 +775,18 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
         outcome_status = "waiting_for_input"
     result = {
         "id": turn.id,
-        "workspace_id": turn.workspace_id,
         "conversation_id": turn.conversation_id,
         "started_at": turn.started_at,
         "completed_at": turn.completed_at,
         "outcome_status": outcome_status,
-        "trajectory_id": _safe_identifier(turn.trajectory_id, limit=_MAX_SUBAGENT_ID_LENGTH),
         "parent_turn_id": _safe_identifier(turn.parent_turn_id, limit=180),
         "trajectory_kind": turn.trajectory_kind if turn.trajectory_kind in {"main", "child"} else None,
         "trajectory_label": _safe_trajectory_label(turn.trajectory_label),
     }
+    if result["trajectory_kind"] == "child":
+        subagent_id = _safe_identifier(turn.trajectory_id, limit=_MAX_SUBAGENT_ID_LENGTH)
+        if subagent_id:
+            result["subagent_id"] = subagent_id
     if outcome_status == "waiting_for_input":
         checkpoint_id = _safe_identifier(turn.checkpoint_id, limit=200)
         if checkpoint_id:

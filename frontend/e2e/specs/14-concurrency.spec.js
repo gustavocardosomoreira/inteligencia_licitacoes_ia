@@ -42,9 +42,9 @@ test('E2E-14 — envio concorrente recebe 409 seguro sem corromper o primeiro tu
     await expect(page.getByTestId('reasoning-pill')).toContainText('Pensando');
     await expect(page.getByRole('button', { name: 'Interromper' })).toBeVisible();
 
-    const firstAssistant = page.locator('[data-testid="chat-message"][data-message-role="assistant"]').last();
-    await expect(firstAssistant).toHaveAttribute('data-turn-id', /.+/);
-    const firstTurnId = await firstAssistant.getAttribute('data-turn-id');
+    const firstPill = page.getByTestId('reasoning-pill');
+    await expect(firstPill).toHaveAttribute('data-turn-id', /.+/);
+    const firstTurnId = await firstPill.getAttribute('data-turn-id');
 
     const secondInput = secondPage.getByPlaceholder('Digite sua instrução para o Agente Maestro... (@ ou /)');
     await secondInput.fill(`segundo concorrente ${runId}`);
@@ -73,7 +73,7 @@ test('E2E-14 — envio concorrente recebe 409 seguro sem corromper o primeiro tu
     // The rejected request must not steal ownership of client A's stream.
     await expect(page.getByRole('log').getByText(`primeiro turno ${runId}`, { exact: true })).toHaveCount(1);
     await expect(page.getByRole('button', { name: 'Interromper' })).toBeVisible();
-    await expect(firstAssistant).toHaveAttribute('data-turn-id', firstTurnId);
+    await expect(firstPill).toHaveAttribute('data-turn-id', firstTurnId);
 
     await page.getByRole('button', { name: 'Interromper' }).click();
     await expect.poll(() => latestTurnStatus(request, workspace)).toBe('stopped');

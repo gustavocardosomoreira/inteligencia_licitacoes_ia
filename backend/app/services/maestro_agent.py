@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS = 50.0
 SYSTEM_ERROR_CANCEL_GRACE_SECONDS = 5.0
-SYSTEM_ERROR_RECOVERY_LIMIT = 2
+SYSTEM_ERROR_RECOVERY_LIMIT = 3
 EMPTY_HITL_RECOVERY_PROMPT = (
     "Continue the interrupted turn after the invalid ask_question call. "
     "The user's previous HITL answer was already accepted. If the requested next step is "
@@ -73,6 +73,20 @@ def _is_retryable_empty_hitl_tool_error(exc: BaseException) -> bool:
     if not isinstance(exc, agy_types.AntigravityExecutionError):
         return False
     message = str(exc).lower()
+    return (
+        "invalid tool call" in message
+        and "invalid_args" in message
+        and "at least one question is required" in message
+    )
+
+
+def _is_retryable_empty_hitl_system_error_step(step: Any) -> bool:
+    if not _is_retryable_system_error_step(step):
+        return False
+    message = " ".join(
+        str(getattr(step, field, ""))
+        for field in ("error", "message", "content")
+    ).lower()
     return (
         "invalid tool call" in message
         and "invalid_args" in message
@@ -985,6 +999,7 @@ class WorkspaceAgentRuntime:
                                 try:
                                     if callable(receive_steps):
                                         recovery_attempts = 0
+                                        hitl_recovery_prompt = None
                                         while True:
                                             active_conversation = getattr(agent, "conversation", None)
                                             active_receive_steps = getattr(
@@ -1048,14 +1063,20 @@ class WorkspaceAgentRuntime:
                                                     if not _is_retryable_empty_hitl_tool_error(exc):
                                                         raise
                                                     should_recover = True
-                                                    recovery_prompt = _empty_hitl_recovery_prompt(
+                                                    hitl_recovery_prompt = _empty_hitl_recovery_prompt(
                                                         turn_control
                                                     )
+                                                    recovery_prompt = hitl_recovery_prompt
                                                     requires_agent_resume = True
                                                     break
 
                                                 persist_active_identity()
                                                 if _is_retryable_system_error_step(step):
+                                                    if _is_retryable_empty_hitl_system_error_step(step):
+                                                        hitl_recovery_prompt = _empty_hitl_recovery_prompt(
+                                                            turn_control
+                                                        )
+                                                        requires_agent_resume = True
                                                     if not pending_system_error:
                                                         pending_system_error = True
                                                         system_error_recovery_deadline = (
@@ -1072,6 +1093,8 @@ class WorkspaceAgentRuntime:
 
                                             if not should_recover:
                                                 break
+                                            if recovery_prompt is None and hitl_recovery_prompt is not None:
+                                                recovery_prompt = hitl_recovery_prompt
                                             if recovery_attempts >= SYSTEM_ERROR_RECOVERY_LIMIT:
                                                 raise RuntimeError(
                                                     "A execução do agente não conseguiu se recuperar "

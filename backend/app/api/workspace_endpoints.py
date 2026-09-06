@@ -1344,7 +1344,6 @@ def get_workspace_activity(
         limit=limit,
     )
     return {
-        "workspace_id": workspace_id,
         "conversation_id": resolved_conversation_id or ws.sdk_conversation_id,
         "turn_id": turn_id,
         "turns": [serialize_turn(turn) for turn in turns],
