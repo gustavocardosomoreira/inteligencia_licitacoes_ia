@@ -901,17 +901,25 @@ class WorkspaceAgentRuntime:
 
                                             step_stream = active_receive_steps().__aiter__()
                                             pending_system_error = False
+                                            system_error_recovery_deadline = None
                                             should_recover = False
                                             while True:
                                                 try:
-                                                    next_step = anext(step_stream)
                                                     if pending_system_error:
+                                                        assert system_error_recovery_deadline is not None
+                                                        remaining_recovery_time = (
+                                                            system_error_recovery_deadline
+                                                            - asyncio.get_running_loop().time()
+                                                        )
+                                                        if remaining_recovery_time <= 0:
+                                                            should_recover = True
+                                                            break
                                                         step = await asyncio.wait_for(
-                                                            next_step,
-                                                            timeout=SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS,
+                                                            anext(step_stream),
+                                                            timeout=remaining_recovery_time,
                                                         )
                                                     else:
-                                                        step = await next_step
+                                                        step = await anext(step_stream)
                                                 except StopAsyncIteration:
                                                     should_recover = pending_system_error
                                                     break
@@ -923,11 +931,17 @@ class WorkspaceAgentRuntime:
 
                                                 persist_active_identity()
                                                 if _is_retryable_system_error_step(step):
-                                                    pending_system_error = True
+                                                    if not pending_system_error:
+                                                        pending_system_error = True
+                                                        system_error_recovery_deadline = (
+                                                            asyncio.get_running_loop().time()
+                                                            + SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS
+                                                        )
                                                     continue
 
                                                 if pending_system_error and _proves_system_error_recovery(step):
                                                     pending_system_error = False
+                                                    system_error_recovery_deadline = None
                                                 for event in events_for_stream_step(step):
                                                     await turn_control.publish_event(event)
 
