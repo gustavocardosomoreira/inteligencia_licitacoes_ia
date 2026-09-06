@@ -426,6 +426,26 @@ def test_build_system_prompt(db_session):
     assert "Art. 23" in prompt or "Maestro" in prompt
 
 
+def test_build_system_prompt_explains_same_turn_hitl_replay_contract():
+    context = AgentInputContext(
+        workspace_id="ws-hitl-replay",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="Teste de replay HITL",
+        criterios={},
+        maestro_instructions="",
+        user_message="Repita a mesma pergunta no mesmo turno",
+    )
+
+    prompt = MaestroAgentService(MagicMock()).build_system_prompt(context)
+
+    assert "# REPLAY HITL NO MESMO TURNO" in prompt
+    assert "repetir semanticamente a mesma chamada `ask_question`" in prompt
+    assert "reutiliza automaticamente a resposta já aceita" in prompt
+    assert "Execute a chamada repetida sem pedir confirmação" in prompt
+    assert "pergunta ou opções semanticamente diferentes" in prompt
+    assert "checkpoint distinto" in prompt
+
+
 def test_unknown_agy_chunk_is_redacted_from_public_activity():
     class PrivateProviderChunk:
         def __str__(self):

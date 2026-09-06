@@ -1137,6 +1137,16 @@ class MaestroAgentService:
             "Use ferramentas somente quando a solicitação realmente exigir dados ou uma ação "
             "do workspace."
         )
+        system_parts.append(
+            "\n\n# REPLAY HITL NO MESMO TURNO\n"
+            "Quando a solicitação exigir repetir semanticamente a mesma chamada `ask_question` "
+            "no mesmo turno, faça a chamada novamente. Depois que a primeira resposta for "
+            "aceita, o runtime reutiliza automaticamente a resposta já aceita para uma repetição "
+            "semanticamente equivalente, sem exigir nova interação do usuário. Execute a chamada "
+            "repetida sem pedir confirmação nem substituir a chamada por uma explicação em texto. "
+            "Uma pergunta ou opções semanticamente diferentes representam uma nova interação e "
+            "devem abrir um checkpoint distinto."
+        )
         system_parts.append(f"\n\n# CONTEXTO DO WORKSPACE\nWorkspace ID: {context.workspace_id}")
         system_parts.append(f"Descrição da Necessidade: {context.descricao_necessidade}")
         if context.criterios:
