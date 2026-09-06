@@ -204,6 +204,55 @@ async def test_live_interaction_exposes_at_most_three_user_options():
 
 
 @pytest.mark.asyncio
+async def test_identical_interaction_replay_reuses_answer_with_regenerated_option_ids():
+    control = TurnControl("workspace-control", "turn-replayed-input")
+    from google.antigravity import types
+
+    first = types.AskQuestionInteractionSpec(
+        questions=[
+            types.AskQuestionEntry(
+                question="Qual prioridade?",
+                options=[
+                    types.AskQuestionOption(id="first-fast", text="Rapidez"),
+                    types.AskQuestionOption(id="first-safe", text="Precisão"),
+                ],
+            )
+        ]
+    )
+    first_task = asyncio.create_task(control.handle_interaction(first))
+    pending = await asyncio.wait_for(control.input_ready(), timeout=1)
+    event_kind, _ = await asyncio.wait_for(control.next_event(), timeout=1)
+
+    assert event_kind == "event"
+    assert await control.answer(
+        pending["checkpoint_id"],
+        selected_option_ids=["first-safe"],
+    ) is True
+    first_result = await asyncio.wait_for(first_task, timeout=1)
+    assert first_result.responses[0].selected_option_ids == ["first-safe"]
+
+    replay = types.AskQuestionInteractionSpec(
+        questions=[
+            types.AskQuestionEntry(
+                question="Qual prioridade?",
+                options=[
+                    types.AskQuestionOption(id="second-fast", text="Rapidez"),
+                    types.AskQuestionOption(id="second-safe", text="Precisão"),
+                ],
+            )
+        ]
+    )
+    replayed = await asyncio.wait_for(control.handle_interaction(replay), timeout=0.2)
+
+    assert replayed.cancelled is False
+    assert replayed.responses[0].selected_option_ids == ["second-safe"]
+    assert replayed.responses[0].freeform_response == ""
+    assert control.pending_input is None
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(control.next_event(), timeout=0.05)
+
+
+@pytest.mark.asyncio
 async def test_e2e_checkpoint_fixture_honors_selected_option_ids(monkeypatch):
     turn_id = "turn-e2e-selected-option"
     control = TurnControl("workspace-control", turn_id)

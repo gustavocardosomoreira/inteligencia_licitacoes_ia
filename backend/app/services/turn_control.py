@@ -20,7 +20,13 @@ from app.domain.agent_contract import AgentEvent, AgentEventType
 
 
 _DONE = object()
-_InteractionKey = tuple[str, tuple[tuple[str, str], ...]]
+_InteractionKey = tuple[str, bool, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class _AnsweredInteraction:
+    selected_option_indexes: tuple[int, ...]
+    freeform_response: str
 
 
 @dataclass(frozen=True)
@@ -56,7 +62,7 @@ class TurnControl:
         self._pending_input: PendingTurnInput | None = None
         self._pending_interaction_key: _InteractionKey | None = None
         self._answer_future: asyncio.Future[agy_types.QuestionHookResult] | None = None
-        self._answered_interactions: dict[_InteractionKey, agy_types.QuestionHookResult] = {}
+        self._answered_interactions: dict[_InteractionKey, _AnsweredInteraction] = {}
 
     @property
     def pending_input(self) -> PendingTurnInput | None:
@@ -148,7 +154,17 @@ class TurnControl:
             ]
         )
         if self._pending_interaction_key is not None:
-            self._answered_interactions[self._pending_interaction_key] = result
+            option_indexes = {
+                option["id"]: index for index, option in enumerate(pending.options)
+            }
+            self._answered_interactions[self._pending_interaction_key] = _AnsweredInteraction(
+                selected_option_indexes=tuple(
+                    option_indexes[selected_id]
+                    for selected_id in selected
+                    if selected_id in option_indexes
+                ),
+                freeform_response=freeform[:2_000],
+            )
         future.set_result(result)
         return True
 
@@ -175,11 +191,22 @@ class TurnControl:
 
         interaction_key: _InteractionKey = (
             question,
-            tuple((option["id"], option["label"]) for option in options),
+            bool(getattr(first, "is_multi_select", False)),
+            tuple(option["label"] for option in options),
         )
         answered = self._answered_interactions.get(interaction_key)
         if answered is not None:
-            return answered
+            selected_option_ids = [
+                options[index]["id"] for index in answered.selected_option_indexes
+            ]
+            return agy_types.QuestionHookResult(
+                responses=[
+                    agy_types.QuestionResponse(
+                        selected_option_ids=selected_option_ids or None,
+                        freeform_response=answered.freeform_response,
+                    )
+                ]
+            )
 
         pending = PendingTurnInput(
             checkpoint_id=f"input-{uuid.uuid4().hex}",
