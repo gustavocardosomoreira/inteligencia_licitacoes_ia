@@ -544,6 +544,64 @@ class _RetryingChoiceCheckpointRouter:
         }
 
 
+class _MalformedReplayCheckpointRouter(_RetryingChoiceCheckpointRouter):
+    """Provider double for the Railway empty ask_question replay failure."""
+
+    RECOVERY_MARKER = "Continue the interrupted turn after the invalid ask_question call."
+
+    def __init__(self):
+        super().__init__()
+        self.recovery_seen = False
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        call_number = len(self.calls)
+        message_text = "\n".join(
+            str(getattr(message, "content", "")) for message in messages
+        )
+
+        if call_number == 1:
+            yield self._question_chunk("call-question-first")
+            return
+
+        if self.RECOVERY_MARKER in message_text:
+            if not self.recovery_seen:
+                self.recovery_seen = True
+                yield self._question_chunk("call-question-replayed")
+                return
+            yield {
+                "choices": [
+                    {
+                        "delta": {"role": "assistant", "content": "REPLAY OK"},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+            return
+
+        yield {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": f"call-question-invalid-{call_number}",
+                                "type": "function",
+                                "function": {
+                                    "name": "ask_question",
+                                    "arguments": json.dumps({"questions": []}),
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+
+
 class _MultiStageChoiceCheckpointRouter:
     """Provider double for A -> tool -> different B -> final in one live turn."""
 
@@ -670,6 +728,56 @@ async def test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoin
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "DECISÃO REGISTRADA"
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_real_agy_choice_recovers_from_empty_replay_tool_call_without_second_checkpoint(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(
+        "app.services.maestro_agent.SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS",
+        0.05,
+        raising=False,
+    )
+    router = _MalformedReplayCheckpointRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    control = TurnControl("harness-hitl-invalid-replay", "turn-hitl-invalid-replay")
+    context = AgentInputContext(
+        workspace_id="harness-hitl-invalid-replay",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Pergunte, repita a mesma pergunta e finalize com REPLAY OK.",
+        metadata={"system_prompt": "Repita a mesma pergunta e finalize com REPLAY OK."},
+    )
+    events = []
+
+    async def run_turn():
+        async for event in runtime.stream_run(context, turn_control=control):
+            events.append(event)
+            if event.event_type is AgentEventType.CHECKPOINT:
+                accepted = await control.answer(
+                    event.payload["checkpoint_id"], selected_option_ids=["1"]
+                )
+                assert accepted is True
+
+    await asyncio.wait_for(run_turn(), timeout=15)
+
+    checkpoints = [
+        event for event in events if event.event_type is AgentEventType.CHECKPOINT
+    ]
+    assert len(checkpoints) == 1
+    assert router.recovery_seen is True
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "REPLAY OK"
         for event in events
     )
 

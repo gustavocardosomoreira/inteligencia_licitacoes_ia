@@ -36,6 +36,13 @@ logger = logging.getLogger(__name__)
 SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS = 50.0
 SYSTEM_ERROR_CANCEL_GRACE_SECONDS = 5.0
 SYSTEM_ERROR_RECOVERY_LIMIT = 2
+EMPTY_HITL_RECOVERY_PROMPT = (
+    "Continue the interrupted turn after the invalid ask_question call. "
+    "The user's previous HITL answer was already accepted. If the requested next step is "
+    "to replay that same HITL interaction, call ask_question again with the complete non-empty "
+    "question and options exactly as before so the runtime can reuse the accepted answer. "
+    "Do not ask the user to repeat an accepted decision in text. Then continue the original request."
+)
 
 DEEP_ANALYSIS_PLACEHOLDER_TEXT = (
     "A análise profunda está temporariamente indisponível enquanto o fluxo de "
@@ -60,6 +67,17 @@ def _is_retryable_system_error_step(step: Any) -> bool:
     source_value = getattr(source, "value", source)
     http_code = getattr(step, "http_code", 0)
     return status_value == "ERROR" and source_value == "SYSTEM" and http_code == 0
+
+
+def _is_retryable_empty_hitl_tool_error(exc: BaseException) -> bool:
+    if not isinstance(exc, agy_types.AntigravityExecutionError):
+        return False
+    message = str(exc).lower()
+    return (
+        "invalid tool call" in message
+        and "invalid_args" in message
+        and "at least one question is required" in message
+    )
 
 
 def _proves_system_error_recovery(step: Any) -> bool:
@@ -765,42 +783,63 @@ class WorkspaceAgentRuntime:
                 harness_base_url = getattr(bridge, "harness_base_url", None)
                 if not harness_base_url:
                     harness_base_url = bridge.base_url.removesuffix("/v1")
-                config = PersistentLocalOpenAIAgentConfig(
-                    model=bridge.model,
-                    # AGY's Go harness appends /v1 to GemmaEndpoint URLs.
-                    # Passing the conventional OpenAI URL here would produce
-                    # /v1/v1/chat/completions and a misleading 404.
-                    base_url=harness_base_url,
-                    system_instructions=context.metadata.get("system_prompt", ""),
-                    capabilities=CapabilitiesConfig(
-                        enable_subagents=deep_analysis_enabled,
-                        enabled_tools=(
-                            ([agy_types.BuiltinTools.START_SUBAGENT] if deep_analysis_enabled else [])
-                            + (
-                                [agy_types.BuiltinTools.ASK_QUESTION]
-                                if turn_control is not None
-                                else []
-                            )
+
+                async def handle_turn_interaction(interaction_spec):
+                    assert turn_control is not None
+                    return await turn_control.handle_interaction(interaction_spec)
+
+                def make_agent_config(
+                    conversation_id: Optional[str],
+                    continuation_mode: agy_types.SessionContinuationMode,
+                    save_dir: Optional[str] = storage_path,
+                ) -> PersistentLocalOpenAIAgentConfig:
+                    return PersistentLocalOpenAIAgentConfig(
+                        model=bridge.model,
+                        # AGY's Go harness appends /v1 to GemmaEndpoint URLs.
+                        # Passing the conventional OpenAI URL here would produce
+                        # /v1/v1/chat/completions and a misleading 404.
+                        base_url=harness_base_url,
+                        system_instructions=context.metadata.get("system_prompt", ""),
+                        capabilities=CapabilitiesConfig(
+                            enable_subagents=deep_analysis_enabled,
+                            enabled_tools=(
+                                (
+                                    [agy_types.BuiltinTools.START_SUBAGENT]
+                                    if deep_analysis_enabled
+                                    else []
+                                )
+                                + (
+                                    [agy_types.BuiltinTools.ASK_QUESTION]
+                                    if turn_control is not None
+                                    else []
+                                )
+                            ),
+                            compaction_threshold=50000,
                         ),
-                        compaction_threshold=50000,
-                    ),
-                    tools=tools,
-                    local_tool_completion_callback=capture_local_tool_completion,
-                    subagents=[self._deep_analysis_subagent(tools)] if deep_analysis_enabled else [],
-                    skills_paths=[default_agent_skills_path()],
-                    hooks=[
-                        agy_hooks.pre_tool_call_decide(
-                            guard_turn_tool_calls
-                        ),
-                        *(
-                            [agy_hooks.on_interaction(turn_control.handle_interaction)]
-                            if turn_control is not None
+                        tools=tools,
+                        local_tool_completion_callback=capture_local_tool_completion,
+                        subagents=(
+                            [self._deep_analysis_subagent(tools)]
+                            if deep_analysis_enabled
                             else []
                         ),
-                    ],
-                    conversation_id=saved_id,
-                    save_dir=storage_path,
-                    session_continuation_mode=(
+                        skills_paths=[default_agent_skills_path()],
+                        hooks=[
+                            agy_hooks.pre_tool_call_decide(guard_turn_tool_calls),
+                            *(
+                                [agy_hooks.on_interaction(handle_turn_interaction)]
+                                if turn_control is not None
+                                else []
+                            ),
+                        ],
+                        conversation_id=conversation_id,
+                        save_dir=save_dir,
+                        session_continuation_mode=continuation_mode,
+                    )
+
+                config = make_agent_config(
+                    saved_id,
+                    (
                         agy_types.SessionContinuationMode.RESUME
                         if saved_id
                         else agy_types.SessionContinuationMode.CREATE_ONLY
@@ -885,7 +924,8 @@ class WorkspaceAgentRuntime:
                                     yield self._event_for(chunk)
                         else:
                             async def consume_response():
-                                nonlocal response
+                                nonlocal response, agent
+                                recovery_agent_context = None
                                 try:
                                     if callable(receive_steps):
                                         recovery_attempts = 0
@@ -903,6 +943,8 @@ class WorkspaceAgentRuntime:
                                             pending_system_error = False
                                             system_error_recovery_deadline = None
                                             should_recover = False
+                                            recovery_prompt = None
+                                            requires_agent_resume = False
                                             while True:
                                                 try:
                                                     if pending_system_error:
@@ -927,6 +969,13 @@ class WorkspaceAgentRuntime:
                                                     should_recover = pending_system_error
                                                     if not should_recover:
                                                         raise
+                                                    break
+                                                except agy_types.AntigravityExecutionError as exc:
+                                                    if not _is_retryable_empty_hitl_tool_error(exc):
+                                                        raise
+                                                    should_recover = True
+                                                    recovery_prompt = EMPTY_HITL_RECOVERY_PROMPT
+                                                    requires_agent_resume = True
                                                     break
 
                                                 persist_active_identity()
@@ -987,7 +1036,40 @@ class WorkspaceAgentRuntime:
                                                         timeout=SYSTEM_ERROR_CANCEL_GRACE_SECONDS,
                                                     )
 
-                                            response = await agent.chat(None)
+                                            if requires_agent_resume:
+                                                active_id = getattr(agent, "conversation_id", None)
+                                                if not active_id:
+                                                    raise RuntimeError(
+                                                        "A sessão AGY interrompida não possui identidade persistida."
+                                                    )
+                                                active_strategy = getattr(agent, "_strategy", None)
+                                                while hasattr(active_strategy, "_strategy"):
+                                                    active_strategy = active_strategy._strategy
+                                                active_save_dir = (
+                                                    getattr(active_strategy, "_save_dir", None)
+                                                    or storage_path
+                                                )
+                                                if recovery_agent_context is not None:
+                                                    await recovery_agent_context.__aexit__(
+                                                        None, None, None
+                                                    )
+                                                else:
+                                                    # AntigravityExecutionError is terminal for the
+                                                    # current SDK agent. Release its harness before
+                                                    # opening the persisted conversation again.
+                                                    await agent.__aexit__(None, None, None)
+                                                recovery_config = make_agent_config(
+                                                    active_id,
+                                                    agy_types.SessionContinuationMode.RESUME,
+                                                    save_dir=active_save_dir,
+                                                )
+                                                recovery_agent_context = self._agent_factory(
+                                                    recovery_config
+                                                )
+                                                agent = await recovery_agent_context.__aenter__()
+                                                persist_active_identity()
+
+                                            response = await agent.chat(recovery_prompt)
                                             await turn_control.attach_response(response)
                                             persist_active_identity()
 
@@ -1004,6 +1086,9 @@ class WorkspaceAgentRuntime:
                                 except Exception as exc:
                                     await turn_control.publish_error(exc)
                                 finally:
+                                    if recovery_agent_context is not None:
+                                        with contextlib.suppress(Exception):
+                                            await recovery_agent_context.__aexit__(None, None, None)
                                     await turn_control.publish_done()
 
                             response_consumer = asyncio.create_task(consume_response())
