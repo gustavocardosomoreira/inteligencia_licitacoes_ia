@@ -116,6 +116,136 @@ def test_completed_tool_step_projects_results_for_the_same_call_ids():
     assert [event.payload["status"] for event in events] == ["completed", "completed"]
 
 
+@pytest.mark.asyncio
+async def test_workspace_runtime_completes_repeated_local_tools_when_terminal_steps_are_suppressed():
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    def listar_candidatos():
+        return []
+
+    def tool_step(call_id, *, status):
+        return type(
+            "ToolStep",
+            (),
+            {
+                "type": agy_types.StepType.TOOL_CALL,
+                "status": status,
+                "trajectory_id": "main",
+                "step_index": 1 if call_id == "call-a" else 2,
+                "tool_calls": [
+                    agy_types.ToolCall(
+                        name="listar_candidatos",
+                        id=call_id,
+                        args={"private": "omit"},
+                    )
+                ],
+            },
+        )()
+
+    class Conversation:
+        async def receive_steps(self):
+            yield tool_step("call-a", status=agy_types.StepStatus.ACTIVE)
+            yield type(
+                "SuppressedTerminalStep",
+                (),
+                {
+                    "type": agy_types.StepType.TOOL_CALL,
+                    "status": agy_types.StepStatus.DONE,
+                    "trajectory_id": "main",
+                    "step_index": 1,
+                    "tool_calls": [],
+                },
+            )()
+            yield tool_step("call-b", status=agy_types.StepStatus.ACTIVE)
+            yield type(
+                "SuppressedTerminalStep",
+                (),
+                {
+                    "type": agy_types.StepType.TOOL_CALL,
+                    "status": agy_types.StepStatus.DONE,
+                    "trajectory_id": "main",
+                    "step_index": 2,
+                    "tool_calls": [],
+                },
+            )()
+
+    class Response:
+        @property
+        def chunks(self):
+            async def stream():
+                if False:
+                    yield None
+
+            return stream()
+
+    class FakeAgent:
+        conversation_id = "j" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.conversation = Conversation()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def chat(self, _prompt):
+            post_step_hooks = [
+                hook
+                for hook in self.config.hooks
+                if any(cls.__name__ == "_PostStepHook" for cls in type(hook).__mro__)
+            ]
+            assert len(post_step_hooks) == 1
+            await post_step_hooks[0](tool_step("call-a", status=agy_types.StepStatus.DONE))
+            await post_step_hooks[0](tool_step("call-b", status=agy_types.StepStatus.DONE))
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id="runtime-local-tool-results",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="liste duas vezes",
+        metadata={"system_prompt": "prompt"},
+        tools=[listar_candidatos],
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+
+    events = [event async for event in runtime.stream_run(context)]
+
+    tool_events = [
+        event for event in events
+        if event.event_type in {AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT}
+    ]
+    assert [event.event_type for event in tool_events] == [
+        AgentEventType.TOOL_CALL,
+        AgentEventType.TOOL_RESULT,
+        AgentEventType.TOOL_CALL,
+        AgentEventType.TOOL_RESULT,
+    ]
+    assert [event.payload["call_id"] for event in tool_events] == [
+        "call-a", "call-a", "call-b", "call-b",
+    ]
+    assert [event.payload.get("status") for event in tool_events] == [
+        None, "completed", None, "completed",
+    ]
+    assert all("args" not in event.payload for event in tool_events)
+    assert all("result" not in event.payload for event in tool_events)
+
+
 def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
     created_sessions = []
     barrier = threading.Barrier(2)

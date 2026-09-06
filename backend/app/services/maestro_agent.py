@@ -439,6 +439,14 @@ class WorkspaceAgentRuntime:
             if getattr(tool, "__name__", None) == "extrair_tabela_de_precos" else tool
             for tool in tools
         ]
+        local_tool_names = {
+            name
+            for tool in tools
+            if (name := getattr(tool, "__name__", None))
+        }
+        pending_local_tool_results: dict[str, AgentEvent] = {}
+        local_tool_start_payloads: dict[str, dict[str, Any]] = {}
+        emitted_local_tool_results: set[str] = set()
         db_ws = None
         db_conversation = None
         storage_path = None
@@ -522,6 +530,62 @@ class WorkspaceAgentRuntime:
             pending_subagent_launch = True
             return agy_types.HookResult(allow=True)
 
+        async def capture_local_tool_completion(step: Any) -> None:
+            """Capture terminal custom-tool IDs hidden from receive_steps by AGY 0.1.8."""
+            step_type = getattr(step, "type", None)
+            step_type_value = getattr(step_type, "value", step_type)
+            step_status = getattr(step, "status", None)
+            step_status_value = getattr(step_status, "value", step_status)
+            if step_type_value != "TOOL_CALL" or step_status_value not in {
+                "DONE", "ERROR", "CANCELED",
+            }:
+                return
+
+            for tool_call in getattr(step, "tool_calls", None) or []:
+                tool_name = getattr(
+                    getattr(tool_call, "name", None),
+                    "value",
+                    getattr(tool_call, "name", None),
+                )
+                call_id = getattr(tool_call, "id", None)
+                if (
+                    tool_name not in local_tool_names
+                    or not isinstance(call_id, str)
+                    or not call_id
+                    or call_id in emitted_local_tool_results
+                ):
+                    continue
+                pending_local_tool_results[call_id] = AgentEvent(
+                    AgentEventType.TOOL_RESULT,
+                    {
+                        "tool_name": str(tool_name),
+                        "call_id": call_id,
+                        "status": (
+                            "completed" if step_status_value == "DONE" else "error"
+                        ),
+                    },
+                )
+
+        def attach_local_tool_start_attribution(
+            result: AgentEvent, start_payload: dict[str, Any]
+        ) -> AgentEvent:
+            for key in (
+                "trajectory_id", "trajectory_kind", "parent_trajectory_id", "step_id",
+            ):
+                if key in start_payload:
+                    result.payload[key] = start_payload[key]
+            return result
+
+        def flush_pending_local_tool_results() -> list[AgentEvent]:
+            flushed: list[AgentEvent] = []
+            for call_id, start_payload in list(local_tool_start_payloads.items()):
+                result = pending_local_tool_results.pop(call_id, None)
+                if result is None or call_id in emitted_local_tool_results:
+                    continue
+                emitted_local_tool_results.add(call_id)
+                flushed.append(attach_local_tool_start_attribution(result, start_payload))
+            return flushed
+
         def events_for_stream_step(step: Any) -> list[AgentEvent]:
             nonlocal main_trajectory_id, pending_subagent_launch
 
@@ -543,6 +607,7 @@ class WorkspaceAgentRuntime:
                     pending_subagent_launch = False
 
             events = self._events_for_step(step)
+            projected: list[AgentEvent] = []
             for event in events:
                 if trajectory_id == main_trajectory_id:
                     event.payload.setdefault("trajectory_kind", "main")
@@ -551,7 +616,35 @@ class WorkspaceAgentRuntime:
                     event.payload.setdefault(
                         "parent_trajectory_id", child_trajectory_parents[trajectory_id]
                     )
-            return events
+                call_id = event.payload.get("call_id")
+                tool_name = event.payload.get("tool_name")
+                if (
+                    event.event_type is AgentEventType.TOOL_CALL
+                    and tool_name in local_tool_names
+                    and isinstance(call_id, str)
+                    and call_id
+                ):
+                    local_tool_start_payloads[call_id] = dict(event.payload)
+                    projected.append(event)
+                    result = pending_local_tool_results.pop(call_id, None)
+                    if result is not None and call_id not in emitted_local_tool_results:
+                        emitted_local_tool_results.add(call_id)
+                        projected.append(
+                            attach_local_tool_start_attribution(result, event.payload)
+                        )
+                    continue
+                if (
+                    event.event_type is AgentEventType.TOOL_RESULT
+                    and tool_name in local_tool_names
+                    and isinstance(call_id, str)
+                    and call_id
+                ):
+                    pending_local_tool_results.pop(call_id, None)
+                    if call_id in emitted_local_tool_results:
+                        continue
+                    emitted_local_tool_results.add(call_id)
+                projected.append(event)
+            return projected
 
         def events_for_omitted_child_trajectory() -> list[AgentEvent]:
             """Preserve a verified launch when AGY omits every child trajectory id.
@@ -614,6 +707,7 @@ class WorkspaceAgentRuntime:
                         agy_hooks.pre_tool_call_decide(
                             guard_turn_tool_calls
                         ),
+                        agy_hooks._post_step(capture_local_tool_completion),
                         *(
                             [agy_hooks.on_interaction(turn_control.handle_interaction)]
                             if turn_control is not None
@@ -697,6 +791,8 @@ class WorkspaceAgentRuntime:
                                     persist_active_identity()
                                     for event in events_for_stream_step(step):
                                         yield event
+                                for event in flush_pending_local_tool_results():
+                                    yield event
                                 for event in events_for_omitted_child_trajectory():
                                     yield event
                             else:
@@ -711,6 +807,8 @@ class WorkspaceAgentRuntime:
                                             persist_active_identity()
                                             for event in events_for_stream_step(step):
                                                 await turn_control.publish_event(event)
+                                        for event in flush_pending_local_tool_results():
+                                            await turn_control.publish_event(event)
                                         for event in events_for_omitted_child_trajectory():
                                             await turn_control.publish_event(event)
                                     else:
