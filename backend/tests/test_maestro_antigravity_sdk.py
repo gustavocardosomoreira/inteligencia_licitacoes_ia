@@ -49,10 +49,11 @@ def test_persistent_config_passes_session_continuation_mode_to_agy_strategy(tmp_
 async def test_persistent_config_captures_real_local_tool_completion_by_exact_call_id(
     monkeypatch, tmp_path
 ):
-    from google.antigravity.connections.local import (
-        event_processor,
-        local_openai_connection,
-    )
+    from google.antigravity.connections.local import event_processor
+    try:
+        from google.antigravity.connections.local import local_openai_connection
+    except ImportError:
+        from google.antigravity.connections.local import litert_connection as local_openai_connection
     from google.antigravity.tools.tool_runner import ToolRunner
 
     sent_input_events = []
@@ -447,6 +448,12 @@ def test_build_system_prompt_explains_same_turn_hitl_replay_contract():
     assert "Execute a chamada repetida sem pedir confirmação" in prompt
     assert "pergunta ou opções semanticamente diferentes" in prompt
     assert "checkpoint distinto" in prompt
+    assert "# CONTINUIDADE E CONTAGEM NO MESMO TURNO" in prompt
+    assert "continue executando a sequência solicitada" in prompt
+    assert "não a trate como resposta final" in prompt
+    assert "exatamente uma vez" in prompt
+    assert "execute duas chamadas distintas" in prompt
+    assert "Não repita ferramentas por iniciativa própria" in prompt
 
 
 def test_unknown_agy_chunk_is_redacted_from_public_activity():

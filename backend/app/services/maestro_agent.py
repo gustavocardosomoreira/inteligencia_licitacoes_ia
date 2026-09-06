@@ -1332,6 +1332,18 @@ class MaestroAgentService:
             "Uma pergunta ou opções semanticamente diferentes representam uma nova interação e "
             "devem abrir um checkpoint distinto."
         )
+        system_parts.append(
+            "\n\n# CONTINUIDADE E CONTAGEM NO MESMO TURNO\n"
+            "Depois que uma resposta HITL for aceita, continue executando a sequência solicitada "
+            "pelo usuário no mesmo turno até produzir a resposta terminal pedida. A opção escolhida "
+            "é apenas o resultado da interação; não a trate como resposta final, salvo se o usuário "
+            "tiver pedido explicitamente para encerrá-la ali. "
+            "Respeite rigorosamente contagens explícitas de chamadas de ferramenta. Se o usuário "
+            "pedir uma ferramenta exatamente uma vez, execute-a uma única vez e, depois do resultado, "
+            "avance para a próxima etapa sem repeti-la. Se pedir duas chamadas reais, execute duas "
+            "chamadas distintas. Não repita ferramentas por iniciativa própria quando a contagem "
+            "solicitada já tiver sido satisfeita."
+        )
         system_parts.append(f"\n\n# CONTEXTO DO WORKSPACE\nWorkspace ID: {context.workspace_id}")
         system_parts.append(f"Descrição da Necessidade: {context.descricao_necessidade}")
         if context.criterios:
