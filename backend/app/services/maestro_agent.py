@@ -62,6 +62,31 @@ def _is_retryable_system_error_step(step: Any) -> bool:
     return status_value == "ERROR" and source_value == "SYSTEM" and http_code == 0
 
 
+def _proves_system_error_recovery(step: Any) -> bool:
+    """Return whether a post-error step proves the harness recovered.
+
+    The harness can start a fresh model attempt after an HTTP-0 system error.
+    Thinking/active bookkeeping from that attempt is only liveness, not proof
+    that the failed model output was replaced successfully.  Keep the watchdog
+    armed until the model produces a valid tool call or a terminal answer.
+    """
+    source = getattr(step, "source", None)
+    source_value = getattr(source, "value", source)
+    if source_value != "MODEL":
+        return False
+
+    step_type = getattr(step, "type", None)
+    step_type_value = getattr(step_type, "value", step_type)
+    status = getattr(step, "status", None)
+    status_value = getattr(status, "value", status)
+
+    if step_type_value == "TOOL_CALL" and status_value != "ERROR":
+        return True
+    if step_type_value == "TEXT_RESPONSE" and status_value == "DONE":
+        return bool(getattr(step, "content", "") or getattr(step, "content_delta", ""))
+    return step_type_value == "FINISH" and status_value == "DONE"
+
+
 class _LocalToolCompletionStrategy:
     """Observe terminal local tool results without widening the public agent contract."""
 
@@ -901,7 +926,8 @@ class WorkspaceAgentRuntime:
                                                     pending_system_error = True
                                                     continue
 
-                                                pending_system_error = False
+                                                if pending_system_error and _proves_system_error_recovery(step):
+                                                    pending_system_error = False
                                                 for event in events_for_stream_step(step):
                                                     await turn_control.publish_event(event)
 

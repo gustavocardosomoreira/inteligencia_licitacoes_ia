@@ -138,6 +138,19 @@ class _SystemErrorThenHangConversation:
                 trajectory_id="main",
                 step_index=0,
             )
+            # The real harness may begin another model attempt after the
+            # retryable platform error.  A non-terminal model update is not
+            # proof that the turn recovered: that attempt can stall too.
+            yield SimpleNamespace(
+                type="THINKING",
+                status="ACTIVE",
+                source="MODEL",
+                target="UNKNOWN",
+                http_code=0,
+                thinking_delta="retrying",
+                trajectory_id="main",
+                step_index=1,
+            )
             await asyncio.Event().wait()
             return
 
