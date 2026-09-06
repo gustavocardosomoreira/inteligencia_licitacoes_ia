@@ -390,6 +390,43 @@ class _RepeatedSystemErrorConversation:
         )
 
 
+class _EmptyModelOutputSystemErrorConversation:
+    """SDK seam for the exact provider empty-output failure seen on Railway."""
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    async def receive_steps(self):
+        if self.agent.chat_calls == 1:
+            self.agent.system_error_at = asyncio.get_running_loop().time()
+            yield SimpleNamespace(
+                type="SYSTEM_MESSAGE",
+                status="ERROR",
+                source="SYSTEM",
+                target="UNKNOWN",
+                http_code=0,
+                error=(
+                    'Model produced invalid output. ("model output error: model output '
+                    "must contain either output text or tool calls, these cannot both be "
+                    'empty, please try again")'
+                ),
+                trajectory_id="main",
+                step_index=0,
+            )
+            await asyncio.Event().wait()
+            return
+
+        yield SimpleNamespace(
+            type="TEXT_RESPONSE",
+            status="DONE",
+            source="MODEL",
+            target="TARGET_USER",
+            trajectory_id="main",
+            step_index=1,
+            content_delta="REPLAY OK",
+        )
+
+
 class _RepeatedSystemErrorAgent:
     instances = []
 
@@ -411,6 +448,22 @@ class _RepeatedSystemErrorAgent:
         self.chat_calls += 1
         response = _HarnessResponse()
         self.responses.append(response)
+        return response
+
+
+class _EmptyModelOutputSystemErrorAgent(_RepeatedSystemErrorAgent):
+    instances = []
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.system_error_at = None
+        self.chat_at = None
+        self.conversation = _EmptyModelOutputSystemErrorConversation(self)
+
+    async def chat(self, prompt):
+        response = await super().chat(prompt)
+        if self.chat_calls > 1:
+            self.chat_at = asyncio.get_running_loop().time()
         return response
 
 
@@ -775,6 +828,51 @@ async def test_runtime_recovers_when_system_http0_errors_repeat_without_progress
     agent = _RepeatedSystemErrorAgent.instances[-1]
     assert agent.chat_calls == 2
     assert agent.responses[0].cancel.await_count == 1
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "REPLAY OK"
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_empty_model_output_system_error_recovers_immediately_without_generic_watchdog(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(
+        "app.services.maestro_agent.SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS",
+        10.0,
+        raising=False,
+    )
+    _EmptyModelOutputSystemErrorAgent.instances = []
+    runtime = WorkspaceAgentRuntime(
+        _ContractRouter(),
+        agent_factory=_EmptyModelOutputSystemErrorAgent,
+    )
+    control = TurnControl("harness-empty-model-output", "turn-empty-model-output")
+    context = AgentInputContext(
+        workspace_id="harness-empty-model-output",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Continue a execução até REPLAY OK.",
+        metadata={"system_prompt": "Finalize com REPLAY OK."},
+    )
+
+    events = await asyncio.wait_for(
+        _collect(runtime.stream_run(context, turn_control=control)), timeout=0.5
+    )
+
+    agent = _EmptyModelOutputSystemErrorAgent.instances[-1]
+    assert agent.system_error_at is not None
+    assert agent.chat_at is not None
+    assert agent.chat_at - agent.system_error_at < 0.2
+    assert agent.chat_calls == 2
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "REPLAY OK"

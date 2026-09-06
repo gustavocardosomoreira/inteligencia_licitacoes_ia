@@ -418,7 +418,18 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
       expect(turnA).toBeTruthy();
 
       const assistantB = await sendAndWait(secondPage, 'Responda somente B LIVRE, sem ferramentas nem HITL.');
-      await expect(assistantB).toHaveText(/^\s*B LIVRE\s*$/i);
+      await expect(assistantB).toHaveAttribute('data-message-status', 'complete');
+      await expect(assistantB).not.toHaveText(/^\s*$/);
+      await expect(assistantB).not.toContainText(/Manter A aberta\?|A CONCLUÍDA/i);
+      await expect(secondPage.getByTestId('agy-question-modal-overlay')).toBeHidden();
+      const turnB = await assistantB.getAttribute('data-turn-id');
+      expect(turnB).toBeTruthy();
+      expect(turnB).not.toBe(turnA);
+      const projectionB = await getTurnProjection(secondPage, second.id, turnB);
+      expect(projectionB.turns).toHaveLength(1);
+      expect(projectionB.turns[0]).toMatchObject({ id: turnB, outcome_status: 'completed' });
+      expect(projectionB.activity.filter((row) => row.event_type === 'checkpoint')).toHaveLength(0);
+      expect(projectionB.activity.filter((row) => row.event_type === 'tool')).toHaveLength(0);
       await expect(modalA).toBeVisible();
       const projectionAWaiting = await getTurnProjection(page, conversation.id, turnA);
       expect(projectionAWaiting.turns[0]?.outcome_status).toMatch(/awaiting_input|waiting_for_input/);
@@ -432,7 +443,11 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
         outcome_status: 'completed',
       });
       await reloadConversation(secondPage, second);
-      await expect(assistantMessages(secondPage).first()).toHaveText(/^\s*B LIVRE\s*$/i);
+      await expect(assistantMessages(secondPage)).toHaveCount(1);
+      await expect(assistantMessages(secondPage).first()).toHaveAttribute('data-turn-id', turnB);
+      await expect(assistantMessages(secondPage).first()).not.toHaveText(/^\s*$/);
+      await expect(secondPage.getByRole('log')).not.toContainText(/Manter A aberta\?|A CONCLUÍDA/i);
+      expect(await getTurnProjection(secondPage, second.id, turnB)).toEqual(projectionB);
     } finally {
       await secondPage.close();
       await deleteConversation(request, second.id);

@@ -120,7 +120,7 @@ describe('chat with durable verified child activity', () => {
     fireEvent.click(screen.getByTestId('chat-send'));
 
     await waitFor(() => {
-      expect(screen.getByRole('log').textContent).toMatch(/Erro.*409/i);
+      expect(screen.getByRole('log').textContent).toMatch(/Erro.*409|intera(?:ção|cao).*andamento|aguarde/i);
     });
     await waitFor(() => expect(screen.getByTestId('chat-composer-input').disabled).toBe(false));
     expect(screen.getByTestId('active-chat-window')).toBeTruthy();

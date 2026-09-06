@@ -103,6 +103,19 @@ def _is_retryable_hitl_validation_system_error_step(step: Any) -> bool:
     return _is_retryable_hitl_validation_message(message)
 
 
+def _is_retryable_empty_model_output_system_error_step(step: Any) -> bool:
+    if not _is_retryable_system_error_step(step):
+        return False
+    message = " ".join(
+        str(getattr(step, field, ""))
+        for field in ("error", "message", "content")
+    ).lower()
+    return (
+        "model output must contain either output text or tool calls" in message
+        and "these cannot both be empty" in message
+    )
+
+
 def _empty_hitl_recovery_prompt(turn_control: TurnControl) -> str:
     accepted = turn_control.latest_answered_interaction()
     if accepted is None:
@@ -1087,6 +1100,9 @@ class WorkspaceAgentRuntime:
                                                         )
                                                         recovery_prompt = hitl_recovery_prompt
                                                         requires_agent_resume = True
+                                                        should_recover = True
+                                                        break
+                                                    if _is_retryable_empty_model_output_system_error_step(step):
                                                         should_recover = True
                                                         break
                                                     if not pending_system_error:
