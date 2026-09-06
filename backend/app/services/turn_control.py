@@ -63,6 +63,7 @@ class TurnControl:
         self._pending_interaction_key: _InteractionKey | None = None
         self._answer_future: asyncio.Future[agy_types.QuestionHookResult] | None = None
         self._answered_interactions: dict[_InteractionKey, _AnsweredInteraction] = {}
+        self._last_answered_interaction_key: _InteractionKey | None = None
 
     @property
     def pending_input(self) -> PendingTurnInput | None:
@@ -72,6 +73,23 @@ class TurnControl:
     def response_ready(self) -> asyncio.Event:
         """Event set once the lazy AGY response is attached."""
         return self._response_ready
+
+    def latest_answered_interaction(self) -> dict[str, Any] | None:
+        """Return the latest accepted HITL interaction without provider-specific IDs."""
+        interaction_key = self._last_answered_interaction_key
+        if interaction_key is None:
+            return None
+        answered = self._answered_interactions.get(interaction_key)
+        if answered is None:
+            return None
+        question, is_multi_select, option_labels = interaction_key
+        return {
+            "question": question,
+            "options": list(option_labels),
+            "is_multi_select": is_multi_select,
+            "selected_option_indexes": list(answered.selected_option_indexes),
+            "freeform_response": answered.freeform_response,
+        }
 
     async def input_ready(self) -> dict[str, Any]:
         """Wait until AGY asks a supported user interaction."""
@@ -165,6 +183,7 @@ class TurnControl:
                 ),
                 freeform_response=freeform[:2_000],
             )
+            self._last_answered_interaction_key = self._pending_interaction_key
         future.set_result(result)
         return True
 

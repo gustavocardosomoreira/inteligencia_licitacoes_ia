@@ -647,6 +647,11 @@ class _MalformedReplayCheckpointRouter(_RetryingChoiceCheckpointRouter):
     """Provider double for the Railway empty ask_question replay failure."""
 
     RECOVERY_MARKER = "Continue the interrupted turn after the invalid ask_question call."
+    EXACT_REPLAY_MARKERS = (
+        '"question": "Qual prioridade?"',
+        '"options": ["Rapidez", "Precisão"]',
+        '"is_multi_select": false',
+    )
 
     def __init__(self):
         super().__init__()
@@ -663,7 +668,10 @@ class _MalformedReplayCheckpointRouter(_RetryingChoiceCheckpointRouter):
             yield self._question_chunk("call-question-first")
             return
 
-        if self.RECOVERY_MARKER in message_text:
+        if (
+            self.RECOVERY_MARKER in message_text
+            and all(marker in message_text for marker in self.EXACT_REPLAY_MARKERS)
+        ):
             if not self.recovery_seen:
                 self.recovery_seen = True
                 yield self._question_chunk("call-question-replayed")

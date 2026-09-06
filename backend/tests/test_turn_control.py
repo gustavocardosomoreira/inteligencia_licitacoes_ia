@@ -230,6 +230,13 @@ async def test_identical_interaction_replay_reuses_answer_with_regenerated_optio
     ) is True
     first_result = await asyncio.wait_for(first_task, timeout=1)
     assert first_result.responses[0].selected_option_ids == ["first-safe"]
+    assert control.latest_answered_interaction() == {
+        "question": "Qual prioridade?",
+        "options": ["Rapidez", "Precisão"],
+        "is_multi_select": False,
+        "selected_option_indexes": [1],
+        "freeform_response": "",
+    }
 
     replay = types.AskQuestionInteractionSpec(
         questions=[

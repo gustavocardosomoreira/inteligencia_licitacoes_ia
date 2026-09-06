@@ -80,6 +80,39 @@ def _is_retryable_empty_hitl_tool_error(exc: BaseException) -> bool:
     )
 
 
+def _empty_hitl_recovery_prompt(turn_control: TurnControl) -> str:
+    accepted = turn_control.latest_answered_interaction()
+    if accepted is None:
+        return EMPTY_HITL_RECOVERY_PROMPT
+
+    replay_arguments = {
+        "questions": [
+            {
+                "question": accepted["question"],
+                "options": accepted["options"],
+                "is_multi_select": accepted["is_multi_select"],
+            }
+        ]
+    }
+    selected_labels = [
+        accepted["options"][index]
+        for index in accepted["selected_option_indexes"]
+        if 0 <= index < len(accepted["options"])
+    ]
+    accepted_answer = {
+        "selected_options": selected_labels,
+        "freeform_response": accepted["freeform_response"],
+    }
+    return (
+        f"{EMPTY_HITL_RECOVERY_PROMPT}\n"
+        "The runtime has the exact accepted interaction. Replay ask_question with exactly these "
+        f"arguments: {json.dumps(replay_arguments, ensure_ascii=False)}. "
+        "Do not emit an empty questions array or change the question/options. "
+        "For continuation context, the already accepted answer was "
+        f"{json.dumps(accepted_answer, ensure_ascii=False)}."
+    )
+
+
 def _proves_system_error_recovery(step: Any) -> bool:
     """Return whether a post-error step proves the harness recovered.
 
@@ -1015,7 +1048,9 @@ class WorkspaceAgentRuntime:
                                                     if not _is_retryable_empty_hitl_tool_error(exc):
                                                         raise
                                                     should_recover = True
-                                                    recovery_prompt = EMPTY_HITL_RECOVERY_PROMPT
+                                                    recovery_prompt = _empty_hitl_recovery_prompt(
+                                                        turn_control
+                                                    )
                                                     requires_agent_resume = True
                                                     break
 
