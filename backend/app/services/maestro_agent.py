@@ -10,7 +10,7 @@ import re
 import tempfile
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
+from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Awaitable, Callable
 from sqlalchemy.orm import Session
 
 from google.antigravity import Agent, LocalOpenAIAgentConfig, CapabilitiesConfig
@@ -49,6 +49,59 @@ def _is_explicit_deep_analysis_request(message: Optional[str]) -> bool:
     return bool(_DEEP_ANALYSIS_REQUEST_RE.match(message or ""))
 
 
+class _LocalToolCompletionStrategy:
+    """Observe terminal local tool results without widening the public agent contract."""
+
+    def __init__(
+        self,
+        strategy: Any,
+        callback: Callable[[str, str, str], Awaitable[None]],
+    ) -> None:
+        self._strategy = strategy
+        self._callback = callback
+
+    async def __aenter__(self):
+        await self._strategy.__aenter__()
+        connection = self._strategy.connect()
+        processor = getattr(connection, "_processor", None)
+        send_tool_results = getattr(processor, "_send_tool_results", None)
+        if processor is None or send_tool_results is None:
+            return self
+
+        async def send_tool_results_with_completion(results):
+            await send_tool_results(results)
+            for result in results:
+                tool_name = getattr(
+                    getattr(result, "name", None),
+                    "value",
+                    getattr(result, "name", None),
+                )
+                call_id = getattr(result, "id", None)
+                if not isinstance(tool_name, str) or not tool_name:
+                    continue
+                if not isinstance(call_id, str) or not call_id:
+                    continue
+                status = (
+                    "error"
+                    if getattr(result, "error", None) is not None
+                    or getattr(result, "exception", None) is not None
+                    else "completed"
+                )
+                try:
+                    await self._callback(tool_name, call_id, status)
+                except Exception:
+                    logger.exception("Failed to capture local tool completion")
+
+        processor._send_tool_results = send_tool_results_with_completion
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        return await self._strategy.__aexit__(exc_type, exc_val, exc_tb)
+
+    def connect(self):
+        return self._strategy.connect()
+
+
 class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
     """AGY config that preserves the requested continuation mode.
 
@@ -57,6 +110,10 @@ class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
     constructing LocalOpenAIConnectionStrategy.  That silently turns RESUME
     into the strategy default and loses context after a process restart.
     """
+
+    local_tool_completion_callback: Optional[
+        Callable[[str, str, str], Awaitable[None]]
+    ] = None
 
     def create_strategy(self, *, tool_runner, hook_runner):
         model_name = ""
@@ -81,7 +138,7 @@ class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
 
             strategy_class = litert_connection.LocalOpenAIConnectionStrategy
 
-        return strategy_class(
+        strategy = strategy_class(
             base_url=resolved_base_url or "",
             model_name=model_name,
             tool_runner=tool_runner,
@@ -97,6 +154,12 @@ class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
             mcp_servers=self.mcp_servers,
             subagents=self.subagents,
             env=self.env,
+        )
+        if self.local_tool_completion_callback is None:
+            return strategy
+        return _LocalToolCompletionStrategy(
+            strategy,
+            self.local_tool_completion_callback,
         )
 
 
@@ -530,17 +593,12 @@ class WorkspaceAgentRuntime:
             pending_subagent_launch = True
             return agy_types.HookResult(allow=True)
 
-        async def capture_local_tool_completion(result: Any) -> None:
-            """Capture exact local custom-tool completion IDs from AGY's public hook."""
-            tool_name = getattr(
-                getattr(result, "name", None),
-                "value",
-                getattr(result, "name", None),
-            )
-            call_id = getattr(result, "id", None)
+        async def capture_local_tool_completion(
+            tool_name: str, call_id: str, status: str
+        ) -> None:
+            """Capture exact local custom-tool completion without private payloads."""
             if (
                 tool_name not in local_tool_names
-                or not isinstance(call_id, str)
                 or not call_id
                 or call_id in emitted_local_tool_results
             ):
@@ -548,14 +606,9 @@ class WorkspaceAgentRuntime:
             pending_local_tool_results[call_id] = AgentEvent(
                 AgentEventType.TOOL_RESULT,
                 {
-                    "tool_name": str(tool_name),
+                    "tool_name": tool_name,
                     "call_id": call_id,
-                    "status": (
-                        "error"
-                        if getattr(result, "error", None) is not None
-                        or getattr(result, "exception", None) is not None
-                        else "completed"
-                    ),
+                    "status": status,
                 },
             )
 
@@ -694,13 +747,13 @@ class WorkspaceAgentRuntime:
                         compaction_threshold=50000,
                     ),
                     tools=tools,
+                    local_tool_completion_callback=capture_local_tool_completion,
                     subagents=[self._deep_analysis_subagent(tools)] if deep_analysis_enabled else [],
                     skills_paths=[default_agent_skills_path()],
                     hooks=[
                         agy_hooks.pre_tool_call_decide(
                             guard_turn_tool_calls
                         ),
-                        agy_hooks.post_tool_call(capture_local_tool_completion),
                         *(
                             [agy_hooks.on_interaction(turn_control.handle_interaction)]
                             if turn_control is not None

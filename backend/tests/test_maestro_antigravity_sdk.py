@@ -45,6 +45,96 @@ def test_persistent_config_passes_session_continuation_mode_to_agy_strategy(tmp_
     assert strategy._session_continuation_mode is agy_types.SessionContinuationMode.RESUME
 
 
+@pytest.mark.asyncio
+async def test_persistent_config_captures_real_local_tool_completion_by_exact_call_id(
+    monkeypatch, tmp_path
+):
+    from google.antigravity.connections.local import event_processor, litert_connection
+    from google.antigravity.tools.tool_runner import ToolRunner
+
+    sent_input_events = []
+    captured_completions = []
+
+    async def send_input_event(event):
+        sent_input_events.append(event)
+
+    class FakeConnection:
+        def __init__(self, *, tool_runner, hook_runner):
+            self._processor = event_processor.LocalHarnessEventProcessor(
+                send_input_event_fn=send_input_event,
+                hook_runner=hook_runner,
+                tool_runner=tool_runner,
+            )
+
+    class FakeStrategy:
+        def __init__(self, *, tool_runner, hook_runner, **kwargs):
+            self.kwargs = kwargs
+            self._connection = FakeConnection(
+                tool_runner=tool_runner,
+                hook_runner=hook_runner,
+            )
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        def connect(self):
+            return self._connection
+
+    monkeypatch.setattr(
+        litert_connection,
+        "LocalOpenAIConnectionStrategy",
+        FakeStrategy,
+    )
+
+    executions = []
+
+    def listar_candidatos(private=None):
+        executions.append(private)
+        return {"private": f"result-{private}"}
+
+    async def capture_completion(tool_name, call_id, status):
+        captured_completions.append((tool_name, call_id, status))
+
+    config = PersistentLocalOpenAIAgentConfig(
+        model="router-maestro",
+        base_url="http://127.0.0.1:1234",
+        save_dir=str(tmp_path / "agy"),
+        local_tool_completion_callback=capture_completion,
+    )
+    strategy = config.create_strategy(
+        tool_runner=ToolRunner(tools=[listar_candidatos]),
+        hook_runner=None,
+    )
+
+    async with strategy:
+        processor = strategy.connect()._processor
+        await processor.handle_tool_call(
+            event_processor.localharness_pb2.ToolCall(
+                id="call-a",
+                name="listar_candidatos",
+                arguments_json='{"private":"secret-a"}',
+            )
+        )
+        await processor.handle_tool_call(
+            event_processor.localharness_pb2.ToolCall(
+                id="call-b",
+                name="listar_candidatos",
+                arguments_json='{"private":"secret-b"}',
+            )
+        )
+
+    assert executions == ["secret-a", "secret-b"]
+    assert len(sent_input_events) == 2
+    assert captured_completions == [
+        ("listar_candidatos", "call-a", "completed"),
+        ("listar_candidatos", "call-b", "completed"),
+    ]
+    assert all("secret" not in repr(completion) for completion in captured_completions)
+
+
 def test_tool_step_without_concrete_calls_does_not_emit_generic_tool_activity():
     step = type(
         "ToolStep",
@@ -117,7 +207,7 @@ def test_completed_tool_step_projects_results_for_the_same_call_ids():
 
 
 @pytest.mark.asyncio
-async def test_workspace_runtime_completes_repeated_local_tools_from_post_tool_hook_when_terminal_steps_are_suppressed():
+async def test_workspace_runtime_completes_repeated_local_tools_from_completion_callback_when_terminal_steps_are_suppressed():
     class Bridge:
         model = "router-maestro"
         base_url = "http://127.0.0.1:1234/v1"
@@ -200,24 +290,11 @@ async def test_workspace_runtime_completes_repeated_local_tools_from_post_tool_h
             pass
 
         async def chat(self, _prompt):
-            post_tool_hooks = [
-                hook
-                for hook in self.config.hooks
-                if any(cls.__name__ == "PostToolCallHook" for cls in type(hook).__mro__)
-            ]
-            assert len(post_tool_hooks) == 1
-            hook_context = MagicMock()
-            await post_tool_hooks[0].run(
-                hook_context,
-                agy_types.ToolResult(
-                    name="listar_candidatos", id="call-a", result={"private": "omit"}
-                ),
+            await self.config.local_tool_completion_callback(
+                "listar_candidatos", "call-a", "completed"
             )
-            await post_tool_hooks[0].run(
-                hook_context,
-                agy_types.ToolResult(
-                    name="listar_candidatos", id="call-b", result={"private": "omit"}
-                ),
+            await self.config.local_tool_completion_callback(
+                "listar_candidatos", "call-b", "completed"
             )
             return Response()
 
