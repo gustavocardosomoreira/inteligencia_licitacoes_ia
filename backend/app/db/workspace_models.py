@@ -208,12 +208,12 @@ class WorkspaceConversation(Base):
 
 
 class WorkspaceConversationLease(Base):
-    """Database-visible lease for the single default AGY conversation."""
+    """Database-visible lease for one durable AGY conversation."""
 
     __tablename__ = "workspace_conversation_leases"
 
     workspace_id = Column(String, ForeignKey("workspaces.id"), primary_key=True)
-    conversation_id = Column(String, nullable=True)
+    conversation_id = Column(String, primary_key=True, nullable=False)
     lease_token = Column(String, nullable=False, index=True)
     acquired_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     expires_at = Column(DateTime(timezone=True), nullable=False)

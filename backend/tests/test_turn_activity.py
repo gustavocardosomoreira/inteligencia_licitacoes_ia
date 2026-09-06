@@ -297,6 +297,39 @@ def test_activity_turns_are_owned_by_conversation_and_cascade_on_delete(db_sessi
     assert db_session.query(WorkspaceTurnActivity).filter_by(turn_id=turn_id).one_or_none() is None
 
 
+def test_active_turn_conflicts_only_with_the_same_conversation(db_session):
+    workspace = Workspace(
+        id="conversation-concurrency-workspace",
+        descricao_necessidade="objeto",
+        criterios_json="{}",
+    )
+    conversation_a = WorkspaceConversation(
+        id="conversation-concurrency-a",
+        workspace=workspace,
+        title="Conversa A",
+    )
+    conversation_b = WorkspaceConversation(
+        id="conversation-concurrency-b",
+        workspace=workspace,
+        title="Conversa B",
+    )
+    db_session.add_all([workspace, conversation_a, conversation_b])
+    db_session.commit()
+
+    service = TurnActivityService(db_session)
+    turn_a = service.start_turn(workspace.id, conversation_id=conversation_a.id)
+
+    with pytest.raises(ValueError, match="conversa já possui um turno ativo"):
+        service.start_turn(workspace.id, conversation_id=conversation_a.id)
+
+    turn_b = service.start_turn(workspace.id, conversation_id=conversation_b.id)
+    assert turn_a != turn_b
+    assert db_session.query(WorkspaceTurn).filter_by(
+        workspace_id=workspace.id,
+        outcome_status="running",
+    ).count() == 2
+
+
 def test_mark_awaiting_input_keeps_turn_open_until_answered(db_session):
     workspace = Workspace(
         id="awaiting-input-workspace",

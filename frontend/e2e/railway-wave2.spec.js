@@ -72,7 +72,7 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
   });
 
   test('4. mensagens, respostas e pills persistem sem misturar conversas', async ({ page, request }) => {
-    await sendAndWait(page, 'Responda somente: conversa A');
+    await sendAndWait(page, 'Use uma ferramenta para listar candidatos e depois responda somente: conversa A');
     const second = await createConversation(request, 'E2E conversa B');
     try {
       // The second conversation is created out-of-band by the API fixture;
@@ -81,7 +81,9 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
       await selectConversation(page, second);
       await sendAndWait(page, 'Responda somente: conversa B');
       await selectConversation(page, conversation);
-      await expect(userMessages(page)).toContainText(['Responda somente: conversa A']);
+      await expect(userMessages(page)).toContainText([
+        'Use uma ferramenta para listar candidatos e depois responda somente: conversa A',
+      ]);
       await expect(page.getByRole('log')).not.toContainText('Responda somente: conversa B');
 
       await reloadConversation(page, conversation);
@@ -99,11 +101,12 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
     await expect(page.getByTestId('chat-stop')).toBeVisible({ timeout: liveAgentTimeout });
     await expect(reasoningPills(page).last()).toBeVisible({ timeout: liveAgentTimeout });
     await expect(reasoningPills(page).last()).toHaveAttribute('data-streaming', 'true');
-    await expect(assistantMessages(page).last()).toHaveAttribute('data-message-status', 'in_progress');
     await page.getByTestId('chat-stop').click();
     await expect(page.getByTestId('chat-stop')).toBeHidden({ timeout: 30_000 });
     await expect(page.getByRole('log')).toContainText(/interromp|stopped|parado/i);
     await expect(reasoningPills(page).last()).toContainText(/Stopped/i);
+    const visibleAssistantText = await assistantMessages(page).allTextContents();
+    expect(visibleAssistantText.every((text) => text.trim().length > 0)).toBeTruthy();
   });
 
   test('6. Interromper durante streaming impede texto posterior', async ({ page }) => {
@@ -113,7 +116,7 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
       timeout: liveAgentTimeout,
     }).toBeGreaterThan(60);
     await expect(assistant).toHaveAttribute('data-message-status', 'in_progress');
-    await expect(reasoningPills(page).last()).toHaveAttribute('data-streaming', 'true');
+    await expect(reasoningPills(page)).toHaveCount(0);
     await page.getByTestId('chat-stop').click();
     const stoppedText = await assistant.innerText();
     await page.waitForTimeout(10_000);
@@ -125,6 +128,8 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
   test('7. interrupção e pill persistem após reload', async ({ page }) => {
     await sendMessage(page, 'Faça uma análise longa usando ferramentas; não conclua imediatamente.');
     await expect(page.getByTestId('chat-stop')).toBeVisible({ timeout: liveAgentTimeout });
+    await expect(reasoningPills(page).last()).toBeVisible({ timeout: liveAgentTimeout });
+    await expect(reasoningPills(page).last()).toHaveAttribute('data-streaming', 'true');
     await page.getByTestId('chat-stop').click();
     await expect(reasoningPills(page).last()).toContainText(/Stopped/i, { timeout: 30_000 });
 
@@ -148,9 +153,9 @@ test.describe('Railway Wave 2 — roteiro manual automatizado', () => {
 
   test('9. três turnos preservam os pills produzidos e suas atividades após reload', async ({ page }) => {
     for (const prompt of [
-      'Liste em uma frase os candidatos mais promissores.',
-      'Explique em uma frase o próximo passo da pesquisa.',
-      'Resuma em uma frase o estado atual do workspace.',
+      'Use uma ferramenta para listar candidatos agora e resuma o resultado em uma frase.',
+      'Use novamente uma ferramenta para listar candidatos agora e responda em uma frase com a quantidade encontrada.',
+      'Faça uma nova chamada de ferramenta para listar candidatos agora e resuma o resultado em uma frase.',
     ]) {
       await sendAndWait(page, prompt);
     }

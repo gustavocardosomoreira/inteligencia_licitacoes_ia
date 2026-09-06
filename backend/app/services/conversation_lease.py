@@ -36,7 +36,10 @@ class ConversationLease:
             while True:
                 await asyncio.sleep(interval_seconds)
                 if not self.service.renew_conversation_lease(
-                    self.db, self.workspace_id, self.token
+                    self.db,
+                    self.workspace_id,
+                    self.token,
+                    conversation_id=self.conversation_id,
                 ):
                     return
 
@@ -49,12 +52,15 @@ class ConversationLease:
                 await self._renewal_task
             self._renewal_task = None
         self.service.release_conversation_lease(
-            self.db, self.workspace_id, self.token
+            self.db,
+            self.workspace_id,
+            self.token,
+            conversation_id=self.conversation_id,
         )
 
 
 def acquire_workspace_lease(service: WorkspaceService, db, workspace_id: str, conversation_id=None):
-    """Create and acquire the one default-conversation lease for an endpoint."""
+    """Create and acquire the lease for one endpoint conversation."""
     lease = ConversationLease(service, db, workspace_id, conversation_id)
     if not lease.acquire():
         raise ConversationLeaseBusyError("Já existe um turno ativo nesta conversa.")

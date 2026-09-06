@@ -109,8 +109,18 @@ export async function selectConversation(page, conversation) {
     history.messages.filter((message) => message.role === 'user').length,
   );
   await expect(assistantMessages(page)).toHaveCount(
-    history.messages.filter((message) => message.role === 'assistant').length,
+    history.messages.filter(isRenderableAssistantHistoryMessage).length,
   );
+}
+
+function isRenderableAssistantHistoryMessage(message) {
+  if (message?.role !== 'assistant') return false;
+  if (typeof message.content === 'string') return message.content.trim().length > 0;
+  if (!Array.isArray(message.content)) return false;
+  return message.content.some((part) => {
+    if (typeof part === 'string') return part.trim().length > 0;
+    return part?.type === 'text' && String(part.text || '').trim().length > 0;
+  });
 }
 
 export async function openConversation(page, conversation) {

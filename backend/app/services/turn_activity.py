@@ -477,22 +477,26 @@ class TurnActivityService:
         conversation_id: Optional[str] = None,
         turn_id: Optional[str] = None,
     ) -> str:
-        active_turn = (
-            self.db.query(WorkspaceTurn)
-            .filter(
-                WorkspaceTurn.workspace_id == workspace_id,
-                WorkspaceTurn.outcome_status.in_(("running", "awaiting_input", "waiting_for_input")),
-            )
-            .first()
+        resolved_conversation_id = self._conversation_id(workspace_id, conversation_id)
+        active_query = self.db.query(WorkspaceTurn).filter(
+            WorkspaceTurn.workspace_id == workspace_id,
+            WorkspaceTurn.outcome_status.in_(("running", "awaiting_input", "waiting_for_input")),
         )
+        if resolved_conversation_id is None:
+            active_query = active_query.filter(WorkspaceTurn.conversation_id.is_(None))
+        else:
+            active_query = active_query.filter(
+                WorkspaceTurn.conversation_id == resolved_conversation_id
+            )
+        active_turn = active_query.first()
         if active_turn is not None:
-            raise ValueError("Este workspace já possui um turno ativo.")
+            raise ValueError("Esta conversa já possui um turno ativo.")
         resolved_turn_id = turn_id or uuid.uuid4().hex
         self.db.add(
             WorkspaceTurn(
                 id=resolved_turn_id,
                 workspace_id=workspace_id,
-                conversation_id=self._conversation_id(workspace_id, conversation_id),
+                conversation_id=resolved_conversation_id,
                 trajectory_id=resolved_turn_id,
                 trajectory_kind="main",
                 started_at=datetime.now(timezone.utc),

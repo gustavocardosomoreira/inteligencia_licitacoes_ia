@@ -729,8 +729,11 @@ def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_ses
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
+    conversation = WorkspaceService().ensure_default_conversation(db_session, workspace_id)
+    db_session.commit()
     db_session.add(WorkspaceConversationLease(
         workspace_id=workspace_id,
+        conversation_id=conversation.id,
         lease_token="other-turn",
         acquired_at=datetime.now(timezone.utc),
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
@@ -752,8 +755,11 @@ def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client,
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
+    conversation = WorkspaceService().ensure_default_conversation(db_session, workspace_id)
+    db_session.commit()
     db_session.add(WorkspaceConversationLease(
         workspace_id=workspace_id,
+        conversation_id=conversation.id,
         lease_token="other-turn",
         acquired_at=datetime.now(timezone.utc),
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
@@ -767,6 +773,63 @@ def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client,
 
     assert response.status_code == 409
     assert response.json() == {"detail": "Já existe um turno ativo nesta conversa."}
+
+
+def test_workspace_chat_allows_a_different_conversation_while_first_is_active(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    second = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Conversa B"},
+    ).json()
+    first = (
+        db_session.query(WorkspaceConversation)
+        .filter_by(workspace_id=workspace_id)
+        .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc())
+        .first()
+    )
+    service = WorkspaceService()
+    assert service.acquire_conversation_lease(
+        db_session, workspace_id, "turn-a-lease", first.id
+    )
+    turn_a = TurnActivityService(db_session).start_turn(
+        workspace_id, conversation_id=first.id
+    )
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "B concluída"})
+
+    try:
+        with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+            agent_service.return_value.stream_run = agy_stream
+            response = client.post(
+                f"/api/workspace/{workspace_id}/chat",
+                json={"message": "Execute B", "conversation_id": second["id"]},
+            )
+
+        assert response.status_code == 200
+        assert response.json() == {"response": "B concluída"}
+        assert db_session.query(WorkspaceTurn).filter_by(
+            workspace_id=workspace_id,
+            conversation_id=first.id,
+            id=turn_a,
+        ).one().outcome_status == "running"
+    finally:
+        TurnActivityService(db_session).finish_turn(
+            workspace_id,
+            turn_a,
+            status="stopped",
+            conversation_id=first.id,
+        )
+        service.release_conversation_lease(
+            db_session,
+            workspace_id,
+            "turn-a-lease",
+            conversation_id=first.id,
+        )
 
 
 def test_workspace_chat_releases_its_lease_after_completion(client, db_session):
