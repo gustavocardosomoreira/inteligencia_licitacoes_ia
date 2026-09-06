@@ -4,7 +4,7 @@ import threading
 import asyncio
 import contextlib
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, List, Dict, Optional, Tuple
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, AIMessage
@@ -112,6 +112,11 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
         db = SessionLocal()
         try:
             now = datetime.utcnow()
+
+            def _utc_naive(value: datetime) -> datetime:
+                if value.tzinfo is None:
+                    return value
+                return value.astimezone(timezone.utc).replace(tzinfo=None)
             one_minute_ago = now - timedelta(seconds=60)
             one_day_ago = now - timedelta(hours=24)
 
@@ -124,7 +129,7 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
             ).order_by(LLMCallLog.timestamp.desc()).first()
 
             if hard_rate_limit:
-                elapsed = (now - hard_rate_limit.timestamp).total_seconds()
+                elapsed = (now - _utc_naive(hard_rate_limit.timestamp)).total_seconds()
                 remaining = max(0.0, 60.0 - elapsed)
                 if remaining > 0:
                     return True, "HTTP 429 Rate Limit recebido do provedor", remaining
@@ -144,7 +149,7 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
 
             if len(recent_rpm_logs) >= rpm_limit:
                 # Calculate how many seconds until the oldest request exits the window
-                oldest = recent_rpm_logs[0].timestamp
+                oldest = _utc_naive(recent_rpm_logs[0].timestamp)
                 remaining = max(0.0, 60.0 - (now - oldest).total_seconds())
                 if remaining > 0:
                     return True, f"Limite de RPM atingido ({rpm_limit} req/min)", remaining
@@ -157,7 +162,7 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
             ).order_by(LLMCallLog.timestamp.asc()).all()
 
             if len(recent_rpd_logs) >= rpd_limit:
-                oldest = recent_rpd_logs[0].timestamp
+                oldest = _utc_naive(recent_rpd_logs[0].timestamp)
                 remaining = max(0.0, 86400.0 - (now - oldest).total_seconds())
                 if remaining > 0:
                     return True, f"Limite de RPD atingido ({rpd_limit} req/dia)", remaining

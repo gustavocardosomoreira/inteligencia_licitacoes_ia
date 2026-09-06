@@ -3,7 +3,7 @@ Unit tests for check_model_rate_limit and get_rate_limit_config in app.llm.route
 Uses an in-memory SQLite database to avoid needing a real DB or environment.
 """
 import pytest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
 
 
@@ -102,6 +102,28 @@ class TestCheckModelRateLimit:
         from app.llm.router import check_model_rate_limit
         with patch_session(db):
             is_limited, reason, remaining = check_model_rate_limit("gemini/gemini-1.5-flash")
+        assert is_limited is True
+        assert reason is not None
+        assert 0 < remaining <= 60
+
+    def test_hard_429_with_timezone_aware_timestamp_triggers_cooldown(self):
+        """Postgres returns timezone-aware timestamps; cooldown arithmetic must accept them."""
+        from app.llm.router import check_model_rate_limit
+
+        hard_rate_limit = MagicMock()
+        hard_rate_limit.timestamp = datetime.now(timezone.utc) - timedelta(seconds=30)
+
+        query = MagicMock()
+        query.filter.return_value = query
+        query.order_by.return_value = query
+        query.first.return_value = hard_rate_limit
+
+        db = MagicMock()
+        db.query.return_value = query
+
+        with patch("app.db.session.SessionLocal", return_value=db):
+            is_limited, reason, remaining = check_model_rate_limit("gemini/gemini-1.5-flash")
+
         assert is_limited is True
         assert reason is not None
         assert 0 < remaining <= 60
