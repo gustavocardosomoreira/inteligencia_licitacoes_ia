@@ -1811,6 +1811,135 @@ async def test_real_agy_enforces_explicit_local_tool_cardinality_without_overblo
     )
 
 
+@pytest.mark.asyncio
+async def test_explicit_tool_reservation_is_released_when_sdk_never_starts_the_call(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    decisions = []
+    executions = []
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Conversation:
+        def __init__(self, agent):
+            self.agent = agent
+
+        async def receive_steps(self):
+            if self.agent.chat_calls == 1:
+                return
+                yield  # pragma: no cover
+
+            tool_call = agy_types.ToolCall(
+                name="ferramenta_simples",
+                id="call-retried-after-orphan-reservation",
+                args={},
+            )
+            yield SimpleNamespace(
+                type="TOOL_CALL",
+                status="ACTIVE",
+                source="MODEL",
+                target="ENVIRONMENT",
+                trajectory_id="main",
+                step_index=1,
+                tool_calls=[tool_call],
+            )
+            yield SimpleNamespace(
+                type="TEXT_RESPONSE",
+                status="DONE",
+                source="MODEL",
+                target="TARGET_USER",
+                trajectory_id="main",
+                step_index=2,
+                content="CARDINALIDADE OK",
+                content_delta="",
+            )
+
+    class FakeAgent:
+        conversation_id = "r" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.chat_calls = 0
+            self.conversation = Conversation(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, _prompt):
+            self.chat_calls += 1
+            decision = await self.config.hooks[0](
+                agy_types.ToolCall(name="ferramenta_simples", args={})
+            )
+            decisions.append(decision.allow)
+            if self.chat_calls == 2 and decision.allow:
+                executions.append(self.config.tools[0]())
+                await self.config.local_tool_completion_callback(
+                    "ferramenta_simples",
+                    "call-retried-after-orphan-reservation",
+                    "completed",
+                )
+            return _HarnessResponse()
+
+    def ferramenta_simples():
+        return {"ok": True}
+
+    runtime = WorkspaceAgentRuntime(
+        object(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+    control = TurnControl("harness-orphan-reservation", "turn-orphan-reservation")
+    context = AgentInputContext(
+        workspace_id="harness-orphan-reservation",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Chame ferramenta_simples exatamente uma vez neste turno.",
+        tools=[ferramenta_simples],
+        metadata={"system_prompt": "Execute a chamada solicitada e finalize."},
+    )
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=control)
+    ]
+
+    assert decisions == [True, True]
+    assert executions == [{"ok": True}]
+    assert sum(
+        1
+        for event in events
+        if event.event_type is AgentEventType.TOOL_CALL
+        and event.payload.get("tool_name") == "ferramenta_simples"
+    ) == 1
+    assert sum(
+        1
+        for event in events
+        if event.event_type is AgentEventType.TOOL_RESULT
+        and event.payload.get("tool_name") == "ferramenta_simples"
+        and event.payload.get("status") == "completed"
+    ) == 1
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "CARDINALIDADE OK"
+        for event in events
+    )
+
+
 class _PromptDirectedDeepAnalysisRouter:
     """Deterministic provider double for the Railway case-11 orchestration seam."""
 

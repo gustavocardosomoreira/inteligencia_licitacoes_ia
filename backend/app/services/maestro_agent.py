@@ -713,6 +713,7 @@ class WorkspaceAgentRuntime:
         )
         explicit_hitl_questions = _explicit_hitl_questions(context.user_message)
         allowed_local_tool_calls: dict[str, int] = {}
+        realized_local_tool_call_ids: dict[str, set[str]] = {}
         pending_local_tool_results: dict[str, AgentEvent] = {}
         local_tool_start_payloads: dict[str, dict[str, Any]] = {}
         emitted_local_tool_results: set[str] = set()
@@ -774,13 +775,25 @@ class WorkspaceAgentRuntime:
             })
         bridge = self._bridge_factory(router=inference, model="router-maestro")
 
+        def record_realized_local_tool_call(tool_name: str, call_id: Any) -> None:
+            if (
+                tool_name not in local_tool_names
+                or not isinstance(call_id, str)
+                or not call_id
+            ):
+                return
+            realized_local_tool_call_ids.setdefault(tool_name, set()).add(call_id)
+
+        def realized_local_tool_call_count(tool_name: str) -> int:
+            return len(realized_local_tool_call_ids.get(tool_name, set()))
+
         def unmet_explicit_turn_obligations() -> list[str]:
             unmet: list[str] = []
             for tool_name, required_count in explicit_tool_call_limits.items():
-                completed_count = allowed_local_tool_calls.get(tool_name, 0)
-                if completed_count < required_count:
+                realized_count = realized_local_tool_call_count(tool_name)
+                if realized_count < required_count:
                     unmet.append(
-                        f"call {tool_name} {required_count - completed_count} more time(s)"
+                        f"call {tool_name} {required_count - realized_count} more time(s)"
                     )
             if turn_control is not None:
                 answered_questions = set(turn_control.answered_interaction_questions())
@@ -788,6 +801,13 @@ class WorkspaceAgentRuntime:
                     if question not in answered_questions:
                         unmet.append(f'ask the HITL question "{question}"')
             return unmet
+
+        def release_unrealized_local_tool_reservations() -> None:
+            """Allow a retry when AGY approved a call but never materialized it."""
+            for tool_name in explicit_tool_call_limits:
+                allowed_local_tool_calls[tool_name] = realized_local_tool_call_count(
+                    tool_name
+                )
 
         def explicit_turn_continuation_prompt(unmet: list[str]) -> str:
             return (
@@ -845,6 +865,7 @@ class WorkspaceAgentRuntime:
             tool_name: str, call_id: str, status: str
         ) -> None:
             """Capture exact local custom-tool completion without private payloads."""
+            record_realized_local_tool_call(tool_name, call_id)
             if (
                 tool_name not in local_tool_names
                 or not call_id
@@ -889,6 +910,19 @@ class WorkspaceAgentRuntime:
 
             if trajectory_id == main_trajectory_id:
                 tool_calls = getattr(step, "tool_calls", None) or []
+                step_type = getattr(step, "type", None)
+                step_type_value = getattr(step_type, "value", step_type)
+                if step_type_value == "TOOL_CALL":
+                    for tool_call in tool_calls:
+                        tool_name = getattr(
+                            getattr(tool_call, "name", None),
+                            "value",
+                            getattr(tool_call, "name", None),
+                        )
+                        if tool_name not in local_tool_names:
+                            continue
+                        call_id = getattr(tool_call, "id", None)
+                        record_realized_local_tool_call(tool_name, call_id)
                 if any(
                     getattr(getattr(tool_call, "name", None), "value", getattr(tool_call, "name", None))
                     == agy_types.BuiltinTools.START_SUBAGENT.value
@@ -1348,6 +1382,7 @@ class WorkspaceAgentRuntime:
                                                 agent = await recovery_agent_context.__aenter__()
                                                 persist_active_identity()
 
+                                            release_unrealized_local_tool_reservations()
                                             response = await agent.chat(recovery_prompt)
                                             await turn_control.attach_response(response)
                                             persist_active_identity()
