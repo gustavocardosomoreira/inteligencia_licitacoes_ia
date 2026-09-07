@@ -289,13 +289,15 @@ function SubagentInspector({ subagent, onClose }) {
  * AGY 2.0 Question Modal Dialog (Rendered on top of chat for HITL decisions).
  */
 function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
+  const [renderedCheckpoint, setRenderedCheckpoint] = useState(checkpointData || null);
+  const modalCheckpoint = checkpointData?.checkpoint_id ? checkpointData : renderedCheckpoint;
   const defaultOptions = [
     { id: 'expandir', label: 'Aceitar Parciais (50%+)', desc: 'Inclui itens análogos na amostragem legal do Art. 23' },
     { id: 'apenas_100', label: 'Manter Apenas MATCH 100%', desc: 'Descarta parciais e restringe a candidatos idênticos' },
     { id: 'redirecionar', label: 'Redirecionar Foco da Pesquisa', desc: 'Especificar critérios ou filtros adicionais por texto livre' },
   ];
-  const dynamicOptions = checkpointData?.opcoes && Array.isArray(checkpointData.opcoes) && checkpointData.opcoes.length > 0
-    ? checkpointData.opcoes.map((option, index) => {
+  const dynamicOptions = modalCheckpoint?.opcoes && Array.isArray(modalCheckpoint.opcoes) && modalCheckpoint.opcoes.length > 0
+    ? modalCheckpoint.opcoes.map((option, index) => {
         if (typeof option === 'string') return { id: option, label: option };
         return {
           ...option,
@@ -309,9 +311,17 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
   const [customText, setCustomText] = useState('');
 
   useEffect(() => {
+    if (checkpointData?.checkpoint_id) {
+      setRenderedCheckpoint(checkpointData);
+    } else if (!isOpen) {
+      setRenderedCheckpoint(null);
+    }
+  }, [checkpointData, isOpen]);
+
+  useEffect(() => {
     setSelectedOption(dynamicOptions[0]?.id || 'expandir');
     setCustomText('');
-  }, [checkpointData?.checkpoint_id]);
+  }, [modalCheckpoint?.checkpoint_id]);
 
   if (!isOpen) return null;
 
@@ -360,7 +370,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
 
         <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div style={{ fontSize: '12px', fontWeight: '600', color: '#f8fafc', lineHeight: '1.45' }}>
-            {checkpointData?.mensagem || checkpointData?.pergunta || checkpointData?.question || 'Há dúvidas de compatibilidade em itens parciais para fechar o quórum legal. Como deseja prosseguir?'}
+            {modalCheckpoint?.mensagem || modalCheckpoint?.pergunta || modalCheckpoint?.question || 'Há dúvidas de compatibilidade em itens parciais para fechar o quórum legal. Como deseja prosseguir?'}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -419,7 +429,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
               selectedOption,
               selectedOption === 'apenas_100' ? 'ALTO' : null,
               customText,
-              checkpointData,
+              modalCheckpoint,
             )}
             className="codex-pill-btn interactive-btn"
             style={{ padding: '8px 18px', minHeight: '36px', fontSize: '12px', fontWeight: '600', backgroundColor: '#0284c7', color: '#fff', border: 'none' }}

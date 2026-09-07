@@ -587,6 +587,21 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     render(<AgentChatWindow isOpen={true} />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
     const modal = screen.getByTestId('agy-question-modal-overlay');
+
+    // The live stream may report an error/terminal event immediately after the
+    // checkpoint and clear the store projection while the question is still
+    // visibly awaiting the user's decision. The rendered modal must retain the
+    // exact checkpoint identity it showed to the user.
+    useWorkspaceStore.setState((state) => ({
+      threads: state.threads.map((thread) => thread.id === 'conversation-hitl'
+        ? { ...thread, analysisStatus: 'erro', checkpointData: null }
+        : thread),
+      analysisStatus: 'erro',
+      checkpointData: null,
+    }));
+    await waitFor(() => expect(screen.getByTestId('agy-question-modal-overlay')).toBeDefined());
+    expect(screen.getByText('Qual prioridade?')).toBeDefined();
+
     fireEvent.click(screen.getByText('Confirmar Decisão'));
 
     expect(resumeCheckpoint).toHaveBeenCalledWith(
