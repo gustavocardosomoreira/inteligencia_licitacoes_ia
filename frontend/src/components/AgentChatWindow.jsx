@@ -710,6 +710,42 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     ? projectedCheckpointData
     : activityCheckpointData || projectedCheckpointData;
 
+  const resolvePendingCheckpoint = async (renderedCheckpoint) => {
+    if (renderedCheckpoint?.checkpoint_id) return renderedCheckpoint;
+    if (!currentWorkspace?.id || !activeThreadId || activeThreadId === 'default') {
+      return renderedCheckpoint;
+    }
+
+    try {
+      const apiBase = import.meta.env.VITE_API_URL || '/api';
+      const response = await fetch(
+        `${apiBase}/workspace/${currentWorkspace.id}/activity?conversation_id=${encodeURIComponent(activeThreadId)}`,
+      );
+      if (!response.ok) return renderedCheckpoint;
+      const projection = await response.json();
+      const waitingTurnIds = new Set(
+        (projection?.turns || [])
+          .filter((turn) => ['awaiting_input', 'waiting_for_input'].includes(turn?.outcome_status))
+          .map((turn) => turn.id),
+      );
+      const pending = [...(projection?.activity || [])].reverse().find((item) => (
+        item?.event_type === 'checkpoint'
+        && item?.status === 'awaiting_input'
+        && item?.metadata?.checkpoint_id
+        && waitingTurnIds.has(item.turn_id)
+      ));
+      if (!pending) return renderedCheckpoint;
+      return {
+        checkpoint_id: pending.metadata.checkpoint_id,
+        turn_id: pending.turn_id,
+        pergunta: pending.summary,
+        opcoes: pending.metadata.options || [],
+      };
+    } catch {
+      return renderedCheckpoint;
+    }
+  };
+
   const handleCancelTurn = () => {
     if (typeof cancelTurn === 'function') {
       void cancelTurn();
@@ -863,15 +899,16 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     renderedCheckpoint = checkpointData,
   ) => {
     const freeText = customText && typeof customText === 'string' && customText.trim() ? customText.trim() : null;
+    const resolvedCheckpoint = await resolvePendingCheckpoint(renderedCheckpoint);
 
-    if (renderedCheckpoint?.checkpoint_id && typeof resumeCheckpoint === 'function') {
+    if (resolvedCheckpoint?.checkpoint_id && typeof resumeCheckpoint === 'function') {
       const result = await resumeCheckpoint(
-        renderedCheckpoint.checkpoint_id,
+        resolvedCheckpoint.checkpoint_id,
         freeText
           ? { freeformResponse: freeText }
           : { selectedOptionIds: [decisao] },
         {
-          turnId: renderedCheckpoint.turn_id,
+          turnId: resolvedCheckpoint.turn_id,
           workspaceId: currentWorkspace?.id,
         },
       );

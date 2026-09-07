@@ -316,7 +316,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.getByTestId('active-chat-window').style.width).toBe('360px');
   });
 
-  it('renders AGY 2.0 Question Modal with dynamic options and dispatches decision', () => {
+  it('renders AGY 2.0 Question Modal with dynamic options and dispatches decision', async () => {
     const mockRespondCheckpoint = vi.fn();
     useWorkspaceStore.setState({
       analysisStatus: 'checkpoint',
@@ -344,11 +344,11 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     const confirmBtn = screen.getByText('Confirmar Decisão');
     fireEvent.click(confirmBtn);
 
-    expect(mockRespondCheckpoint).toHaveBeenCalledWith({
+    await waitFor(() => expect(mockRespondCheckpoint).toHaveBeenCalledWith({
       acao: 'opt_b',
       apenas_potencial: null,
       mensagem_livre: null
-    });
+    }));
   });
 
   it('does not reopen a stale global checkpoint after the active thread clears it', () => {
@@ -606,11 +606,11 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
 
     fireEvent.click(screen.getByText('Confirmar Decisão'));
 
-    expect(resumeCheckpoint).toHaveBeenCalledWith(
+    await waitFor(() => expect(resumeCheckpoint).toHaveBeenCalledWith(
       'checkpoint-hitl',
       { selectedOptionIds: ['fast'] },
       { turnId: 'turn-hitl', workspaceId: 'ws-123' },
-    );
+    ));
     await waitFor(() => expect(modal.isConnected).toBe(false));
   });
 
@@ -659,12 +659,74 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
     fireEvent.click(screen.getByText('Confirmar Decisão'));
 
-    expect(resumeCheckpoint).toHaveBeenCalledWith(
+    await waitFor(() => expect(resumeCheckpoint).toHaveBeenCalledWith(
       'checkpoint-from-activity',
       { selectedOptionIds: ['1'] },
       { turnId: 'turn-activity-hitl', workspaceId: 'ws-123' },
-    );
+    ));
     await waitFor(() => expect(screen.queryByTestId('agy-question-modal-overlay')).toBeNull());
+  });
+
+  it('recovers pending HITL identity from persisted activity at click time', async () => {
+    const resumeCheckpoint = vi.fn().mockResolvedValue({
+      status: 'accepted',
+      turn_id: 'turn-persisted-hitl',
+    });
+    mockAdapterData.resumeCheckpoint = resumeCheckpoint;
+    mockAdapterState.activity = [];
+    const originalFetch = global.fetch;
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        turns: [{ id: 'turn-persisted-hitl', outcome_status: 'awaiting_input' }],
+        activity: [{
+          id: 'checkpoint-persisted',
+          turn_id: 'turn-persisted-hitl',
+          event_type: 'checkpoint',
+          status: 'awaiting_input',
+          summary: 'Qual prioridade?',
+          metadata: {
+            checkpoint_id: 'checkpoint-from-persisted-activity',
+            options: [{ id: '1', label: 'Rapidez' }],
+          },
+        }],
+      }),
+    });
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'checkpoint',
+      checkpointData: {
+        pergunta: 'Qual prioridade?',
+        opcoes: [{ id: '1', label: 'Rapidez' }],
+      },
+      activeThreadId: 'conversation-persisted-hitl',
+      threads: [{
+        id: 'conversation-persisted-hitl',
+        messages: [],
+        thoughts: [],
+        turns: [],
+        analysisStatus: 'checkpoint',
+        checkpointData: null,
+      }],
+    });
+
+    try {
+      render(<AgentChatWindow isOpen={true} />);
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+      fireEvent.click(screen.getByText('Confirmar Decisão'));
+
+      await waitFor(() => expect(resumeCheckpoint).toHaveBeenCalledWith(
+        'checkpoint-from-persisted-activity',
+        { selectedOptionIds: ['1'] },
+        { turnId: 'turn-persisted-hitl', workspaceId: 'ws-123' },
+      ));
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/workspace/ws-123/activity?conversation_id=conversation-persisted-hitl',
+      );
+      await waitFor(() => expect(screen.queryByTestId('agy-question-modal-overlay')).toBeNull());
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 
   it('does not mark a completed historical pill as streaming while a new turn has no id yet', () => {
