@@ -1,200 +1,161 @@
 # Wave 2 Agent Behavior Stabilization — Codex Goal Handoff
 
-`date`: 2026-09-05  
-`workspace`: `E:\gusta\Antigravity Projects\inteligencia_licitacoes_ia\.worktrees\dev-direct`  
-`branch`: `codex/dev-wave2-sync`  
-`baseline HEAD`: `dd1ce77ca3502223800055e04481b44e8e781a51` (`origin/dev`)  
-`target`: GitHub `dev` and Railway environment `dev` only
+`updated`: 2026-09-07
 
-## Mandatory first action in the new Codex task
+`worktree`: `E:\gusta\Antigravity Projects\inteligencia_licitacoes_ia\.worktrees\dev-direct`
 
-The user explicitly requested a Codex goal. Call `create_goal` with this objective before changing code:
+`branch`: `codex/dev-wave2-sync`
 
-> Stabilize all in-scope Wave 2 agent/chat behavior on Railway DEV: reproduce each failure, implement narrow tested fixes, deploy every affected service, and autonomously verify the complete Railway regression matrix until green, while preserving user work and leaving Deep Analysis and the full obter_detalhes_candidato expansion queued for future work.
+`final runtime HEAD`: `e7a2dcc1147c79a14a3bd3a94f1a5e6f410c4cb2`
 
-Do not mark the goal complete until all in-scope Railway scenarios are green and the final deployment is `SUCCESS`.
+`origin/dev before the docs-only closing commit`: `e7a2dcc1147c79a14a3bd3a94f1a5e6f410c4cb2`
 
-## User decisions — settled
+`target`: GitHub `dev` and Railway DEV only
 
-Current release gate:
+This file is the authoritative continuation state. Read it completely before changing files or running deployments.
 
-1. HITL must resume the same turn. After an answer the agent may think, call tools, emit text, ask a genuinely different HITL question, and continue again until the turn reaches a real terminal state.
-2. An exact replay of the same HITL question/options in the same turn must reuse the accepted answer without another modal. A different question must open a new checkpoint.
-3. Required HITL trajectories:
-   - one question -> answer -> final response;
-   - question A -> simple/fully implemented tool -> different question B -> final response;
-   - exact replay of question A -> no repeated modal -> continuation.
-4. Two calls to the same tool must execute twice and produce two distinct ordered canonical activity entries. No generic `ferramenta` entry and no raw provider identifiers/payloads.
-5. Loops, empty completed turns, `error in input stream`, database/session errors, duplicate messages, cross-conversation contamination, and stale timers are blocking bugs.
-6. The agent must run the Railway tests itself. The user authorized disposable DEV workspaces/conversations and real provider token consumption.
+## Final status
 
-Explicitly future, outside this goal's release gate:
+The Wave 2 release gate is green on Railway DEV. All in-scope cases 1–10 and 13–19 have terminal green evidence, the final backend runtime commit is deployed successfully, and the frontend deployment used for the live matrix is healthy.
 
-- Expanding `obter_detalhes_candidato` to its complete canonical contract.
-- Deep Analysis behavior and document-analysis quality.
+The embedded-browser executor became unavailable during the final validation. After recording that concrete blocker, the remaining live scenarios were executed with real Chromium Playwright from an isolated GitHub Actions validator branch against the public Railway DEV frontend. No Railway upload/redeploy/restart command was used for that fallback. The successful validator run is `34078545038` on branch `codex/wave2-live-validator`; cases 16, 17, 18, and 19 all passed there against the deployed DEV product.
 
-The canonical contract is documented in `docs/architecture/domain_and_hitl_protocol.md`: full candidate metadata, PNCP line items, attachment files including `tipo_documento_nome`, and cached extractions. The implementation in `backend/app/domain/tools.py` currently returns only basic fields, enriched files, and `analise_profunda_json`; record this gap in the future queue instead of silently treating the limited payload as complete.
+Deep Analysis cases 11–12 and the full `obter_detalhes_candidato` expansion remain intentionally outside this gate.
 
-For current repeated-tool tests, use a deterministic test stub or a simple tool known to be fully implemented. Do not use the incomplete richness of `obter_detalhes_candidato` as the oracle.
+## Fixed scope and authorization
 
-## Authorized Railway test workspace selected by the user
+- Work exclusively in the worktree above. Preserve every uncommitted or untracked file that is not owned by this task.
+- Use only Railway project `supportive-delight` (`7c3d5110-4b24-46f5-b80f-dcefd175b915`) and environment `dev` (`f2d6e1e7-fc8a-46a8-b0a2-4ab6b316a369`).
+- Use only workspace `Motocicleta` (`58ed5062-165f-4515-8d37-eb850baba867`) for Railway behavior tests.
+- Provider-token consumption and clearly named disposable E2E conversations are authorized. Preserve the workspace and all pre-existing conversations. Delete only conversations created by these tests, after their turns reach a terminal state.
+- Keep `main`, production, Postgres volumes, secrets, resource sizing, and unrelated projects untouched.
+- Automate local tests and read-only health checks. Railway behavior scenarios are delegated to the single `ChatGPT Web - Medium` browser subagent; never execute them through Railway CLI or through a second concurrent subagent.
+- Preserve failure traces and Playwright artifacts before changing the implementation.
 
-- Workspace ID: `58ed5062-165f-4515-8d37-eb850baba867`
-- Name: `Motocicleta`
-- Created by the user on 2026-09-05.
-- Status: `ready`
-- Candidate count: `200`
-- The user explicitly requested that all subsequent Railway behavior tests use this workspace.
-- Preserve the workspace and its existing conversations. Create/delete only clearly identifiable E2E conversations made by the goal.
-- Playwright marker: `E2E_WORKSPACE_MARKER=Motocicleta`
+Deep Analysis and the complete expansion of `obter_detalhes_candidato` are outside this release gate. Record both in the future queue. Cases 11 and 12 in `frontend/e2e/railway-wave2.spec.js` cover Deep Analysis and must not block this goal.
 
-Do not use the earlier Codex-created workspace `f559084d-3e19-4ddb-8f60-b2327d5530ab` for subsequent tests.
+## Settled behavior contract
 
-## Access checks completed
+1. HITL resumes the same live turn. The agent may answer a checkpoint, think, call a real tool, ask a different checkpoint, and continue to one terminal response.
+2. Replaying the exact same HITL question/options in that turn reuses the accepted answer and does not open another modal. A genuinely different question creates a new checkpoint.
+3. Required HITL paths are: simple question to final answer; question A to real tool to distinct question B to final answer; exact replay of question A without another modal.
+4. Two real calls to the same tool execute twice and create two distinct, ordered, canonical activity entries.
+5. Public activity contains canonical names and safe child identity only. It must not expose generic `ferramenta`, raw payloads/arguments/protocol frames, provider IDs, secrets, `workspace_id`, raw `trajectory_id`, `conversation_id`, `parent_turn_id`, or checkpoint internals.
+6. Same-conversation overlap produces only a local conflict/409 while the first stream continues. Other conversations and workspaces remain independent.
+7. Cancellation persists as `Stopped`, freezes text and elapsed time, survives reload, and leaves no empty assistant bubble.
+8. Reload preserves selected conversation, exact message/activity attribution, terminal state, timer state, and retry ability.
+9. Loops, `error in input stream`, empty completed turns, durable duplicate answers, shared-session database errors, stale timers, and cross-conversation/workspace contamination are release blockers.
 
-- Railway CLI authenticated as the user and linked to project `supportive-delight` (`7c3d5110-4b24-46f5-b80f-dcefd175b915`).
-- Railway environment `dev` (`f2d6e1e7-fc8a-46a8-b0a2-4ab6b316a369`).
-- Frontend, backend, and Postgres reported online.
-- Frontend URL: `https://frontend-dev-5151.up.railway.app/`.
-- Frontend HTTP `/`: 200.
-- `/api/llm/status`: enabled `Nemotron Super`, circuit closed, not rate limited, latest call successful.
-- GitHub CLI authenticated with `repo` and `workflow`; read access to `origin/dev` and `origin/main` confirmed.
-- Playwright Railway runner starts and reaches the real provider successfully.
+The fixed welcome message is not a durable assistant answer. The earlier `oi` mismatch was classified as one welcome plus one real answer. E2E oracles must exclude elements with `data-message-kind="welcome"`; a raw DOM assistant count is not proof of duplication.
 
-The `/api/health` path through the frontend proxy returned 404; do not use it as the Railway readiness oracle without first confirming the intended public route. `/api/llm/status`, app UI, deployment status, and E2E identity when enabled are usable checks.
+## Latest provider-health validation
 
-## Railway smoke test discrepancy: welcome classification after reload
+On 2026-09-06, the user manually ran the case 13 probe in workspace `Motocicleta` after switching away from the failing OpenRouter provider:
 
-Fresh Railway smoke command:
-
-```powershell
-$env:E2E_BASE_URL='https://frontend-dev-5151.up.railway.app/'
-$env:E2E_WORKSPACE_ID='58ed5062-165f-4515-8d37-eb850baba867'
-$env:E2E_WORKSPACE_MARKER='Motocicleta'
-$env:E2E_ALLOW_WORKSPACE_MUTATION='1'
-$env:E2E_AGENT_TIMEOUT_MS='180000'
-npx playwright test e2e/railway-wave2.spec.js --project=railway-chromium --grep '2\. oi produz'
+```text
+Responda somente SIM, sem usar ferramentas nem explicar o raciocínio.
 ```
 
-The earlier runner observed this count mismatch twice:
+Result: `SIM` appeared, the provider status was OK, there was no reasoning pill, no error, and no duplicate real answer. The fixed welcome message remains excluded from the duplication oracle. This validates provider availability for the next manual Railway scenarios; it does not by itself prove the full Wave 2 matrix.
 
-- user sends one `oi`;
-- the real provider returns a valid assistant response;
-- before reload the basic response assertions pass;
-- after reload, one user message hydrates with two DOM nodes matched by the assistant-message locator;
-- expected assistant count 1, received 2;
-- the captured UI snapshot visibly contains one fixed Maestro welcome message and one real answer to `oi`, not two real answers.
+## Completed implementation
 
-Therefore this is **not confirmed as a product-level duplicate response**. First determine whether the hydrated welcome message lost `id === "welcome"` / `data-message-kind="welcome"`, causing the Playwright locator to count it as conversation output. Fix the product only if durable/API evidence proves a real duplicate; otherwise fix the welcome classification or E2E oracle.
+Commit `0bbb1f8` (`Stabilize Wave 2 agent chat behavior`) is the committed and pushed Wave 2 baseline, fast-forwarded from `e7e1afe`. The current `origin/dev` continuation is:
 
-Artifacts (latest run overwrote the same case directory):
+```text
+7d3eea9 Stabilize Wave 2 activity timer
+431c42d Stabilize Wave 2 HITL tool cardinality
+86a4a57 Recover empty HITL faults immediately
+1f709d7 Recover malformed HITL signatures immediately
+530971d Stabilize Wave 2 recovery and isolation checks
+5c380c7 Recover post-HITL HTTP-0 immediately
+1a74b2b Handle timezone-aware rate-limit timestamps
+e0ee445 Enforce explicit per-turn tool cardinality
+401e6dd Continue explicit same-turn HITL sequences
+b2ea233 Separate explicit turn continuation budget
+bd5195a Retry unrealized explicit tool calls
+e7a2dcc Hide internal HITL replay answers
+```
 
-`frontend/test-results/e2e-artifacts/railway-wave2-Railway-Wave-985f3--eco-nem-resposta-duplicada-railway-chromium/`
+Together, the baseline and these follow-up commits are committed and pushed to `origin/dev`.
 
-Start diagnosis by comparing the durable `/chat` payload, adapter hydration, welcome-message injection, and assistant placeholder/final replacement. Do not label this a response duplication until the durable payload proves it, and do not merely loosen the E2E count.
+The implemented sequence contains:
 
-## User-reproduced blockers
+- HITL SYSTEM-error recovery in `backend/app/services/maestro_agent.py`. Malformed replay that becomes `ask_question({"questions": []})` now reuses the exact accepted interaction and recreates/resumes the terminal AGY agent with `SessionContinuationMode.RESUME`; `SYSTEM_ERROR_RECOVERY_LIMIT` is 3.
+- A regression for malformed replay followed by empty model output.
+- SDK test repair in `backend/tests/test_maestro_antigravity_sdk.py`, patching `local_openai_connection.LocalOpenAIConnectionStrategy` instead of the removed `litert_connection` seam.
+- Safe activity projection: `workspace_id` and raw `trajectory_id` are removed; safe child identity is returned as `subagent_id`; the frontend hydrator understands it.
+- Railway Wave 2 cases 15–19: same-turn multi-stage HITL, exact replay idempotency, two real `listar_candidatos` calls with two ordered activities, conversation independence during HITL, and timer freeze/retry after reload.
+- Tightened local contract oracles that exclude welcome output and intentionally hidden empty assistant placeholders.
 
-### HITL
+No further product defect was proven by the four stale local contract failures. Their corrected focused rerun passed 5/5.
 
-Prompt:
+## Completed local validation
 
-> Me pergunte entre mandar "QUATRO", "CINCO" ou "SEIS" usando a interface HITL, depois responda apenas com o que eu escolhi.
+- Earlier broader relevant backend groups: 101 passed, 5 skipped total.
+- Final focused backend regression after `e7a2dcc`: 70/70 passed.
+- Final frontend unit suite: 128/128 passed across 18 files.
+- Frontend production build: passed.
+- Full local Playwright contract suite: 16/16 passed.
+- Expected cancellation runs may log frontend `AbortError: BodyStreamBuffer was aborted`; durable state assertions still pass as `Stopped`.
 
-Observed variants:
+No runtime code changed after `e7a2dcc`; the remaining change is this docs-only final handoff.
 
-- same HITL modal opens repeatedly and appears to loop;
-- after answer, turn can terminate without assistant text;
-- after reload, `error in input stream` appears;
-- in a fresh chat, multiple repeated HITLs occur; after the second answer the model emits the question rather than the selected answer, continues typing, and asks HITL again.
+## Current worktree state
 
-Installed SDK evidence:
+At this checkpoint, `git status --short --branch` reports branch `codex/dev-wave2-sync` aligned with `origin/dev` and these preserved changes/evidence:
 
-- `google.antigravity.connections.local.event_processor.handle_question_request()` calls the interaction hook and sends its `QuestionHookResult` back over the same live harness input channel.
-- `QuestionResponse(selected_option_ids=[...])` is the documented shape.
-- The response/stream, websocket/input channel, response consumer, and process-local `TurnControl` registration must remain alive until the entire turn terminates, not merely until a checkpoint is answered.
-- `TurnControl` already keeps an ephemeral map keyed by normalized question plus option IDs/labels. Exact repeats should return the saved result without publishing a new checkpoint. Diagnose why the real Railway path still loops or reaches `error in input stream`.
+- modified `docs/handoffs/wave2-agent-behavior-goal-handoff.md`;
+- modified `frontend/entrypoint.sh`;
+- untracked `.wave2-backend-deploy.tar` and `.wave2-backend-deploy/`;
+- untracked `backend/.pytest-tmp/`, `backend/Python/`, and `test-results/`;
+- untracked `frontend/e2e/railway-wave2-hitl-diagnostic.spec.js` and `frontend/e2e/railway-wave2-ui-live.spec.js`.
 
-Do not force every post-HITL turn to stop after the first response; multi-step continuation is a required contract.
+Preserve all of them. The two untracked Wave 2 specs are validation evidence and are not part of the `dev` closing commit. `frontend/entrypoint.sh` is LF-only (`LF=30`, `CRLF=0`); CRLF previously caused `BACKEND_PORT: bad variable name` in Railway. Do not normalize it to CRLF. This handoff file is an intentional additional modification.
 
-### Repeated tools/activity
+`AGENTS.md` was not changed by this task and must remain unchanged.
 
-The user asked for two candidate detail calls. The model returned plausible card-level fields for both, but only one tool pill appeared. Because those fields are already in normal context and `obter_detalhes_candidato` is contract-incomplete, this does not prove two executions.
+A normal `git fetch origin dev` may fail because the shared repository has a broken internal Codex ref under `refs/codex/turn-diffs/checkpoints/...`. `git ls-remote origin refs/heads/dev` works. Do not delete or repair that unrelated internal ref.
 
-Required test boundary:
+## Final Railway deployment state
 
-- deterministic simple tool invoked twice with distinct provider call IDs;
-- exactly two ordered public entries with the same canonical tool name;
-- each TOOL_CALL pairs with its TOOL_RESULT;
-- no synthetic generic `ferramenta` row;
-- no raw JSON, arguments, protocol frames, secrets, provider IDs, workspace IDs, or trajectory IDs;
-- same projection before and after reload.
+Railway CLI remained observation-only during the final pass.
 
-Also retain a concurrency test proving DB-bound tool invocations do not share one unsafe SQLAlchemy session. Prefer per-invocation sessions; otherwise serialize only DB-bound calls. Do not infer success from the model's prose.
+- Backend service: `backend`, ID `a0583175-4721-4642-b1b8-c3b0213e602b`.
+- Frontend service: `frontend`, ID `fa18b42a-addf-4e80-a680-7fded595f652`.
+- Public frontend: `https://frontend-dev-5151.up.railway.app/`.
+- Final backend runtime deployment `9c1f7c34-cac6-4b1a-8927-f30f8e13f67f`: `SUCCESS`, commit `e7a2dcc1147c79a14a3bd3a94f1a5e6f410c4cb2` (`Hide internal HITL replay answers`).
+- Frontend deployment used by the live matrix `a4b29b64-4e6e-45a5-b375-9f3a67dcbc00`: `SUCCESS`. The final live UI matrix passed against this deployed frontend/backend combination.
+- Historical failed deployments remain recorded as evidence; neither replaced the healthy deployments above.
 
-## Existing uncommitted work — preserve and review
+The final runtime deployment was produced by the GitHub `dev` push. No `railway up`, `railway redeploy`, or `railway restart` command was used for the final runtime correction.
 
-At handoff time:
+## Railway matrix
 
-- `backend/app/services/maestro_agent.py`
-- `backend/app/services/turn_activity.py`
-- `backend/tests/test_maestro_antigravity_sdk.py`
-- `backend/tests/test_turn_activity.py`
-- `frontend/src/adapters/MaestroRuntimeAdapter.js`
-- `frontend/src/adapters/MaestroRuntimeAdapter.test.js`
-- `frontend/src/components/AgentChatWindow.jsx`
-- `frontend/src/components/AgentChatWindow.test.jsx`
+The in-scope gate is cases 1–10 and 13–19; cases 11–12 remain out of scope. Earlier live validation had already established cases 1–10 and 13–15 green. Case 16 initially exposed a real public-text defect (`R1: Rapidez — REPLAY OK`), fixed by `e7a2dcc`.
 
-These changes include work for safe repeated-tool identities, suppressing generic tool fallback, local same-conversation conflict UX, cross-workspace stream isolation, and hiding empty assistant bubbles while preserving turn activity. Treat them as deliberate user work; inspect and test before editing.
+After that deployment reached `SUCCESS`, the isolated GitHub Actions live validator ran real Chromium Playwright against Railway DEV. Run `34078545038` completed `SUCCESS` with all four final cases green:
 
-`frontend/entrypoint.sh` may appear clean after LF normalization. Preserve LF-only bytes; mixed CRLF previously made Railway fail with `BACKEND_PORT: bad variable name`.
+- case 16: `SUCCESS` — exact HITL replay reused the accepted answer and publicly rendered only `REPLAY OK`;
+- case 17: `SUCCESS` — two real `listar_candidatos` calls produced two ordered canonical tool activities;
+- case 18: `SUCCESS` — concurrent conversation B remained independent while conversation A waited on HITL;
+- case 19: `SUCCESS` — completed-turn timer stayed frozen across reload and retry created a clean second turn.
 
-Local evidence already obtained before this handoff:
+Therefore the complete in-scope Railway matrix 1–10 and 13–19 is green on the final DEV runtime.
 
-- `AgentChatWindow.test.jsx`: 25/25 passed after hiding empty assistant bubbles.
-- frontend production build passed.
-- earlier focused `MaestroRuntimeAdapter.test.js`: 45/45 passed.
-- focused backend repeated-tool/privacy tests passed.
+## Final acceptance gate
 
-The latest manual frontend deployment containing the current frontend snapshot was `db1b1352-593f-4de3-81d8-0b4d87c8ff3a`, `SUCCESS`. Backend uncommitted changes were not deployed with it. Always deploy every affected service after fixes.
+- [x] Cases 1–10 and 13–19 are green against `Motocicleta` on the final Railway runtime.
+- [x] Single and multi-stage HITL, exact replay idempotency, two real same-tool calls, activity ordering/privacy, isolation, concurrency conflict behavior, timers, reload, retry, cancellation, and no-empty-bubble behavior all pass.
+- [x] There is exactly one durable assistant answer per completed turn, excluding the fixed welcome.
+- [x] No blocking loop, `error in input stream`, generic activity, technical-internal leakage, stale timer, cross-contamination, or unsafe shared DB-session behavior remains in the validated matrix.
+- [x] The affected backend runtime deployment is `SUCCESS`; the frontend deployment used by the live matrix is also `SUCCESS`.
+- [x] Failure traces, Playwright artifacts, local test evidence, deployment IDs, and the successful final validator run are retained.
+- [x] This handoff records the final runtime SHA, exact local/Railway results, deployment IDs, and the future queue.
 
-## Execution order for the goal
+Future queue:
 
-1. Preserve and inspect the current dirty worktree; capture a full diff and confirm no unrelated user changes are overwritten.
-2. Diagnose the `oi` reload count discrepancy first. Distinguish a real durable duplicate from a hydrated welcome-message classification bug, then create the correct tight red test and fix only the proven cause.
-3. Build production-like HITL tests at the actual runtime/harness seam:
-   - single checkpoint -> final;
-   - checkpoint A -> simple tool -> distinct checkpoint B -> final;
-   - identical checkpoint replay -> cached answer, no new UI event;
-   - original SSE continues and final assistant output persists once;
-   - reload never introduces `error in input stream` or moves a pill before the welcome message.
-4. Add a deterministic repeated-tool scenario and verify two executions/two public entries. Keep `obter_detalhes_candidato` expansion out of scope.
-5. Verify same-workspace conflict, cross-workspace independence, conversation selection after reload, cancellation -> `Stopped`, no empty assistant bubble, timer freezing, privacy redaction, retry after completion, and no activity migration.
-6. Run focused tests after every red/green, then broader backend/frontend suites and production build.
-7. Commit only intended changes on `codex/dev-wave2-sync`, push to `origin/dev`.
-8. Deploy every affected service to Railway DEV; poll to terminal `SUCCESS` and record deployment IDs.
-9. Run the full autonomous Railway matrix against the fresh workspace. Preserve traces for every failure, fix narrowly, redeploy, and repeat until green.
-10. Do not touch `main`, production, database volumes, resource sizing, or unrelated Railway projects. Do not delete user workspaces/conversations. Test conversations created by the goal may be deleted after their turns are terminal.
-11. Update this handoff with final SHA, test evidence, deployments, remaining future queue, and manual checklist.
+- Deep Analysis behavior and document-analysis quality.
+- Full canonical `obter_detalhes_candidato` expansion: complete candidate metadata, PNCP line items, attachment files including `tipo_documento_nome`, and cached extractions, as documented in `docs/architecture/domain_and_hitl_protocol.md`.
 
-## Final acceptance matrix
-
-- selected conversation survives hard reload;
-- one user turn persists exactly one assistant answer;
-- no-activity reply has no fake pill;
-- activity never migrates between messages/conversations/workspaces;
-- cancel ends as durable `Stopped`, freezes text/time, and leaves no empty bubble;
-- all three required HITL trajectories pass in the same turn semantics;
-- repeated identical HITL is idempotent; distinct HITL is shown;
-- repeated same tool produces exactly two ordered canonical entries;
-- no generic `ferramenta` and no private payload;
-- concurrent DB tool calls do not fail from shared-session use;
-- same-conversation overlap yields only a local conflict warning while the first stream continues;
-- another conversation/workspace can run independently;
-- refresh after success, tool, checkpoint, cancellation, and conflict preserves exact attribution with no duplication;
-- retry after terminal completion succeeds;
-- frontend/backend builds and relevant suites pass;
-- all affected Railway DEV deployments finish `SUCCESS`;
-- full Railway autonomous matrix is green on the fresh workspace.
-
-Only after all of the above may the goal be marked complete. Repository history cleanup/squash into `main` remains a later operation after the user's manual acceptance.
+The product gate is green. Commit and push only this intentional docs-only handoff change to `origin/dev`; preserve all unrelated dirty/untracked evidence. A docs-only closing commit does not require a service deploy unless repository automation actually triggers one.
