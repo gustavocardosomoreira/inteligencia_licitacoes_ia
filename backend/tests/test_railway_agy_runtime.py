@@ -1357,6 +1357,69 @@ class _PrematurePostHitlTerminalRouter(_MultiStageChoiceCheckpointRouter):
         }
 
 
+class _RepeatedPostToolPrematureTerminalRouter(_MultiStageChoiceCheckpointRouter):
+    """Railway double that needs more explicit continuations after real tool progress."""
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        call_number = len(self.calls)
+        if call_number == 1:
+            yield self._tool_chunk(
+                "ask_question",
+                "call-repeated-question-a",
+                {
+                    "questions": [
+                        {
+                            "question": "Qual prioridade?",
+                            "options": ["Rapidez", "Precisão"],
+                            "is_multi_select": False,
+                        }
+                    ]
+                },
+            )
+            return
+        if call_number == 2:
+            yield self._tool_chunk(
+                "ferramenta_simples",
+                "call-repeated-simple-tool",
+                {"value": "A"},
+            )
+            return
+        if 3 <= call_number <= 6:
+            yield {
+                "choices": [
+                    {
+                        "delta": {"role": "assistant", "content": "A2: Curto"},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+            return
+        if call_number == 7:
+            yield self._tool_chunk(
+                "ask_question",
+                "call-repeated-question-b",
+                {
+                    "questions": [
+                        {
+                            "question": "Qual formato?",
+                            "options": ["Curto", "Detalhado"],
+                            "is_multi_select": False,
+                        }
+                    ]
+                },
+            )
+            return
+        yield {
+            "choices": [
+                {
+                    "delta": {"role": "assistant", "content": "FLUXO CONCLUÍDO"},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
 class _DuplicateLocalToolAttemptRouter:
     """Provider double that always attempts the same local tool twice."""
 
@@ -1619,14 +1682,18 @@ async def test_real_agy_choice_can_continue_through_tool_and_different_checkpoin
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "router_cls",
+    [_PrematurePostHitlTerminalRouter, _RepeatedPostToolPrematureTerminalRouter],
+)
 async def test_real_agy_recovers_premature_terminal_until_explicit_same_turn_steps_finish(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, router_cls
 ):
     monkeypatch.setattr(
         "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
     )
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    router = _PrematurePostHitlTerminalRouter()
+    router = router_cls()
     runtime = WorkspaceAgentRuntime(router)
     control = TurnControl("harness-hitl-premature", "turn-hitl-premature")
     tool_calls = []

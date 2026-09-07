@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 SYSTEM_ERROR_LIVENESS_TIMEOUT_SECONDS = 50.0
 SYSTEM_ERROR_CANCEL_GRACE_SECONDS = 5.0
 SYSTEM_ERROR_RECOVERY_LIMIT = 3
+EXPLICIT_TURN_CONTINUATION_LIMIT = 6
 EMPTY_HITL_RECOVERY_PROMPT = (
     "Continue the interrupted turn after the invalid ask_question call. "
     "The user's previous HITL answer was already accepted. If the requested next step is "
@@ -1126,6 +1127,8 @@ class WorkspaceAgentRuntime:
                                 try:
                                     if callable(receive_steps):
                                         recovery_attempts = 0
+                                        explicit_continuation_attempts = 0
+                                        last_explicit_unmet: tuple[str, ...] | None = None
                                         hitl_recovery_prompt = None
                                         while True:
                                             active_conversation = getattr(agent, "conversation", None)
@@ -1143,6 +1146,7 @@ class WorkspaceAgentRuntime:
                                             should_recover = False
                                             recovery_prompt = None
                                             requires_agent_resume = False
+                                            explicit_obligation_continuation = False
                                             stale_step_read = None
                                             while True:
                                                 try:
@@ -1184,6 +1188,7 @@ class WorkspaceAgentRuntime:
                                                         unmet = unmet_explicit_turn_obligations()
                                                         if unmet:
                                                             should_recover = True
+                                                            explicit_obligation_continuation = True
                                                             recovery_prompt = (
                                                                 explicit_turn_continuation_prompt(unmet)
                                                             )
@@ -1248,18 +1253,39 @@ class WorkspaceAgentRuntime:
                                                 break
                                             if recovery_prompt is None and hitl_recovery_prompt is not None:
                                                 recovery_prompt = hitl_recovery_prompt
-                                            if recovery_attempts >= SYSTEM_ERROR_RECOVERY_LIMIT:
-                                                raise RuntimeError(
-                                                    "A execução do agente não conseguiu se recuperar "
-                                                    "de uma falha temporária."
+                                            if explicit_obligation_continuation:
+                                                current_unmet = tuple(
+                                                    unmet_explicit_turn_obligations()
                                                 )
-
-                                            recovery_attempts += 1
-                                            logger.warning(
-                                                "AGY turn continuation/recovery requested (%s/%s)",
-                                                recovery_attempts,
-                                                SYSTEM_ERROR_RECOVERY_LIMIT,
-                                            )
+                                                if current_unmet != last_explicit_unmet:
+                                                    explicit_continuation_attempts = 0
+                                                    last_explicit_unmet = current_unmet
+                                                if (
+                                                    explicit_continuation_attempts
+                                                    >= EXPLICIT_TURN_CONTINUATION_LIMIT
+                                                ):
+                                                    raise RuntimeError(
+                                                        "A execução do agente não conseguiu concluir "
+                                                        "as etapas explicitamente solicitadas."
+                                                    )
+                                                explicit_continuation_attempts += 1
+                                                logger.warning(
+                                                    "AGY explicit turn continuation requested (%s/%s)",
+                                                    explicit_continuation_attempts,
+                                                    EXPLICIT_TURN_CONTINUATION_LIMIT,
+                                                )
+                                            else:
+                                                if recovery_attempts >= SYSTEM_ERROR_RECOVERY_LIMIT:
+                                                    raise RuntimeError(
+                                                        "A execução do agente não conseguiu se recuperar "
+                                                        "de uma falha temporária."
+                                                    )
+                                                recovery_attempts += 1
+                                                logger.warning(
+                                                    "AGY system recovery requested (%s/%s)",
+                                                    recovery_attempts,
+                                                    SYSTEM_ERROR_RECOVERY_LIMIT,
+                                                )
                                             if stale_step_read is None:
                                                 aclose = getattr(step_stream, "aclose", None)
                                                 if callable(aclose):
