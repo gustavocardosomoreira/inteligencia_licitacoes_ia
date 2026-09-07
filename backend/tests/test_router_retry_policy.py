@@ -295,6 +295,88 @@ async def test_astream_raw_enforces_timeout_while_provider_stream_is_stalled(mon
 
 
 @pytest.mark.asyncio
+async def test_astream_raw_honors_rate_limit_cooldown_before_provider_call(monkeypatch):
+    sleeps = []
+    provider_calls = 0
+    rate_limit_checks = iter([
+        (True, "HTTP 429 Rate Limit recebido do provedor", 7.0),
+        (False, None, None),
+    ])
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    async def fake_stream():
+        yield {"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}
+
+    async def fake_acompletion(**_kwargs):
+        nonlocal provider_calls
+        provider_calls += 1
+        return fake_stream()
+
+    monkeypatch.setattr("app.llm.router.check_model_rate_limit", lambda _model: next(rate_limit_checks))
+    monkeypatch.setattr("app.llm.router.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("litellm.acompletion", fake_acompletion)
+    monkeypatch.setattr("app.llm.router.circuit_breaker.should_allow_request", lambda _model: (True, "closed", None))
+    monkeypatch.setattr("app.llm.router.circuit_breaker.record_success", lambda _model: None)
+
+    router = RouterLLM(models_config=[{
+        "model": "openai/router-stream-rate-limit-probe",
+        "api_key": "test-key",
+        "max_retries": 0,
+        "timeout": 2,
+    }])
+    router._create_log_entry = lambda *_args, **_kwargs: None
+
+    chunks = [chunk async for chunk in router.astream_raw([HumanMessage(content="rate limit probe")])]
+
+    assert sleeps == [7.0]
+    assert provider_calls == 1
+    assert len(chunks) == 1
+
+
+@pytest.mark.asyncio
+async def test_astream_raw_honors_open_circuit_cooldown_when_only_provider(monkeypatch):
+    sleeps = []
+    provider_calls = 0
+    circuit_checks = iter([
+        (False, "open", 6.0),
+        (True, "half_open", None),
+    ])
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    async def fake_stream():
+        yield {"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}
+
+    async def fake_acompletion(**_kwargs):
+        nonlocal provider_calls
+        provider_calls += 1
+        return fake_stream()
+
+    monkeypatch.setattr("app.llm.router.circuit_breaker.should_allow_request", lambda _model: next(circuit_checks))
+    monkeypatch.setattr("app.llm.router.circuit_breaker.record_success", lambda _model: None)
+    monkeypatch.setattr("app.llm.router.check_model_rate_limit", lambda _model: (False, None, None))
+    monkeypatch.setattr("app.llm.router.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("litellm.acompletion", fake_acompletion)
+
+    router = RouterLLM(models_config=[{
+        "model": "openai/router-stream-circuit-probe",
+        "api_key": "test-key",
+        "max_retries": 0,
+        "timeout": 2,
+    }])
+    router._create_log_entry = lambda *_args, **_kwargs: None
+
+    chunks = [chunk async for chunk in router.astream_raw([HumanMessage(content="circuit probe")])]
+
+    assert sleeps == [6.0]
+    assert provider_calls == 1
+    assert len(chunks) == 1
+
+
+@pytest.mark.asyncio
 async def test_astream_events_one_router_attempt_makes_one_provider_request(unavailable_openai_endpoint):
     api_base, handler = unavailable_openai_endpoint
     router = RouterLLM(

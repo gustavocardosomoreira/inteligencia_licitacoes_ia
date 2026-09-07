@@ -783,22 +783,53 @@ class RouterLLM(BaseChatModel):
             litellm.exceptions.ServiceUnavailableError,
         )
 
-        for idx, config in enumerate(self._get_active_configs()):
+        active_configs = self._get_active_configs()
+        for idx, config in enumerate(active_configs):
             provider_model = config.get("model")
             if not provider_model:
                 continue
             log_id = self._create_log_entry(provider_model, idx + 1)
-            cb_allowed, _, _ = circuit_breaker.should_allow_request(provider_model)
+            cb_allowed, _, cb_cooldown = circuit_breaker.should_allow_request(provider_model)
             if not cb_allowed:
-                self._update_log_entry(log_id, status="skipped_circuit_breaker")
-                continue
+                # With no viable fallback, honor the circuit cooldown instead of
+                # returning immediately to AGY.  Immediate failure makes the AGY
+                # recovery loop hammer this bridge while the same circuit remains
+                # open, defeating the cooldown the RouterLLM is meant to enforce.
+                should_wait = bool(self.no_fallback or self.forced_model or len(active_configs) == 1)
+                if should_wait:
+                    wait_sec = max(cb_cooldown or 5.0, 5.0)
+                    await asyncio.sleep(wait_sec)
+                    cb_allowed, _, cb_cooldown = circuit_breaker.should_allow_request(provider_model)
+                if not cb_allowed:
+                    self._update_log_entry(
+                        log_id,
+                        status="skipped_circuit_breaker",
+                        error=f"Circuit Breaker OPEN | Cooldown: {(cb_cooldown or 0):.0f}s",
+                    )
+                    continue
             if config.get("input_token_limit") and self._estimate_tokens(messages) > config["input_token_limit"]:
                 self._update_log_entry(log_id, status="skipped", error="Excede limite de tokens de entrada")
                 continue
-            is_limited, rate_limit_reason, _ = check_model_rate_limit(provider_model)
+            is_limited, rate_limit_reason, rate_limit_remaining = check_model_rate_limit(provider_model)
             if is_limited:
-                self._update_log_entry(log_id, status="skipped_rate_limit", error=rate_limit_reason)
-                continue
+                # Keep streaming transport behavior aligned with invoke(): a hard
+                # provider 429 establishes a cooldown that must be awaited before
+                # the next provider attempt.  Previously astream_raw skipped the
+                # wait and surfaced an immediate error, after which AGY retried the
+                # bridge repeatedly during the same cooldown window.
+                wait_sec = max(rate_limit_remaining or 5.0, 5.0)
+                await asyncio.sleep(wait_sec)
+                is_limited, rate_limit_reason, rate_limit_remaining = check_model_rate_limit(provider_model)
+                if is_limited and not (self.no_fallback or self.forced_model):
+                    self._update_log_entry(
+                        log_id,
+                        status="skipped_rate_limit",
+                        error=(
+                            f"{rate_limit_reason} | Cooldown: "
+                            f"{(rate_limit_remaining or 0):.0f}s"
+                        ),
+                    )
+                    continue
 
             model_params = config.copy()
             model_params.pop("model", None)
