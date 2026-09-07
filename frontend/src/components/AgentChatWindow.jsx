@@ -711,7 +711,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     : activityCheckpointData || projectedCheckpointData;
 
   const resolvePendingCheckpoint = async (renderedCheckpoint) => {
-    if (renderedCheckpoint?.checkpoint_id) return renderedCheckpoint;
+    if (renderedCheckpoint?.checkpoint_id && renderedCheckpoint?.turn_id) return renderedCheckpoint;
     if (!currentWorkspace?.id || !activeThreadId || activeThreadId === 'default') {
       return renderedCheckpoint;
     }
