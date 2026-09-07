@@ -91,6 +91,10 @@ class TurnControl:
             "freeform_response": answered.freeform_response,
         }
 
+    def answered_interaction_questions(self) -> list[str]:
+        """Return distinct HITL questions already answered in this live turn."""
+        return [question for question, _is_multi, _options in self._answered_interactions]
+
     async def input_ready(self) -> dict[str, Any]:
         """Wait until AGY asks a supported user interaction."""
         await self._input_ready.wait()

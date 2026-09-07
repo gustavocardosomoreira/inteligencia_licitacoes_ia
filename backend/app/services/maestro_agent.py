@@ -94,6 +94,24 @@ def _explicit_tool_call_limits(
     return limits
 
 
+def _explicit_hitl_questions(message: Optional[str]) -> tuple[str, ...]:
+    """Extract distinct quoted HITL questions explicitly requested by the user."""
+    text = message or ""
+    patterns = (
+        r'\bHITL\b[^.;\n]{0,80}?\b(?:para\s+)?pergunt(?:ar|e)\b'
+        r'(?:\s+exatamente)?\s*["“]([^"”]{1,200})["”]',
+        r'\bpergunt(?:ar|e)\b[^.;\n]{0,40}?\b(?:via|por)\s+HITL\b'
+        r'\s*["“]([^"”]{1,200})["”]',
+    )
+    questions: list[str] = []
+    for pattern in patterns:
+        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            question = match.group(1).strip()
+            if question and question not in questions:
+                questions.append(question)
+    return tuple(questions)
+
+
 def _is_retryable_system_error_step(step: Any) -> bool:
     status = getattr(step, "status", None)
     status_value = getattr(status, "value", status)
@@ -692,6 +710,7 @@ class WorkspaceAgentRuntime:
         explicit_tool_call_limits = _explicit_tool_call_limits(
             context.user_message, local_tool_names
         )
+        explicit_hitl_questions = _explicit_hitl_questions(context.user_message)
         allowed_local_tool_calls: dict[str, int] = {}
         pending_local_tool_results: dict[str, AgentEvent] = {}
         local_tool_start_payloads: dict[str, dict[str, Any]] = {}
@@ -753,6 +772,32 @@ class WorkspaceAgentRuntime:
                 }
             })
         bridge = self._bridge_factory(router=inference, model="router-maestro")
+
+        def unmet_explicit_turn_obligations() -> list[str]:
+            unmet: list[str] = []
+            for tool_name, required_count in explicit_tool_call_limits.items():
+                completed_count = allowed_local_tool_calls.get(tool_name, 0)
+                if completed_count < required_count:
+                    unmet.append(
+                        f"call {tool_name} {required_count - completed_count} more time(s)"
+                    )
+            if turn_control is not None:
+                answered_questions = set(turn_control.answered_interaction_questions())
+                for question in explicit_hitl_questions:
+                    if question not in answered_questions:
+                        unmet.append(f'ask the HITL question "{question}"')
+            return unmet
+
+        def explicit_turn_continuation_prompt(unmet: list[str]) -> str:
+            return (
+                "Continue the same user turn. The previous model output ended the turn "
+                "before all explicitly requested steps were completed, so it must not be "
+                "treated as the final assistant answer. Preserve every already accepted HITL "
+                "answer and every tool call already completed. Remaining required steps: "
+                + "; ".join(unmet)
+                + ". Continue the original request now. An ask_question result such as "
+                "A1:/A2: is internal interaction output, not the final assistant response."
+            )
 
         async def guard_turn_tool_calls(tool_call: agy_types.ToolCall):
             nonlocal subagent_launch_requested, pending_subagent_launch
@@ -1135,6 +1180,13 @@ class WorkspaceAgentRuntime:
                                                         step = await anext(step_stream)
                                                 except StopAsyncIteration:
                                                     should_recover = pending_system_error
+                                                    if not should_recover:
+                                                        unmet = unmet_explicit_turn_obligations()
+                                                        if unmet:
+                                                            should_recover = True
+                                                            recovery_prompt = (
+                                                                explicit_turn_continuation_prompt(unmet)
+                                                            )
                                                     break
                                                 except asyncio.TimeoutError:
                                                     should_recover = pending_system_error
@@ -1185,6 +1237,11 @@ class WorkspaceAgentRuntime:
                                                     pending_system_error = False
                                                     system_error_recovery_deadline = None
                                                 for event in events_for_stream_step(step):
+                                                    if (
+                                                        event.event_type is AgentEventType.MESSAGE
+                                                        and unmet_explicit_turn_obligations()
+                                                    ):
+                                                        continue
                                                     await turn_control.publish_event(event)
 
                                             if not should_recover:
@@ -1199,7 +1256,7 @@ class WorkspaceAgentRuntime:
 
                                             recovery_attempts += 1
                                             logger.warning(
-                                                "AGY system HTTP-0 stream stalled; recovering turn (%s/%s)",
+                                                "AGY turn continuation/recovery requested (%s/%s)",
                                                 recovery_attempts,
                                                 SYSTEM_ERROR_RECOVERY_LIMIT,
                                             )

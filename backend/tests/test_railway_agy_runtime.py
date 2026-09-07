@@ -1294,6 +1294,69 @@ class _MultiStageChoiceCheckpointRouter:
         }
 
 
+class _PrematurePostHitlTerminalRouter(_MultiStageChoiceCheckpointRouter):
+    """Provider double for Railway ending immediately after the first HITL answer."""
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        call_number = len(self.calls)
+        if call_number == 1:
+            yield self._tool_chunk(
+                "ask_question",
+                "call-premature-question-a",
+                {
+                    "questions": [
+                        {
+                            "question": "Qual prioridade?",
+                            "options": ["Rapidez", "Precisão"],
+                            "is_multi_select": False,
+                        }
+                    ]
+                },
+            )
+            return
+        if call_number == 2:
+            yield {
+                "choices": [
+                    {
+                        "delta": {"role": "assistant", "content": "A2: Curto"},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+            return
+        if call_number == 3:
+            yield self._tool_chunk(
+                "ferramenta_simples",
+                "call-premature-simple-tool",
+                {"value": "A"},
+            )
+            return
+        if call_number == 4:
+            yield self._tool_chunk(
+                "ask_question",
+                "call-premature-question-b",
+                {
+                    "questions": [
+                        {
+                            "question": "Qual formato?",
+                            "options": ["Curto", "Detalhado"],
+                            "is_multi_select": False,
+                        }
+                    ]
+                },
+            )
+            return
+        yield {
+            "choices": [
+                {
+                    "delta": {"role": "assistant", "content": "FLUXO CONCLUÍDO"},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
 class _DuplicateLocalToolAttemptRouter:
     """Provider double that always attempts the same local tool twice."""
 
@@ -1553,6 +1616,74 @@ async def test_real_agy_choice_can_continue_through_tool_and_different_checkpoin
         if event.event_type is AgentEventType.PIPELINE_STEP
         and event.payload == {"step": "agent_run", "status": "completed"}
     ) == 1
+
+
+@pytest.mark.asyncio
+async def test_real_agy_recovers_premature_terminal_until_explicit_same_turn_steps_finish(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _PrematurePostHitlTerminalRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    control = TurnControl("harness-hitl-premature", "turn-hitl-premature")
+    tool_calls = []
+
+    def ferramenta_simples(value: str) -> dict:
+        tool_calls.append(value)
+        return {"ok": True, "value": value}
+
+    context = AgentInputContext(
+        workspace_id="harness-hitl-premature",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message=(
+            'No MESMO TURNO: use a interface HITL para perguntar "Qual prioridade?" '
+            'com as opções "Rapidez" e "Precisão"; depois chame ferramenta_simples '
+            'exatamente uma vez; depois pergunte via HITL "Qual formato?" com as opções '
+            '"Curto" e "Detalhado"; depois responda somente FLUXO CONCLUÍDO.'
+        ),
+        tools=[ferramenta_simples],
+        metadata={"system_prompt": "Execute toda a sequência no mesmo turno."},
+    )
+    events = []
+
+    async def run_turn():
+        async for event in runtime.stream_run(context, turn_control=control):
+            events.append(event)
+            if event.event_type is not AgentEventType.CHECKPOINT:
+                continue
+            selected = "1" if event.payload["pergunta"] == "Qual prioridade?" else "2"
+            assert await control.answer(
+                event.payload["checkpoint_id"], selected_option_ids=[selected]
+            ) is True
+
+    await asyncio.wait_for(run_turn(), timeout=15)
+
+    checkpoints = [
+        event.payload["pergunta"]
+        for event in events
+        if event.event_type is AgentEventType.CHECKPOINT
+    ]
+    assert checkpoints == ["Qual prioridade?", "Qual formato?"]
+    assert control.answered_interaction_questions() == ["Qual prioridade?", "Qual formato?"]
+    assert tool_calls == ["A"]
+    messages = [
+        event.payload.get("text")
+        for event in events
+        if event.event_type is AgentEventType.MESSAGE
+    ]
+    assert "A2: Curto" not in messages
+    assert set(messages) == {"FLUXO CONCLUÍDO"}
+    assert len({
+        event.payload.get("step_id")
+        for event in events
+        if event.event_type is AgentEventType.MESSAGE
+    }) == 1
 
 
 @pytest.mark.asyncio
