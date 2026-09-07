@@ -55,9 +55,43 @@ _DEEP_ANALYSIS_REQUEST_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+_EXPLICIT_TOOL_COUNT_WORDS = {
+    "1": 1,
+    "uma": 1,
+    "um": 1,
+    "2": 2,
+    "duas": 2,
+    "dois": 2,
+}
+_TOOL_CARDINALITY_DENIAL_PREFIX = "Tool cardinality guard:"
+
 
 def _is_explicit_deep_analysis_request(message: Optional[str]) -> bool:
     return bool(_DEEP_ANALYSIS_REQUEST_RE.match(message or ""))
+
+
+def _explicit_tool_call_limits(
+    message: Optional[str], tool_names: set[str]
+) -> dict[str, int]:
+    """Extract narrow, explicit per-turn call counts for named local tools."""
+    text = message or ""
+    limits: dict[str, int] = {}
+    count = r"(?P<count>1|2|uma|um|duas|dois)"
+    unit = r"(?:vez|vezes|chamada|chamadas)"
+    for tool_name in tool_names:
+        escaped_name = re.escape(tool_name)
+        patterns = (
+            rf"\b{escaped_name}\b[^.;\n]{{0,48}}?\bexatamente\s+{count}\s+{unit}\b",
+            rf"\bexatamente\s+{count}\s+{unit}\b[^.;\n]{{0,48}}?\b{escaped_name}\b",
+        )
+        for pattern in patterns:
+            match = re.search(pattern, text, flags=re.IGNORECASE)
+            if match:
+                limits[tool_name] = _EXPLICIT_TOOL_COUNT_WORDS[
+                    match.group("count").lower()
+                ]
+                break
+    return limits
 
 
 def _is_retryable_system_error_step(step: Any) -> bool:
@@ -655,6 +689,10 @@ class WorkspaceAgentRuntime:
             for tool in tools
             if (name := getattr(tool, "__name__", None))
         }
+        explicit_tool_call_limits = _explicit_tool_call_limits(
+            context.user_message, local_tool_names
+        )
+        allowed_local_tool_calls: dict[str, int] = {}
         pending_local_tool_results: dict[str, AgentEvent] = {}
         local_tool_start_payloads: dict[str, dict[str, Any]] = {}
         emitted_local_tool_results: set[str] = set()
@@ -724,6 +762,22 @@ class WorkspaceAgentRuntime:
                 "value",
                 getattr(tool_call, "name", None),
             )
+            explicit_limit = explicit_tool_call_limits.get(tool_name)
+            if explicit_limit is not None:
+                already_allowed = allowed_local_tool_calls.get(tool_name, 0)
+                if already_allowed >= explicit_limit:
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            f"{_TOOL_CARDINALITY_DENIAL_PREFIX} The user explicitly requested "
+                            f"exactly {explicit_limit} call(s) "
+                            f"to {tool_name} in this turn, and that count is already satisfied. "
+                            "Do not call this tool again. Continue with the next requested step "
+                            "and produce the requested terminal response."
+                        ),
+                    )
+                allowed_local_tool_calls[tool_name] = already_allowed + 1
+                return agy_types.HookResult(allow=True)
             if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
                 return agy_types.HookResult(allow=True)
             if subagent_launch_requested:
@@ -803,6 +857,12 @@ class WorkspaceAgentRuntime:
             events = self._events_for_step(step)
             projected: list[AgentEvent] = []
             for event in events:
+                if (
+                    event.event_type is AgentEventType.MESSAGE
+                    and _TOOL_CARDINALITY_DENIAL_PREFIX
+                    in str(event.payload.get("text", ""))
+                ):
+                    continue
                 if trajectory_id == main_trajectory_id:
                     event.payload.setdefault("trajectory_kind", "main")
                 elif trajectory_id in child_trajectory_parents:

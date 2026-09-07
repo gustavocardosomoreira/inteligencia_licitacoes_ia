@@ -1294,6 +1294,55 @@ class _MultiStageChoiceCheckpointRouter:
         }
 
 
+class _DuplicateLocalToolAttemptRouter:
+    """Provider double that always attempts the same local tool twice."""
+
+    def __init__(self):
+        self.calls = []
+
+    @staticmethod
+    def _tool_chunk(call_id, value):
+        return {
+            "choices": [
+                {
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": "ferramenta_simples",
+                                    "arguments": json.dumps({"value": value}),
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        call_number = len(self.calls)
+        if call_number == 1:
+            yield self._tool_chunk("call-cardinality-a", "A")
+            return
+        if call_number == 2:
+            yield self._tool_chunk("call-cardinality-b", "B")
+            return
+        yield {
+            "choices": [
+                {
+                    "delta": {"role": "assistant", "content": "CARDINALIDADE OK"},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
 @pytest.mark.asyncio
 async def test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoint(
     tmp_path, monkeypatch
@@ -1504,6 +1553,64 @@ async def test_real_agy_choice_can_continue_through_tool_and_different_checkpoin
         if event.event_type is AgentEventType.PIPELINE_STEP
         and event.payload == {"step": "agent_run", "status": "completed"}
     ) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("user_request", "expected_calls"),
+    [
+        ("Chame ferramenta_simples exatamente uma vez neste turno.", ["A"]),
+        ("Chame ferramenta_simples exatamente duas vezes neste turno.", ["A", "B"]),
+    ],
+)
+async def test_real_agy_enforces_explicit_local_tool_cardinality_without_overblocking(
+    tmp_path, monkeypatch, user_request, expected_calls
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _DuplicateLocalToolAttemptRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    tool_calls = []
+
+    def ferramenta_simples(value: str) -> dict:
+        tool_calls.append(value)
+        return {"ok": True, "value": value}
+
+    context = AgentInputContext(
+        workspace_id="harness-explicit-cardinality",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message=user_request,
+        tools=[ferramenta_simples],
+        metadata={"system_prompt": "Siga a contagem explícita do usuário e finalize."},
+    )
+    events = []
+
+    async for event in runtime.stream_run(context):
+        events.append(event)
+
+    assert tool_calls == expected_calls
+    assert sum(
+        1
+        for event in events
+        if event.event_type is AgentEventType.TOOL_CALL
+        and event.payload.get("tool_name") == "ferramenta_simples"
+    ) == len(expected_calls)
+    messages = [
+        event.payload.get("text")
+        for event in events
+        if event.event_type is AgentEventType.MESSAGE
+    ]
+    assert all("Tool cardinality guard:" not in str(message) for message in messages)
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "CARDINALIDADE OK"
+        for event in events
+    )
 
 
 class _PromptDirectedDeepAnalysisRouter:
