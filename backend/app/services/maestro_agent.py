@@ -113,6 +113,23 @@ def _explicit_hitl_questions(message: Optional[str]) -> tuple[str, ...]:
     return tuple(questions)
 
 
+def _explicit_hitl_call_limits(
+    message: Optional[str], questions: tuple[str, ...]
+) -> dict[str, int]:
+    """Extract explicit replay cardinality for quoted HITL questions."""
+    limits = {question: 1 for question in questions}
+    text = message or ""
+    identical_replay = re.search(
+        r"\bsegunda\s+chamada\s+(?:a|à|de)\s+`?ask_question`?"
+        r"[^.;\n]{0,120}\bmesma\s+pergunta\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if identical_replay and len(questions) == 1:
+        limits[questions[0]] = 2
+    return limits
+
+
 def _is_retryable_system_error_step(step: Any) -> bool:
     status = getattr(step, "status", None)
     status_value = getattr(status, "value", status)
@@ -752,6 +769,9 @@ class WorkspaceAgentRuntime:
             context.user_message, local_tool_names
         )
         explicit_hitl_questions = _explicit_hitl_questions(context.user_message)
+        explicit_hitl_call_limits = _explicit_hitl_call_limits(
+            context.user_message, explicit_hitl_questions
+        )
         allowed_local_tool_calls: dict[str, int] = {}
         realized_local_tool_call_ids: dict[str, set[str]] = {}
         pending_local_tool_results: dict[str, AgentEvent] = {}
@@ -837,9 +857,15 @@ class WorkspaceAgentRuntime:
                     )
             if turn_control is not None:
                 answered_questions = set(turn_control.answered_interaction_questions())
-                for question in explicit_hitl_questions:
+                for question, required_count in explicit_hitl_call_limits.items():
                     if question not in answered_questions:
                         unmet.append(f'ask the HITL question "{question}"')
+                    realized_count = turn_control.interaction_call_count(question)
+                    if realized_count < required_count:
+                        unmet.append(
+                            f'call ask_question for "{question}" '
+                            f'{required_count - realized_count} more time(s)'
+                        )
             return unmet
 
         def release_unrealized_local_tool_reservations() -> None:

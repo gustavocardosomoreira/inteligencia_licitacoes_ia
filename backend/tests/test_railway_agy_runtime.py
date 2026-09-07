@@ -1233,6 +1233,38 @@ class _MalformedReplayThenEmptyOutputRouter(_MalformedReplayCheckpointRouter):
             return
 
 
+class _PrematureIdenticalReplayTerminalRouter(_RetryingChoiceCheckpointRouter):
+    """Provider stops after the first answer although an identical replay was requested."""
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        call_number = len(self.calls)
+        if call_number == 1:
+            yield self._question_chunk("call-question-first")
+            return
+        if call_number == 2:
+            yield {
+                "choices": [
+                    {
+                        "delta": {"role": "assistant", "content": "A2: Rapidez"},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+            return
+        if call_number == 3:
+            yield self._question_chunk("call-question-replayed")
+            return
+        yield {
+            "choices": [
+                {
+                    "delta": {"role": "assistant", "content": "REPLAY OK"},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
 class _MultiStageChoiceCheckpointRouter:
     """Provider double for A -> tool -> different B -> final in one live turn."""
 
@@ -1636,6 +1668,52 @@ async def test_real_agy_choice_recovers_when_replay_faults_end_in_empty_model_ou
         for event in events
     )
     assert router.empty_output_seen is True
+
+
+@pytest.mark.asyncio
+async def test_real_agy_continues_until_explicit_identical_hitl_replay_occurs(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _PrematureIdenticalReplayTerminalRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    control = TurnControl("harness-hitl-replay-count", "turn-hitl-replay-count")
+    context = AgentInputContext(
+        workspace_id="harness-hitl-replay-count",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message=(
+            'Primeiro use HITL para perguntar exatamente "Qual prioridade?" com as opções '
+            '"Rapidez" e "Precisão". Depois faça uma SEGUNDA chamada a ask_question com '
+            'EXATAMENTE a mesma pergunta e as mesmas opções. Em seguida responda somente REPLAY OK.'
+        ),
+        metadata={"system_prompt": "Execute toda a sequência solicitada."},
+    )
+    events = []
+
+    async def run_turn():
+        async for event in runtime.stream_run(context, turn_control=control):
+            events.append(event)
+            if event.event_type is AgentEventType.CHECKPOINT:
+                assert await control.answer(
+                    event.payload["checkpoint_id"], selected_option_ids=["1"]
+                ) is True
+
+    await asyncio.wait_for(run_turn(), timeout=15)
+
+    assert control.interaction_call_count("Qual prioridade?") == 2
+    public_messages = [
+        event.payload.get("text")
+        for event in events
+        if event.event_type is AgentEventType.MESSAGE
+    ]
+    assert "REPLAY OK" in public_messages
+    assert "A2: Rapidez" not in public_messages
 
 
 @pytest.mark.asyncio

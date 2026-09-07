@@ -1357,7 +1357,13 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         setIsRunning(true);
         const state = useWorkspaceStore.getState();
         const threadId = state.activeThreadId;
-        const turnId = findLiveTurnId(state.threads, threadId);
+        const thread = state.threads.find((item) => item.id === threadId);
+        const checkpointTurnId = thread?.checkpointData?.checkpoint_id === checkpointId
+          ? thread.checkpointData.turn_id
+          : null;
+        const turnId = findLiveTurnId(state.threads, threadId)
+          || checkpointTurnId
+          || activeStreamTurnIdRef.current;
         if (!turnId) {
           throw new Error(
             'A interação não está mais ativa. Inicie uma nova análise para continuar.'

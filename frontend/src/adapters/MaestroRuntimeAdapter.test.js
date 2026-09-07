@@ -696,6 +696,48 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     expect(state.threads[0].analysisStatus).toBe('analisando');
   });
 
+  it('resumes a live checkpoint when the turn projection is temporarily missing', async () => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'conversation-racing-checkpoint',
+      checkpointData: null,
+      analysisStatus: 'idle',
+      threads: [{
+        id: 'conversation-racing-checkpoint',
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        checkpointData: {
+          checkpoint_id: 'checkpoint-racing',
+          turn_id: 'turn-racing',
+        },
+        analysisStatus: 'checkpoint',
+      }],
+    });
+    global.fetch.mockImplementation(async (url) => {
+      if (String(url).endsWith('/turns/turn-racing/input')) {
+        return { ok: true, json: async () => ({ status: 'accepted', turn_id: 'turn-racing' }) };
+      }
+      return { ok: true, json: async () => ({ messages: [], activity: [], turns: [] }) };
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-racing',
+      apiBase: 'http://test-api',
+    }));
+    await act(async () => {
+      await result.current.resumeCheckpoint('checkpoint-racing', {
+        selectedOptionIds: ['fast'],
+      });
+    });
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://test-api/workspace/ws-racing/turns/turn-racing/input',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(useWorkspaceStore.getState().threads[0].checkpointData).toBeNull();
+  });
+
   it('keeps an accepted checkpoint closed when the original stream delivers the answer', async () => {
     useWorkspaceStore.setState({
       activeThreadId: 'conversation-hitl',
