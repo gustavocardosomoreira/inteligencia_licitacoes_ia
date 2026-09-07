@@ -1070,6 +1070,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         const checkpointData = latestCheckpoint?.metadata?.checkpoint_id
           ? {
               checkpoint_id: latestCheckpoint.metadata.checkpoint_id,
+              turn_id: latestCheckpoint.turn_id,
               pergunta: latestCheckpoint.summary,
               opcoes: latestCheckpoint.metadata.options || [],
             }
