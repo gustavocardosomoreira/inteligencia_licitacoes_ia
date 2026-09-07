@@ -415,7 +415,12 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
             Pular
           </button>
           <button
-            onClick={() => onAction(selectedOption, selectedOption === 'apenas_100' ? 'ALTO' : null, customText)}
+            onClick={() => onAction(
+              selectedOption,
+              selectedOption === 'apenas_100' ? 'ALTO' : null,
+              customText,
+              checkpointData,
+            )}
             className="codex-pill-btn interactive-btn"
             style={{ padding: '8px 18px', minHeight: '36px', fontSize: '12px', fontWeight: '600', backgroundColor: '#0284c7', color: '#fff', border: 'none' }}
           >
@@ -823,18 +828,29 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     await onNewMessage(userText);
   };
 
-  const handleHitlAction = (decisao, apenasPotencial = null, customText = null) => {
+  const handleHitlAction = async (
+    decisao,
+    apenasPotencial = null,
+    customText = null,
+    renderedCheckpoint = checkpointData,
+  ) => {
     const freeText = customText && typeof customText === 'string' && customText.trim() ? customText.trim() : null;
 
-    if (checkpointData?.checkpoint_id && typeof resumeCheckpoint === 'function') {
-      void resumeCheckpoint(
-        checkpointData.checkpoint_id,
+    if (renderedCheckpoint?.checkpoint_id && typeof resumeCheckpoint === 'function') {
+      const result = await resumeCheckpoint(
+        renderedCheckpoint.checkpoint_id,
         freeText
           ? { freeformResponse: freeText }
           : { selectedOptionIds: [decisao] },
+        {
+          turnId: renderedCheckpoint.turn_id,
+          workspaceId: currentWorkspace?.id,
+        },
       );
+      if (result?.status === 'accepted') setIsQuestionModalOpen(false);
+      return;
     } else {
-      respondCheckpoint({
+      await respondCheckpoint({
         acao: decisao,
         apenas_potencial: apenasPotencial,
         mensagem_livre: freeText

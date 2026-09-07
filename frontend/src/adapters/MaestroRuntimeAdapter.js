@@ -1351,18 +1351,24 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   );
 
   const resumeCheckpoint = useCallback(
-    async (checkpointId, userChoice) => {
-      if (!workspaceId) return;
-
+    async (checkpointId, userChoice, checkpointContext = {}) => {
       try {
-        setIsRunning(true);
         const state = useWorkspaceStore.getState();
+        const targetWorkspaceId = checkpointContext.workspaceId
+          || workspaceId
+          || state.currentWorkspace?.id;
+        if (!targetWorkspaceId) {
+          throw new Error('O workspace da interação não está mais ativo.');
+        }
+
+        setIsRunning(true);
         const threadId = state.activeThreadId;
         const thread = state.threads.find((item) => item.id === threadId);
         const checkpointTurnId = thread?.checkpointData?.checkpoint_id === checkpointId
           ? thread.checkpointData.turn_id
           : null;
-        const turnId = findLiveTurnId(state.threads, threadId)
+        const turnId = checkpointContext.turnId
+          || findLiveTurnId(state.threads, threadId)
           || checkpointTurnId
           || activeStreamTurnIdRef.current;
         if (!turnId) {
@@ -1371,7 +1377,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           );
         }
 
-        const res = await fetch(`${apiBase}/workspace/${workspaceId}/turns/${turnId}/input`, {
+        const res = await fetch(`${apiBase}/workspace/${targetWorkspaceId}/turns/${turnId}/input`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(buildCheckpointInputPayload(checkpointId, userChoice))
@@ -1408,7 +1414,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             analysisStatus: 'analisando',
           });
           setIsRunning(true);
-          return;
+          return payload;
         }
 
         throw new Error(
@@ -1423,6 +1429,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
           analysisMessage: err.message || 'Não foi possível retomar a análise.',
         });
         setIsRunning(false);
+        return null;
       }
     },
     [workspaceId, apiBase, updateThreadState]

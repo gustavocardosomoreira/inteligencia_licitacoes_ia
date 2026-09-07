@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { AgentChatWindow, activityForAssistantMessage } from './AgentChatWindow';
 
 describe('activityForAssistantMessage', () => {
@@ -60,6 +60,7 @@ vi.mock('@assistant-ui/react', () => ({
 describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite)', () => {
   beforeEach(() => {
     mockOnNewMessage.mockClear();
+    mockAdapterData.resumeCheckpoint = undefined;
     mockAdapterState.activity = null;
     mockAdapterState.turns = null;
     window.innerWidth = 1024;
@@ -555,6 +556,45 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     
     expect(failedLabel).toBeDefined();
     expect(stoppedLabel).toBeDefined();
+  });
+
+  it('submits the exact checkpoint snapshot before closing the HITL modal', async () => {
+    const resumeCheckpoint = vi.fn().mockResolvedValue({
+      status: 'accepted',
+      turn_id: 'turn-hitl',
+    });
+    mockAdapterData.resumeCheckpoint = resumeCheckpoint;
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'idle',
+      checkpointData: null,
+      activeThreadId: 'conversation-hitl',
+      threads: [{
+        id: 'conversation-hitl',
+        messages: [],
+        thoughts: [],
+        turns: [],
+        analysisStatus: 'checkpoint',
+        checkpointData: {
+          checkpoint_id: 'checkpoint-hitl',
+          turn_id: 'turn-hitl',
+          pergunta: 'Qual prioridade?',
+          opcoes: [{ id: 'fast', label: 'Rapidez' }],
+        },
+      }],
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const modal = screen.getByTestId('agy-question-modal-overlay');
+    fireEvent.click(screen.getByText('Confirmar Decisão'));
+
+    expect(resumeCheckpoint).toHaveBeenCalledWith(
+      'checkpoint-hitl',
+      { selectedOptionIds: ['fast'] },
+      { turnId: 'turn-hitl', workspaceId: 'ws-123' },
+    );
+    await waitFor(() => expect(modal.isConnected).toBe(false));
   });
 
   it('does not mark a completed historical pill as streaming while a new turn has no id yet', () => {

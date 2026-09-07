@@ -738,6 +738,50 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     expect(useWorkspaceStore.getState().threads[0].checkpointData).toBeNull();
   });
 
+  it('resumes from the checkpoint context rendered by the modal', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: null,
+      activeThreadId: 'conversation-stale-projection',
+      threads: [{
+        id: 'conversation-stale-projection',
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        checkpointData: { checkpoint_id: 'checkpoint-rendered' },
+        analysisStatus: 'checkpoint',
+      }],
+    });
+    global.fetch.mockImplementation(async (url) => {
+      if (String(url).endsWith('/turns/turn-rendered/input')) {
+        return {
+          ok: true,
+          json: async () => ({ status: 'accepted', turn_id: 'turn-rendered' }),
+        };
+      }
+      return { ok: true, json: async () => ({ messages: [], activity: [], turns: [] }) };
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: null,
+      apiBase: 'http://test-api',
+    }));
+    let accepted;
+    await act(async () => {
+      accepted = await result.current.resumeCheckpoint(
+        'checkpoint-rendered',
+        { selectedOptionIds: ['fast'] },
+        { workspaceId: 'ws-rendered', turnId: 'turn-rendered' },
+      );
+    });
+
+    expect(accepted).toMatchObject({ status: 'accepted', turn_id: 'turn-rendered' });
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://test-api/workspace/ws-rendered/turns/turn-rendered/input',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
   it('keeps an accepted checkpoint closed when the original stream delivers the answer', async () => {
     useWorkspaceStore.setState({
       activeThreadId: 'conversation-hitl',
