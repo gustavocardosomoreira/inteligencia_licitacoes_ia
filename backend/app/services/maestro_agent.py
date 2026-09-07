@@ -202,6 +202,46 @@ def _empty_hitl_recovery_prompt(turn_control: TurnControl) -> str:
     )
 
 
+def _strip_internal_hitl_answer_prefix(
+    text: str,
+    turn_control: TurnControl | None,
+) -> str:
+    """Remove AGY's internal accepted-answer prefix from public model text.
+
+    After an ``ask_question`` replay, the harness can prepend the accepted
+    interaction result (for example ``R1: Rapidez —``) to the actual model
+    response.  That prefix is protocol output, not assistant content.
+    """
+    if not text or turn_control is None:
+        return text
+
+    accepted = turn_control.latest_answered_interaction()
+    if accepted is None:
+        return text
+
+    selected_labels = [
+        accepted["options"][index]
+        for index in accepted["selected_option_indexes"]
+        if 0 <= index < len(accepted["options"])
+    ]
+    answers = []
+    if selected_labels:
+        answers.append(", ".join(selected_labels))
+    freeform = str(accepted.get("freeform_response") or "").strip()
+    if freeform:
+        answers.append(freeform)
+
+    for answer in answers:
+        match = re.match(
+            rf"^\s*[AR]\d+:\s*{re.escape(answer)}(?:\s*[—–-]\s*|\s*$)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            return text[match.end():].lstrip()
+    return text
+
+
 def _proves_system_error_recovery(step: Any) -> bool:
     """Return whether a post-error step proves the harness recovered.
 
@@ -1276,11 +1316,17 @@ class WorkspaceAgentRuntime:
                                                     pending_system_error = False
                                                     system_error_recovery_deadline = None
                                                 for event in events_for_stream_step(step):
-                                                    if (
-                                                        event.event_type is AgentEventType.MESSAGE
-                                                        and unmet_explicit_turn_obligations()
-                                                    ):
-                                                        continue
+                                                    if event.event_type is AgentEventType.MESSAGE:
+                                                        text = str(event.payload.get("text", ""))
+                                                        public_text = _strip_internal_hitl_answer_prefix(
+                                                            text,
+                                                            turn_control,
+                                                        )
+                                                        if not public_text:
+                                                            continue
+                                                        event.payload["text"] = public_text
+                                                        if unmet_explicit_turn_obligations():
+                                                            continue
                                                     await turn_control.publish_event(event)
 
                                             if not should_recover:

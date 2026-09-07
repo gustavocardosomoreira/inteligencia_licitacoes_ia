@@ -27,6 +27,7 @@ from app.services.maestro_agent import (
     AgentStorageConfigurationError,
     MaestroAgentService,
     WorkspaceAgentRuntime,
+    _strip_internal_hitl_answer_prefix,
     default_sdk_storage_path,
     validate_agy_storage_configuration,
 )
@@ -73,6 +74,25 @@ class _ContractRouter:
     async def ainvoke(self, messages, **kwargs):
         self.calls.append((messages, kwargs))
         return AIMessage(content="bridge inference ok")
+
+
+def test_internal_hitl_answer_prefix_is_removed_from_terminal_model_text():
+    control = SimpleNamespace(
+        latest_answered_interaction=lambda: {
+            "question": "Qual prioridade?",
+            "options": ["Rapidez", "Precisão"],
+            "is_multi_select": False,
+            "selected_option_indexes": [0],
+            "freeform_response": "",
+        }
+    )
+
+    assert (
+        _strip_internal_hitl_answer_prefix("R1: Rapidez — REPLAY OK", control)
+        == "REPLAY OK"
+    )
+    assert _strip_internal_hitl_answer_prefix("R1: Rapidez", control) == ""
+    assert _strip_internal_hitl_answer_prefix("REPLAY OK", control) == "REPLAY OK"
 
 
 class _HarnessResponse:
