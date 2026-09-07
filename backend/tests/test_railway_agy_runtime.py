@@ -27,6 +27,7 @@ from app.services.maestro_agent import (
     AgentStorageConfigurationError,
     MaestroAgentService,
     WorkspaceAgentRuntime,
+    _is_retryable_hitl_validation_message,
     _strip_internal_hitl_answer_prefix,
     default_sdk_storage_path,
     validate_agy_storage_configuration,
@@ -93,6 +94,18 @@ def test_internal_hitl_answer_prefix_is_removed_from_terminal_model_text():
     )
     assert _strip_internal_hitl_answer_prefix("R1: Rapidez", control) == ""
     assert _strip_internal_hitl_answer_prefix("REPLAY OK", control) == "REPLAY OK"
+
+
+def test_replay_tool_action_validation_error_is_recoverable_only_with_exact_markers():
+    assert _is_retryable_hitl_validation_message(
+        "InputValidationError: toolAction required in tool call - please retry."
+    )
+    assert not _is_retryable_hitl_validation_message(
+        "InputValidationError: toolAction missing from request."
+    )
+    assert not _is_retryable_hitl_validation_message(
+        "toolAction required in tool call"
+    )
 
 
 class _HarnessResponse:

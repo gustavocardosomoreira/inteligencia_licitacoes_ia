@@ -141,6 +141,11 @@ def _is_retryable_system_error_step(step: Any) -> bool:
 
 def _is_retryable_hitl_validation_message(message: str) -> bool:
     normalized = message.lower()
+    if all(
+        marker in normalized
+        for marker in ("inputvalidationerror", "toolaction", "required in tool call")
+    ):
+        return True
     if "invalid tool call" not in normalized:
         return False
     if (
