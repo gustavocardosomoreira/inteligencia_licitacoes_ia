@@ -523,6 +523,8 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
 
   afterEach(() => {
     Object.assign(mockAdapterData, originalMockData);
+    mockAdapterState.activity = null;
+    mockAdapterState.turns = null;
     cleanup();
   });
 
@@ -610,6 +612,59 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
       { turnId: 'turn-hitl', workspaceId: 'ws-123' },
     );
     await waitFor(() => expect(modal.isConnected).toBe(false));
+  });
+
+  it('recovers pending HITL identity from canonical activity when checkpoint projection lost it', async () => {
+    const resumeCheckpoint = vi.fn().mockResolvedValue({
+      status: 'accepted',
+      turn_id: 'turn-activity-hitl',
+    });
+    mockAdapterData.resumeCheckpoint = resumeCheckpoint;
+    mockAdapterState.activity = [{
+      id: 'checkpoint-activity',
+      turn_id: 'turn-activity-hitl',
+      event_type: 'checkpoint',
+      status: 'awaiting_input',
+      summary: 'Qual prioridade?',
+      metadata: {
+        checkpoint_id: 'checkpoint-from-activity',
+        options: [
+          { id: '1', label: 'Rapidez' },
+          { id: '2', label: 'Precisão' },
+        ],
+      },
+    }];
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'checkpoint',
+      checkpointData: {
+        pergunta: 'Qual prioridade?',
+        opcoes: [
+          { id: '1', label: 'Rapidez' },
+          { id: '2', label: 'Precisão' },
+        ],
+      },
+      activeThreadId: 'conversation-activity-hitl',
+      threads: [{
+        id: 'conversation-activity-hitl',
+        messages: [],
+        thoughts: [],
+        turns: [],
+        analysisStatus: 'checkpoint',
+        checkpointData: null,
+      }],
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    fireEvent.click(screen.getByText('Confirmar Decisão'));
+
+    expect(resumeCheckpoint).toHaveBeenCalledWith(
+      'checkpoint-from-activity',
+      { selectedOptionIds: ['1'] },
+      { turnId: 'turn-activity-hitl', workspaceId: 'ws-123' },
+    );
+    await waitFor(() => expect(screen.queryByTestId('agy-question-modal-overlay')).toBeNull());
   });
 
   it('does not mark a completed historical pill as streaming while a new turn has no id yet', () => {

@@ -671,7 +671,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const analysisStatus = activeThread?.analysisStatus || globalAnalysisStatus;
   const analysisProgress = activeThread?.analysisProgress || globalAnalysisProgress;
   const analysisMessage = activeThread?.analysisMessage || globalAnalysisMessage;
-  const checkpointData = activeThread?.checkpointData || globalCheckpointData;
+  const projectedCheckpointData = activeThread?.checkpointData || globalCheckpointData;
 
   const showThinking = useWorkspaceStore((state) => state.showThinking);
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
@@ -690,6 +690,25 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     cancelTurn,
     resumeCheckpoint,
   } = adapter;
+
+  const pendingCheckpointActivity = Array.isArray(activity)
+    ? [...activity].reverse().find((item) => (
+        item?.event_type === 'checkpoint'
+        && item?.status === 'awaiting_input'
+        && item?.metadata?.checkpoint_id
+      ))
+    : null;
+  const activityCheckpointData = pendingCheckpointActivity
+    ? {
+        checkpoint_id: pendingCheckpointActivity.metadata.checkpoint_id,
+        turn_id: pendingCheckpointActivity.turn_id,
+        pergunta: pendingCheckpointActivity.summary,
+        opcoes: pendingCheckpointActivity.metadata.options || [],
+      }
+    : null;
+  const checkpointData = projectedCheckpointData?.checkpoint_id
+    ? projectedCheckpointData
+    : activityCheckpointData || projectedCheckpointData;
 
   const handleCancelTurn = () => {
     if (typeof cancelTurn === 'function') {
