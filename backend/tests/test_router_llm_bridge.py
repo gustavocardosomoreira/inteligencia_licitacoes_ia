@@ -62,6 +62,54 @@ def test_models_and_non_stream_completion_use_openai_contract():
         assert router.seen_messages[0].content == "Oi"
 
 
+def test_tool_schema_types_are_normalized_for_openai_providers():
+    class OptionsRouter(FakeRouter):
+        def __init__(self):
+            super().__init__()
+            self.seen_options = None
+
+        async def ainvoke(self, messages, **options):
+            self.seen_messages = messages
+            self.seen_options = options
+            return {
+                "choices": [{
+                    "message": {"role": "assistant", "content": "OK"},
+                    "finish_reason": "stop",
+                }],
+            }
+
+    router = OptionsRouter()
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "salvar_aprendizado",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "categoria": {"type": "STRING"},
+                    "quantidade": {"type": "INTEGER"},
+                    "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
+                },
+            },
+        },
+    }]
+
+    with RouterLLMBridge(router=router) as bridge:
+        status, _, _ = _request(f"{bridge.base_url}/chat/completions", {
+            "messages": [{"role": "user", "content": "Oi"}],
+            "tools": tools,
+        })
+
+    assert status == 200
+    assert router.seen_options["tools"][0]["type"] == "function"
+    schema = router.seen_options["tools"][0]["function"]["parameters"]
+    assert schema["type"] == "object"
+    assert schema["properties"]["categoria"]["type"] == "string"
+    assert schema["properties"]["quantidade"]["type"] == "integer"
+    assert schema["properties"]["tags"]["type"] == "array"
+    assert schema["properties"]["tags"]["items"]["type"] == "string"
+
+
 def test_stream_preserves_reasoning_tool_fragments_finish_reason_and_usage():
     with RouterLLMBridge(router=FakeRouter()) as bridge:
         status, headers, body = _request(f"{bridge.base_url}/chat/completions", {

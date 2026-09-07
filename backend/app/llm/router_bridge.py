@@ -18,6 +18,17 @@ from typing import Any, Callable, Dict, Optional
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 
+_JSON_SCHEMA_TYPE_NAMES = {
+    "STRING": "string",
+    "NUMBER": "number",
+    "INTEGER": "integer",
+    "BOOLEAN": "boolean",
+    "ARRAY": "array",
+    "OBJECT": "object",
+    "NULL": "null",
+}
+
+
 def _message_from_openai(message: Dict[str, Any]):
     role = message.get("role", "user")
     content = message.get("content", "")
@@ -48,13 +59,57 @@ def _message_from_openai(message: Dict[str, Any]):
     return HumanMessage(content=content)
 
 
+def _normalize_json_schema_types(value: Any) -> Any:
+    if isinstance(value, dict):
+        normalized = {}
+        for key, item in value.items():
+            if key == "type" and isinstance(item, str):
+                normalized[key] = _JSON_SCHEMA_TYPE_NAMES.get(item, item)
+            elif key == "type" and isinstance(item, list):
+                normalized[key] = [
+                    _JSON_SCHEMA_TYPE_NAMES.get(entry, entry)
+                    if isinstance(entry, str)
+                    else _normalize_json_schema_types(entry)
+                    for entry in item
+                ]
+            else:
+                normalized[key] = _normalize_json_schema_types(item)
+        return normalized
+    if isinstance(value, list):
+        return [_normalize_json_schema_types(item) for item in value]
+    return value
+
+
+def _normalize_tool_schemas(tools: Any) -> Any:
+    if not isinstance(tools, list):
+        return tools
+    normalized_tools = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            normalized_tools.append(tool)
+            continue
+        normalized_tool = dict(tool)
+        function = tool.get("function")
+        if isinstance(function, dict):
+            normalized_function = dict(function)
+            parameters = function.get("parameters")
+            if isinstance(parameters, (dict, list)):
+                normalized_function["parameters"] = _normalize_json_schema_types(parameters)
+            normalized_tool["function"] = normalized_function
+        normalized_tools.append(normalized_tool)
+    return normalized_tools
+
+
 def _router_kwargs(request: Dict[str, Any]) -> Dict[str, Any]:
     """Forward the provider-neutral completion options supported by RouterLLM."""
-    return {
+    options = {
         key: request[key]
         for key in ("tools", "tool_choice", "temperature", "top_p", "max_tokens", "stop", "response_format")
         if key in request
     }
+    if "tools" in options:
+        options["tools"] = _normalize_tool_schemas(options["tools"])
+    return options
 
 
 def _jsonable(value: Any) -> Any:
