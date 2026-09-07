@@ -876,13 +876,34 @@ class WorkspaceAgentRuntime:
                 )
 
         def explicit_turn_continuation_prompt(unmet: list[str]) -> str:
+            accepted_state = ""
+            if turn_control is not None:
+                accepted = turn_control.latest_answered_interaction()
+                if accepted is not None:
+                    selected_indexes = accepted.get("selected_option_indexes") or []
+                    options = accepted.get("options") or []
+                    selected_labels = [
+                        options[index]
+                        for index in selected_indexes
+                        if isinstance(index, int) and 0 <= index < len(options)
+                    ]
+                    accepted_state = (
+                        " Latest accepted HITL state: "
+                        f"question={accepted.get('question')!r}; "
+                        f"selected={selected_labels!r}; "
+                        f"freeform={accepted.get('freeform_response', '')!r}."
+                    )
             return (
                 "Continue the same user turn. The previous model output ended the turn "
                 "before all explicitly requested steps were completed, so it must not be "
                 "treated as the final assistant answer. Preserve every already accepted HITL "
                 "answer and every tool call already completed. Remaining required steps: "
                 + "; ".join(unmet)
-                + ". Continue the original request now. An ask_question result such as "
+                + ". Original user request: "
+                + (context.user_message or "")
+                + "."
+                + accepted_state
+                + " Continue the original request now. An ask_question result such as "
                 "A1:/A2: is internal interaction output, not the final assistant response."
             )
 

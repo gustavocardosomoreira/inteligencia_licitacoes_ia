@@ -1409,6 +1409,35 @@ class _PrematurePostHitlTerminalRouter(_MultiStageChoiceCheckpointRouter):
         }
 
 
+class _ContextDependentPrematurePostHitlRouter(_PrematurePostHitlTerminalRouter):
+    """Railway double that only progresses when recovery restates live turn state."""
+
+    async def astream_raw(self, messages, **_kwargs):
+        next_call = len(self.calls) + 1
+        if next_call == 3:
+            message_text = "\n".join(
+                str(getattr(message, "content", "")) for message in messages
+            )
+            if (
+                "Original user request:" not in message_text
+                or "Latest accepted HITL state:" not in message_text
+                or "Qual prioridade?" not in message_text
+                or "Rapidez" not in message_text
+            ):
+                self.calls.append(messages)
+                yield {
+                    "choices": [
+                        {
+                            "delta": {"role": "assistant", "content": "A1: Rapidez"},
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+                return
+        async for chunk in super().astream_raw(messages, **_kwargs):
+            yield chunk
+
+
 class _RepeatedPostToolPrematureTerminalRouter(_MultiStageChoiceCheckpointRouter):
     """Railway double that needs more explicit continuations after real tool progress."""
 
@@ -1782,7 +1811,11 @@ async def test_real_agy_choice_can_continue_through_tool_and_different_checkpoin
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "router_cls",
-    [_PrematurePostHitlTerminalRouter, _RepeatedPostToolPrematureTerminalRouter],
+    [
+        _PrematurePostHitlTerminalRouter,
+        _ContextDependentPrematurePostHitlRouter,
+        _RepeatedPostToolPrematureTerminalRouter,
+    ],
 )
 async def test_real_agy_recovers_premature_terminal_until_explicit_same_turn_steps_finish(
     tmp_path, monkeypatch, router_cls
