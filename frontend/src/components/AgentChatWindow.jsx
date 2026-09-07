@@ -289,8 +289,15 @@ function SubagentInspector({ subagent, onClose }) {
  * AGY 2.0 Question Modal Dialog (Rendered on top of chat for HITL decisions).
  */
 function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
-  const [renderedCheckpoint, setRenderedCheckpoint] = useState(checkpointData || null);
-  const modalCheckpoint = checkpointData?.checkpoint_id ? checkpointData : renderedCheckpoint;
+  const renderedCheckpointRef = useRef(null);
+  if (checkpointData) {
+    renderedCheckpointRef.current = checkpointData;
+  } else if (!isOpen) {
+    renderedCheckpointRef.current = null;
+  }
+  const modalCheckpoint = checkpointData
+    ? checkpointData
+    : renderedCheckpointRef.current;
   const defaultOptions = [
     { id: 'expandir', label: 'Aceitar Parciais (50%+)', desc: 'Inclui itens análogos na amostragem legal do Art. 23' },
     { id: 'apenas_100', label: 'Manter Apenas MATCH 100%', desc: 'Descarta parciais e restringe a candidatos idênticos' },
@@ -309,14 +316,6 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
 
   const [selectedOption, setSelectedOption] = useState(dynamicOptions[0]?.id || 'expandir');
   const [customText, setCustomText] = useState('');
-
-  useEffect(() => {
-    if (checkpointData?.checkpoint_id) {
-      setRenderedCheckpoint(checkpointData);
-    } else if (!isOpen) {
-      setRenderedCheckpoint(null);
-    }
-  }, [checkpointData, isOpen]);
 
   useEffect(() => {
     setSelectedOption(dynamicOptions[0]?.id || 'expandir');
