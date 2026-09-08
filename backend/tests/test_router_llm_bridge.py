@@ -1,3 +1,4 @@
+import asyncio
 import json
 from urllib.request import Request, urlopen
 
@@ -93,10 +94,10 @@ def test_non_stream_reasoning_trace_does_not_duplicate_structured_visible_text()
         trace = bridge.reasoning_trace()
 
     assert status == 200
-    assert trace == [{
-        "reasoning": ["Plano. Chequei a ferramenta."],
-        "tool_call_ids": [],
-    }]
+    assert len(trace) == 1
+    assert isinstance(trace[0]["call_key"], str) and trace[0]["call_key"]
+    assert trace[0]["reasoning"] == ["Plano. Chequei a ferramenta."]
+    assert trace[0]["tool_call_ids"] == []
 
 
 def test_tool_schema_types_are_normalized_for_openai_providers():
@@ -191,6 +192,57 @@ def test_stream_forwards_reasoning_request_and_preserves_structured_reasoning_de
     assert router.seen_kwargs["reasoning"] == {"effort": "medium"}
     assert delta["reasoning_content"] == "Comparando opções."
     assert delta["reasoning_details"][1]["data"] == "opaque"
+
+
+@pytest.mark.asyncio
+async def test_stream_reasoning_listener_receives_delta_before_stream_finishes():
+    class SlowReasoningRouter(FakeRouter):
+        async def astream_raw(self, messages, **kwargs):
+            self.seen_messages = messages
+            self.seen_kwargs = kwargs
+            yield FakeChunk({"reasoning_content": "Primeiro delta. "})
+            await asyncio.sleep(0.25)
+            yield FakeChunk({"content": "Resposta"}, finish_reason="stop")
+
+    router = SlowReasoningRouter()
+    received = asyncio.Queue()
+    with RouterLLMBridge(router=router) as bridge:
+        bridge.set_reasoning_listener(
+            lambda call_key, text: received.put_nowait((call_key, text)),
+            loop=asyncio.get_running_loop(),
+        )
+        request_task = asyncio.create_task(asyncio.to_thread(
+            _request,
+            f"{bridge.base_url}/chat/completions",
+            {
+                "messages": [{"role": "user", "content": "Oi"}],
+                "stream": True,
+            },
+        ))
+
+        call_key, text = await asyncio.wait_for(received.get(), timeout=1)
+        assert isinstance(call_key, str) and call_key
+        assert text == "Primeiro delta. "
+        assert not request_task.done()
+
+        status, _, _ = await request_task
+        assert status == 200
+
+
+@pytest.mark.asyncio
+async def test_clear_reasoning_listener_invalidates_an_already_scheduled_delta():
+    received = []
+    bridge = RouterLLMBridge(router=FakeRouter())
+    bridge.set_reasoning_listener(
+        lambda call_key, text: received.append((call_key, text)),
+        loop=asyncio.get_running_loop(),
+    )
+
+    bridge._publish_reasoning_delta("call-stale", "late reasoning")
+    bridge.clear_reasoning_listener()
+    await asyncio.sleep(0)
+
+    assert received == []
 
 
 def test_provider_error_is_openai_error_envelope():

@@ -309,6 +309,9 @@ class RouterLLMBridge:
         self._reasoning_calls: list[Dict[str, Any]] = []
         self._reasoning_details_by_tool_call: Dict[str, list[Any]] = {}
         self._tool_reasoning_history: list[list[Any]] = []
+        self._reasoning_listener_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._reasoning_listener: Optional[Callable[[str, str], None]] = None
+        self._reasoning_listener_generation = 0
 
     @property
     def base_url(self) -> str:
@@ -342,6 +345,7 @@ class RouterLLMBridge:
         server, thread = self._server, self._thread
         self._server = None
         self._thread = None
+        self.clear_reasoning_listener()
         if server is not None:
             server.shutdown()
             server.server_close()
@@ -365,6 +369,62 @@ class RouterLLMBridge:
             "object": "list",
             "data": [{"id": self.model, "object": "model", "created": int(time.time()), "owned_by": "router"}],
         }
+
+    def set_reasoning_listener(
+        self,
+        listener: Callable[[str, str], None],
+        *,
+        loop: Optional[asyncio.AbstractEventLoop] = None,
+    ) -> None:
+        """Receive provider-visible reasoning deltas on the caller event loop.
+
+        AGY 0.1.x's local OpenAI harness drops provider extension fields such
+        as ``reasoning_content`` before they can become native ``Thought``
+        chunks.  The bridge already sees those deltas in real time, so expose
+        a process-private listener that lets the runtime adapt them back into
+        the existing AGY Thought primitive without widening the public agent
+        contract.  ``call_key`` identifies one provider model call so the
+        runtime can avoid replaying the same reasoning again at a later
+        tool/text boundary.
+        """
+        target_loop = loop or asyncio.get_running_loop()
+        with self._reasoning_lock:
+            self._reasoning_listener_generation += 1
+            self._reasoning_listener_loop = target_loop
+            self._reasoning_listener = listener
+
+    def clear_reasoning_listener(self) -> None:
+        with self._reasoning_lock:
+            self._reasoning_listener_generation += 1
+            self._reasoning_listener_loop = None
+            self._reasoning_listener = None
+
+    def _publish_reasoning_delta(self, call_key: str, text: str) -> None:
+        if not isinstance(text, str) or not text:
+            return
+        with self._reasoning_lock:
+            loop = self._reasoning_listener_loop
+            listener = self._reasoning_listener
+            generation = self._reasoning_listener_generation
+        if loop is None or listener is None or loop.is_closed():
+            return
+
+        def deliver_if_current() -> None:
+            with self._reasoning_lock:
+                is_current = (
+                    generation == self._reasoning_listener_generation
+                    and listener is self._reasoning_listener
+                    and loop is self._reasoning_listener_loop
+                )
+            if is_current:
+                listener(call_key, text)
+
+        try:
+            loop.call_soon_threadsafe(deliver_if_current)
+        except RuntimeError:
+            # The owning turn may have been cancelled while the provider
+            # thread was flushing its last SSE frame.
+            return
 
     def prepare_continuation_messages(
         self, messages: list[Dict[str, Any]]
@@ -419,6 +479,7 @@ class RouterLLMBridge:
         with self._reasoning_lock:
             return [
                 {
+                    "call_key": item["call_key"],
                     "reasoning": list(item["reasoning"]),
                     "tool_call_ids": list(item["tool_call_ids"]),
                 }
@@ -428,6 +489,7 @@ class RouterLLMBridge:
     def _record_reasoning_call(
         self,
         *,
+        call_key: str,
         reasoning: list[str],
         reasoning_details: list[Any],
         tool_call_ids: list[str],
@@ -445,6 +507,7 @@ class RouterLLMBridge:
             private_details.append(normalized)
         with self._reasoning_lock:
             self._reasoning_calls.append({
+                "call_key": call_key,
                 "reasoning": visible,
                 "tool_call_ids": ids,
             })
@@ -461,10 +524,12 @@ class RouterLLMBridge:
         return asyncio.run(invoke(messages, **_router_kwargs(request)))
 
     def complete(self, messages: list[Any], request: Dict[str, Any]) -> Dict[str, Any]:
+        call_key = uuid.uuid4().hex
         response = self._router_invoke(messages, request)
         message = _choice_message(response)
         visible_reasoning = message.get("reasoning_content")
         self._record_reasoning_call(
+            call_key=call_key,
             reasoning=(
                 [visible_reasoning]
                 if isinstance(visible_reasoning, str) and visible_reasoning
@@ -496,6 +561,7 @@ class RouterLLMBridge:
         return payload
 
     def write_stream(self, handler: _BridgeHandler, messages: list[Any], request: Dict[str, Any]) -> None:
+        call_key = uuid.uuid4().hex
         response_id = f"chatcmpl-{uuid.uuid4().hex}"
         model = request.get("model") or self.model
         handler.send_response(HTTPStatus.OK)
@@ -517,40 +583,33 @@ class RouterLLMBridge:
             "tool_call_ids": [],
         }
 
+        def process_chunk(chunk: Any) -> None:
+            payload = self._stream_payload(response_id, model, chunk)
+            delta = payload["choices"][0]["delta"]
+            visible_reasoning = delta.get("reasoning_content")
+            if isinstance(visible_reasoning, str) and visible_reasoning:
+                state["reasoning"].append(visible_reasoning)
+                self._publish_reasoning_delta(call_key, visible_reasoning)
+            details = delta.get("reasoning_details")
+            if isinstance(details, list):
+                state["reasoning_details"].extend(details)
+            for call in delta.get("tool_calls") or []:
+                if isinstance(call, dict) and isinstance(call.get("id"), str) and call["id"]:
+                    state["tool_call_ids"].append(call["id"])
+            state["finish_reason"] = (
+                payload["choices"][0].get("finish_reason") or state["finish_reason"]
+            )
+            state["usage"] = payload.get("usage") or state["usage"]
+            send(payload)
+
         async def consume() -> None:
             stream = self._router.astream_raw(messages, **_router_kwargs(request))
             if hasattr(stream, "__aiter__"):
                 async for chunk in stream:
-                    payload = self._stream_payload(response_id, model, chunk)
-                    delta = payload["choices"][0]["delta"]
-                    visible_reasoning = delta.get("reasoning_content")
-                    if isinstance(visible_reasoning, str) and visible_reasoning:
-                        state["reasoning"].append(visible_reasoning)
-                    details = delta.get("reasoning_details")
-                    if isinstance(details, list):
-                        state["reasoning_details"].extend(details)
-                    for call in delta.get("tool_calls") or []:
-                        if isinstance(call, dict) and isinstance(call.get("id"), str) and call["id"]:
-                            state["tool_call_ids"].append(call["id"])
-                    state["finish_reason"] = payload["choices"][0].get("finish_reason") or state["finish_reason"]
-                    state["usage"] = payload.get("usage") or state["usage"]
-                    send(payload)
+                    process_chunk(chunk)
             else:
                 for chunk in stream:
-                    payload = self._stream_payload(response_id, model, chunk)
-                    delta = payload["choices"][0]["delta"]
-                    visible_reasoning = delta.get("reasoning_content")
-                    if isinstance(visible_reasoning, str) and visible_reasoning:
-                        state["reasoning"].append(visible_reasoning)
-                    details = delta.get("reasoning_details")
-                    if isinstance(details, list):
-                        state["reasoning_details"].extend(details)
-                    for call in delta.get("tool_calls") or []:
-                        if isinstance(call, dict) and isinstance(call.get("id"), str) and call["id"]:
-                            state["tool_call_ids"].append(call["id"])
-                    state["finish_reason"] = payload["choices"][0].get("finish_reason") or state["finish_reason"]
-                    state["usage"] = payload.get("usage") or state["usage"]
-                    send(payload)
+                    process_chunk(chunk)
 
         try:
             asyncio.run(consume())
@@ -560,6 +619,7 @@ class RouterLLMBridge:
             handler.wfile.flush()
             return
         self._record_reasoning_call(
+            call_key=call_key,
             reasoning=state["reasoning"],
             reasoning_details=state["reasoning_details"],
             tool_call_ids=state["tool_call_ids"],

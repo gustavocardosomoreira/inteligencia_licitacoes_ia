@@ -23,6 +23,7 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import Base
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.llm.router_bridge import RouterLLMBridge
+from app.services import maestro_agent as maestro_agent_module
 from app.services.maestro_agent import (
     AgentStorageConfigurationError,
     MaestroAgentService,
@@ -1620,6 +1621,166 @@ class _ReasoningAcrossToolRouter:
         }
 
 
+class _DelayedReasoningAcrossToolRouter:
+    """Proves reasoning is emitted before the provider reaches a tool boundary."""
+
+    def __init__(self):
+        self.calls = []
+        self.first_tool_emitted = threading.Event()
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        if len(self.calls) == 1:
+            yield {
+                "choices": [{
+                    "delta": {
+                        "role": "assistant",
+                        "reasoning_content": "Raciocínio ainda em andamento. ",
+                    },
+                    "finish_reason": None,
+                }]
+            }
+            await asyncio.sleep(0.4)
+            self.first_tool_emitted.set()
+            yield self._tool_chunk("call-delayed-reasoning-tool", "A")
+            return
+
+        yield {
+            "choices": [{
+                "delta": {"role": "assistant", "content": "STREAM OK"},
+                "finish_reason": "stop",
+            }]
+        }
+
+    @staticmethod
+    def _tool_chunk(call_id, value):
+        return {
+            "choices": [{
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": "ferramenta_simples",
+                            "arguments": json.dumps({"value": value}),
+                        },
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }]
+        }
+
+
+class _ManualReasoningBridge:
+    """Small bridge seam for lifecycle tests that do not need HTTP."""
+
+    model = "router-maestro"
+    harness_base_url = "http://127.0.0.1:1"
+
+    def __init__(self):
+        self.listener = None
+        self.listener_set_count = 0
+        self.listener_clear_count = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        self.clear_reasoning_listener()
+
+    def set_reasoning_listener(self, listener, *, loop=None):
+        self.listener = listener
+        self.listener_set_count += 1
+
+    def clear_reasoning_listener(self):
+        self.listener = None
+        self.listener_clear_count += 1
+
+    def emit_reasoning(self, call_key, text):
+        if self.listener is not None:
+            self.listener(call_key, text)
+
+
+class _IdleReasoningResponse:
+    def __init__(self):
+        self.cancelled = asyncio.Event()
+
+    async def cancel(self):
+        self.cancelled.set()
+
+    @property
+    def chunks(self):
+        async def stream():
+            await self.cancelled.wait()
+            if False:
+                yield None
+
+        return stream()
+
+
+class _IdleReasoningAgent:
+    instances = []
+
+    def __init__(self, config):
+        self.config = config
+        self.conversation_id = config.conversation_id or "r" * 32
+        self.conversation = SimpleNamespace()
+        self.response = _IdleReasoningResponse()
+        self.instances.append(self)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return None
+
+    async def chat(self, _prompt):
+        return self.response
+
+
+class _NativeReasoningConversation:
+    async def receive_steps(self):
+        yield SimpleNamespace(
+            type="THINKING",
+            status="ACTIVE",
+            source="MODEL",
+            target="TARGET_USER",
+            thinking_delta="native reasoning",
+            trajectory_id="main",
+            step_index=0,
+        )
+        yield SimpleNamespace(
+            type="TEXT_RESPONSE",
+            status="DONE",
+            source="MODEL",
+            target="TARGET_USER",
+            content_delta="native answer",
+            trajectory_id="main",
+            step_index=1,
+        )
+
+
+class _NativeReasoningAgent(_IdleReasoningAgent):
+    def __init__(self, config):
+        super().__init__(config)
+        self.conversation = _NativeReasoningConversation()
+
+
+class _RecordingTurnControl(TurnControl):
+    def __init__(self, workspace_id, turn_id):
+        super().__init__(workspace_id, turn_id)
+        self.published = []
+        self.thought_published = asyncio.Event()
+
+    async def publish_event(self, event):
+        self.published.append(event)
+        if event.event_type is AgentEventType.THOUGHT:
+            self.thought_published.set()
+        await super().publish_event(event)
+
+
 @pytest.mark.asyncio
 async def test_real_agy_surfaces_reasoning_before_and_after_tool_boundary(tmp_path, monkeypatch):
     monkeypatch.setattr(
@@ -1686,6 +1847,135 @@ async def test_real_agy_surfaces_reasoning_before_and_after_tool_boundary(tmp_pa
         {"type": "reasoning.text", "text": "Vou consultar a ferramenta. "},
         {"type": "reasoning.encrypted", "data": "opaque-private"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_real_agy_reasoning_delta_arrives_before_delayed_tool_boundary(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _DelayedReasoningAcrossToolRouter()
+    runtime = WorkspaceAgentRuntime(router)
+
+    def ferramenta_simples(value: str) -> dict:
+        return {"ok": True, "value": value}
+
+    context = AgentInputContext(
+        workspace_id="harness-live-reasoning-tool",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Use ferramenta_simples uma vez e responda.",
+        tools=[ferramenta_simples],
+        metadata={"system_prompt": "Use a ferramenta solicitada e finalize."},
+    )
+
+    stream = runtime.stream_run(context).__aiter__()
+    events = []
+    while True:
+        event = await asyncio.wait_for(anext(stream), timeout=10)
+        events.append(event)
+        if event.event_type is AgentEventType.THOUGHT:
+            break
+
+    assert events[-1].payload.get("text") == "Raciocínio ainda em andamento. "
+    assert not router.first_tool_emitted.is_set()
+
+    async for event in stream:
+        events.append(event)
+
+    assert router.first_tool_emitted.is_set()
+    assert any(
+        event.event_type is AgentEventType.TOOL_CALL
+        for event in events
+    )
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "STREAM OK"
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_newer_agy_harness_uses_native_reasoning_without_bridge_fallback(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(maestro_agent_module, "_AGY_SDK_VERSION", "0.2.0")
+    bridge = _ManualReasoningBridge()
+    runtime = WorkspaceAgentRuntime(
+        _ContractRouter(),
+        bridge_factory=lambda **_kwargs: bridge,
+        agent_factory=_NativeReasoningAgent,
+    )
+    context = AgentInputContext(
+        workspace_id="harness-native-reasoning",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Responda usando o reasoning nativo.",
+        metadata={"system_prompt": "Finalize."},
+    )
+
+    events = [event async for event in runtime.stream_run(context)]
+
+    assert bridge.listener_set_count == 0
+    assert [
+        event.payload.get("text")
+        for event in events
+        if event.event_type is AgentEventType.THOUGHT
+    ] == ["native reasoning"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_turn_rejects_late_bridge_reasoning(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(maestro_agent_module, "_AGY_SDK_VERSION", "0.1.8")
+    bridge = _ManualReasoningBridge()
+    runtime = WorkspaceAgentRuntime(
+        _ContractRouter(),
+        bridge_factory=lambda **_kwargs: bridge,
+        agent_factory=_IdleReasoningAgent,
+    )
+    control = _RecordingTurnControl("harness-cancel-reasoning", "turn-cancel-reasoning")
+    context = AgentInputContext(
+        workspace_id="harness-cancel-reasoning",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Continue pensando até eu cancelar.",
+        metadata={"system_prompt": "Aguarde."},
+    )
+
+    collect_task = asyncio.create_task(
+        _collect(runtime.stream_run(context, turn_control=control))
+    )
+    await asyncio.wait_for(control.response_ready.wait(), timeout=1)
+    bridge.emit_reasoning("call-before-cancel", "before cancel")
+    await asyncio.wait_for(control.thought_published.wait(), timeout=1)
+
+    await control.cancel()
+    bridge.emit_reasoning("call-after-cancel", "after cancel")
+    await asyncio.wait_for(collect_task, timeout=1)
+
+    assert [
+        event.payload.get("text")
+        for event in control.published
+        if event.event_type is AgentEventType.THOUGHT
+    ] == ["before cancel"]
+    assert bridge.listener_clear_count >= 1
 
 
 @pytest.mark.asyncio

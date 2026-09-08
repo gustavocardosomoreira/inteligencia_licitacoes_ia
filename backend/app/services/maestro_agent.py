@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import tempfile
+from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Awaitable, Callable
@@ -65,6 +66,18 @@ _EXPLICIT_TOOL_COUNT_WORDS = {
     "dois": 2,
 }
 _TOOL_CARDINALITY_DENIAL_PREFIX = "Tool cardinality guard:"
+
+try:
+    _AGY_SDK_VERSION = package_version("google-antigravity")
+except PackageNotFoundError:
+    _AGY_SDK_VERSION = ""
+
+_AGY_BRIDGE_REASONING_FALLBACK_VERSIONS = frozenset({"0.1.8"})
+
+
+def _requires_bridge_reasoning_fallback() -> bool:
+    """Use the private fallback only for harness versions known to drop reasoning."""
+    return _AGY_SDK_VERSION in _AGY_BRIDGE_REASONING_FALLBACK_VERSIONS
 
 
 def _is_explicit_deep_analysis_request(message: Optional[str]) -> bool:
@@ -840,7 +853,70 @@ class WorkspaceAgentRuntime:
             })
         bridge = self._bridge_factory(router=inference, model="router-maestro")
         emitted_bridge_reasoning_calls: set[int] = set()
+        live_bridge_reasoning_calls: set[str] = set()
+        live_bridge_events: asyncio.Queue[AgentEvent] = asyncio.Queue()
+        bridge_publish_tasks: set[asyncio.Task] = set()
         native_reasoning_seen = False
+        accept_live_bridge_reasoning = True
+        reasoning_listener_active = False
+
+        def stop_live_bridge_reasoning() -> None:
+            """Close the bridge callback gate before a turn becomes terminal."""
+            nonlocal accept_live_bridge_reasoning, reasoning_listener_active
+            accept_live_bridge_reasoning = False
+            if not reasoning_listener_active:
+                return
+            clear_reasoning_listener = getattr(bridge, "clear_reasoning_listener", None)
+            if callable(clear_reasoning_listener):
+                clear_reasoning_listener()
+            reasoning_listener_active = False
+
+        def handle_live_bridge_reasoning(call_key: str, text: str) -> None:
+            """Adapt OpenRouter reasoning deltas back into AGY's Thought primitive.
+
+            The pinned AGY 0.1.x OpenAI harness drops provider reasoning
+            extensions before producing ``thinking_delta``.  Keep this as a
+            private compatibility fallback: native AGY thinking wins whenever
+            it exists, and once a subagent launch is accepted we wait for an
+            attributable AGY step boundary rather than guessing a child
+            trajectory for a provider request.
+            """
+            if (
+                not accept_live_bridge_reasoning
+                or native_reasoning_seen
+                or subagent_launch_requested
+                or (turn_control is not None and turn_control.cancel_requested)
+                or not isinstance(text, str)
+                or not text
+            ):
+                return
+            if isinstance(call_key, str) and call_key:
+                live_bridge_reasoning_calls.add(call_key)
+            event = self._event_for(agy_types.Thought(step_index=0, text=text))
+            event.payload.setdefault("trajectory_kind", "main")
+            if main_trajectory_id is not None:
+                event.payload.setdefault("trajectory_id", main_trajectory_id)
+            if turn_control is None:
+                live_bridge_events.put_nowait(event)
+                return
+
+            task = asyncio.create_task(turn_control.publish_event(event))
+            bridge_publish_tasks.add(task)
+
+            def consume_publish_result(done_task: asyncio.Task) -> None:
+                bridge_publish_tasks.discard(done_task)
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    done_task.result()
+
+            task.add_done_callback(consume_publish_result)
+
+        set_reasoning_listener = getattr(bridge, "set_reasoning_listener", None)
+        if callable(set_reasoning_listener) and _requires_bridge_reasoning_fallback():
+            set_reasoning_listener(
+                handle_live_bridge_reasoning,
+                loop=asyncio.get_running_loop(),
+            )
+            reasoning_listener_active = True
 
         def record_realized_local_tool_call(tool_name: str, call_id: Any) -> None:
             if (
@@ -998,6 +1074,12 @@ class WorkspaceAgentRuntime:
         def events_for_stream_step(step: Any) -> list[AgentEvent]:
             nonlocal main_trajectory_id, pending_subagent_launch, native_reasoning_seen
 
+            def bridge_trace_is_pending(index: int, item: dict[str, Any]) -> bool:
+                return (
+                    index not in emitted_bridge_reasoning_calls
+                    and item.get("call_key") not in live_bridge_reasoning_calls
+                )
+
             trajectory_id = normalize_sdk_trajectory_id(getattr(step, "trajectory_id", None))
             step_index = getattr(step, "step_index", None)
             step_type = getattr(step, "type", None)
@@ -1035,6 +1117,7 @@ class WorkspaceAgentRuntime:
                 and any(event.event_type is AgentEventType.THOUGHT for event in events)
             ):
                 native_reasoning_seen = True
+                stop_live_bridge_reasoning()
 
             # AGY 0.1.x exposes Thought/thinking_delta, but its local OpenAI
             # harness drops provider extension fields such as reasoning_content
@@ -1054,21 +1137,21 @@ class WorkspaceAgentRuntime:
                     matching_indices = [
                         index
                         for index, item in enumerate(trace)
-                        if index not in emitted_bridge_reasoning_calls
+                        if bridge_trace_is_pending(index, item)
                         and step_call_ids.intersection(item.get("tool_call_ids") or [])
                     ]
                     if not matching_indices:
                         matching_indices = [
                             index
                             for index, item in enumerate(trace)
-                            if index not in emitted_bridge_reasoning_calls
+                            if bridge_trace_is_pending(index, item)
                             and (item.get("tool_call_ids") or [])
                         ][:1]
                 elif step_type_value == "TEXT_RESPONSE":
                     matching_indices = [
                         index
                         for index, item in enumerate(trace)
-                        if index not in emitted_bridge_reasoning_calls
+                        if bridge_trace_is_pending(index, item)
                         and not (item.get("tool_call_ids") or [])
                     ]
 
@@ -1134,6 +1217,43 @@ class WorkspaceAgentRuntime:
                     emitted_local_tool_results.add(call_id)
                 projected.append(event)
             return projected
+
+        async def receive_steps_with_live_reasoning(receive_steps):
+            """Merge AGY steps with bridge fallback Thoughts as they arrive."""
+            step_stream = receive_steps().__aiter__()
+            step_read = asyncio.create_task(anext(step_stream))
+            reasoning_read = asyncio.create_task(live_bridge_events.get())
+            try:
+                while True:
+                    done, _ = await asyncio.wait(
+                        {step_read, reasoning_read},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if reasoning_read in done:
+                        yield "reasoning", reasoning_read.result()
+                        reasoning_read = asyncio.create_task(live_bridge_events.get())
+                    if step_read in done:
+                        try:
+                            step = step_read.result()
+                        except StopAsyncIteration:
+                            # Let any listener callbacks already queued on this
+                            # loop run before declaring the merged stream done.
+                            await asyncio.sleep(0)
+                            while not live_bridge_events.empty():
+                                yield "reasoning", live_bridge_events.get_nowait()
+                            break
+                        yield "step", step
+                        step_read = asyncio.create_task(anext(step_stream))
+            finally:
+                for task in (step_read, reasoning_read):
+                    if task is not None and not task.done():
+                        task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await task
+                aclose = getattr(step_stream, "aclose", None)
+                if callable(aclose):
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await aclose()
 
         def events_for_omitted_child_trajectory() -> list[AgentEvent]:
             """Preserve a verified launch when AGY omits every child trajectory id.
@@ -1297,9 +1417,14 @@ class WorkspaceAgentRuntime:
                         receive_steps = getattr(conversation, "receive_steps", None)
                         if turn_control is None:
                             if callable(receive_steps):
-                                async for step in receive_steps():
+                                async for item_type, item in receive_steps_with_live_reasoning(
+                                    receive_steps
+                                ):
                                     persist_active_identity()
-                                    for event in events_for_stream_step(step):
+                                    if item_type == "reasoning":
+                                        yield item
+                                        continue
+                                    for event in events_for_stream_step(item):
                                         yield event
                                 for event in flush_pending_local_tool_results():
                                     yield event
@@ -1564,12 +1689,30 @@ class WorkspaceAgentRuntime:
                                     if recovery_agent_context is not None:
                                         with contextlib.suppress(Exception):
                                             await recovery_agent_context.__aexit__(None, None, None)
+                                    stop_live_bridge_reasoning()
+                                    # Reasoning callbacks are marshalled from
+                                    # the bridge HTTP thread onto this loop.
+                                    # Once the listener gate is closed, flush
+                                    # already accepted queue writes before the
+                                    # terminal marker. Any callback racing with
+                                    # listener removal observes the closed gate.
+                                    await asyncio.sleep(0)
+                                    while bridge_publish_tasks:
+                                        await asyncio.gather(
+                                            *list(bridge_publish_tasks),
+                                            return_exceptions=True,
+                                        )
                                     await turn_control.publish_done()
 
                             response_consumer = asyncio.create_task(consume_response())
                             while True:
                                 item_type, item = await turn_control.next_event()
                                 if item_type == "event":
+                                    if (
+                                        turn_control.cancel_requested
+                                        and item.event_type is AgentEventType.THOUGHT
+                                    ):
+                                        continue
                                     yield item
                                     continue
                                 if item_type == "done":
@@ -1595,6 +1738,7 @@ class WorkspaceAgentRuntime:
                                 await response_consumer
                         persist_active_identity()
                     if turn_control is None:
+                        stop_live_bridge_reasoning()
                         yield AgentEvent(
                             AgentEventType.PIPELINE_STEP,
                             {"step": "agent_run", "status": "completed"},
@@ -1611,6 +1755,8 @@ class WorkspaceAgentRuntime:
         except Exception as exc:
             logger.exception("Erro na execução do runtime AGY: %s", exc)
             yield AgentEvent(AgentEventType.ERROR, {"mensagem": str(exc)})
+        finally:
+            stop_live_bridge_reasoning()
 
 
 def _load_skill_prompt(skill_name: str) -> str:
