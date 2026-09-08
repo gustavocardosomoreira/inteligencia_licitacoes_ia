@@ -1,3 +1,4 @@
+import asyncio
 import json
 from urllib.request import Request, urlopen
 
@@ -14,9 +15,11 @@ class FakeChunk:
 class FakeRouter:
     def __init__(self):
         self.seen_messages = []
+        self.seen_kwargs = {}
 
-    async def ainvoke(self, messages):
+    async def ainvoke(self, messages, **kwargs):
         self.seen_messages = messages
+        self.seen_kwargs = kwargs
         return {
             "choices": [{
                 "message": {"role": "assistant", "content": "Olá", "tool_calls": [{
@@ -27,8 +30,9 @@ class FakeRouter:
             "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
         }
 
-    async def astream_raw(self, messages):
+    async def astream_raw(self, messages, **kwargs):
         self.seen_messages = messages
+        self.seen_kwargs = kwargs
         yield FakeChunk({"reasoning_content": "Pensando"})
         yield FakeChunk({"content": "Olá", "tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": {"name": "buscar", "arguments": "{\"q\":"}}]})
         yield FakeChunk({"tool_calls": [{"index": 0, "function": {"arguments": "\"água\"}"}}]})
@@ -62,6 +66,88 @@ def test_models_and_non_stream_completion_use_openai_contract():
         assert router.seen_messages[0].content == "Oi"
 
 
+def test_non_stream_reasoning_trace_does_not_duplicate_structured_visible_text():
+    class ReasoningRouter(FakeRouter):
+        async def ainvoke(self, messages, **kwargs):
+            self.seen_messages = messages
+            self.seen_kwargs = kwargs
+            return {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "SIM",
+                        "reasoning_content": "Plano. ",
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "text": "Chequei a ferramenta."},
+                            {"type": "reasoning.encrypted", "data": "opaque-private"},
+                        ],
+                    },
+                    "finish_reason": "stop",
+                }],
+            }
+
+    router = ReasoningRouter()
+    with RouterLLMBridge(router=router) as bridge:
+        status, _, _ = _request(f"{bridge.base_url}/chat/completions", {
+            "messages": [{"role": "user", "content": "Oi"}],
+        })
+        trace = bridge.reasoning_trace()
+
+    assert status == 200
+    assert len(trace) == 1
+    assert isinstance(trace[0]["call_key"], str) and trace[0]["call_key"]
+    assert trace[0]["reasoning"] == ["Plano. Chequei a ferramenta."]
+    assert trace[0]["tool_call_ids"] == []
+
+
+def test_tool_schema_types_are_normalized_for_openai_providers():
+    class OptionsRouter(FakeRouter):
+        def __init__(self):
+            super().__init__()
+            self.seen_options = None
+
+        async def ainvoke(self, messages, **options):
+            self.seen_messages = messages
+            self.seen_options = options
+            return {
+                "choices": [{
+                    "message": {"role": "assistant", "content": "OK"},
+                    "finish_reason": "stop",
+                }],
+            }
+
+    router = OptionsRouter()
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "salvar_aprendizado",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "categoria": {"type": "STRING"},
+                    "quantidade": {"type": "INTEGER"},
+                    "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
+                },
+            },
+        },
+    }]
+
+    with RouterLLMBridge(router=router) as bridge:
+        status, _, _ = _request(f"{bridge.base_url}/chat/completions", {
+            "messages": [{"role": "user", "content": "Oi"}],
+            "tools": tools,
+        })
+
+    assert status == 200
+    assert router.seen_options["tools"][0]["type"] == "function"
+    schema = router.seen_options["tools"][0]["function"]["parameters"]
+    assert schema["type"] == "object"
+    assert schema["properties"]["categoria"]["type"] == "string"
+    assert schema["properties"]["quantidade"]["type"] == "integer"
+    assert schema["properties"]["tags"]["type"] == "array"
+    assert schema["properties"]["tags"]["items"]["type"] == "string"
+
+
 def test_stream_preserves_reasoning_tool_fragments_finish_reason_and_usage():
     with RouterLLMBridge(router=FakeRouter()) as bridge:
         status, headers, body = _request(f"{bridge.base_url}/chat/completions", {
@@ -77,7 +163,86 @@ def test_stream_preserves_reasoning_tool_fragments_finish_reason_and_usage():
         assert frames[2]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] == "\"água\"}"
         assert frames[3]["choices"][0]["finish_reason"] == "tool_calls"
         assert frames[-1]["usage"]["total_tokens"] == 5
-        assert body.rstrip().endswith("data: [DONE]")
+    assert body.rstrip().endswith("data: [DONE]")
+
+
+def test_stream_forwards_reasoning_request_and_preserves_structured_reasoning_details():
+    class ReasoningRouter(FakeRouter):
+        async def astream_raw(self, messages, **kwargs):
+            self.seen_messages = messages
+            self.seen_kwargs = kwargs
+            yield FakeChunk({
+                "reasoning_details": [
+                    {"type": "reasoning.text", "text": "Comparando opções."},
+                    {"type": "reasoning.encrypted", "data": "opaque", "id": "private-1"},
+                ]
+            })
+
+    router = ReasoningRouter()
+    with RouterLLMBridge(router=router) as bridge:
+        status, _, body = _request(f"{bridge.base_url}/chat/completions", {
+            "messages": [{"role": "user", "content": "Oi"}],
+            "stream": True,
+            "reasoning": {"effort": "medium"},
+        })
+
+    frames = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: {")]
+    delta = frames[0]["choices"][0]["delta"]
+    assert status == 200
+    assert router.seen_kwargs["reasoning"] == {"effort": "medium"}
+    assert delta["reasoning_content"] == "Comparando opções."
+    assert delta["reasoning_details"][1]["data"] == "opaque"
+
+
+@pytest.mark.asyncio
+async def test_stream_reasoning_listener_receives_delta_before_stream_finishes():
+    class SlowReasoningRouter(FakeRouter):
+        async def astream_raw(self, messages, **kwargs):
+            self.seen_messages = messages
+            self.seen_kwargs = kwargs
+            yield FakeChunk({"reasoning_content": "Primeiro delta. "})
+            await asyncio.sleep(0.25)
+            yield FakeChunk({"content": "Resposta"}, finish_reason="stop")
+
+    router = SlowReasoningRouter()
+    received = asyncio.Queue()
+    with RouterLLMBridge(router=router) as bridge:
+        bridge.set_reasoning_listener(
+            lambda call_key, text: received.put_nowait((call_key, text)),
+            loop=asyncio.get_running_loop(),
+        )
+        request_task = asyncio.create_task(asyncio.to_thread(
+            _request,
+            f"{bridge.base_url}/chat/completions",
+            {
+                "messages": [{"role": "user", "content": "Oi"}],
+                "stream": True,
+            },
+        ))
+
+        call_key, text = await asyncio.wait_for(received.get(), timeout=1)
+        assert isinstance(call_key, str) and call_key
+        assert text == "Primeiro delta. "
+        assert not request_task.done()
+
+        status, _, _ = await request_task
+        assert status == 200
+
+
+@pytest.mark.asyncio
+async def test_clear_reasoning_listener_invalidates_an_already_scheduled_delta():
+    received = []
+    bridge = RouterLLMBridge(router=FakeRouter())
+    bridge.set_reasoning_listener(
+        lambda call_key, text: received.append((call_key, text)),
+        loop=asyncio.get_running_loop(),
+    )
+
+    bridge._publish_reasoning_delta("call-stale", "late reasoning")
+    bridge.clear_reasoning_listener()
+    await asyncio.sleep(0)
+
+    assert received == []
 
 
 def test_provider_error_is_openai_error_envelope():

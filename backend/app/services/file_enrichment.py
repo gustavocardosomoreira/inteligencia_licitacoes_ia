@@ -76,6 +76,8 @@ class FileEnrichmentService:
         for f in deduplicated:
             f["tipo_documento_nome"] = get_tipo_documento_nome(
                 f.get("tipo_documento_id")
+                if f.get("tipo_documento_id") is not None
+                else f.get("tipoDocumentoId")
             )
 
         return deduplicated
@@ -162,6 +164,14 @@ class FileEnrichmentService:
         for f in files:
             f.pop("tag", None)
             f["source"] = source.name
-            f["id"] = f"{source.name}__{f.get('id')}"
+            document_id = f.get("id")
+            if document_id is None:
+                document_id = (
+                    f.get("sequencial_documento")
+                    or f.get("sequencialDocumento")
+                    or f.get("document_id")
+                    or f.get("idDocumento")
+                )
+            f["id"] = f"{source.name}__{document_id}"
             result.append(f)
         return result

@@ -18,11 +18,12 @@ export function ReportModal() {
   const [observacoes, setObservacoes] = useState('');
   const [isExporting, setIsExporting] = useState(false);
 
-  // Inicializa a seleção com candidatos não descartados
+  // Exclusions are a reversible user decision. Machine triage remains
+  // advisory and must not silently remove candidates from the default sample.
   useEffect(() => {
     if (isReportModalOpen && candidates) {
       const initialSelected = candidates
-        .filter(c => c.user_flag === 'applicable' || (!c.user_flag && c.triagem_resultado !== 'DISCARD'))
+        .filter(c => c.user_disposition !== 'excluded')
         .map(c => c.id);
       setSelectedIds(initialSelected);
     }
@@ -179,8 +180,8 @@ export function ReportModal() {
               {candidates && candidates.length > 0 ? (
                 candidates.map(cand => {
                   const isChecked = selectedIds.includes(cand.id);
-                  const isApplicable = cand.user_flag === 'applicable';
-                  const isDiscard = cand.triagem_resultado === 'DISCARD';
+                  const isPrioritized = cand.user_disposition === 'prioritized';
+                  const isExcluded = cand.user_disposition === 'excluded';
                   const simPct = Math.round((cand.semantic_similarity || 0.5) * 100);
 
                   return (
@@ -209,9 +210,19 @@ export function ReportModal() {
 
                       <div className="flex items-center gap-3 shrink-0">
                         <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
-                          isApplicable || simPct >= 80 ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
+                          isExcluded
+                            ? 'bg-amber-100 text-amber-800'
+                            : isPrioritized || simPct >= 80
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-100 text-slate-700'
                         }`}>
-                          {isApplicable || simPct >= 80 ? '100% Compatível' : 'Amostra Art. 23'}
+                          {isExcluded
+                            ? 'Excluído pelo usuário'
+                            : isPrioritized
+                              ? 'Priorizado pelo usuário'
+                              : simPct >= 80
+                                ? 'Alta similaridade'
+                                : 'Amostra Art. 23'}
                         </span>
 
                         <span className="font-bold text-slate-700">

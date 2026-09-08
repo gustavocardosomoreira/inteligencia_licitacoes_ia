@@ -1,11 +1,133 @@
 import os
 import json
 import logging
+import re
 from datetime import date, datetime, timezone
 from typing import List, Dict, Any, Optional, Union
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_brazilian_number(value: Any) -> Any:
+    """Convert Brazilian decimal strings emitted by LLM JSON to numbers."""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if re.fullmatch(r"[+-]?\d{1,3}(?:\.\d{3})*,\d+", text) or re.fullmatch(
+        r"[+-]?\d+,\d+", text
+    ):
+        return float(text.replace(".", "").replace(",", "."))
+    return value
+
+
+def _document_pages(extraction: Dict[str, Any], pdf_path: str) -> List[Dict[str, Any]]:
+    # Legacy/OCR/archive extractors may have text without a page map. Keep it;
+    # an unknown page is a provenance limitation, not a reason to omit a source.
+    pages = extraction.get("paginas") or [{"texto": extraction.get("texto", "")}]
+    return [
+        {**page, "pagina": page.get("pagina"), "pdf_path": pdf_path}
+        for page in pages
+    ]
+
+
+def _select_document_passages(
+    pages: List[Dict[str, Any]], max_chars: int, *, prefer_prices: bool = False,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], str]:
+    """Bound source plus citation labels; never split lines or infer absence.
+
+    Normal pages stay intact. Oversized pages/legacy flat text are split on
+    line boundaries with their opening header repeated as separate context.
+    Currency signals only prioritize inclusion; all other passages remain
+    eligible and any unselected passage is returned as pending work.
+    """
+    passages = []
+    for page in pages:
+        lines = page["texto"].splitlines(keepends=True)
+        start = offset = 0
+        while start < len(lines):
+            end, length = start, 0
+            while end < len(lines):
+                if end > start and length + len(lines[end]) > 6_000:
+                    break
+                length += len(lines[end])
+                end += 1
+            text = "".join(lines[start:end])
+            passages.append({
+                **page, "texto": text, "char_offset": offset,
+                "char_end": offset + length, "linha_inicio": start + 1, "linha_fim": end,
+                "cabecalho": "".join(lines[:min(start, 8)]) if start else "",
+            })
+            start, offset = end, offset + length
+
+    order = list(range(len(passages)))
+    if prefer_prices:
+        order.sort(key=lambda i: not bool(re.search(r"R\$|\d[\d.]*,\d{2}\b", passages[i]["texto"])))
+    selected, remaining = {}, max_chars
+    for i in order:
+        passage = passages[i]
+        header = passage["cabecalho"]
+        rendered = (
+            f"Arquivo: {passage['pdf_path']} | Página: {passage['pagina'] or 'desconhecida'} "
+            f"| Linhas: {passage['linha_inicio']}-{passage['linha_fim']}\n"
+            + (f"Cabeçalho da fonte:\n{header}\nTrecho:\n" if header else "")
+            + passage["texto"]
+        )
+        cost = len(rendered) + (2 if selected else 0)
+        if cost <= remaining:
+            selected[i] = rendered
+            remaining -= cost
+    indices = sorted(selected)
+    return (
+        [passages[i] for i in indices],
+        [passage for i, passage in enumerate(passages) if i not in selected],
+        "\n\n".join(selected[i] for i in indices),
+    )
+
+
+def _passage_reference(passage: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: passage[key] for key in (
+        "pdf_path", "pagina", "char_offset", "char_end", "linha_inicio", "linha_fim",
+    )}
+
+
+def _document_coverage(extraction, pages, selected, pending, context, budget):
+    total = extraction.get("paginas_total")
+    processed = extraction.get("paginas_processadas", 0)
+    page_metadata = bool(pages) and all(page["pagina"] is not None for page in pages)
+    empty_pages = [page["pagina"] for page in pages if not page["texto"].strip()]
+    unextracted = ([processed + 1, total] if processed < total else []) if total is not None else None
+    return {
+        "paginas_total": total,
+        "paginas_processadas": processed,
+        "limite_paginas": extraction.get("limite_paginas"),
+        "paginas_incluidas": sorted({p["pagina"] for p in selected if p["pagina"] is not None}),
+        "paginas_nao_extraidas": unextracted,
+        "paginas_sem_texto": empty_pages,
+        "metadados_pagina_completos": page_metadata,
+        "limite_caracteres": budget,
+        "caracteres_contexto": len(context),  # Includes citation labels and repeated headers.
+        "caracteres_disponiveis": sum(len(page["texto"]) for page in pages),
+        "corte_contexto": bool(pending),
+        "trechos_pendentes": [_passage_reference(p) for p in pending],
+        "completa": bool(
+            total is not None and processed == total and page_metadata
+            and not pending and not empty_pages
+            and extraction.get("metodo") != "pdfplumber_parcial"
+        ),
+    }
+
+
+def _coverage_summary(coverage: Dict[str, Any]) -> str:
+    if coverage["completa"]:
+        return "Cobertura textual completa da fonte extraída; conclusões limitadas a essa fonte."
+    return (
+        "Cobertura parcial: "
+        f"{coverage['paginas_processadas']}/{coverage['paginas_total'] or 'total desconhecido'} páginas extraídas; "
+        f"{len(coverage['trechos_pendentes'])} trechos pendentes por orçamento de contexto. "
+        "Consultar cobertura para páginas não extraídas, sem texto ou sem metadados. "
+        "O resultado não permite concluir ausência documental ou de preços."
+    )
 
 
 def _json_safe(value: Any) -> Any:
@@ -19,6 +141,7 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
+from app.db.candidate_decision_models import CandidateDecisionState
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.models import DocumentoLicitatorio
 from app.services.ingestion import IngestionService
@@ -54,6 +177,7 @@ def create_domain_tools(
     file_enrichment_svc = FileEnrichmentService(pncp_client=pncp_client, db=db)
     price_evidence_svc = PriceEvidenceService()
     decision_svc = CandidateDecisionService()
+    document_extraction_cache: Dict[tuple[int, str, int, str], Dict[str, Any]] = {}
 
     memory_categories = {
         "especificacao",
@@ -337,6 +461,8 @@ def create_domain_tools(
             verificacao_ok: bool
             verificacao_reason: Optional[str]
             raw_text_path: Optional[str]
+            pdf_path: str
+            extraction: Dict[str, Any]
             pergunta: str
 
         # ── Phase 1: Get (shared) ────────────────────────────────────────
@@ -424,9 +550,16 @@ def create_domain_tools(
         if not file_path or not os.path.exists(file_path):
             return {"status": "erro", "erro": f"Arquivo {file_id} não pôde ser baixado para candidato {cand_id}."}
 
-        # Extract text using universal extraction (handles PDFs and ZIPs)
+        # Extract text using universal extraction (handles PDFs and ZIPs). The
+        # same bound tool set is shared by the parent and deep-analysis child
+        # for one turn, so repeated reads of the exact local document can reuse
+        # the extraction work without introducing persistent cross-turn state.
         from app.services.pdf_extraction import extrair_de_arquivo
-        extraction = extrair_de_arquivo(file_path)
+        extraction_key = (cand_id, source_type, file_id, file_path)
+        extraction = document_extraction_cache.get(extraction_key)
+        if extraction is None:
+            extraction = extrair_de_arquivo(file_path)
+            document_extraction_cache[extraction_key] = extraction
         texto = extraction.get("texto", "")
         paginas = extraction.get("paginas_processadas", 0)
         ocr = extraction.get("ocr_aplicado", False)
@@ -453,6 +586,8 @@ def create_domain_tools(
             verificacao_ok=verificacao["ok"],
             verificacao_reason=verificacao.get("reason"),
             raw_text_path=raw_path,
+            pdf_path=file_path,
+            extraction=extraction,
             pergunta=pergunta,
         )
 
@@ -502,10 +637,9 @@ def create_domain_tools(
             }
 
         if estrategia == "auto":
-            if bundle.paginas_processadas <= 20:
-                estrategia = "full_context"
-            else:
-                estrategia = "rag"
+            # Automatic reads must use an implemented retrieval strategy.
+            # full_context already bounds the source returned to the AGY turn.
+            estrategia = "full_context"
 
         if estrategia == "rag":
             return {
@@ -538,13 +672,18 @@ def create_domain_tools(
         """
         # Keep the tool result bounded even when a very large PDF is supplied.
         max_chars = 100_000
-        texto = bundle.texto[:max_chars] if len(bundle.texto) > max_chars else bundle.texto
+        pages = _document_pages(bundle.extraction, bundle.pdf_path)
+        selected, pending, context = _select_document_passages(pages, max_chars)
+        coverage = _document_coverage(bundle.extraction, pages, selected, pending, context, max_chars)
+        texto = "\n".join(p["texto"] for p in selected)
         return {
             "candidate_id": bundle.candidate_id,
             "estrategia_utilizada": "full_context",
             "status": "sucesso",
             "texto": texto,
-            "resposta": "Documento extraído; o Maestro formulará a resposta com base na fonte.",
+            "resposta": "Documento extraído. " + _coverage_summary(coverage),
+            "cobertura": coverage,
+            "trechos_selecionados": [_passage_reference(p) for p in selected],
             "paginas_processadas": bundle.paginas_processadas,
             "ocr_aplicado": bundle.ocr_aplicado,
             "metodo_extracao": bundle.metodo_extracao,
@@ -552,6 +691,7 @@ def create_domain_tools(
             "source_type": bundle.source_type,
             "file_path": bundle.raw_text_path,
             "raw_text_path": bundle.raw_text_path,
+            "pdf_path": bundle.pdf_path,
         }
 
 
@@ -1089,7 +1229,7 @@ def create_domain_tools(
                     price_origin="source_document",
                     evidence_quote=str(item.get("evidence_quote") or "").strip(),
                     evidence_page=item.get("pagina"),
-                    evidence_pdf_path=leitura.get("file_path") or leitura.get("raw_text_path"),
+                    evidence_pdf_path=item.get("pdf_path") or leitura.get("pdf_path") or leitura.get("file_path"),
                     verification_state="verified",
                     discovery_referential_revision=referential_revision,
                 )
@@ -1124,10 +1264,15 @@ def create_domain_tools(
             estrategia="full_context"
         )
         
-        if resultado_leitura.get("status") == "erro":
+        if resultado_leitura.get("status") != "sucesso":
             return resultado_leitura
             
-        texto_pdf = resultado_leitura.get("texto", "")
+        extraction_key = (
+            candidate_id, resultado_leitura.get("source_type"),
+            resultado_leitura.get("arquivo_id"), resultado_leitura.get("pdf_path"),
+        )
+        extraction = document_extraction_cache.get(extraction_key, resultado_leitura)
+        texto_pdf = extraction.get("texto", "")
         if not texto_pdf:
             return {"status": "erro", "erro": "Documento não possui texto extraível."}
         if llm is None:
@@ -1136,15 +1281,22 @@ def create_domain_tools(
                 "erro": "A extração estruturada deve ser executada dentro do runtime AGY.",
             }
             
+        pages = _document_pages(extraction, resultado_leitura.get("pdf_path", ""))
+        selected, pending, source_context = _select_document_passages(pages, 15_000, prefer_prices=True)
+        coverage = _document_coverage(extraction, pages, selected, pending, source_context, 15_000)
+        coverage_summary = _coverage_summary(coverage)
+
         # 2. Extração via LLM com schema enforcing
         prompt = (
             "Extraia a tabela de preços do documento abaixo. Para cada item, forneça a descrição exata, "
             "quantidade, unidade, valor_unitario, valor_total, modo_adjudicacao (Por Item ou Por Lote) e "
             "uma evidence_quote com a citação exata do documento que comprova os valores.\n"
-            "As citações DEVEM ser mapeadas em formato Markdown referenciando a página ou caminho, ex: `[Page X]` ou `[pdf_path]`.\n"
-            "ATENÇÃO: If no price found, state 'no price found' — do not guess.\n"
+            "evidence_quote deve conter somente texto literal da fonte, sem Markdown, rótulos de página ou caminho. "
+            "A página e o arquivo serão associados programaticamente à citação.\n"
+            "Se não encontrar preços nos trechos fornecidos, retorne itens: []; não conclua ausência no documento.\n"
             "ATENÇÃO: If a price is ambiguous or partially stated, mark as 'uncertain' and cite exact text.\n\n"
-            "Documento:\n" + texto_pdf[:15000] # Limite prudencial
+            + coverage_summary + "\nOrçamento de fonte: 15000 caracteres, incluindo rótulos.\n\n"
+            + "Documento:\n" + source_context
         )
         
         from pydantic import BaseModel
@@ -1169,12 +1321,12 @@ def create_domain_tools(
             except Exception as e:
                 logger.warning(f"Falha no with_structured_output: {e}. Fazendo fallback para raw JSON.")
                 # Tentativa via LLM com parse fallback
-                resposta = llm.chat([
+                resposta = llm.invoke([
                     {"role": "system", "content": "Você é um assistente especializado em extração de preços de editais. Retorne um JSON estrito com uma lista 'itens' contendo: descricao, quantidade, unidade, valor_unitario, valor_total, modo_adjudicacao, e evidence_quote."},
                     {"role": "user", "content": prompt}
                 ])
                 
-                texto_resp = resposta.get("content", resposta) if isinstance(resposta, dict) else str(resposta)
+                texto_resp = resposta.content
                 
                 try:
                     if "```json" in texto_resp:
@@ -1184,9 +1336,18 @@ def create_domain_tools(
                     
                     parsed_json = json.loads(texto_resp)
                     itens_extraidos = parsed_json.get("itens", [])
+
+                    for item in itens_extraidos:
+                        if not isinstance(item, dict):
+                            continue
+                        for field in ("quantidade", "valor_unitario", "valor_total"):
+                            item[field] = _normalize_brazilian_number(item.get(field))
                     
                     # Enforce schema on fallback
-                    itens_validados = ItensList(itens=itens_extraidos)
+                    itens_validados = ItensList(
+                        resumo_contextual=parsed_json.get("resumo_contextual", ""),
+                        itens=itens_extraidos,
+                    )
                     itens_extraidos = [i.model_dump() for i in itens_validados.itens]
                 except Exception as ex:
                     logger.warning(f"Falha ao parsear JSON fallback da extração: {ex}")
@@ -1203,8 +1364,15 @@ def create_domain_tools(
             
             for i, item_raw in enumerate(itens_extraidos):
                 verificacao = verificacoes[i] if i < len(verificacoes) else None
-                is_verified = verificacao.verified if verificacao else False
-                pagina = verificacao.pagina if verificacao else None
+                literal_quote = " ".join(item_raw.get("evidence_quote", "").split())
+                source_page = next((
+                    page for page in pages
+                    if literal_quote and literal_quote in " ".join(page["texto"].split())
+                ), None)
+                # Preserve the existing verifier and additionally require literal
+                # source text (whitespace alone may differ). Never trust model page labels.
+                is_verified = bool(verificacao and verificacao.verified and source_page is not None)
+                pagina = source_page["pagina"] if is_verified else None
                 
                 if is_verified:
                     algum_passou = True
@@ -1222,7 +1390,10 @@ def create_domain_tools(
                     pagina=pagina,
                     pdf_path=resultado_leitura.get("file_path")
                 )
-                itens_finais.append(item_obj.model_dump())
+                itens_finais.append({
+                    **item_obj.model_dump(),
+                    "pdf_path": source_page["pdf_path"] if is_verified else None,
+                })
             
             # Se a verificação falhar, tenta novamente com prompt mais estrito
             if not algum_passou and itens_finais and attempt < max_attempts - 1:
@@ -1233,6 +1404,8 @@ def create_domain_tools(
                 todos_falharam = not algum_passou
                 break
             
+        summary = f"Encontrados {len(itens_finais)} itens nos trechos fornecidos. {coverage_summary}"
+
         # 4. Salvar resultados no banco (extracoes_json)
         candidate = db.query(WorkspaceCandidate).filter_by(id=candidate_id).first()
         if candidate:
@@ -1245,7 +1418,8 @@ def create_domain_tools(
                 
             nova_extracao = {
                 "arquivo": arquivo,
-                "resumo_contextual": resultado.resumo_contextual if "resultado" in locals() and hasattr(resultado, "resumo_contextual") else f"Encontrados {len(itens_finais)} itens no documento.",
+                "resumo_contextual": summary,
+                "cobertura": coverage,
                 "itens": itens_finais,
                 "todos_verificados": not todos_falharam
             }
@@ -1268,7 +1442,9 @@ def create_domain_tools(
             "status": "sucesso",
             "candidate_id": candidate_id,
             "itens": itens_finais,
-            "resumo_contextual": f"Extração concluída. {len(itens_finais)} itens encontrados.",
+            "resumo_contextual": summary,
+            "cobertura": coverage,
+            "trechos_selecionados": [_passage_reference(p) for p in selected],
             "todos_verificados": not todos_falharam,
             "observations": observations,
             "observation_ids": [item["id"] for item in observations],
@@ -1376,8 +1552,8 @@ def create_domain_tools(
         parsed = None
         for attempt in range(2):
             try:
-                resposta = llm.chat([{"role": "user", "content": prompt}])
-                texto = resposta.get("content", resposta) if isinstance(resposta, dict) else str(resposta)
+                resposta = llm.invoke([{"role": "user", "content": prompt}])
+                texto = resposta.content
                 
                 if "```json" in texto:
                     texto = texto.split("```json")[1].split("```")[0].strip()

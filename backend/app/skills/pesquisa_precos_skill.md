@@ -41,6 +41,13 @@ To generate a defensible Art. 23 statistical report, target 5 directly valid ite
 - Persista os resultados encontrados imediatamente no banco usando `salvar_analise`.
 - Não pause para aprovações durante a expansão bounded. Apenas use `ask_question` quando `buscar_evidencias_preco` retornar `input_required` abaixo do mínimo de 3; com 3 ou 4, reporte a limitação explicitamente e prossiga.
 
+### 3.1 Fast Path vs. Deep Path
+
+- **Fast Path:** o Maestro pode usar `ler_documento` diretamente apenas para documentos curtos e de alto valor, quando uma leitura pontual é suficiente para responder.
+- **Deep Path:** quando o usuário pedir explicitamente **análise profunda**, ou quando a tarefa exigir documento longo ou análise de múltiplos arquivos, delegue imediatamente ao subagente estático `deep-document-analysis` usando a capacidade de subagente disponível (`start_subagent`).
+- No Deep Path, não expanda primeiro a trajetória principal com ciclos de `listar_candidatos`, `ler_documento`, `buscar_evidencias_preco` ou ferramentas equivalentes. Identifique o candidato somente se isso for estritamente necessário para formular a delegação, invoque `deep-document-analysis` uma única vez, aguarde o resultado e então sintetize a resposta final ao usuário.
+- O subagente é responsável pelo trabalho documental profundo com suas ferramentas limitadas. O Maestro permanece responsável por consolidar o resultado e encerrar o turno com uma resposta final não vazia.
+
 ---
 
 ## 4. Mandatory Document Reading Cascade

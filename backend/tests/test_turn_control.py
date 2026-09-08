@@ -4,8 +4,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.domain.agent_contract import AgentEventType, AgentInputContext
+from app.services.e2e_agent import E2EAgentService
 from app.services.maestro_agent import WorkspaceAgentRuntime
-from app.services.turn_control import TurnControl, TurnExecutionRegistry
+from app.services.turn_control import TurnControl, TurnExecutionRegistry, turn_execution_registry
 
 
 class _Bridge:
@@ -109,9 +110,13 @@ async def test_live_interaction_emits_generic_checkpoint_and_resumes_with_answer
             return None
 
         async def chat(self, _prompt):
+            from google.antigravity import hooks
             from google.antigravity import types
 
-            hook = self.config.hooks[0]
+            hook = next(
+                hook for hook in self.config.hooks
+                if isinstance(hook, hooks.OnInteractionHook)
+            )
             interaction = types.AskQuestionInteractionSpec(
                 questions=[
                     types.AskQuestionEntry(
@@ -131,7 +136,7 @@ async def test_live_interaction_emits_generic_checkpoint_and_resumes_with_answer
     task = asyncio.create_task(
         _collect(runtime.stream_run(_context("turn-input"), turn_control=control))
     )
-    pending = await control.input_ready()
+    pending = await asyncio.wait_for(control.input_ready(), timeout=5)
 
     assert pending["question"] == "Qual escopo?"
     assert pending["options"] == [{"id": "1", "label": "Completo"}]
@@ -162,6 +167,124 @@ async def test_live_interaction_emits_generic_checkpoint_and_resumes_with_answer
 async def test_registry_rejects_answer_after_process_restart():
     registry = TurnExecutionRegistry()
     assert await registry.answer("missing-turn", "checkpoint", "answer") is False
+
+
+@pytest.mark.asyncio
+async def test_live_interaction_exposes_at_most_three_user_options():
+    control = TurnControl("workspace-control", "turn-three-options")
+    from google.antigravity import types
+
+    interaction = types.AskQuestionInteractionSpec(
+        questions=[
+            types.AskQuestionEntry(
+                question="Qual candidato?",
+                options=[
+                    types.AskQuestionOption(id=str(index), text=f"Candidato {index}")
+                    for index in range(1, 7)
+                ],
+            )
+        ]
+    )
+    hook_task = asyncio.create_task(control.handle_interaction(interaction))
+    pending = await control.input_ready()
+
+    assert pending["options"] == [
+        {"id": "1", "label": "Candidato 1"},
+        {"id": "2", "label": "Candidato 2"},
+        {"id": "3", "label": "Candidato 3"},
+    ]
+
+    assert await control.answer(
+        pending["checkpoint_id"],
+        selected_option_ids=["1"],
+    ) is True
+    result = await hook_task
+    assert result.responses[0].selected_option_ids == ["1"]
+    assert result.responses[0].freeform_response == ""
+
+
+@pytest.mark.asyncio
+async def test_identical_interaction_replay_reuses_answer_with_regenerated_option_ids():
+    control = TurnControl("workspace-control", "turn-replayed-input")
+    from google.antigravity import types
+
+    first = types.AskQuestionInteractionSpec(
+        questions=[
+            types.AskQuestionEntry(
+                question="Qual prioridade?",
+                options=[
+                    types.AskQuestionOption(id="first-fast", text="Rapidez"),
+                    types.AskQuestionOption(id="first-safe", text="Precisão"),
+                ],
+            )
+        ]
+    )
+    first_task = asyncio.create_task(control.handle_interaction(first))
+    pending = await asyncio.wait_for(control.input_ready(), timeout=1)
+    event_kind, _ = await asyncio.wait_for(control.next_event(), timeout=1)
+
+    assert event_kind == "event"
+    assert await control.answer(
+        pending["checkpoint_id"],
+        selected_option_ids=["first-safe"],
+    ) is True
+    first_result = await asyncio.wait_for(first_task, timeout=1)
+    assert first_result.responses[0].selected_option_ids == ["first-safe"]
+    assert control.latest_answered_interaction() == {
+        "question": "Qual prioridade?",
+        "options": ["Rapidez", "Precisão"],
+        "is_multi_select": False,
+        "selected_option_indexes": [1],
+        "freeform_response": "",
+    }
+
+    replay = types.AskQuestionInteractionSpec(
+        questions=[
+            types.AskQuestionEntry(
+                question="Qual prioridade?",
+                options=[
+                    types.AskQuestionOption(id="second-fast", text="Rapidez"),
+                    types.AskQuestionOption(id="second-safe", text="Precisão"),
+                ],
+            )
+        ]
+    )
+    replayed = await asyncio.wait_for(control.handle_interaction(replay), timeout=0.2)
+
+    assert replayed.cancelled is False
+    assert replayed.responses[0].selected_option_ids == ["second-safe"]
+    assert replayed.responses[0].freeform_response == ""
+    assert control.pending_input is None
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(control.next_event(), timeout=0.05)
+
+
+@pytest.mark.asyncio
+async def test_e2e_checkpoint_fixture_honors_selected_option_ids(monkeypatch):
+    turn_id = "turn-e2e-selected-option"
+    control = TurnControl("workspace-control", turn_id)
+    monkeypatch.setattr(
+        turn_execution_registry,
+        "get",
+        lambda candidate_turn_id: control if candidate_turn_id == turn_id else None,
+    )
+
+    task = asyncio.create_task(
+        _collect(E2EAgentService("checkpoint_three_options").stream_run(_context(turn_id)))
+    )
+    pending = await asyncio.wait_for(control.input_ready(), timeout=5)
+
+    assert await control.answer(
+        pending["checkpoint_id"],
+        selected_option_ids=["opt-2"],
+    ) is True
+    events = await asyncio.wait_for(task, timeout=5)
+
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload["text"] == "Continuação E2E após opção 2."
+        for event in events
+    )
 
 
 @pytest.mark.asyncio

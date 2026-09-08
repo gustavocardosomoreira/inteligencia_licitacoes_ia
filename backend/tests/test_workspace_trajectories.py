@@ -146,7 +146,9 @@ def test_activity_routes_child_events_and_parent_completion_to_safe_child_turn(d
     child_payload = serialize_activity(child_row)
     assert child_payload["trajectory_kind"] == "child"
     assert child_payload["parent_turn_id"] == parent.id
-    assert child_payload["trajectory_id"] == child_row.turn.trajectory_id
+    assert child_payload["subagent_id"] == child_row.turn.trajectory_id
+    assert "trajectory_id" not in child_payload
+    assert "workspace_id" not in child_payload
     assert child_payload["trajectory_attribution"] == "verified"
 
     activity.finish_turn(
@@ -184,7 +186,8 @@ def test_unrelated_sdk_trajectory_is_not_inferred_as_a_verified_child(db_session
     assert parent.sdk_trajectory_id is None
     assert payload["trajectory_kind"] == "main"
     assert payload["trajectory_attribution"] == "unverified"
-    assert payload["trajectory_id"] == parent.trajectory_id
+    assert "trajectory_id" not in payload
+    assert "workspace_id" not in payload
 
 
 def test_explicit_parent_trajectory_signal_is_required_for_child_creation(db_session):
@@ -302,6 +305,63 @@ async def test_runtime_enables_only_main_start_subagent_and_disables_nested_chil
 
 
 @pytest.mark.asyncio
+async def test_runtime_disables_deep_analysis_capability_when_feature_gate_is_off():
+    configs = []
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Response:
+        @property
+        def chunks(self):
+            async def stream():
+                yield agy_types.Text(step_index=0, text="ok")
+
+            return stream()
+
+    class FakeAgent:
+        def __init__(self, config):
+            configs.append(config)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, _prompt):
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id="trajectory-runtime-disabled",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="continue a conversa",
+        metadata={"system_prompt": "prompt", "deep_analysis_enabled": False},
+        tools=[],
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+
+    _ = [event async for event in runtime.stream_run(context)]
+
+    config = configs[0]
+    assert config.capabilities.enable_subagents is False
+    assert agy_types.BuiltinTools.START_SUBAGENT not in config.capabilities.enabled_tools
+    assert config.subagents == []
+
+
+@pytest.mark.asyncio
 async def test_runtime_maps_public_trajectory_id_from_low_level_steps():
     configs = []
 
@@ -386,3 +446,185 @@ async def test_runtime_maps_public_trajectory_id_from_low_level_steps():
     public_events = [public_agent_event_payload(event) for event in events]
     assert all("private thought" not in event.values() for event in public_events)
     assert "child-trajectory" not in str(public_events)
+
+
+@pytest.mark.asyncio
+async def test_runtime_start_subagent_boundary_materializes_verified_child(db_session):
+    workspace, conversation, parent = _workspace_and_parent(db_session)
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class Conversation:
+        async def receive_steps(self):
+            yield SimpleNamespace(
+                trajectory_id="sdk-main",
+                step_index=1,
+                tool_calls=[
+                    agy_types.ToolCall(
+                        name=agy_types.BuiltinTools.START_SUBAGENT.value,
+                        id="main:5",
+                        args={"TypeName": "deep-document-analysis"},
+                    )
+                ],
+                type=agy_types.StepType.TOOL_CALL,
+                status=agy_types.StepStatus.ACTIVE,
+            )
+            yield SimpleNamespace(
+                trajectory_id="sdk-child",
+                step_index=0,
+                content_delta="child result",
+                type=agy_types.StepType.TEXT_RESPONSE,
+                status=agy_types.StepStatus.DONE,
+            )
+
+    class FakeAgent:
+        conversation_id = "c" * 32
+
+        def __init__(self, _config):
+            self.conversation = Conversation()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, _prompt):
+            return Response()
+
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+    context = AgentInputContext(
+        workspace_id=workspace.id,
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="analisar profundamente",
+        metadata={"system_prompt": "prompt"},
+    )
+
+    events = [event async for event in runtime.stream_run(context)]
+    activity = TurnActivityService(db_session)
+    rows = [
+        activity.record_event(
+            workspace.id,
+            parent.id,
+            event,
+            conversation_id=conversation.id,
+        )
+        for event in events
+    ]
+
+    child_rows = [row for row in rows if row.turn_id != parent.id]
+    assert child_rows
+    assert all(row.subagent_id for row in child_rows)
+    assert all(serialize_activity(row)["trajectory_attribution"] == "verified" for row in child_rows)
+    assert child_rows[0].turn.sdk_trajectory_id == "sdk-child"
+    assert child_rows[0].turn.parent_turn_id == parent.id
+
+
+@pytest.mark.asyncio
+async def test_runtime_materializes_verified_child_when_agy_omits_child_trajectory_id(db_session):
+    workspace, conversation, parent = _workspace_and_parent(db_session)
+    configs = []
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class Conversation:
+        async def receive_steps(self):
+            # Packaged AGY can omit the child trajectory entirely while still
+            # exposing the accepted start_subagent hook. A later parent step
+            # gives us the main SDK trajectory needed to persist the relation.
+            yield SimpleNamespace(
+                trajectory_id="sdk-main",
+                step_index=4,
+                tool_calls=[],
+                type=agy_types.StepType.FINISH,
+                status=agy_types.StepStatus.DONE,
+            )
+
+    class FakeAgent:
+        conversation_id = "c" * 32
+
+        def __init__(self, config):
+            configs.append(config)
+            self.config = config
+            self.conversation = Conversation()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, _prompt):
+            decision = await self.config.hooks[0](
+                agy_types.ToolCall(
+                    name=agy_types.BuiltinTools.START_SUBAGENT.value,
+                    id="launch-case12",
+                    args={"TypeName": "deep-document-analysis"},
+                )
+            )
+            assert decision.allow is True
+            return Response()
+
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+    context = AgentInputContext(
+        workspace_id=workspace.id,
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Faça análise profunda e mostre a trajetória filha.",
+        metadata={"system_prompt": "prompt"},
+    )
+
+    events = [event async for event in runtime.stream_run(context)]
+    activity = TurnActivityService(db_session)
+    rows = [
+        activity.record_event(
+            workspace.id,
+            parent.id,
+            event,
+            conversation_id=conversation.id,
+        )
+        for event in events
+    ]
+
+    child_rows = [row for row in rows if row.turn_id != parent.id]
+    assert len({row.turn_id for row in child_rows}) == 1
+    assert child_rows
+    assert all(row.subagent_id for row in child_rows)
+    assert all(
+        serialize_activity(row)["trajectory_attribution"] == "verified"
+        for row in child_rows
+    )
+    assert child_rows[0].turn.parent_turn_id == parent.id

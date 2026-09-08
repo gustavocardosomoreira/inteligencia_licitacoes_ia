@@ -178,6 +178,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, analysisSta
         }}
       >
         <input
+          data-testid="chat-composer-input"
           ref={inputRef}
           type="text"
           role="combobox"
@@ -206,6 +207,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, analysisSta
           disabled={isRunning || analysisStatus === 'analisando'}
         />
         <button
+          data-testid="chat-send"
           type="submit"
           disabled={!draft.trim() || isRunning || analysisStatus === 'analisando'}
           className="codex-pill-btn interactive-btn"

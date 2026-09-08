@@ -34,8 +34,8 @@ export function CandidateQueue() {
     const tier = c.triagem_resultado || c.slm_tier;
     if (activeFilter === 'match' && tier !== 'MATCH' && tier !== 'COMPLETO') return false;
     if (activeFilter === 'parcial' && tier !== 'PARCIAL') return false;
-    if (activeFilter === 'applicable' && c.user_flag !== 'applicable') return false;
-    if (activeFilter === 'unapplicable' && c.user_flag !== 'unapplicable') return false;
+    if (activeFilter === 'prioritized' && c.user_disposition !== 'prioritized') return false;
+    if (activeFilter === 'excluded' && c.user_disposition !== 'excluded') return false;
 
     if (textSearch.trim()) {
       const q = textSearch.trim().toLowerCase();
@@ -159,7 +159,7 @@ export function CandidateQueue() {
     return tier === 'MATCH' || tier === 'COMPLETO';
   }).length;
   const countParcial = candidates.filter((c) => (c.triagem_resultado || c.slm_tier) === 'PARCIAL').length;
-  const countApplicable = candidates.filter((c) => c.user_flag === 'applicable').length;
+  const countPrioritized = candidates.filter((c) => c.user_disposition === 'prioritized').length;
 
   const prototypeVariants = [
     { key: 'A', name: 'Authentic PNCP 5-Line Stack + Right-Side Button Column (Raleway font, bold labels, NO emojis)' },

@@ -1,9 +1,11 @@
 import logging
+import json
 import time
 import threading
 import asyncio
+import contextlib
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, List, Dict, Optional, Tuple
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, AIMessage
@@ -12,12 +14,33 @@ from langchain_core.callbacks.manager import CallbackManagerForLLMRun, AsyncCall
 from pydantic import Field
 
 from app.llm.circuit_breaker import circuit_breaker
+from app.llm.reasoning import displayable_reasoning_parts
 
 logger = logging.getLogger(__name__)
 
 # Global concurrency lock to guarantee strictly 1 call at a time for Ollama models
 OLLAMA_LOCK = threading.Lock()
 ASYNC_OLLAMA_LOCK = asyncio.Lock()
+
+
+def _completion_with_hard_timeout(litellm_module, *, timeout, **kwargs):
+    """Enforce the configured deadline even if the sync HTTP client stalls.
+
+    LiteLLM forwards ``timeout`` to provider clients, but that is not a hard
+    wall-clock bound for every transport. Its own timeout wrapper runs the
+    blocking call in a daemon thread and returns control to the router at the
+    configured deadline.
+    """
+    try:
+        timeout_seconds = float(timeout)
+    except (TypeError, ValueError):
+        timeout_seconds = 0.0
+    completion = litellm_module.completion
+    if timeout_seconds > 0:
+        from litellm.timeout import timeout as enforce_timeout
+
+        completion = enforce_timeout(timeout_seconds)(completion)
+    return completion(timeout=timeout, **kwargs)
 
 
 def convert_to_litellm_messages(messages: List[BaseMessage]) -> List[Dict[str, Any]]:
@@ -33,9 +56,37 @@ def convert_to_litellm_messages(messages: List[BaseMessage]) -> List[Dict[str, A
             role = "user"
         elif msg.type in ("ai", "assistant"):
             role = "assistant"
+        elif msg.type == "tool":
+            role = "tool"
         else:
             role = "user"
-        litellm_messages.append({"role": role, "content": msg.content})
+        converted: Dict[str, Any] = {"role": role, "content": msg.content}
+        if role == "assistant":
+            additional = getattr(msg, "additional_kwargs", {}) or {}
+            raw_tool_calls = additional.get("tool_calls")
+            if raw_tool_calls:
+                converted["tool_calls"] = raw_tool_calls
+            elif getattr(msg, "tool_calls", None):
+                converted["tool_calls"] = [
+                    {
+                        "id": call.get("id", ""),
+                        "type": "function",
+                        "function": {
+                            "name": call.get("name", ""),
+                            "arguments": json.dumps(call.get("args", {}), ensure_ascii=False),
+                        },
+                    }
+                    for call in msg.tool_calls
+                ]
+            if additional.get("reasoning_details") is not None:
+                converted["reasoning_details"] = additional["reasoning_details"]
+            for name in ("reasoning_content", "reasoning", "thinking"):
+                value = additional.get(name)
+                if isinstance(value, str) and value:
+                    converted[name] = value
+        elif role == "tool":
+            converted["tool_call_id"] = getattr(msg, "tool_call_id", "")
+        litellm_messages.append(converted)
     return litellm_messages
 
 
@@ -46,15 +97,7 @@ def extract_reasoning_deltas(delta: Any) -> List[str]:
     non-empty strings are exposed, so provider metadata and structured/private
     payloads never become user-facing SSE events.
     """
-    if isinstance(delta, dict):
-        values = (delta.get("reasoning_content"), delta.get("reasoning"), delta.get("thinking"))
-    else:
-        values = (
-            getattr(delta, "reasoning_content", None),
-            getattr(delta, "reasoning", None),
-            getattr(delta, "thinking", None),
-        )
-    return [value for value in values if isinstance(value, str) and value.strip()]
+    return displayable_reasoning_parts(delta)
 
 
 def get_rate_limit_config(model_name: str) -> Dict[str, int]:
@@ -91,6 +134,11 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
         db = SessionLocal()
         try:
             now = datetime.utcnow()
+
+            def _utc_naive(value: datetime) -> datetime:
+                if value.tzinfo is None:
+                    return value
+                return value.astimezone(timezone.utc).replace(tzinfo=None)
             one_minute_ago = now - timedelta(seconds=60)
             one_day_ago = now - timedelta(hours=24)
 
@@ -103,7 +151,7 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
             ).order_by(LLMCallLog.timestamp.desc()).first()
 
             if hard_rate_limit:
-                elapsed = (now - hard_rate_limit.timestamp).total_seconds()
+                elapsed = (now - _utc_naive(hard_rate_limit.timestamp)).total_seconds()
                 remaining = max(0.0, 60.0 - elapsed)
                 if remaining > 0:
                     return True, "HTTP 429 Rate Limit recebido do provedor", remaining
@@ -123,7 +171,7 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
 
             if len(recent_rpm_logs) >= rpm_limit:
                 # Calculate how many seconds until the oldest request exits the window
-                oldest = recent_rpm_logs[0].timestamp
+                oldest = _utc_naive(recent_rpm_logs[0].timestamp)
                 remaining = max(0.0, 60.0 - (now - oldest).total_seconds())
                 if remaining > 0:
                     return True, f"Limite de RPM atingido ({rpm_limit} req/min)", remaining
@@ -136,7 +184,7 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
             ).order_by(LLMCallLog.timestamp.asc()).all()
 
             if len(recent_rpd_logs) >= rpd_limit:
-                oldest = recent_rpd_logs[0].timestamp
+                oldest = _utc_naive(recent_rpd_logs[0].timestamp)
                 remaining = max(0.0, 86400.0 - (now - oldest).total_seconds())
                 if remaining > 0:
                     return True, f"Limite de RPD atingido ({rpd_limit} req/dia)", remaining
@@ -350,6 +398,8 @@ class RouterLLM(BaseChatModel):
         )
         
         active_configs = self._get_active_configs()
+        if self.no_fallback and not self.forced_model:
+            active_configs = active_configs[:1]
         estimated_tokens = self._estimate_tokens(messages)
         logger.info(f"RouterLLM prompt token estimation: {estimated_tokens} tokens")
         
@@ -412,10 +462,11 @@ class RouterLLM(BaseChatModel):
                 model_params.pop("input_token_limit", None)
                 model_params.pop("output_token_limit", None)
                 model_params.pop("retries", None)
-                max_retries = 1000 if (self.no_fallback or self.forced_model) else model_params.pop("max_retries", 3)
+                max_retries = model_params.pop("max_retries", 3)
                 base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
                 merged_params = {**model_params, **kwargs}
+                merged_params["num_retries"] = 0
                 timeout = merged_params.pop("timeout", 30)
 
                 logger.info(f"Routing request to model {provider_model} (Attempt {idx+1}/{len(active_configs)})")
@@ -426,14 +477,16 @@ class RouterLLM(BaseChatModel):
                     try:
                         if "ollama" in litellm_model.lower():
                             with OLLAMA_LOCK:
-                                response = litellm.completion(
+                                response = _completion_with_hard_timeout(
+                                    litellm,
                                     model=litellm_model,
                                     messages=litellm_messages,
                                     timeout=timeout,
                                     **merged_params
                                 )
                         else:
-                            response = litellm.completion(
+                            response = _completion_with_hard_timeout(
+                                litellm,
                                 model=litellm_model,
                                 messages=litellm_messages,
                                 timeout=timeout,
@@ -474,48 +527,43 @@ class RouterLLM(BaseChatModel):
                         return ChatResult(generations=[ChatGeneration(message=ai_message)])
                         
                     except RETRYABLE_EXCEPTIONS as e:
-                        delay = min(base_backoff * (2 ** min(retry, 6)) + random.uniform(0.0, 0.5), 60.0)
-                        print(f"⏳ [Rate Limit Backoff] Modelo '{provider_model}' com erro temporário ({type(e).__name__}). Tentando novamente em {delay:.1f}s (Tentativa {retry+1})...", flush=True)
-                        time.sleep(delay)
-                        continue
+                        if retry < max_retries:
+                            delay = min(base_backoff * (2 ** min(retry, 6)) + random.uniform(0.0, 0.5), 60.0)
+                            print(f"⏳ [Rate Limit Backoff] Modelo '{provider_model}' com erro temporário ({type(e).__name__}). Tentando novamente em {delay:.1f}s (Tentativa {retry+1}/{max_retries})...", flush=True)
+                            time.sleep(delay)
+                            continue
+                        last_exception = e
+                        circuit_breaker.record_failure(provider_model)
+                        self._update_log_entry(
+                            log_id,
+                            status="failed",
+                            error=f"{type(e).__name__}: {str(e)}"
+                        )
+                        break
                     except FALLBACK_EXCEPTIONS as e:
-                        if self.no_fallback or self.forced_model:
-                            delay = 10.0
-                            print(f"⏳ [Model Lock Retry] Modelo '{provider_model}' falhou com {type(e).__name__}: {e}. Retentando em {delay:.1f}s...", flush=True)
-                            time.sleep(delay)
-                            continue
-                        else:
-                            last_exception = e
-                            circuit_breaker.record_failure(provider_model)
-                            self._update_log_entry(
-                                log_id,
-                                status="failed",
-                                error=f"{type(e).__name__}: {str(e)}"
-                            )
-                            break
+                        last_exception = e
+                        circuit_breaker.record_failure(provider_model)
+                        self._update_log_entry(
+                            log_id,
+                            status="failed",
+                            error=f"{type(e).__name__}: {str(e)}"
+                        )
+                        break
                     except Exception as e:
-                        if self.no_fallback or self.forced_model:
-                            delay = 10.0
-                            print(f"⏳ [Model Lock Retry] Exceção genérica no modelo '{provider_model}': {e}. Retentando em {delay:.1f}s...", flush=True)
-                            time.sleep(delay)
-                            continue
-                        else:
-                            last_exception = e
-                            circuit_breaker.record_failure(provider_model)
-                            self._update_log_entry(
-                                log_id,
-                                status="failed",
-                                error=f"{type(e).__name__}: {str(e)}"
-                            )
-                            break
+                        last_exception = e
+                        circuit_breaker.record_failure(provider_model)
+                        self._update_log_entry(
+                            log_id,
+                            status="failed",
+                            error=f"{type(e).__name__}: {str(e)}"
+                        )
+                        break
 
-            if not (self.no_fallback or self.forced_model):
-                break
+            break
 
-        if last_exception and not (self.no_fallback or self.forced_model):
+        if last_exception:
             raise last_exception
-        if not (self.no_fallback or self.forced_model):
-            raise RuntimeError("All models failed and no exception was caught or all were skipped.")
+        raise RuntimeError("All models failed and no exception was caught or all were skipped.")
 
 
     async def _agenerate(
@@ -607,6 +655,7 @@ class RouterLLM(BaseChatModel):
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
 
             merged_params = {**model_params, **kwargs}
+            merged_params["num_retries"] = 0
             timeout = merged_params.pop("timeout", 30)
 
             logger.info(f"Routing async request to model {provider_model} (Attempt {idx+1}/{len(active_configs)})")
@@ -658,18 +707,9 @@ class RouterLLM(BaseChatModel):
                     tool_calls = getattr(provider_message, "tool_calls", None)
                     if not isinstance(tool_calls, list):
                         tool_calls = []
-                    reasoning_content = next(
-                        (
-                            value
-                            for value in (
-                                getattr(provider_message, "reasoning_content", None),
-                                getattr(provider_message, "reasoning", None),
-                                getattr(provider_message, "thinking", None),
-                            )
-                            if isinstance(value, str) and value
-                        ),
-                        None,
-                    )
+                    reasoning_parts = extract_reasoning_deltas(provider_message)
+                    reasoning_content = "".join(reasoning_parts) or None
+                    reasoning_details = getattr(provider_message, "reasoning_details", None)
                     finish_reason = getattr(response.choices[0], "finish_reason", None)
                     if not isinstance(finish_reason, str):
                         finish_reason = None
@@ -679,6 +719,7 @@ class RouterLLM(BaseChatModel):
                         additional_kwargs={
                             "model_used": model_used,
                             "reasoning_content": reasoning_content,
+                            **({"reasoning_details": reasoning_details} if reasoning_details is not None else {}),
                             "response_metadata": {
                                 **dict(response),
                                 "finish_reason": finish_reason,
@@ -756,22 +797,53 @@ class RouterLLM(BaseChatModel):
             litellm.exceptions.ServiceUnavailableError,
         )
 
-        for idx, config in enumerate(self._get_active_configs()):
+        active_configs = self._get_active_configs()
+        for idx, config in enumerate(active_configs):
             provider_model = config.get("model")
             if not provider_model:
                 continue
             log_id = self._create_log_entry(provider_model, idx + 1)
-            cb_allowed, _, _ = circuit_breaker.should_allow_request(provider_model)
+            cb_allowed, _, cb_cooldown = circuit_breaker.should_allow_request(provider_model)
             if not cb_allowed:
-                self._update_log_entry(log_id, status="skipped_circuit_breaker")
-                continue
+                # With no viable fallback, honor the circuit cooldown instead of
+                # returning immediately to AGY.  Immediate failure makes the AGY
+                # recovery loop hammer this bridge while the same circuit remains
+                # open, defeating the cooldown the RouterLLM is meant to enforce.
+                should_wait = bool(self.no_fallback or self.forced_model or len(active_configs) == 1)
+                if should_wait:
+                    wait_sec = max(cb_cooldown or 5.0, 5.0)
+                    await asyncio.sleep(wait_sec)
+                    cb_allowed, _, cb_cooldown = circuit_breaker.should_allow_request(provider_model)
+                if not cb_allowed:
+                    self._update_log_entry(
+                        log_id,
+                        status="skipped_circuit_breaker",
+                        error=f"Circuit Breaker OPEN | Cooldown: {(cb_cooldown or 0):.0f}s",
+                    )
+                    continue
             if config.get("input_token_limit") and self._estimate_tokens(messages) > config["input_token_limit"]:
                 self._update_log_entry(log_id, status="skipped", error="Excede limite de tokens de entrada")
                 continue
-            is_limited, rate_limit_reason, _ = check_model_rate_limit(provider_model)
+            is_limited, rate_limit_reason, rate_limit_remaining = check_model_rate_limit(provider_model)
             if is_limited:
-                self._update_log_entry(log_id, status="skipped_rate_limit", error=rate_limit_reason)
-                continue
+                # Keep streaming transport behavior aligned with invoke(): a hard
+                # provider 429 establishes a cooldown that must be awaited before
+                # the next provider attempt.  Previously astream_raw skipped the
+                # wait and surfaced an immediate error, after which AGY retried the
+                # bridge repeatedly during the same cooldown window.
+                wait_sec = max(rate_limit_remaining or 5.0, 5.0)
+                await asyncio.sleep(wait_sec)
+                is_limited, rate_limit_reason, rate_limit_remaining = check_model_rate_limit(provider_model)
+                if is_limited and not (self.no_fallback or self.forced_model):
+                    self._update_log_entry(
+                        log_id,
+                        status="skipped_rate_limit",
+                        error=(
+                            f"{rate_limit_reason} | Cooldown: "
+                            f"{(rate_limit_remaining or 0):.0f}s"
+                        ),
+                    )
+                    continue
 
             model_params = config.copy()
             model_params.pop("model", None)
@@ -782,6 +854,7 @@ class RouterLLM(BaseChatModel):
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
             timeout = model_params.pop("timeout", 30)
             model_params.update(kwargs)
+            model_params["num_retries"] = 0
             litellm_model = "xai/" + provider_model[5:] if provider_model.lower().startswith("grok/") else provider_model
             started_at = time.time()
             emitted_output = False
@@ -793,32 +866,41 @@ class RouterLLM(BaseChatModel):
                         if stream_lock:
                             await stream_lock.acquire()
                         try:
-                            stream = await litellm.acompletion(
-                                model=litellm_model,
-                                messages=litellm_messages,
-                                stream=True,
-                                timeout=timeout,
-                                **model_params,
-                            )
-                            async for chunk in stream:
-                                choices = getattr(chunk, "choices", None)
-                                if choices is None and isinstance(chunk, dict):
-                                    choices = chunk.get("choices", [])
-                                if choices:
-                                    choice = choices[0]
-                                    delta = getattr(choice, "delta", None)
-                                    if delta is None and isinstance(choice, dict):
-                                        delta = choice.get("delta", {})
-                                    if extract_reasoning_deltas(delta):
-                                        emitted_output = True
-                                    content = getattr(delta, "content", None)
-                                    if content is None and isinstance(delta, dict):
-                                        content = delta.get("content")
-                                    if content:
-                                        emitted_output = True
-                                    if getattr(delta, "tool_calls", None) or (isinstance(delta, dict) and delta.get("tool_calls")):
-                                        emitted_output = True
-                                yield chunk
+                            async with contextlib.AsyncExitStack() as timeout_stack:
+                                try:
+                                    timeout_seconds = float(timeout)
+                                except (TypeError, ValueError):
+                                    timeout_seconds = 0.0
+                                if timeout_seconds > 0:
+                                    await timeout_stack.enter_async_context(
+                                        asyncio.timeout(timeout_seconds)
+                                    )
+                                stream = await litellm.acompletion(
+                                    model=litellm_model,
+                                    messages=litellm_messages,
+                                    stream=True,
+                                    timeout=timeout,
+                                    **model_params,
+                                )
+                                async for chunk in stream:
+                                    choices = getattr(chunk, "choices", None)
+                                    if choices is None and isinstance(chunk, dict):
+                                        choices = chunk.get("choices", [])
+                                    if choices:
+                                        choice = choices[0]
+                                        delta = getattr(choice, "delta", None)
+                                        if delta is None and isinstance(choice, dict):
+                                            delta = choice.get("delta", {})
+                                        if extract_reasoning_deltas(delta):
+                                            emitted_output = True
+                                        content = getattr(delta, "content", None)
+                                        if content is None and isinstance(delta, dict):
+                                            content = delta.get("content")
+                                        if content:
+                                            emitted_output = True
+                                        if getattr(delta, "tool_calls", None) or (isinstance(delta, dict) and delta.get("tool_calls")):
+                                            emitted_output = True
+                                    yield chunk
                             break
                         finally:
                             if stream_lock and stream_lock.locked():
@@ -898,6 +980,7 @@ class RouterLLM(BaseChatModel):
             max_retries = model_params.pop("max_retries", 3)
             base_backoff = model_params.pop("base_backoff_seconds", 1.0)
             timeout = model_params.pop("timeout", 30)
+            model_params["num_retries"] = 0
             litellm_model = "xai/" + provider_model[5:] if provider_model.lower().startswith("grok/") else provider_model
             started_at = time.time()
             has_emitted_output = False

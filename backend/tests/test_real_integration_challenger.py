@@ -36,6 +36,7 @@ def test_real_router_happy_path(mock_completion, temp_db):
     assert called_kwargs["model"] == "openai/gpt-4o"
     assert called_kwargs["messages"] == [{"role": "user", "content": "Hello"}]
 
+
 @patch("litellm.completion")
 def test_real_router_failover(mock_completion, temp_db):
     mock_response = MockModelResponse("Fallback content", "ollama/llama3")

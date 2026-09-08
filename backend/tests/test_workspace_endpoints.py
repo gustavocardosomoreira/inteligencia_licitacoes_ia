@@ -289,6 +289,11 @@ def test_get_workspace_activity_returns_only_safe_ordered_projection(client, db_
     assert [item["sequence"] for item in payload["activity"]] == [0]
     assert payload["activity"][0]["step_id"] == "tool:buscar_pncp"
     assert payload["activity"][0]["metadata"] == {"tool_name": "buscar_pncp"}
+    assert "workspace_id" not in payload
+    assert all("workspace_id" not in item for item in payload["turns"])
+    assert all("workspace_id" not in item for item in payload["activity"])
+    assert all("trajectory_id" not in item for item in payload["turns"])
+    assert all("trajectory_id" not in item for item in payload["activity"])
     assert "secret" not in response.text
     assert "arguments" not in response.text
 
@@ -482,20 +487,111 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Conversa SSE"},
+    ).json()["id"]
 
     async def agy_stream(_context, *, db):
-        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Encontrei opções."})
+        yield AgentEvent(
+            AgentEventType.MESSAGE,
+            {"text": "Encontrei opções.", "delta": False},
+        )
+        yield AgentEvent(
+            AgentEventType.MESSAGE,
+            {"text": " adicionais", "delta": True},
+        )
         yield AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"})
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
-        response = client.post(f"/api/workspace/{workspace_id}/chat/stream", json={"message": "Pesquise"})
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={"message": "Pesquise", "conversation_id": conversation_id},
+        )
 
     assert response.status_code == 200
     assert 'event: message' in response.text
     assert '"text": "Encontrei opções."' in response.text
+    assert '"delta": false' in response.text
+    assert '"text": " adicionais"' in response.text
+    assert '"delta": true' in response.text
     assert 'event: pipeline_step' in response.text
     assert '"status": "completed"' in response.text
+    scoped_activity = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversation_id},
+    ).json()
+    assert scoped_activity["turns"]
+    assert scoped_activity["activity"]
+    assert {item["conversation_id"] for item in scoped_activity["activity"]} == {
+        conversation_id
+    }
+
+
+def test_workspace_chat_stream_uses_authenticated_e2e_agent_boundary(client, monkeypatch):
+    monkeypatch.setenv("E2E_TEST_MODE", "true")
+    monkeypatch.setenv("E2E_TEST_TOKEN", "test-secret")
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "development")
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Workspace E2E",
+        "criterios": {"objeto": "teste e2e"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/chat/stream",
+        headers={
+            "X-E2E-Token": "test-secret",
+            "X-E2E-Scenario": "simple",
+        },
+        json={"message": "olá"},
+    )
+
+    assert response.status_code == 200
+    assert response.text.count('"text": "Resposta E2E única."') == 1
+    assert '"step": "agent_run"' in response.text
+    assert '"status": "completed"' in response.text
+
+
+def test_e2e_workspace_cleanup_removes_residual_conversation_lease(
+    client,
+    db_session,
+    monkeypatch,
+):
+    monkeypatch.setenv("E2E_TEST_MODE", "true")
+    monkeypatch.setenv("E2E_TEST_TOKEN", "test-secret")
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "development")
+    headers = {"X-E2E-Token": "test-secret"}
+
+    created = client.post(
+        "/api/e2e/workspaces",
+        headers=headers,
+        json={"name": "Workspace E2E cleanup"},
+    )
+    assert created.status_code == 201
+    workspace_id = created.json()["workspace_id"]
+    conversation_id = created.json()["conversation_id"]
+    db_session.add(
+        WorkspaceConversationLease(
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            lease_token="residual-e2e-lease",
+            acquired_at=datetime.now(timezone.utc),
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+    )
+    db_session.commit()
+
+    deleted = client.delete(f"/api/e2e/workspaces/{workspace_id}", headers=headers)
+
+    assert deleted.status_code == 204
+    assert (
+        db_session.query(WorkspaceConversationLease)
+        .filter_by(workspace_id=workspace_id)
+        .one_or_none()
+        is None
+    )
 
 
 def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
@@ -558,6 +654,51 @@ def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client
     assert '"trajectory_attribution": "unverified"' in response.text
 
 
+@pytest.mark.asyncio
+async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_releases_lease(
+    db_session,
+):
+    workspace = Workspace(
+        id="ws-stream-disconnect",
+        descricao_necessidade="Aquisição de Camisetas",
+        criterios_json=json.dumps({"objeto": "camisetas"}),
+        status="ready",
+    )
+    conversation = WorkspaceConversation(
+        id="conversation-stream-disconnect",
+        workspace_id=workspace.id,
+    )
+    db_session.add_all([workspace, conversation])
+    db_session.commit()
+    service = WorkspaceService(ingestion_service=MagicMock())
+    never = asyncio.Event()
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro evento"})
+        await never.wait()
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = await workspace_chat_stream(
+            workspace.id,
+            WorkspaceChatRequest(
+                message="Pesquise",
+                conversation_id=conversation.id,
+            ),
+            db=db_session,
+            service=service,
+        )
+        iterator = response.body_iterator
+        first = await anext(iterator)
+        assert first["event"] == "message"
+        await iterator.aclose()
+
+    turn = db_session.query(WorkspaceTurn).one()
+    assert turn.outcome_status == "stopped"
+    assert turn.completed_at is not None
+    assert db_session.query(WorkspaceConversationLease).one_or_none() is None
+
+
 def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",
@@ -587,14 +728,66 @@ def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
     assert '"event_type": "reasoning"' not in response.text
 
 
+def test_workspace_chat_stream_exposes_bounded_provider_reasoning_only_when_requested(client):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Reasoning detalhado"},
+    ).json()["id"]
+    provider_reasoning = "Comparando critérios visíveis do provedor."
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(AgentEventType.THOUGHT, {"text": provider_reasoning})
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta final", "delta": True})
+        yield AgentEvent(
+            AgentEventType.PIPELINE_STEP,
+            {"step": "agent_run", "status": "completed"},
+        )
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={
+                "message": "Pesquise",
+                "conversation_id": conversation_id,
+                "show_reasoning": True,
+            },
+        )
+
+    assert response.status_code == 200
+    thought_frame = next(
+        frame for frame in response.text.split("\r\n\r\n")
+        if frame.startswith("event: thought")
+    )
+    assert provider_reasoning in thought_frame
+    assert '"summary": "O agente atualizou o raciocínio."' in thought_frame
+
+    activity = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversation_id},
+    ).json()["activity"]
+    reasoning_rows = [item for item in activity if item["event_type"] == "reasoning"]
+    assert len(reasoning_rows) == 1
+    assert reasoning_rows[0]["summary"] == "O agente atualizou o raciocínio."
+    assert provider_reasoning not in json.dumps(reasoning_rows, ensure_ascii=False)
+
+
 def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_session):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
+    conversation = WorkspaceService().ensure_default_conversation(db_session, workspace_id)
+    db_session.commit()
     db_session.add(WorkspaceConversationLease(
         workspace_id=workspace_id,
+        conversation_id=conversation.id,
         lease_token="other-turn",
         acquired_at=datetime.now(timezone.utc),
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
@@ -608,6 +801,89 @@ def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_ses
 
     assert response.status_code == 409
     assert response.json() == {"detail": "Já existe um turno ativo nesta conversa."}
+
+
+def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation = WorkspaceService().ensure_default_conversation(db_session, workspace_id)
+    db_session.commit()
+    db_session.add(WorkspaceConversationLease(
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        lease_token="other-turn",
+        acquired_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    ))
+    db_session.commit()
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/chat/stream",
+        json={"message": "Esta mensagem é concorrente."},
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Já existe um turno ativo nesta conversa."}
+
+
+def test_workspace_chat_allows_a_different_conversation_while_first_is_active(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    second = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Conversa B"},
+    ).json()
+    first = (
+        db_session.query(WorkspaceConversation)
+        .filter_by(workspace_id=workspace_id)
+        .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc())
+        .first()
+    )
+    service = WorkspaceService()
+    assert service.acquire_conversation_lease(
+        db_session, workspace_id, "turn-a-lease", first.id
+    )
+    turn_a = TurnActivityService(db_session).start_turn(
+        workspace_id, conversation_id=first.id
+    )
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "B concluída"})
+
+    try:
+        with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+            agent_service.return_value.stream_run = agy_stream
+            response = client.post(
+                f"/api/workspace/{workspace_id}/chat",
+                json={"message": "Execute B", "conversation_id": second["id"]},
+            )
+
+        assert response.status_code == 200
+        assert response.json() == {"response": "B concluída"}
+        assert db_session.query(WorkspaceTurn).filter_by(
+            workspace_id=workspace_id,
+            conversation_id=first.id,
+            id=turn_a,
+        ).one().outcome_status == "running"
+    finally:
+        TurnActivityService(db_session).finish_turn(
+            workspace_id,
+            turn_a,
+            status="stopped",
+            conversation_id=first.id,
+        )
+        service.release_conversation_lease(
+            db_session,
+            workspace_id,
+            "turn-a-lease",
+            conversation_id=first.id,
+        )
 
 
 def test_workspace_chat_releases_its_lease_after_completion(client, db_session):

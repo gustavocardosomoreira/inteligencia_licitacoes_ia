@@ -18,8 +18,10 @@ import {
   hydrateWorkspaceTurns,
   projectLiveTurnActivity,
   completeWorkspaceChatSnapshot,
+  buildCheckpointInputPayload,
 } from './MaestroRuntimeAdapter';
 import { renderHook, act, waitFor } from '@testing-library/react';
+import { useWorkspaceStore } from '../store/workspaceStore';
 
 describe('extractUserText - content serialization (regression: [object Object] bug)', () => {
   it('should extract text from a bare array of content parts', () => {
@@ -104,8 +106,28 @@ describe('workspace chat persistence', () => {
     );
 
     expect(persisted.map(serializeWorkspaceChatMessage)).toEqual([
-      { role: 'user', content: 'Qual foi a primeira mensagem?', reasoning: null },
-      { role: 'assistant', content: 'Você perguntou sobre a primeira mensagem.', reasoning: null },
+      { role: 'user', content: 'Qual foi a primeira mensagem?', reasoning: null, turn_id: null },
+      { role: 'assistant', content: 'Você perguntou sobre a primeira mensagem.', reasoning: null, turn_id: null },
+    ]);
+  });
+
+  it('associates both persisted messages with the durable streamed turn', () => {
+    const userMessage = {
+      id: 'user-turn', role: 'user', content: [{ type: 'text', text: 'Primeira pergunta' }],
+      metadata: { custom: {} },
+    };
+    const persisted = completeWorkspaceChatSnapshot(
+      [{ id: 'assistant-turn', role: 'assistant', content: [{ type: 'text', text: '' }] }],
+      userMessage,
+      'assistant-turn',
+      'Primeira resposta',
+      '',
+      'turn-durable-1',
+    );
+
+    expect(persisted.map(serializeWorkspaceChatMessage)).toEqual([
+      { role: 'user', content: 'Primeira pergunta', reasoning: null, turn_id: 'turn-durable-1' },
+      { role: 'assistant', content: 'Primeira resposta', reasoning: null, turn_id: 'turn-durable-1' },
     ]);
   });
 
@@ -114,7 +136,7 @@ describe('workspace chat persistence', () => {
       {
         id: 'activity-child',
         turn_id: 'turn-child',
-        trajectory_id: 'child-public-1',
+        subagent_id: 'child-public-1',
         parent_turn_id: 'turn-parent',
         trajectory_kind: 'child',
         trajectory_attribution: 'verified',
@@ -185,7 +207,7 @@ describe('workspace chat persistence', () => {
         id: 'turn-child',
         workspace_id: 'workspace',
         conversation_id: 'conversation',
-        trajectory_id: 'child-public-1',
+        subagent_id: 'child-public-1',
         parent_turn_id: 'turn-parent',
         trajectory_kind: 'child',
         outcome_status: 'stopped',
@@ -229,6 +251,7 @@ describe('workspace chat persistence', () => {
       role: 'assistant',
       content: 'Encontrei três opções.',
       reasoning: 'Comparei os critérios.',
+      turn_id: null,
     });
   });
 
@@ -289,6 +312,39 @@ describe('workspace chat persistence', () => {
       },
     ]);
   });
+
+  it('Test 4 (Stopped durável): hydrates a stopped turn with its activity correctly', () => {
+    const turns = hydrateWorkspaceTurns([
+      {
+        id: 'turn-stopped',
+        outcome_status: 'stopped',
+        started_at: '2026-08-30T10:00:00Z',
+      }
+    ]);
+    const { activity } = hydrateWorkspaceTurnActivity([
+      {
+        id: 'act-1',
+        turn_id: 'turn-stopped',
+        event_type: 'reasoning',
+        status: 'progress',
+        summary: 'Agent thinking before interruption',
+      }
+    ]);
+
+    expect(turns[0].outcome_status).toBe('stopped');
+    expect(activity[0].turn_id).toBe('turn-stopped');
+  });
+
+  it('Test 5 (Integração): hydrates conversation history without mixing separate turns', () => {
+    const messages = hydrateWorkspaceChatHistory([
+      { id: 'msg-1', role: 'user', content: 'hello', turn_id: 'turn-a' },
+      { id: 'msg-2', role: 'assistant', content: 'hi', turn_id: 'turn-b' },
+    ]);
+    
+    // Ensure we are preserving turn_ids so they map independently in the UI
+    expect(messages.messages[0].metadata.custom.turn_id).toBe('turn-a');
+    expect(messages.messages[1].metadata.custom.turn_id).toBe('turn-b');
+  });
 });
 
 describe('isDeepAnalysisIntent - prompt intent detection', () => {
@@ -329,6 +385,26 @@ describe('findLiveTurnId', () => {
 
     expect(findLiveTurnId(threads, 'conversation-2')).toBe('needs-input');
     expect(findLiveTurnId(threads, 'missing')).toBeNull();
+  });
+});
+
+describe('buildCheckpointInputPayload', () => {
+  it('sends a modal choice as a selected AGY option instead of freeform text', () => {
+    expect(buildCheckpointInputPayload('checkpoint-1', {
+      selectedOptionIds: ['candidate-101'],
+    })).toEqual({
+      checkpoint_id: 'checkpoint-1',
+      selected_option_ids: ['candidate-101'],
+    });
+  });
+
+  it('keeps typed checkpoint responses as freeform text', () => {
+    expect(buildCheckpointInputPayload('checkpoint-2', {
+      freeformResponse: 'Priorize a região Sul',
+    })).toEqual({
+      checkpoint_id: 'checkpoint-2',
+      freeform_response: 'Priorize a região Sul',
+    });
   });
 });
 
@@ -417,6 +493,259 @@ describe('MaestroRuntimeAdapter - Message Status Property (Regression TDD)', () 
       expect(msg.status).toHaveProperty('type');
     }
   });
+
+  it('drops a legacy persisted copy of the synthetic welcome during hydration', () => {
+    const hydrated = hydrateWorkspaceChatHistory([
+      {
+        role: 'assistant',
+        content: 'Olá! Sou o **Agente Maestro**. Posso executar tarefas de pesquisa de mercado, varredura de editais PNCP e análise profunda de orçamentos (Art. 23). Como posso ajudar?',
+        reasoning: null,
+        turn_id: null,
+      },
+      { role: 'user', content: 'oi', reasoning: null, turn_id: 'turn-legacy' },
+      { role: 'assistant', content: 'Olá de volta.', reasoning: null, turn_id: 'turn-legacy' },
+    ]);
+
+    expect(hydrated.messages.map((message) => ({
+      role: message.role,
+      content: extractUserText(message.content),
+    }))).toEqual([
+      { role: 'user', content: 'oi' },
+      { role: 'assistant', content: 'Olá de volta.' },
+    ]);
+  });
+});
+
+describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useWorkspaceStore.setState({
+      currentWorkspace: null,
+      conversationsLoadedForWorkspace: null,
+      showThinking: false,
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+    });
+  });
+
+  const runReasoningStream = async (showThinking) => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-reasoning' },
+      conversationsLoadedForWorkspace: 'ws-reasoning',
+      showThinking,
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: [{
+          id: 'seed-user',
+          role: 'user',
+          status: { type: 'complete' },
+          content: [{ type: 'text', text: 'Contexto anterior' }],
+          metadata: { custom: {} },
+        }],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+      activeThreadId: 'default',
+    });
+
+    const streamChunk = new TextEncoder().encode(
+      'event: thought\r\ndata: {"turn_id":"turn-reasoning","text":"Comparei os critérios.","delta":true}\r\n\r\n'
+      + 'event: message\r\ndata: {"turn_id":"turn-reasoning","text":"SIM","complete":true}\r\n\r\n'
+      + 'event: pipeline_step\r\ndata: {"turn_id":"turn-reasoning","step":"agent_run","status":"completed"}\r\n\r\n'
+    );
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-reasoning/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-reasoning/chat/stream' && options.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: streamChunk })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-reasoning/chat' && options.method === 'PUT') {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-reasoning',
+      apiBase: 'http://test-api',
+    }));
+    await act(async () => {
+      await result.current.onNewMessage('Avalie');
+    });
+
+    const streamWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
+      url === 'http://test-api/workspace/ws-reasoning/chat/stream' && options.method === 'POST'
+    ));
+    const persistenceWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
+      url === 'http://test-api/workspace/ws-reasoning/chat' && options.method === 'PUT'
+    ));
+    const assistantMessage = useWorkspaceStore.getState().threads[0].messages.at(-1);
+    unmount();
+
+    return {
+      streamBody: JSON.parse(streamWrite[1].body),
+      persistenceBody: JSON.parse(persistenceWrite[1].body),
+      assistantMessage,
+    };
+  };
+
+  it('requests and persists provider-visible reasoning in detailed mode', async () => {
+    const result = await runReasoningStream(true);
+
+    expect(result.streamBody.show_reasoning).toBe(true);
+    expect(result.assistantMessage.content).toEqual([
+      { type: 'reasoning', reasoning: 'Comparei os critérios.' },
+      { type: 'text', text: 'SIM' },
+    ]);
+    expect(result.persistenceBody.messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      content: 'SIM',
+      reasoning: 'Comparei os critérios.',
+      turn_id: 'turn-reasoning',
+    });
+  });
+
+  it('keeps provider-visible reasoning out of concise mode while preserving the generic turn', async () => {
+    const result = await runReasoningStream(false);
+
+    expect(result.streamBody.show_reasoning).toBe(false);
+    expect(result.assistantMessage.content).toEqual([{ type: 'text', text: 'SIM' }]);
+    expect(result.persistenceBody.messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      content: 'SIM',
+      reasoning: null,
+      turn_id: 'turn-reasoning',
+    });
+  });
+});
+
+describe('MaestroRuntimeAdapter - cancellation race', () => {
+  beforeEach(() => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'conversation-cancel',
+      threads: [{
+        id: 'conversation-cancel',
+        messages: [],
+        thoughts: [],
+        activity: [{
+          id: 'activity-running',
+          turn_id: 'turn-cancel',
+          sequence: 0,
+          event_type: 'reasoning',
+          status: 'progress',
+          summary: 'Pensando.',
+          metadata: {},
+          created_at: '2026-09-05T10:00:00Z',
+        }],
+        turns: [{
+          id: 'turn-cancel',
+          conversation_id: 'conversation-cancel',
+          outcome_status: 'running',
+          started_at: '2026-09-05T10:00:00Z',
+          completed_at: null,
+        }],
+        checkpointData: null,
+        analysisStatus: 'analisando',
+      }],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useWorkspaceStore.setState({
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+    });
+  });
+
+  it('reconciles an already-stopped turn when cancellation races with stream abort', async () => {
+    let activityReads = 0;
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-cancel/conversations/conversation-cancel/chat' && !options.method) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-cancel/activity?conversation_id=conversation-cancel' && !options.method) {
+        activityReads += 1;
+        const stopped = activityReads > 1;
+        return {
+          ok: true,
+          json: async () => ({
+            activity: [{
+              id: stopped ? 'activity-stopped' : 'activity-running',
+              turn_id: 'turn-cancel',
+              sequence: stopped ? 1 : 0,
+              event_type: stopped ? 'progress' : 'reasoning',
+              status: stopped ? 'stopped' : 'progress',
+              summary: stopped ? 'Turno interrompido.' : 'Pensando.',
+              metadata: stopped ? { step: 'turn', status: 'stopped' } : {},
+              created_at: stopped ? '2026-09-05T10:00:02Z' : '2026-09-05T10:00:00Z',
+            }],
+            turns: [{
+              id: 'turn-cancel',
+              conversation_id: 'conversation-cancel',
+              outcome_status: stopped ? 'stopped' : 'running',
+              started_at: '2026-09-05T10:00:00Z',
+              completed_at: stopped ? '2026-09-05T10:00:02Z' : null,
+            }],
+          }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-cancel/turns/turn-cancel/cancel' && options.method === 'POST') {
+        return { ok: false, status: 409, json: async () => ({ detail: 'O turno já foi finalizado.' }) };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-cancel',
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(activityReads).toBe(1));
+
+    let cancelled;
+    await act(async () => {
+      cancelled = await result.current.cancelTurn();
+    });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === 'conversation-cancel');
+    expect(cancelled).toBe(true);
+    expect(activityReads).toBe(2);
+    expect(thread.turns.find((turn) => turn.id === 'turn-cancel')?.outcome_status).toBe('stopped');
+    expect(thread.analysisStatus).toBe('parado');
+  });
 });
 
 describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => {
@@ -454,5 +783,710 @@ describe('MaestroRuntimeAdapter - Persistent Thread & Resume Checkpoint', () => 
     const { result } = renderHook(() => useMaestroRuntimeAdapter({ workspaceId: 'ws-999', apiBase: 'http://test-api' }));
 
     expect(typeof result.current.resumeCheckpoint).toBe('function');
+  });
+
+  it('clears checkpoint state on both the active thread and legacy root after acceptance', async () => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'conversation-2',
+      checkpointData: { checkpoint_id: 'checkpoint-1' },
+      analysisStatus: 'checkpoint',
+      threads: [{
+        id: 'conversation-2',
+        messages: [],
+        thoughts: [],
+        turns: [{ id: 'turn-input', outcome_status: 'waiting_for_input' }],
+        checkpointData: { checkpoint_id: 'checkpoint-1' },
+        analysisStatus: 'checkpoint',
+      }],
+    });
+    global.fetch.mockImplementation(async (url) => {
+      if (String(url).endsWith('/turns/turn-input/input')) {
+        return { ok: true, json: async () => ({ status: 'accepted', turn_id: 'turn-input' }) };
+      }
+      return { ok: true, json: async () => ({ messages: [] }) };
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-999',
+      apiBase: 'http://test-api',
+    }));
+    await act(async () => {
+      await result.current.resumeCheckpoint('checkpoint-1', {
+        selectedOptionIds: ['fast'],
+      });
+    });
+
+    const state = useWorkspaceStore.getState();
+    expect(state.checkpointData).toBeNull();
+    expect(state.analysisStatus).toBe('analisando');
+    expect(state.threads[0].checkpointData).toBeNull();
+    expect(state.threads[0].analysisStatus).toBe('analisando');
+  });
+
+  it('resumes a live checkpoint when the turn projection is temporarily missing', async () => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'conversation-racing-checkpoint',
+      checkpointData: null,
+      analysisStatus: 'idle',
+      threads: [{
+        id: 'conversation-racing-checkpoint',
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        checkpointData: {
+          checkpoint_id: 'checkpoint-racing',
+          turn_id: 'turn-racing',
+        },
+        analysisStatus: 'checkpoint',
+      }],
+    });
+    global.fetch.mockImplementation(async (url) => {
+      if (String(url).endsWith('/turns/turn-racing/input')) {
+        return { ok: true, json: async () => ({ status: 'accepted', turn_id: 'turn-racing' }) };
+      }
+      return { ok: true, json: async () => ({ messages: [], activity: [], turns: [] }) };
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-racing',
+      apiBase: 'http://test-api',
+    }));
+    await act(async () => {
+      await result.current.resumeCheckpoint('checkpoint-racing', {
+        selectedOptionIds: ['fast'],
+      });
+    });
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://test-api/workspace/ws-racing/turns/turn-racing/input',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(useWorkspaceStore.getState().threads[0].checkpointData).toBeNull();
+  });
+
+  it('resumes from the checkpoint context rendered by the modal', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: null,
+      activeThreadId: 'conversation-stale-projection',
+      threads: [{
+        id: 'conversation-stale-projection',
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        checkpointData: { checkpoint_id: 'checkpoint-rendered' },
+        analysisStatus: 'checkpoint',
+      }],
+    });
+    global.fetch.mockImplementation(async (url) => {
+      if (String(url).endsWith('/turns/turn-rendered/input')) {
+        return {
+          ok: true,
+          json: async () => ({ status: 'accepted', turn_id: 'turn-rendered' }),
+        };
+      }
+      return { ok: true, json: async () => ({ messages: [], activity: [], turns: [] }) };
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: null,
+      apiBase: 'http://test-api',
+    }));
+    let accepted;
+    await act(async () => {
+      accepted = await result.current.resumeCheckpoint(
+        'checkpoint-rendered',
+        { selectedOptionIds: ['fast'] },
+        { workspaceId: 'ws-rendered', turnId: 'turn-rendered' },
+      );
+    });
+
+    expect(accepted).toMatchObject({ status: 'accepted', turn_id: 'turn-rendered' });
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://test-api/workspace/ws-rendered/turns/turn-rendered/input',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('keeps an accepted checkpoint closed when the original stream delivers the answer', async () => {
+    useWorkspaceStore.setState({
+      activeThreadId: 'conversation-hitl',
+      checkpointData: null,
+      analysisStatus: 'idle',
+      threads: [{
+        id: 'conversation-hitl', messages: [], thoughts: [], activity: [], turns: [],
+        checkpointData: null, analysisStatus: 'idle',
+      }],
+    });
+    let controller;
+    const body = new ReadableStream({ start(value) { controller = value; } });
+    global.fetch.mockImplementation(async (url) => {
+      if (String(url).endsWith('/chat/stream')) return { ok: true, body };
+      if (String(url).endsWith('/turns/turn-hitl/input')) {
+        return { ok: true, json: async () => ({ status: 'accepted', turn_id: 'turn-hitl' }) };
+      }
+      return { ok: true, json: async () => ({ messages: [], activity: [], turns: [] }) };
+    });
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-hitl', apiBase: 'http://test-api',
+    }));
+    const emit = async (eventType, data) => {
+      await act(async () => {
+        controller.enqueue(new TextEncoder().encode(
+          `event: ${eventType}\ndata: ${JSON.stringify({ turn_id: 'turn-hitl', ...data })}\n\n`,
+        ));
+      });
+    };
+    let streamRun;
+    try {
+      await act(async () => { streamRun = result.current.onNewMessage('Qual prioridade?'); });
+      await emit('checkpoint', {
+        checkpoint_id: 'input-hitl', pergunta: 'Qual prioridade?',
+        opcoes: [{ id: '1', label: 'Rapidez' }, { id: '2', label: 'Precisão' }],
+        step_id: 'checkpoint',
+      });
+      expect(result.current.activeCheckpoint?.checkpoint_id).toBe('input-hitl');
+      await act(async () => {
+        await result.current.resumeCheckpoint('input-hitl', { selectedOptionIds: ['1'] });
+      });
+      await emit('message', { text: 'DECISÃO REGISTRADA', delta: false, step_id: 'answer' });
+
+      expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe('analisando');
+      expect(result.current.activeCheckpoint).toBeNull();
+      expect(result.current.messages.at(-1).content).toEqual([{ type: 'text', text: 'DECISÃO REGISTRADA' }]);
+      await emit('pipeline_step', { step: 'agent_run', status: 'completed', step_id: 'agent_run' });
+      expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe('concluido');
+    } finally {
+      await act(async () => { controller.close(); await streamRun; });
+      unmount();
+    }
+  });
+
+  it.each(['completed', 'stopped', 'running', 'waiting_for_input'])(
+    'restores only a live pending question when reloading a %s turn', async (outcome) => {
+      useWorkspaceStore.setState({
+        activeThreadId: 'conversation-reload', checkpointData: null, analysisStatus: 'idle',
+        threads: [{
+          id: 'conversation-reload', messages: [], thoughts: [], activity: [], turns: [],
+          checkpointData: null, analysisStatus: 'idle',
+        }],
+      });
+      global.fetch.mockImplementation(async (url) => ({
+        ok: true,
+        json: async () => String(url).includes('/activity') ? {
+          turns: [{ id: 'turn-reload', outcome_status: outcome }],
+          activity: [{
+            id: 'activity-question', turn_id: 'turn-reload', event_type: 'checkpoint',
+            status: 'awaiting_input', summary: 'Qual prioridade?',
+            metadata: { checkpoint_id: 'input-reload', options: [{ id: '1', label: 'Rapidez' }] },
+          }],
+        } : { messages: [{ role: 'assistant', content: 'DECISÃO REGISTRADA', turn_id: 'turn-reload' }] },
+      }));
+      const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+        workspaceId: 'ws-reload', apiBase: 'http://test-api',
+      }));
+      try {
+        await waitFor(() => expect(result.current.activity).toHaveLength(1));
+        expect(result.current.activeTurn.outcome_status).toBe(outcome);
+        if (outcome === 'waiting_for_input') {
+          expect(result.current.activeCheckpoint?.checkpoint_id).toBe('input-reload');
+          expect(useWorkspaceStore.getState().threads[0].analysisStatus).toBe('checkpoint');
+        } else {
+          expect(result.current.activeCheckpoint).toBeNull();
+          expect(useWorkspaceStore.getState().threads[0].analysisStatus).not.toBe('checkpoint');
+        }
+      } finally {
+        unmount();
+      }
+    },
+  );
+});
+
+describe('Maestro chat SSE duplicate mitigation (Wave 2 Regressions)', () => {
+  it('prevents duplication from snapshots and preserves explicit deltas', async () => {
+    // 1. SSE/histórico: um stream simulado com um eco/snapshot e respostas repetidas deve terminar com exatamente [user("oi"), assistant("resposta")]
+    let events = [];
+    let parser = createSSEEventParser(({ eventType, eventData }) => {
+      try {
+        let data = JSON.parse(eventData);
+        if (eventType === 'message') {
+          // Mock the behavior of onNewMessage inside the component
+          if (data.delta === false) {
+             // If explicit snapshot, replace
+             events = [data.text || data.content];
+          } else {
+             // Treat as delta by default or if delta is true
+             const text = data.text || data.content || '';
+             if (events.length > 0) {
+               events[events.length - 1] += text;
+             } else {
+               events.push(text);
+             }
+          }
+        }
+      } catch (e) {}
+    });
+
+    // Simulate echo/snapshot followed by repeats
+    parser.push('event: message\r\ndata: {"text":"oi resposta","delta":false}\r\n\r\n');
+    parser.push('event: message\r\ndata: {"text":"oi resposta","delta":false}\r\n\r\n');
+    // Genuine delta
+    parser.push('event: message\r\ndata: {"text":" e mais algo","delta":true}\r\n\r\n');
+
+    expect(events.length).toBe(1);
+    expect(events[0]).toBe('oi resposta e mais algo');
+  });
+});
+
+describe('MaestroRuntimeAdapter - terminal persistence ordering (E2E-02)', () => {
+  beforeEach(() => {
+    useWorkspaceStore.setState({
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+      activeThreadId: 'default',
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('keeps the runtime running until the terminal chat snapshot is persisted', async () => {
+    let releasePersist;
+    const persistGate = new Promise((resolve) => {
+      releasePersist = resolve;
+    });
+    const terminalChunk = new TextEncoder().encode(
+      'event: message\r\ndata: {"text":"Resposta persistida.","complete":true}\r\n\r\n'
+      + 'event: pipeline_step\r\ndata: {"turn_id":"turn-persist","step":"agent_run","status":"completed"}\r\n\r\n'
+    );
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-persist/chat' && !options.method) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-persist/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-persist/chat/stream' && options.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: terminalChunk })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-persist/chat' && options.method === 'PUT') {
+        await persistGate;
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-persist',
+      apiBase: 'http://test-api',
+    }));
+
+    let sendPromise;
+    act(() => {
+      sendPromise = result.current.onNewMessage('Persistir antes de concluir');
+    });
+
+    await waitFor(() => {
+      const writes = global.fetch.mock.calls.filter(([url, options = {}]) => (
+        url === 'http://test-api/workspace/ws-persist/chat' && options.method === 'PUT'
+      ));
+      expect(writes).toHaveLength(1);
+    });
+
+    expect(result.current.isRunning).toBe(true);
+    let sendSettled = false;
+    sendPromise.finally(() => {
+      sendSettled = true;
+    });
+    await Promise.resolve();
+    expect(sendSettled).toBe(false);
+
+    releasePersist();
+    await act(async () => {
+      await sendPromise;
+    });
+    expect(result.current.isRunning).toBe(false);
+  });
+});
+
+describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
+  const existingMessages = [
+    {
+      id: 'user-first',
+      role: 'user',
+      status: { type: 'complete' },
+      content: [{ type: 'text', text: 'Primeiro turno' }],
+      metadata: { custom: {} },
+    },
+    {
+      id: 'assistant-first',
+      role: 'assistant',
+      status: { type: 'in_progress' },
+      content: [{ type: 'text', text: 'Ainda processando' }],
+      metadata: { custom: {} },
+    },
+  ];
+
+  beforeEach(() => {
+    useWorkspaceStore.setState({
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: existingMessages,
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+      activeThreadId: 'default',
+    });
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-conflict/activity') {
+        return {
+          ok: true,
+          json: async () => ({ activity: [], turns: [] }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat/stream' && options.method === 'POST') {
+        return { ok: false, status: 409 };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat' && options.method === 'PUT') {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('rejects a concurrent send without creating or persisting a fake assistant message', async () => {
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-conflict',
+      apiBase: 'http://test-api',
+    }));
+
+    await act(async () => {
+      await result.current.onNewMessage('Segundo turno concorrente');
+    });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === 'default');
+    expect(thread.messages).toEqual(existingMessages);
+    expect(thread.analysisStatus).not.toBe('erro');
+    expect(thread.analysisMessage).toBeFalsy();
+    expect(result.current.sendError).toMatch(/intera(?:ç|c)ão.*andamento|409/i);
+
+    const persistedWrites = global.fetch.mock.calls.filter(([url, options = {}]) => (
+      url === 'http://test-api/workspace/ws-conflict/chat' && options.method === 'PUT'
+    ));
+    expect(persistedWrites).toHaveLength(0);
+    expect(result.current.isRunning).toBe(false);
+  });
+
+  it('preserves ownership of the first local stream when an overlapping send is rejected', async () => {
+    let streamAttempts = 0;
+    let releaseFirstRead;
+    let firstSignal;
+    const firstRead = new Promise((resolve) => {
+      releaseFirstRead = resolve;
+    });
+    let now = 1000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now++);
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-conflict/activity') {
+        return {
+          ok: true,
+          json: async () => ({ activity: [], turns: [] }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat/stream' && options.method === 'POST') {
+        streamAttempts += 1;
+        if (streamAttempts === 1) {
+          firstSignal = options.signal;
+          return {
+            ok: true,
+            status: 200,
+            body: {
+              getReader: () => ({
+                read: vi.fn(() => firstRead),
+              }),
+            },
+          };
+        }
+        return { ok: false, status: 409 };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat' && options.method === 'PUT') {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-conflict',
+      apiBase: 'http://test-api',
+    }));
+
+    let firstSend;
+    act(() => {
+      firstSend = result.current.onNewMessage('Primeiro turno local');
+    });
+    await waitFor(() => expect(streamAttempts).toBe(1));
+
+    await act(async () => {
+      await result.current.onNewMessage('Segundo turno concorrente');
+    });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === 'default');
+    expect(result.current.isRunning).toBe(true);
+    expect(firstSignal.aborted).toBe(false);
+    expect(thread.messages.some((message) => (
+      message.role === 'user'
+      && message.content?.some?.((part) => part.text === 'Primeiro turno local')
+    ))).toBe(true);
+    expect(thread.messages.some((message) => (
+      message.content?.some?.((part) => part.text === 'Segundo turno concorrente')
+    ))).toBe(false);
+
+    act(() => {
+      result.current.stopStream();
+    });
+    expect(firstSignal.aborted).toBe(true);
+
+    await act(async () => {
+      releaseFirstRead({ done: true, value: undefined });
+      await firstSend;
+    });
+  });
+
+  it('accepts a new message normally after the conflicting turn has finished', async () => {
+    let streamAttempts = 0;
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-conflict/activity') {
+        return {
+          ok: true,
+          json: async () => ({ activity: [], turns: [] }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat/stream' && options.method === 'POST') {
+        streamAttempts += 1;
+        if (streamAttempts === 1) return { ok: false, status: 409 };
+
+        const chunks = [
+          new TextEncoder().encode(
+            'event: message\r\ndata: {"text":"Agora foi","complete":true}\r\n\r\n'
+            + 'event: pipeline_step\r\ndata: {"turn_id":"turn-2","step":"agent_run","status":"completed"}\r\n\r\n'
+          ),
+        ];
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: chunks[0] })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-conflict/chat' && options.method === 'PUT') {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-conflict',
+      apiBase: 'http://test-api',
+    }));
+
+    await act(async () => {
+      await result.current.onNewMessage('Segundo turno concorrente');
+    });
+
+    useWorkspaceStore.getState().updateThreadState('default', {
+      messages: existingMessages.map((message) => (
+        message.id === 'assistant-first'
+          ? { ...message, status: { type: 'complete' } }
+          : message
+      )),
+    });
+
+    await act(async () => {
+      await result.current.onNewMessage('Novo turno depois da conclusão');
+    });
+
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === 'default');
+    expect(streamAttempts).toBe(2);
+    expect(thread.messages.some((message) => (
+      message.role === 'assistant'
+      && message.content?.some?.((part) => part.text === 'Agora foi')
+    ))).toBe(true);
+    expect(thread.messages.some((message) => (
+      message.role === 'assistant'
+      && JSON.stringify(message.content).includes('HTTP 409')
+    ))).toBe(false);
+    expect(thread.analysisStatus).toBe('concluido');
+  });
+
+  it('never persists the synthetic welcome message with a completed chat turn', async () => {
+    let persistedBody;
+    const encoder = new TextEncoder();
+    const streamChunks = [
+      encoder.encode('event: message\r\ndata: {"text":"Olá de volta.","complete":true}\r\n\r\n'),
+      encoder.encode('event: pipeline_step\r\ndata: {"turn_id":"turn-welcome","step":"agent_run","status":"completed"}\r\n\r\n'),
+    ];
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-welcome/chat' && !options.method) {
+        return { ok: true, json: async () => ({ messages: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-welcome/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-welcome/chat/stream' && options.method === 'POST') {
+        let index = 0;
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn(async () => (
+                index < streamChunks.length
+                  ? { done: false, value: streamChunks[index++] }
+                  : { done: true, value: undefined }
+              )),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-welcome/chat' && options.method === 'PUT') {
+        persistedBody = JSON.parse(options.body);
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-welcome' },
+      conversationsLoadedForWorkspace: 'ws-welcome',
+      threads: [{
+        id: 'default', title: 'Nova conversa', createdAt: Date.now(), messages: [], thoughts: [], activity: [], turns: [], sdkConversationId: null,
+      }],
+      activeThreadId: 'default',
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-welcome',
+      apiBase: 'http://test-api',
+    }));
+
+    await act(async () => {
+      await result.current.onNewMessage('oi');
+    });
+
+    expect(persistedBody.messages).toEqual([
+      { role: 'user', content: 'oi', reasoning: null, turn_id: 'turn-welcome' },
+      { role: 'assistant', content: 'Olá de volta.', reasoning: null, turn_id: 'turn-welcome' },
+    ]);
+  });
+
+  it('keeps an active stream isolated while another workspace starts its own turn', async () => {
+    let releaseWorkspaceA;
+    let releaseWorkspaceB;
+    const workspaceARead = new Promise((resolve) => { releaseWorkspaceA = resolve; });
+    const workspaceBRead = new Promise((resolve) => { releaseWorkspaceB = resolve; });
+    let workspaceASignal;
+    let workspaceBSignal;
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url.endsWith('/activity')) {
+        return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-a/chat/stream' && options.method === 'POST') {
+        workspaceASignal = options.signal;
+        return {
+          ok: true,
+          status: 200,
+          body: { getReader: () => ({ read: vi.fn(() => workspaceARead) }) },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-b/chat/stream' && options.method === 'POST') {
+        workspaceBSignal = options.signal;
+        return {
+          ok: true,
+          status: 200,
+          body: { getReader: () => ({ read: vi.fn(() => workspaceBRead) }) },
+        };
+      }
+      if (url.endsWith('/chat') && options.method === 'PUT') return { ok: true };
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-a' },
+      conversationsLoadedForWorkspace: 'ws-a',
+      threads: [{
+        id: 'default', title: 'A', createdAt: Date.now(), messages: [], thoughts: [], activity: [], turns: [], sdkConversationId: null,
+      }],
+      activeThreadId: 'default',
+    });
+
+    const { result, rerender } = renderHook(
+      ({ workspaceId }) => useMaestroRuntimeAdapter({ workspaceId, apiBase: 'http://test-api' }),
+      { initialProps: { workspaceId: 'ws-a' } },
+    );
+
+    let sendA;
+    act(() => { sendA = result.current.onNewMessage('turno A'); });
+    await waitFor(() => expect(workspaceASignal).toBeTruthy());
+
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-b' },
+      conversationsLoadedForWorkspace: 'ws-b',
+      threads: [{
+        id: 'default', title: 'B', createdAt: Date.now(), messages: [], thoughts: [], activity: [], turns: [], sdkConversationId: null,
+      }],
+      activeThreadId: 'default',
+    });
+    rerender({ workspaceId: 'ws-b' });
+
+    expect(workspaceASignal.aborted).toBe(false);
+
+    let sendB;
+    act(() => { sendB = result.current.onNewMessage('turno B'); });
+    await waitFor(() => expect(workspaceBSignal).toBeTruthy());
+    expect(workspaceBSignal.aborted).toBe(false);
+
+    act(() => {
+      releaseWorkspaceB({ done: true, value: undefined });
+      releaseWorkspaceA({ done: true, value: undefined });
+    });
+    await act(async () => { await Promise.all([sendA, sendB]); });
   });
 });

@@ -15,6 +15,7 @@ export function ConfigPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [period, setPeriod] = useState('today'); // 'today' | 'week' | 'month'
+  const [routerTest, setRouterTest] = useState({ status: 'idle', message: '', modelUsed: null });
 
   // Drag-and-Drop state
   const [draggedIndex, setDraggedIndex] = useState(null);
@@ -95,6 +96,26 @@ export function ConfigPage() {
       priority: providers.length + 1
     });
     setShowForm(true);
+  };
+
+  const handleTestRouter = async () => {
+    setRouterTest({ status: 'loading', message: '', modelUsed: null });
+    try {
+      const res = await fetch(`${API_BASE}/llm/test`, { method: 'POST' });
+      if (!res.ok) {
+        throw new Error(await responseErrorMessage(res, 'Falha ao testar o RouterLLM'));
+      }
+
+      const data = await readJson(res, 'Teste do RouterLLM');
+      setRouterTest({
+        status: 'success',
+        message: data.response || '(resposta vazia)',
+        modelUsed: data.model_used || null
+      });
+      fetchData();
+    } catch (err) {
+      setRouterTest({ status: 'error', message: err.message, modelUsed: null });
+    }
   };
 
   const handleEdit = (provider) => {
@@ -269,11 +290,42 @@ export function ConfigPage() {
             ))}
           </div>
 
+          <button
+            type="button"
+            onClick={handleTestRouter}
+            disabled={routerTest.status === 'loading'}
+            className="codex-pill-btn codex-pill-btn-secondary"
+            style={{ padding: '6px 14px', fontSize: '12px', fontWeight: '700', fontFamily: 'var(--font-sans)' }}
+          >
+            <Activity size={14} /> {routerTest.status === 'loading' ? 'Testando...' : 'Testar Router'}
+          </button>
+
           <button onClick={handleOpenNew} className="codex-pill-btn" style={{ padding: '6px 14px', fontSize: '12px', fontWeight: '700', fontFamily: 'var(--font-sans)' }}>
             <Plus size={14} /> Adicionar Provedor
           </button>
         </div>
       </div>
+
+      {routerTest.status !== 'idle' && routerTest.status !== 'loading' && (
+        <div
+          style={{
+            padding: '12px 16px',
+            backgroundColor: routerTest.status === 'success' ? 'rgba(34, 197, 94, 0.1)' : 'var(--color-danger-bg)',
+            border: `1px solid ${routerTest.status === 'success' ? 'rgba(34, 197, 94, 0.35)' : 'var(--color-danger-border)'}`,
+            borderRadius: 'var(--radius-card)',
+            color: routerTest.status === 'success' ? '#22c55e' : 'var(--color-danger)',
+            marginBottom: '20px',
+            fontSize: '12px',
+            fontFamily: 'var(--font-sans)'
+          }}
+        >
+          <strong>{routerTest.status === 'success' ? 'Router OK' : 'Falha no Router'}</strong>
+          {routerTest.modelUsed && <span> · {routerTest.modelUsed}</span>}
+          <div style={{ marginTop: '4px', fontFamily: 'var(--font-mono)', color: 'var(--color-text-secondary)', whiteSpace: 'pre-wrap' }}>
+            {routerTest.message}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div style={{ padding: '12px 16px', backgroundColor: 'var(--color-danger-bg)', border: '1px solid var(--color-danger-border)', borderRadius: 'var(--radius-card)', color: 'var(--color-danger)', marginBottom: '20px', fontSize: '13px', fontFamily: 'var(--font-sans)' }}>

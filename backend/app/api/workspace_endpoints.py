@@ -4,7 +4,7 @@ import asyncio
 import re
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
@@ -796,6 +796,7 @@ class WorkspaceChatRequest(BaseModel):
     autonomous_candidate_id: Optional[int] = None
     message: str
     conversation_id: Optional[str] = None
+    show_reasoning: bool = False
 
 
 _CANDIDATE_REFERENCE = re.compile(r"(?<![\w-])@(?:candidate-)?\d+\b", re.IGNORECASE)
@@ -1182,6 +1183,7 @@ async def workspace_chat(
 async def workspace_chat_stream(
     workspace_id: str,
     req: WorkspaceChatRequest,
+    request: Request = None,
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
@@ -1215,13 +1217,17 @@ async def workspace_chat_stream(
         conversation_id=conversation.id,
     )
     turn_execution_registry.register(workspace_id, turn_id)
+    from app.services.e2e_agent import resolve_e2e_agent_service
+    e2e_agent = resolve_e2e_agent_service(request) if request is not None else None
 
     async def chat_event_generator() -> AsyncGenerator[dict, None]:
         from app.services.maestro_agent import MaestroAgentService
 
         turn_status = "completed"
+        stream_exhausted = False
         try:
-            async for event in MaestroAgentService().stream_run(
+            agent_service = e2e_agent or MaestroAgentService()
+            async for event in agent_service.stream_run(
                 _workspace_agent_context(
                     ws,
                     req.message,
@@ -1234,7 +1240,12 @@ async def workspace_chat_stream(
                 ),
                 db=db,
             ):
-                activity_row = activity.record_event(workspace_id, turn_id, event)
+                activity_row = activity.record_event(
+                    workspace_id,
+                    turn_id,
+                    event,
+                    conversation_id=conversation.id,
+                )
                 parent_event = activity_row.turn_id == turn_id
                 if parent_event and event.event_type is AgentEventType.ERROR:
                     turn_status = "failed"
@@ -1257,6 +1268,10 @@ async def workspace_chat_stream(
                 ):
                     turn_status = "completed"
                 payload = public_agent_event_payload(event)
+                if req.show_reasoning and event.event_type is AgentEventType.THOUGHT:
+                    reasoning_text = event.payload.get("text")
+                    if isinstance(reasoning_text, str) and reasoning_text.strip():
+                        payload["text"] = reasoning_text[:8_000]
                 payload.update({
                     "turn_id": turn_id,
                     "activity_id": activity_row.id,
@@ -1273,14 +1288,22 @@ async def workspace_chat_stream(
                 })
                 yield {"event": event.event_type.value,
                        "data": json.dumps(payload, ensure_ascii=False)}
+            stream_exhausted = True
         except asyncio.CancelledError:
             turn_status = "stopped"
             raise
         finally:
+            if not stream_exhausted and turn_status == "completed":
+                turn_status = "stopped"
             control = turn_execution_registry.get(turn_id)
             if control is not None and control.cancel_requested:
                 turn_status = "stopped"
-            activity.finish_turn(workspace_id, turn_id, status=turn_status)
+            activity.finish_turn(
+                workspace_id,
+                turn_id,
+                status=turn_status,
+                conversation_id=conversation.id,
+            )
             turn_execution_registry.unregister(turn_id)
 
     return EventSourceResponse(
@@ -1326,7 +1349,6 @@ def get_workspace_activity(
         limit=limit,
     )
     return {
-        "workspace_id": workspace_id,
         "conversation_id": resolved_conversation_id or ws.sdk_conversation_id,
         "turn_id": turn_id,
         "turns": [serialize_turn(turn) for turn in turns],

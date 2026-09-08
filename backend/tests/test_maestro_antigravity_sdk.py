@@ -1,5 +1,7 @@
 import pytest
 import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -43,6 +45,364 @@ def test_persistent_config_passes_session_continuation_mode_to_agy_strategy(tmp_
     assert strategy._session_continuation_mode is agy_types.SessionContinuationMode.RESUME
 
 
+@pytest.mark.asyncio
+async def test_persistent_config_captures_real_local_tool_completion_by_exact_call_id(
+    monkeypatch, tmp_path
+):
+    from google.antigravity.connections.local import event_processor
+    try:
+        from google.antigravity.connections.local import local_openai_connection
+    except ImportError:
+        from google.antigravity.connections.local import litert_connection as local_openai_connection
+    from google.antigravity.tools.tool_runner import ToolRunner
+
+    sent_input_events = []
+    captured_completions = []
+
+    async def send_input_event(event):
+        sent_input_events.append(event)
+
+    class FakeConnection:
+        def __init__(self, *, tool_runner, hook_runner):
+            self._processor = event_processor.LocalHarnessEventProcessor(
+                send_input_event_fn=send_input_event,
+                hook_runner=hook_runner,
+                tool_runner=tool_runner,
+            )
+
+    class FakeStrategy:
+        def __init__(self, *, tool_runner, hook_runner, **kwargs):
+            self.kwargs = kwargs
+            self._connection = FakeConnection(
+                tool_runner=tool_runner,
+                hook_runner=hook_runner,
+            )
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        def connect(self):
+            return self._connection
+
+    monkeypatch.setattr(
+        local_openai_connection,
+        "LocalOpenAIConnectionStrategy",
+        FakeStrategy,
+    )
+
+    executions = []
+
+    def listar_candidatos(private=None):
+        executions.append(private)
+        return {"private": f"result-{private}"}
+
+    async def capture_completion(tool_name, call_id, status):
+        captured_completions.append((tool_name, call_id, status))
+
+    config = PersistentLocalOpenAIAgentConfig(
+        model="router-maestro",
+        base_url="http://127.0.0.1:1234",
+        save_dir=str(tmp_path / "agy"),
+        local_tool_completion_callback=capture_completion,
+    )
+    strategy = config.create_strategy(
+        tool_runner=ToolRunner(tools=[listar_candidatos]),
+        hook_runner=None,
+    )
+
+    async with strategy:
+        processor = strategy.connect()._processor
+        await processor.handle_tool_call(
+            event_processor.localharness_pb2.ToolCall(
+                id="call-a",
+                name="listar_candidatos",
+                arguments_json='{"private":"secret-a"}',
+            )
+        )
+        await processor.handle_tool_call(
+            event_processor.localharness_pb2.ToolCall(
+                id="call-b",
+                name="listar_candidatos",
+                arguments_json='{"private":"secret-b"}',
+            )
+        )
+
+    assert executions == ["secret-a", "secret-b"]
+    assert len(sent_input_events) == 2
+    assert captured_completions == [
+        ("listar_candidatos", "call-a", "completed"),
+        ("listar_candidatos", "call-b", "completed"),
+    ]
+    assert all("secret" not in repr(completion) for completion in captured_completions)
+
+
+def test_tool_step_without_concrete_calls_does_not_emit_generic_tool_activity():
+    step = type(
+        "ToolStep",
+        (),
+        {
+            "type": "TOOL_CALL",
+            "trajectory_id": "main",
+            "step_index": 7,
+            "tool_calls": [],
+        },
+    )()
+
+    events = WorkspaceAgentRuntime._events_for_step(step)
+
+    assert events == []
+
+
+def test_tool_step_keeps_repeated_same_name_calls_distinct_by_call_id():
+    step = type(
+        "ToolStep",
+        (),
+        {
+            "type": "TOOL_CALL",
+            "trajectory_id": "main",
+            "step_index": 8,
+            "tool_calls": [
+                agy_types.ToolCall(name="obter_detalhes_candidato", id="call-a", args={}),
+                agy_types.ToolCall(name="obter_detalhes_candidato", id="call-b", args={}),
+            ],
+        },
+    )()
+
+    events = WorkspaceAgentRuntime._events_for_step(step)
+
+    assert [event.event_type for event in events] == [
+        AgentEventType.TOOL_CALL,
+        AgentEventType.TOOL_CALL,
+    ]
+    assert [event.payload["tool_name"] for event in events] == [
+        "obter_detalhes_candidato",
+        "obter_detalhes_candidato",
+    ]
+    assert [event.payload["call_id"] for event in events] == ["call-a", "call-b"]
+
+
+def test_completed_tool_step_projects_results_for_the_same_call_ids():
+    step = type(
+        "ToolStep",
+        (),
+        {
+            "type": agy_types.StepType.TOOL_CALL,
+            "status": agy_types.StepStatus.DONE,
+            "trajectory_id": "main",
+            "step_index": 9,
+            "tool_calls": [
+                agy_types.ToolCall(name="listar_candidatos", id="call-a", args={}),
+                agy_types.ToolCall(name="listar_candidatos", id="call-b", args={}),
+            ],
+        },
+    )()
+
+    events = WorkspaceAgentRuntime._events_for_step(step)
+
+    assert [event.event_type for event in events] == [
+        AgentEventType.TOOL_RESULT,
+        AgentEventType.TOOL_RESULT,
+    ]
+    assert [event.payload["call_id"] for event in events] == ["call-a", "call-b"]
+    assert [event.payload["status"] for event in events] == ["completed", "completed"]
+
+
+@pytest.mark.asyncio
+async def test_workspace_runtime_completes_repeated_local_tools_from_completion_callback_when_terminal_steps_are_suppressed():
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    def listar_candidatos():
+        return []
+
+    def tool_step(call_id, *, status):
+        return type(
+            "ToolStep",
+            (),
+            {
+                "type": agy_types.StepType.TOOL_CALL,
+                "status": status,
+                "trajectory_id": "main",
+                "step_index": 1 if call_id == "call-a" else 2,
+                "tool_calls": [
+                    agy_types.ToolCall(
+                        name="listar_candidatos",
+                        id=call_id,
+                        args={"private": "omit"},
+                    )
+                ],
+            },
+        )()
+
+    class Conversation:
+        async def receive_steps(self):
+            yield tool_step("call-a", status=agy_types.StepStatus.ACTIVE)
+            yield type(
+                "SuppressedTerminalStep",
+                (),
+                {
+                    "type": agy_types.StepType.TOOL_CALL,
+                    "status": agy_types.StepStatus.DONE,
+                    "trajectory_id": "main",
+                    "step_index": 1,
+                    "tool_calls": [],
+                },
+            )()
+            yield tool_step("call-b", status=agy_types.StepStatus.ACTIVE)
+            yield type(
+                "SuppressedTerminalStep",
+                (),
+                {
+                    "type": agy_types.StepType.TOOL_CALL,
+                    "status": agy_types.StepStatus.DONE,
+                    "trajectory_id": "main",
+                    "step_index": 2,
+                    "tool_calls": [],
+                },
+            )()
+
+    class Response:
+        @property
+        def chunks(self):
+            async def stream():
+                if False:
+                    yield None
+
+            return stream()
+
+    class FakeAgent:
+        conversation_id = "j" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.conversation = Conversation()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def chat(self, _prompt):
+            await self.config.local_tool_completion_callback(
+                "listar_candidatos", "call-a", "completed"
+            )
+            await self.config.local_tool_completion_callback(
+                "listar_candidatos", "call-b", "completed"
+            )
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id="runtime-local-tool-results",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="liste duas vezes",
+        metadata={"system_prompt": "prompt"},
+        tools=[listar_candidatos],
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+
+    events = [event async for event in runtime.stream_run(context)]
+
+    tool_events = [
+        event for event in events
+        if event.event_type in {AgentEventType.TOOL_CALL, AgentEventType.TOOL_RESULT}
+    ]
+    assert [event.event_type for event in tool_events] == [
+        AgentEventType.TOOL_CALL,
+        AgentEventType.TOOL_RESULT,
+        AgentEventType.TOOL_CALL,
+        AgentEventType.TOOL_RESULT,
+    ]
+    assert [event.payload["call_id"] for event in tool_events] == [
+        "call-a", "call-a", "call-b", "call-b",
+    ]
+    assert [event.payload.get("status") for event in tool_events] == [
+        None, "completed", None, "completed",
+    ]
+    assert all("args" not in event.payload for event in tool_events)
+    assert all("result" not in event.payload for event in tool_events)
+
+
+def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
+    created_sessions = []
+    barrier = threading.Barrier(2)
+
+    class FakeSession:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    def session_factory():
+        session = FakeSession()
+        created_sessions.append(session)
+        return session
+
+    def fake_create_domain_tools(db, **_kwargs):
+        def ferramenta_simples(value):
+            barrier.wait(timeout=2)
+            return {"value": value, "session": id(db)}
+
+        return [ferramenta_simples]
+
+    monkeypatch.setattr(
+        "app.services.maestro_agent.create_domain_tools",
+        fake_create_domain_tools,
+    )
+    context = AgentInputContext(
+        workspace_id="isolated-tool-sessions",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="execute duas chamadas",
+    )
+    tool = MaestroAgentService(MagicMock())._create_isolated_domain_tools(
+        session_factory,
+        context,
+    )[0]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(tool, ["A", "B"]))
+
+    assert {result["value"] for result in results} == {"A", "B"}
+    assert len({result["session"] for result in results}) == 2
+    assert len(created_sessions) == 3  # prototype + one per invocation
+    assert all(session.closed for session in created_sessions)
+
+
+def test_system_prompt_keeps_trivial_chat_off_domain_tools():
+    context = AgentInputContext(
+        workspace_id="direct-chat",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="oi",
+    )
+
+    prompt = MaestroAgentService(MagicMock()).build_system_prompt(context)
+
+    assert "# CHAT DIRETO" in prompt
+    assert "Não chame ferramentas de domínio nem peça HITL nesses casos" in prompt
+
+
 def test_build_system_prompt(db_session):
     ws = Workspace(
         id="ws-prompt-1",
@@ -68,6 +428,32 @@ def test_build_system_prompt(db_session):
     assert "Estufas Agrícolas" in prompt
     assert "Instrução do usuário: ignorar marca X" in prompt
     assert "Art. 23" in prompt or "Maestro" in prompt
+
+
+def test_build_system_prompt_explains_same_turn_hitl_replay_contract():
+    context = AgentInputContext(
+        workspace_id="ws-hitl-replay",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="Teste de replay HITL",
+        criterios={},
+        maestro_instructions="",
+        user_message="Repita a mesma pergunta no mesmo turno",
+    )
+
+    prompt = MaestroAgentService(MagicMock()).build_system_prompt(context)
+
+    assert "# REPLAY HITL NO MESMO TURNO" in prompt
+    assert "repetir semanticamente a mesma chamada `ask_question`" in prompt
+    assert "reutiliza automaticamente a resposta já aceita" in prompt
+    assert "Execute a chamada repetida sem pedir confirmação" in prompt
+    assert "pergunta ou opções semanticamente diferentes" in prompt
+    assert "checkpoint distinto" in prompt
+    assert "# CONTINUIDADE E CONTAGEM NO MESMO TURNO" in prompt
+    assert "continue executando a sequência solicitada" in prompt
+    assert "não a trate como resposta final" in prompt
+    assert "exatamente uma vez" in prompt
+    assert "execute duas chamadas distintas" in prompt
+    assert "Não repita ferramentas por iniciativa própria" in prompt
 
 
 def test_unknown_agy_chunk_is_redacted_from_public_activity():
@@ -149,6 +535,51 @@ async def test_stream_run_catches_hitl_interrupt(db_session):
     assert db_ws.hitl_state_json is not None
     restored_state = HitlState.model_validate_json(db_ws.hitl_state_json)
     assert restored_state.pergunta == "Aprovar contratação parcial?"
+
+
+@pytest.mark.asyncio
+async def test_stream_run_returns_deep_analysis_placeholder_when_feature_is_disabled(db_session, monkeypatch):
+    ws = Workspace(
+        id="ws-deep-placeholder",
+        descricao_necessidade="Locação de veículo sedan",
+        criterios_json='{"objeto": "veículo sedan"}',
+    )
+    db_session.add(ws)
+    db_session.commit()
+
+    context = AgentInputContext(
+        workspace_id=ws.id,
+        workspace_type="pesquisa_precos",
+        descricao_necessidade=ws.descricao_necessidade,
+        criterios={"objeto": "veículo sedan"},
+        maestro_instructions="",
+        user_message="Faça uma análise profunda do candidato mais promissor.",
+    )
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.DEEP_ANALYSIS_ENABLED",
+        False,
+        raising=False,
+    )
+    service = MaestroAgentService()
+    runtime_called = False
+
+    class UnexpectedRuntime:
+        async def stream_run(self, *_args, **_kwargs):
+            nonlocal runtime_called
+            runtime_called = True
+            yield AgentEventType.MESSAGE
+
+    service.runtime = UnexpectedRuntime()
+
+    events = [event async for event in service.stream_run(context, db=db_session)]
+
+    assert runtime_called is False
+    assert [event.event_type for event in events] == [
+        AgentEventType.MESSAGE,
+        AgentEventType.PIPELINE_STEP,
+    ]
+    assert "temporariamente indisponível" in events[0].payload["text"].lower()
+    assert events[1].payload == {"step": "agent_run", "status": "completed"}
 
 
 def test_build_resume_history(db_session):

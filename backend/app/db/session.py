@@ -37,16 +37,24 @@ if not DATABASE_URL:
 # Psycopg 3 dialect URL.
 SQLALCHEMY_DATABASE_URL = sqlalchemy_database_url(DATABASE_URL)
 
-# Test seam: SQLite in-memory databases need StaticPool and check_same_thread.
+# Test seam: SQLite in-memory databases need StaticPool so every session sees
+# the same connection. File-backed SQLite must keep a real connection pool;
+# sharing one StaticPool connection across FastAPI worker threads is unsafe.
 # Production always uses PostgreSQL with connection pooling.
 # This branching is the ONLY place SQLite is referenced — no business logic
 # branches on the database driver.
-if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
+if SQLALCHEMY_DATABASE_URL in {"sqlite://", "sqlite:///:memory:"}:
     from sqlalchemy.pool import StaticPool
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL,
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
+    )
+elif SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
+    engine = create_engine(
+        SQLALCHEMY_DATABASE_URL,
+        connect_args={"check_same_thread": False},
+        pool_pre_ping=True,
     )
 else:
     engine = create_engine(

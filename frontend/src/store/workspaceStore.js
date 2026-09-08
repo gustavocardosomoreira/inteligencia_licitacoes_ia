@@ -2,6 +2,31 @@ import { create } from 'zustand';
 import { PNCPQueueEngine } from '../services/pncpQueueEngine';
 import { API_BASE } from '../config/api';
 
+const ACTIVE_CONVERSATION_STORAGE_PREFIX = 'maestro_active_conversation:';
+
+function activeConversationStorageKey(workspaceId) {
+  return `${ACTIVE_CONVERSATION_STORAGE_PREFIX}${workspaceId}`;
+}
+
+function readStoredActiveConversation(workspaceId) {
+  if (!workspaceId || typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    return window.localStorage.getItem(activeConversationStorageKey(workspaceId));
+  } catch {
+    return null;
+  }
+}
+
+function persistActiveConversation(workspaceId, conversationId) {
+  if (!workspaceId || !conversationId || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(activeConversationStorageKey(workspaceId), conversationId);
+  } catch {
+    // Browser storage is a convenience for restoring UI focus. Durable chat
+    // data remains server-owned, so storage failures must not block the app.
+  }
+}
+
 /**
  * Helper to trigger browser download of a generated blob.
  */
@@ -164,13 +189,19 @@ export const useWorkspaceStore = create((set, get) => ({
       const data = await res.json();
       const threads = (Array.isArray(data) ? data : []).map(createThreadStateFromConversation);
       if (threads.length > 0) {
-        set(state => ({
+        const currentActiveThreadId = get().activeThreadId;
+        const storedActiveThreadId = readStoredActiveConversation(workspaceId);
+        const nextActiveThreadId = threads.some(t => t.id === storedActiveThreadId)
+          ? storedActiveThreadId
+          : threads.some(t => t.id === currentActiveThreadId)
+            ? currentActiveThreadId
+            : threads[0].id;
+        set({
           threads,
-          activeThreadId: threads.some(t => t.id === state.activeThreadId)
-            ? state.activeThreadId
-            : threads[0].id,
+          activeThreadId: nextActiveThreadId,
           conversationsLoadedForWorkspace: workspaceId,
-        }));
+        });
+        persistActiveConversation(workspaceId, nextActiveThreadId);
       }
       return threads;
     } catch (err) {
@@ -224,6 +255,7 @@ export const useWorkspaceStore = create((set, get) => ({
         threads: [...state.threads, newThread],
         activeThreadId: newThread.id,
       }));
+      persistActiveConversation(workspaceId, newThread.id);
       return newThread;
     } catch (err) {
       console.error('Error creating workspace conversation:', err);
@@ -231,9 +263,12 @@ export const useWorkspaceStore = create((set, get) => ({
       return null;
     }
   },
-  switchThread: (threadId) => set(state => (
-    state.threads.some(t => t.id === threadId) ? { activeThreadId: threadId } : state
-  )),
+  switchThread: (threadId) => {
+    const state = get();
+    if (!state.threads.some(t => t.id === threadId)) return;
+    set({ activeThreadId: threadId });
+    persistActiveConversation(state.currentWorkspace?.id, threadId);
+  },
   deleteThread: async (threadId) => {
     const workspaceId = get().currentWorkspace?.id;
     if (!workspaceId || !threadId) return false;
@@ -259,6 +294,7 @@ export const useWorkspaceStore = create((set, get) => ({
             : state.activeThreadId,
         };
       });
+      persistActiveConversation(workspaceId, get().activeThreadId);
       return true;
     } catch (err) {
       console.error('Error deleting workspace conversation:', err);
@@ -548,6 +584,67 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
+  setCandidateDisposition: async (candidateId, disposition, reason) => {
+    const ws = get().currentWorkspace;
+    if (!ws) return null;
+
+    const currentState = get().candidateDecisionStates?.[candidateId];
+    const workspaceRevisions = [...new Set(
+      Object.values(get().candidateDecisionStates || {})
+        .flatMap(state => [
+          state?.current_referential_revision,
+          state?.semantic_triage_referential_revision,
+          state?.disposition_referential_revision,
+        ])
+        .filter(Boolean)
+    )];
+    const referentialRevision = currentState?.current_referential_revision
+      || currentState?.semantic_triage_referential_revision
+      || currentState?.disposition_referential_revision
+      || (workspaceRevisions.length === 1 ? workspaceRevisions[0] : null);
+    if (!referentialRevision) {
+      const message = 'Não há revisão referencial ativa para registrar esta decisão.';
+      set({ error: message });
+      throw new Error(message);
+    }
+
+    const res = await fetch(`${API_BASE}/workspace/${ws.id}/candidate-decisions/disposition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        candidate_id: candidateId,
+        disposition,
+        reason,
+        actor: 'user',
+        referential_revision: referentialRevision,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Erro ao registrar decisão do candidato: ${res.status}`);
+    }
+
+    const updatedState = await res.json();
+    set(state => ({
+      candidateDecisionStates: {
+        ...state.candidateDecisionStates,
+        [candidateId]: updatedState,
+      },
+      candidates: state.candidates.map(candidate => (
+        candidate.id === candidateId
+          ? {
+              ...candidate,
+              decision_state: updatedState,
+              semantic_triage: updatedState.semantic_triage,
+              user_disposition: updatedState.user_disposition,
+              analysis_lifecycle: updatedState.analysis_lifecycle,
+              evidence_eligibility: updatedState.evidence_eligibility,
+            }
+          : candidate
+      )),
+    }));
+    return updatedState;
+  },
+
   evaluateBatch: async (limit = 20, candidateIds = null) => {
     const ws = get().currentWorkspace;
     if (!ws) return;
@@ -556,7 +653,10 @@ export const useWorkspaceStore = create((set, get) => ({
     if (!targetIds) {
       const candidates = get().candidates;
       targetIds = candidates
-        .filter((c) => (c.triagem_resultado ?? c.slm_tier) === null || (c.triagem_resultado ?? c.slm_tier) === undefined)
+        .filter((c) => (
+          c.user_disposition !== 'excluded'
+          && ((c.triagem_resultado ?? c.slm_tier) === null || (c.triagem_resultado ?? c.slm_tier) === undefined)
+        ))
         .slice(0, limit)
         .map((c) => c.id);
     }

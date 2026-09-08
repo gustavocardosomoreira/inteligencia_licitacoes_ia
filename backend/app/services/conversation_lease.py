@@ -36,7 +36,10 @@ class ConversationLease:
             while True:
                 await asyncio.sleep(interval_seconds)
                 if not self.service.renew_conversation_lease(
-                    self.db, self.workspace_id, self.token
+                    self.db,
+                    self.workspace_id,
+                    self.token,
+                    conversation_id=self.conversation_id,
                 ):
                     return
 
@@ -49,12 +52,15 @@ class ConversationLease:
                 await self._renewal_task
             self._renewal_task = None
         self.service.release_conversation_lease(
-            self.db, self.workspace_id, self.token
+            self.db,
+            self.workspace_id,
+            self.token,
+            conversation_id=self.conversation_id,
         )
 
 
 def acquire_workspace_lease(service: WorkspaceService, db, workspace_id: str, conversation_id=None):
-    """Create and acquire the one default-conversation lease for an endpoint."""
+    """Create and acquire the lease for one endpoint conversation."""
     lease = ConversationLease(service, db, workspace_id, conversation_id)
     if not lease.acquire():
         raise ConversationLeaseBusyError("Já existe um turno ativo nesta conversa.")
@@ -70,4 +76,13 @@ async def leased_event_stream(
         async for event in events:
             yield event
     finally:
-        await lease.close()
+        # Closing an async generator from the outside does not implicitly
+        # close the generator consumed by ``async for``. The workspace stream
+        # owns turn finalization in that inner generator, so close it before
+        # releasing the lease when a client disconnects mid-response.
+        try:
+            close_events = getattr(events, "aclose", None)
+            if callable(close_events):
+                await close_events()
+        finally:
+            await lease.close()

@@ -97,7 +97,7 @@ class TestCompararCandidato:
         tools['comparar_candidato'](candidate_id=1, criterios_atuais=criterios)
         
         llm = tools['_llm']
-        call_args = llm.chat.call_args[0][0][0]["content"]
+        call_args = llm.invoke.call_args[0][0][0]["content"]
         assert "licitação 'dirigida'" in call_args
         
     def test_cached_reads(self, tools, mock_db):
@@ -108,7 +108,7 @@ class TestCompararCandidato:
         
         tools['comparar_candidato'](candidate_id=1, criterios_atuais={})
         llm = tools['_llm']
-        call_args = llm.chat.call_args[0][0][0]["content"]
+        call_args = llm.invoke.call_args[0][0][0]["content"]
         assert "{'cached': 'yes'}" in call_args
 
     def test_auto_approval_parser_bug_fix(self, tools, mock_db):
@@ -118,7 +118,7 @@ class TestCompararCandidato:
         mock_db.query.return_value.filter_by.return_value.first.return_value = mock_cand
         
         llm = tools['_llm']
-        llm.chat.side_effect = Exception("LLM Explodiu")
+        llm.invoke.side_effect = Exception("LLM Explodiu")
         
         res = tools['comparar_candidato'](candidate_id=1, criterios_atuais={})
         

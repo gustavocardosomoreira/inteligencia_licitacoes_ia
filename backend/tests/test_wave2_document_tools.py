@@ -1,0 +1,364 @@
+"""Document tools as called by the AGY runtime, using its real RouterLLM."""
+
+import json
+import uuid
+from pathlib import Path
+
+import fitz
+import litellm
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.db.models import Base, CacheArquivo
+from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.domain.tools import create_domain_tools
+from app.llm.router import RouterLLM
+
+
+@pytest.fixture
+def document_tools(tmp_path, monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+    monkeypatch.setattr("app.db.session.SessionLocal", sessions)
+    session = sessions()
+    pncp_id = f"wave2-document-{uuid.uuid4().hex}"
+    workspace = Workspace(id="wave2-docs", descricao_necessidade="Papel A4", criterios_json="{}")
+    candidate = WorkspaceCandidate(
+        workspace_id=workspace.id,
+        numero_controle_pncp=pncp_id,
+        title="Ata de papel A4",
+        arquivos_json='[{"id": 1, "titulo": "ata.pdf"}]',
+    )
+    pdf_path = tmp_path / "ata.pdf"
+    with fitz.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Ata de registro de precos. Item 1: Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.")
+        pdf.save(pdf_path)
+    session.add_all([workspace, candidate, CacheArquivo(
+        numero_controle_pncp=pncp_id, id_documento=1,
+        nome_arquivo="ata.pdf", caminho_disco=str(pdf_path),
+    )])
+    session.commit()
+    router = RouterLLM(models_config=[{"model": "openai/wave2-document-test", "api_key": "test"}])
+    tools = {tool.__name__: tool for tool in create_domain_tools(
+        session, workspace.id, router_llm=router,
+    )}
+    yield tools, candidate.id, pdf_path
+    session.close()
+    engine.dispose()
+    # The public reader persists extracted text beneath its application storage.
+    # Remove only this fixture's unique file and now-empty directories.
+    output = Path(__file__).parents[1] / "storage" / "downloads" / pncp_id
+    text_file = output / "extracted" / "1.txt"
+    if text_file.exists():
+        text_file.unlink()
+        text_file.parent.rmdir()
+        output.rmdir()
+
+
+def test_extraction_uses_the_runtime_router_and_verifies_source_prices(document_tools, monkeypatch):
+    tools, candidate_id, _ = document_tools
+    provider_calls = []
+
+    def completion(**kwargs):
+        provider_calls.append(kwargs)
+        return litellm.ModelResponse(choices=[{"message": {"role": "assistant", "content": json.dumps({
+            "itens": [{
+                "descricao": "Papel A4", "quantidade": 10, "unidade": "resma",
+                "valor_unitario": 20, "valor_total": 200, "modo_adjudicacao": "Por Item",
+                "evidence_quote": "Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.",
+            }],
+        })}}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    result = tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
+
+    assert result["status"] == "sucesso"
+    assert result["todos_verificados"] is True
+    assert result["itens"][0]["valor_unitario"] == 20
+    assert len(provider_calls) == 1
+
+
+def test_extraction_accepts_brazilian_number_strings_from_json_fallback(document_tools, monkeypatch):
+    tools, candidate_id, pdf_path = document_tools
+    quote = "Papel A4 R$ 4.000,00 total R$ 140.000,00."
+    pdf_path.unlink()
+    with fitz.open() as pdf:
+        pdf.new_page().insert_text(
+            (72, 72), quote + " Registro de preços válido para fornecimento administrativo."
+        )
+        pdf.save(pdf_path)
+
+    provider_calls = []
+
+    def completion(**kwargs):
+        provider_calls.append(kwargs)
+        return litellm.ModelResponse(choices=[{"message": {
+            "role": "assistant", "content": json.dumps({"itens": [{
+                "descricao": "Papel A4", "quantidade": "35", "unidade": "resma",
+                "valor_unitario": "4.000,00", "valor_total": "140.000,00",
+                "modo_adjudicacao": "Por Item", "evidence_quote": quote,
+            }]}),
+        }}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    result = tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
+
+    assert result["status"] == "sucesso"
+    assert result["todos_verificados"] is True
+    assert result["itens"][0]["quantidade"] == 35
+    assert result["itens"][0]["valor_unitario"] == 4000
+    assert result["itens"][0]["valor_total"] == 140000
+    assert len(provider_calls) == 1
+
+
+def test_price_extraction_reuses_document_text_read_earlier_in_the_same_tool_session(
+    document_tools, monkeypatch
+):
+    tools, candidate_id, _ = document_tools
+    from app.services import pdf_extraction
+
+    original_extract = pdf_extraction.extrair_de_arquivo
+    extraction_calls = []
+
+    def counting_extract(path):
+        extraction_calls.append(path)
+        return original_extract(path)
+
+    def completion(**kwargs):
+        return litellm.ModelResponse(choices=[{"message": {"role": "assistant", "content": json.dumps({
+            "itens": [{
+                "descricao": "Papel A4", "quantidade": 10, "unidade": "resma",
+                "valor_unitario": 20, "valor_total": 200, "modo_adjudicacao": "Por Item",
+                "evidence_quote": "Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.",
+            }],
+        })}}])
+
+    monkeypatch.setattr(pdf_extraction, "extrair_de_arquivo", counting_extract)
+    monkeypatch.setattr(litellm, "completion", completion)
+
+    first = tools["ler_documento"](
+        candidate_id=candidate_id,
+        arquivo="compra__1",
+        pergunta="Quais preços aparecem no documento?",
+        estrategia="full_context",
+    )
+    second = tools["extrair_tabela_de_precos"](
+        candidate_id=candidate_id,
+        arquivo="compra__1",
+    )
+
+    assert first["status"] == "sucesso"
+    assert second["status"] == "sucesso"
+    assert len(extraction_calls) == 1
+
+
+def test_extracted_candidate_can_be_compared_with_the_runtime_router(document_tools, monkeypatch):
+    tools, candidate_id, _ = document_tools
+    responses = iter([
+        {"itens": [{
+            "descricao": "Papel A4", "quantidade": 10, "unidade": "resma",
+            "valor_unitario": 20, "valor_total": 200,
+            "evidence_quote": "Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.",
+        }]},
+        {"score": 90, "usable_item_filter": ["Item 1 -> VALID"],
+         "justificativa": "Mesma especificacao e unidade de fornecimento.",
+         "analise_item_a_item": "Papel A4 em resmas."},
+    ])
+
+    def completion(**kwargs):
+        return litellm.ModelResponse(choices=[{"message": {
+            "role": "assistant", "content": json.dumps(next(responses)),
+        }}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
+    result = tools["comparar_candidato"](candidate_id=candidate_id, criterios_atuais={"objeto": "Papel A4"})
+
+    assert result["status"] == "sucesso"
+    assert result["score"] == 90
+    assert result["usable_item_filter"] == ["Item 1 -> VALID"]
+
+
+def test_automatic_reader_returns_source_for_a_long_edital(document_tools):
+    tools, candidate_id, pdf_path = document_tools
+    with fitz.open(pdf_path) as pdf:
+        for _ in range(20):
+            pdf.new_page().insert_text((72, 72), "Condicoes de fornecimento: entrega em trinta dias corridos.")
+        pdf.saveIncr()
+
+    result = tools["ler_documento"](
+        candidate_id=candidate_id, arquivo="compra__1", pergunta="Qual o prazo de entrega?",
+    )
+
+    assert result["status"] == "sucesso"
+    assert result["paginas_processadas"] == 21
+    assert "entrega em trinta dias corridos" in result["texto"]
+
+
+def test_price_after_edital_preamble_reaches_provider_and_is_verified(document_tools, monkeypatch):
+    tools, candidate_id, pdf_path = document_tools
+    # candidate-101.pdf (acceptance-1192d3a-20260903): clause 1.2, p. 2,
+    # and the Windows price row, p. 24. Repeat only the preamble to retain
+    # the late-evidence trigger without depending on the 158-page artifact.
+    preamble = "1.2. A licitação será em lotes, conforme tabela constante do Termo de Referência.\n"
+    quote = (
+        "Uni 700070039 LICENÇA MICROSOFT R$ R$\n"
+        "1 6\n"
+        "d. 1 WINDOWS 11 PRO - 64 BITS 1.249,00 7.494,00"
+    )
+    with fitz.open() as pdf:
+        for _ in range(4):
+            pdf.new_page().insert_text((72, 72), preamble * 47, fontsize=10)
+        pdf.new_page().insert_text(
+            (72, 72), "ANEXO I\nTERMO DE REFERÊNCIA\nLOTE 01\n" + quote, fontsize=10,
+        )
+        pdf.save(pdf_path)
+
+    provider_saw_quote = []
+    provider_prompts = []
+
+    def completion(**kwargs):
+        provider_prompts.append(kwargs["messages"][-1]["content"])
+        supplied_text = " ".join(
+            " ".join(message["content"] for message in kwargs["messages"]).split()
+        )
+        has_quote = " ".join(quote.split()) in supplied_text
+        provider_saw_quote.append(has_quote)
+        items = [{
+            "descricao": "LICENÇA MICROSOFT WINDOWS 11 PRO - 64 BITS",
+            "quantidade": 6, "unidade": "Unid.", "valor_unitario": 1249,
+            "valor_total": 7494, "modo_adjudicacao": "Por Lote", "evidence_quote": quote,
+        }] if has_quote else []
+        return litellm.ModelResponse(choices=[{"message": {
+            "role": "assistant", "content": json.dumps({"itens": items}),
+        }}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    source = tools["ler_documento"](
+        candidate_id=candidate_id, arquivo="compra__1", pergunta="Quais são os preços?",
+    )
+    assert source["status"] == "sucesso"
+    assert quote in source["texto"]
+
+    result = tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
+
+    assert any(provider_saw_quote), (
+        f"Fonte contém Windows 11 a R$ 1.249,00, mas não chegou ao provedor: "
+        f"offset={source['texto'].index(quote)}, status={result['status']}, itens={result.get('itens')}"
+    )
+    assert result["status"] == "sucesso"
+    assert len(result["itens"]) == 1
+    item = result["itens"][0]
+    assert (item["quantidade"], item["valor_unitario"], item["valor_total"]) == (6, 1249, 7494)
+    assert item["evidence_quote"] == quote
+    assert item["verificado"] is True
+    assert item["pagina"] == 5
+    assert item["pdf_path"] == str(pdf_path)
+    assert len(provider_prompts) == 1  # Verification must not call the model.
+    supplied_source = provider_prompts[0].split("Documento:\n", 1)[1]
+    assert len(supplied_source) <= 15_000
+    assert "TERMO DE REFERÊNCIA\nLOTE 01" in supplied_source
+    assert "Página: 5" in supplied_source
+
+
+def test_empty_extraction_reports_page_and_context_limits(document_tools, monkeypatch):
+    tools, candidate_id, pdf_path = document_tools
+    line = "Condições administrativas. A documentação será apresentada conforme as exigências do edital.\n"
+    with fitz.open() as pdf:
+        for _ in range(101):
+            pdf.new_page().insert_text((72, 72), line * 14, fontsize=9)
+        pdf.save(pdf_path)
+
+    prompts = []
+
+    def completion(**kwargs):
+        prompts.append(kwargs["messages"][-1]["content"])
+        return litellm.ModelResponse(choices=[{"message": {
+            "role": "assistant", "content": '{"itens": []}',
+        }}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    reader = tools["ler_documento"](
+        candidate_id=candidate_id, arquivo="compra__1", pergunta="Quais os preços?",
+    )
+    result = tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
+
+    assert result["status"] == "sucesso"
+    assert result["itens"] == []
+    for payload, budget in ((reader, 100_000), (result, 15_000)):
+        coverage = payload["cobertura"]
+        assert coverage["paginas_total"] == 101
+        assert coverage["paginas_processadas"] == 100
+        assert coverage["paginas_nao_extraidas"] == [101, 101]
+        assert coverage["limite_caracteres"] == budget
+        assert 0 < coverage["caracteres_contexto"] <= budget
+        assert coverage["corte_contexto"] is True
+        assert coverage["completa"] is False
+        assert coverage["trechos_pendentes"]
+        assert coverage["trechos_pendentes"][0]["pdf_path"] == str(pdf_path)
+        assert coverage["trechos_pendentes"][0]["pagina"] is not None
+    assert "Cobertura parcial" in reader["resposta"]
+    assert "não permite concluir ausência" in result["resumo_contextual"]
+    assert "Cobertura parcial" in prompts[0]
+    assert len(prompts) == 1
+    # No currency signal still supplies source text; it cannot prove absence.
+    assert "Condições administrativas." in prompts[0]
+
+
+
+
+def test_archive_text_without_page_metadata_remains_usable(document_tools, monkeypatch):
+    import zipfile
+
+    tools, candidate_id, pdf_path = document_tools
+    pdf_bytes = pdf_path.read_bytes()
+    with zipfile.ZipFile(pdf_path, "w") as archive:
+        archive.writestr("precos.pdf", pdf_bytes)
+    quote = "Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00."
+    prompts = []
+
+    def completion(**kwargs):
+        prompt = kwargs["messages"][-1]["content"]
+        prompts.append(prompt)
+        items = [{
+            "descricao": "Papel A4", "quantidade": 10, "unidade": "resma",
+            "valor_unitario": 20, "valor_total": 200, "evidence_quote": quote,
+        }] if quote in prompt else []
+        return litellm.ModelResponse(choices=[{"message": {
+            "role": "assistant", "content": json.dumps({"itens": items}),
+        }}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    result = tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
+    assert result["itens"][0]["verificado"] is True
+    assert result["itens"][0]["pagina"] is None
+    assert result["itens"][0]["pdf_path"] == str(pdf_path)
+    assert result["cobertura"]["metadados_pagina_completos"] is False
+    assert result["cobertura"]["completa"] is False
+    assert "precos.pdf" in prompts[0]
+    assert "Página: desconhecida" in prompts[0]
+
+
+@pytest.mark.parametrize("quote", [
+    "Papel A4, 10 resmas, R$ 20.00 por resma, total R$ 200.00.",
+    "[Page 1] Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.",
+])
+def test_nonliteral_provider_quote_is_not_verified(document_tools, monkeypatch, quote):
+    tools, candidate_id, _ = document_tools
+
+    def completion(**kwargs):
+        return litellm.ModelResponse(choices=[{"message": {
+            "role": "assistant", "content": json.dumps({"itens": [{
+                "descricao": "Papel A4", "quantidade": 10, "unidade": "resma",
+                "valor_unitario": 20, "valor_total": 200, "evidence_quote": quote,
+            }]}),
+        }}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    result = tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
+    assert result["itens"][0]["verificado"] is False
+    assert result["itens"][0]["pagina"] is None
+    assert result["todos_verificados"] is False
+    assert result["observations_created"] == 0
