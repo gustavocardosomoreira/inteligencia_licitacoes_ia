@@ -12,3 +12,11 @@
 - Keep billing and runtime/resource configuration unchanged unless the user explicitly authorizes the exact change. This includes plans, spend/usage limits, CPU/vCPU, memory, storage sizing, replicas/scaling, regions, networking, domains, variables/secrets, and service/deployment settings.
 - Use the provider/API configuration already stored in `dev`; do not rotate, replace, or expose credentials unless the user explicitly requests that exact action.
 - Do not access or modify any other Railway project visible in the account.
+
+## Shell execution
+
+- Prefer efficient native commands that batch multiple files, paths, or arguments in one invocation.
+- Do not combine multiple shell actions into one script block when separate executor calls can perform them.
+- Run independent commands as separate calls in parallel when possible.
+- Do not split a single efficient command merely because it processes multiple inputs.
+- If the executor rejects a compound command, immediately retry using simple independent calls.
