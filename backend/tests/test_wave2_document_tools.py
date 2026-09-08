@@ -4,9 +4,9 @@ import json
 import uuid
 from pathlib import Path
 
-import fitz
 import litellm
 import pytest
+from reportlab.pdfgen import canvas
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -14,6 +14,23 @@ from app.db.models import Base, CacheArquivo
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.tools import create_domain_tools
 from app.llm.router import RouterLLM
+
+
+def _write_pdf_pages(path: Path, pages: list[str], *, font_size: int = 10) -> None:
+    pdf = canvas.Canvas(str(path))
+    for page in pages:
+        text = pdf.beginText(72, 770)
+        text.setFont("Helvetica", font_size)
+        text.setLeading(font_size + 2)
+        for line in page.splitlines() or [""]:
+            text.textLine(line)
+        pdf.drawText(text)
+        pdf.showPage()
+    pdf.save()
+
+
+def _write_pdf(path: Path, text: str) -> None:
+    _write_pdf_pages(path, [text])
 
 
 @pytest.fixture
@@ -32,9 +49,10 @@ def document_tools(tmp_path, monkeypatch):
         arquivos_json='[{"id": 1, "titulo": "ata.pdf"}]',
     )
     pdf_path = tmp_path / "ata.pdf"
-    with fitz.open() as pdf:
-        pdf.new_page().insert_text((72, 72), "Ata de registro de precos. Item 1: Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.")
-        pdf.save(pdf_path)
+    _write_pdf(
+        pdf_path,
+        "Ata de registro de precos. Item 1: Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.",
+    )
     session.add_all([workspace, candidate, CacheArquivo(
         numero_controle_pncp=pncp_id, id_documento=1,
         nome_arquivo="ata.pdf", caminho_disco=str(pdf_path),
@@ -84,11 +102,10 @@ def test_extraction_accepts_brazilian_number_strings_from_json_fallback(document
     tools, candidate_id, pdf_path = document_tools
     quote = "Papel A4 R$ 4.000,00 total R$ 140.000,00."
     pdf_path.unlink()
-    with fitz.open() as pdf:
-        pdf.new_page().insert_text(
-            (72, 72), quote + " Registro de preços válido para fornecimento administrativo."
-        )
-        pdf.save(pdf_path)
+    _write_pdf(
+        pdf_path,
+        quote + " Registro de preços válido para fornecimento administrativo.",
+    )
 
     provider_calls = []
 
@@ -183,10 +200,11 @@ def test_extracted_candidate_can_be_compared_with_the_runtime_router(document_to
 
 def test_automatic_reader_returns_source_for_a_long_edital(document_tools):
     tools, candidate_id, pdf_path = document_tools
-    with fitz.open(pdf_path) as pdf:
-        for _ in range(20):
-            pdf.new_page().insert_text((72, 72), "Condicoes de fornecimento: entrega em trinta dias corridos.")
-        pdf.saveIncr()
+    _write_pdf_pages(
+        pdf_path,
+        ["Ata de registro de precos."]
+        + ["Condicoes de fornecimento: entrega em trinta dias corridos."] * 20,
+    )
 
     result = tools["ler_documento"](
         candidate_id=candidate_id, arquivo="compra__1", pergunta="Qual o prazo de entrega?",
@@ -208,13 +226,10 @@ def test_price_after_edital_preamble_reaches_provider_and_is_verified(document_t
         "1 6\n"
         "d. 1 WINDOWS 11 PRO - 64 BITS 1.249,00 7.494,00"
     )
-    with fitz.open() as pdf:
-        for _ in range(4):
-            pdf.new_page().insert_text((72, 72), preamble * 47, fontsize=10)
-        pdf.new_page().insert_text(
-            (72, 72), "ANEXO I\nTERMO DE REFERÊNCIA\nLOTE 01\n" + quote, fontsize=10,
-        )
-        pdf.save(pdf_path)
+    _write_pdf_pages(
+        pdf_path,
+        [preamble * 47] * 4 + ["ANEXO I\nTERMO DE REFERÊNCIA\nLOTE 01\n" + quote],
+    )
 
     provider_saw_quote = []
     provider_prompts = []
@@ -266,10 +281,7 @@ def test_price_after_edital_preamble_reaches_provider_and_is_verified(document_t
 def test_empty_extraction_reports_page_and_context_limits(document_tools, monkeypatch):
     tools, candidate_id, pdf_path = document_tools
     line = "Condições administrativas. A documentação será apresentada conforme as exigências do edital.\n"
-    with fitz.open() as pdf:
-        for _ in range(101):
-            pdf.new_page().insert_text((72, 72), line * 14, fontsize=9)
-        pdf.save(pdf_path)
+    _write_pdf_pages(pdf_path, [line * 14] * 101, font_size=9)
 
     prompts = []
 
