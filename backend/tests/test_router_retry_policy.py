@@ -10,6 +10,12 @@ from litellm.exceptions import ServiceUnavailableError, Timeout
 from app.llm.router import RouterLLM
 
 
+@pytest.fixture(autouse=True)
+def _use_explicit_router_config(monkeypatch):
+    """Keep retry-policy tests independent from provider rows created by other tests."""
+    monkeypatch.setattr(RouterLLM, "_get_active_configs", lambda self: self.models_config)
+
+
 class _AlwaysUnavailableHandler(BaseHTTPRequestHandler):
     request_count = 0
 
