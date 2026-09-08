@@ -34,6 +34,18 @@ function extractMessageText(content) {
   return String(content);
 }
 
+function reasoningThoughtsForAssistantMessage(message) {
+  if (message?.role !== 'assistant' || !Array.isArray(message.content)) return [];
+  const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id || message.turn_id;
+  return message.content
+    .filter((part) => part?.type === 'reasoning' && typeof part.reasoning === 'string' && part.reasoning.trim())
+    .map((part, index) => ({
+      id: `${message.id || 'assistant'}-reasoning-${index}`,
+      text: part.reasoning,
+      turn_id: turnId,
+    }));
+}
+
 /**
  * Returns only the persisted activity that is explicitly attributable to an
  * assistant message.  Activity must never be assigned by message position:
@@ -43,7 +55,10 @@ export function activityForAssistantMessage(messages, message, activity) {
   if (message?.role !== 'assistant' || !Array.isArray(activity)) return [];
 
   const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id;
-  if (turnId) return activity.filter((item) => item?.turn_id === turnId);
+  if (turnId) return activity.filter((item) => item?.turn_id === turnId
+    || (item?.parent_turn_id === turnId
+      && item.trajectory_kind === 'child'
+      && item.trajectory_attribution === 'verified'));
 
   const assistantMessages = (Array.isArray(messages) ? messages : [])
     .filter((entry) => entry?.role === 'assistant');
@@ -57,7 +72,7 @@ export function activityForAssistantMessage(messages, message, activity) {
  */
 function MessageMarkdown({ content }) {
   let text = extractMessageText(content);
-  
+
   // Transform [document.pdf] into a citation link to be parsed by ReactMarkdown.
   // Avoid replacing existing markdown links [text](url).
   text = text.replace(/\[([^\]]+)\](?!\()/g, (match, p1) => {
@@ -286,13 +301,22 @@ function SubagentInspector({ subagent, onClose }) {
  * AGY 2.0 Question Modal Dialog (Rendered on top of chat for HITL decisions).
  */
 function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
+  const renderedCheckpointRef = useRef(null);
+  if (checkpointData) {
+    renderedCheckpointRef.current = checkpointData;
+  } else if (!isOpen) {
+    renderedCheckpointRef.current = null;
+  }
+  const modalCheckpoint = checkpointData
+    ? checkpointData
+    : renderedCheckpointRef.current;
   const defaultOptions = [
     { id: 'expandir', label: 'Aceitar Parciais (50%+)', desc: 'Inclui itens análogos na amostragem legal do Art. 23' },
     { id: 'apenas_100', label: 'Manter Apenas MATCH 100%', desc: 'Descarta parciais e restringe a candidatos idênticos' },
     { id: 'redirecionar', label: 'Redirecionar Foco da Pesquisa', desc: 'Especificar critérios ou filtros adicionais por texto livre' },
   ];
-  const dynamicOptions = checkpointData?.opcoes && Array.isArray(checkpointData.opcoes) && checkpointData.opcoes.length > 0
-    ? checkpointData.opcoes.map((option, index) => {
+  const dynamicOptions = modalCheckpoint?.opcoes && Array.isArray(modalCheckpoint.opcoes) && modalCheckpoint.opcoes.length > 0
+    ? modalCheckpoint.opcoes.map((option, index) => {
         if (typeof option === 'string') return { id: option, label: option };
         return {
           ...option,
@@ -308,7 +332,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
   useEffect(() => {
     setSelectedOption(dynamicOptions[0]?.id || 'expandir');
     setCustomText('');
-  }, [checkpointData?.checkpoint_id]);
+  }, [modalCheckpoint?.checkpoint_id]);
 
   if (!isOpen) return null;
 
@@ -357,7 +381,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
 
         <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div style={{ fontSize: '12px', fontWeight: '600', color: '#f8fafc', lineHeight: '1.45' }}>
-            {checkpointData?.mensagem || checkpointData?.pergunta || checkpointData?.question || 'Há dúvidas de compatibilidade em itens parciais para fechar o quórum legal. Como deseja prosseguir?'}
+            {modalCheckpoint?.mensagem || modalCheckpoint?.pergunta || modalCheckpoint?.question || 'Há dúvidas de compatibilidade em itens parciais para fechar o quórum legal. Como deseja prosseguir?'}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -412,7 +436,12 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
             Pular
           </button>
           <button
-            onClick={() => onAction(selectedOption, selectedOption === 'apenas_100' ? 'ALTO' : null, customText)}
+            onClick={() => onAction(
+              selectedOption,
+              selectedOption === 'apenas_100' ? 'ALTO' : null,
+              customText,
+              modalCheckpoint,
+            )}
             className="codex-pill-btn interactive-btn"
             style={{ padding: '8px 18px', minHeight: '36px', fontSize: '12px', fontWeight: '600', backgroundColor: '#0284c7', color: '#fff', border: 'none' }}
           >
@@ -432,7 +461,7 @@ function ThreadSwitcher() {
   const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
   const switchThread = useWorkspaceStore(state => state.switchThread);
   const createThread = useWorkspaceStore(state => state.createThread);
-  
+
   const [isOpen, setIsOpen] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [editingThreadId, setEditingThreadId] = useState(null);
@@ -633,7 +662,7 @@ function ThreadSwitcher() {
  * Main AgentChatWindow component integrated with @assistant-ui/react and MaestroRuntimeAdapter.
  * Resolves Issue #76 (Visual Polish & iOS Safe Areas), Issue #78 (Composer), and Issue #80 (Multi-Thread UI).
  * Responsive Dual-Form Shell: Bottom-Center Floating Window ↔ Right-Panel Drawer & Mobile Sheet.
- * 
+ *
  * @param {string} displayMode - Force display mode ('floating' or 'drawer')
  * @param {boolean} isOpen - Whether the chat window is visible
  * @param {Function} onClose - Callback when window is closed
@@ -642,17 +671,19 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const respondCheckpoint = useWorkspaceStore((state) => state.respondCheckpoint);
   const cancelDeepAnalysis = useWorkspaceStore((state) => state.cancelDeepAnalysis);
-  
+
   const activeThreadId = useWorkspaceStore((state) => state.activeThreadId);
   const activeThread = useWorkspaceStore((state) => state.threads.find(t => t.id === activeThreadId));
-  
+
   const globalAnalysisStatus = useWorkspaceStore((state) => state.analysisStatus);
   const globalAnalysisProgress = useWorkspaceStore((state) => state.analysisProgress);
+  const globalAnalysisMessage = useWorkspaceStore((state) => state.analysisMessage);
   const globalCheckpointData = useWorkspaceStore((state) => state.checkpointData);
 
   const analysisStatus = activeThread?.analysisStatus || globalAnalysisStatus;
   const analysisProgress = activeThread?.analysisProgress || globalAnalysisProgress;
-  const checkpointData = activeThread?.checkpointData || globalCheckpointData;
+  const analysisMessage = activeThread?.analysisMessage || globalAnalysisMessage;
+  const projectedCheckpointData = activeThread?.checkpointData || globalCheckpointData;
 
   const showThinking = useWorkspaceStore((state) => state.showThinking);
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
@@ -665,11 +696,67 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     thoughts,
     turns,
     isRunning,
-    activeTurn,
+    sendError,
+    activeStreamTurnId,
     onNewMessage,
     cancelTurn,
     resumeCheckpoint,
   } = adapter;
+
+  const pendingCheckpointActivity = Array.isArray(activity)
+    ? [...activity].reverse().find((item) => (
+        item?.event_type === 'checkpoint'
+        && item?.status === 'awaiting_input'
+        && item?.metadata?.checkpoint_id
+      ))
+    : null;
+  const activityCheckpointData = pendingCheckpointActivity
+    ? {
+        checkpoint_id: pendingCheckpointActivity.metadata.checkpoint_id,
+        turn_id: pendingCheckpointActivity.turn_id,
+        pergunta: pendingCheckpointActivity.summary,
+        opcoes: pendingCheckpointActivity.metadata.options || [],
+      }
+    : null;
+  const checkpointData = projectedCheckpointData?.checkpoint_id
+    ? projectedCheckpointData
+    : activityCheckpointData || projectedCheckpointData;
+
+  const resolvePendingCheckpoint = async (renderedCheckpoint) => {
+    if (renderedCheckpoint?.checkpoint_id && renderedCheckpoint?.turn_id) return renderedCheckpoint;
+    if (!currentWorkspace?.id || !activeThreadId || activeThreadId === 'default') {
+      return renderedCheckpoint;
+    }
+
+    try {
+      const apiBase = import.meta.env.VITE_API_URL || '/api';
+      const response = await fetch(
+        `${apiBase}/workspace/${currentWorkspace.id}/activity?conversation_id=${encodeURIComponent(activeThreadId)}`,
+      );
+      if (!response.ok) return renderedCheckpoint;
+      const projection = await response.json();
+      const waitingTurnIds = new Set(
+        (projection?.turns || [])
+          .filter((turn) => ['awaiting_input', 'waiting_for_input'].includes(turn?.outcome_status))
+          .map((turn) => turn.id),
+      );
+      const pending = [...(projection?.activity || [])].reverse().find((item) => (
+        item?.event_type === 'checkpoint'
+        && item?.status === 'awaiting_input'
+        && item?.metadata?.checkpoint_id
+        && waitingTurnIds.has(item.turn_id)
+      ));
+      if (!pending) return renderedCheckpoint;
+      return {
+        checkpoint_id: pending.metadata.checkpoint_id,
+        turn_id: pending.turn_id,
+        pergunta: pending.summary,
+        opcoes: pending.metadata.options || [],
+      };
+    } catch {
+      return renderedCheckpoint;
+    }
+  };
 
   const handleCancelTurn = () => {
     if (typeof cancelTurn === 'function') {
@@ -817,13 +904,30 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     await onNewMessage(userText);
   };
 
-  const handleHitlAction = (decisao, apenasPotencial = null, customText = null) => {
+  const handleHitlAction = async (
+    decisao,
+    apenasPotencial = null,
+    customText = null,
+    renderedCheckpoint = checkpointData,
+  ) => {
     const freeText = customText && typeof customText === 'string' && customText.trim() ? customText.trim() : null;
+    const resolvedCheckpoint = await resolvePendingCheckpoint(renderedCheckpoint);
 
-    if (checkpointData?.checkpoint_id && typeof resumeCheckpoint === 'function') {
-      void resumeCheckpoint(checkpointData.checkpoint_id, freeText || decisao);
+    if (resolvedCheckpoint?.checkpoint_id && typeof resumeCheckpoint === 'function') {
+      const result = await resumeCheckpoint(
+        resolvedCheckpoint.checkpoint_id,
+        freeText
+          ? { freeformResponse: freeText }
+          : { selectedOptionIds: [decisao] },
+        {
+          turnId: resolvedCheckpoint.turn_id,
+          workspaceId: currentWorkspace?.id,
+        },
+      );
+      if (result?.status === 'accepted') setIsQuestionModalOpen(false);
+      return;
     } else {
-      respondCheckpoint({
+      await respondCheckpoint({
         acao: decisao,
         apenas_potencial: apenasPotencial,
         mensagem_livre: freeText
@@ -1043,7 +1147,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             <div style={{ width: '24px', height: '24px', borderRadius: '6px', backgroundColor: 'rgba(56, 189, 248, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <Sparkles size={14} color="#38bdf8" />
             </div>
-            
+
             <ThreadSwitcher />
 
             {analysisProgress?.total > 0 && (
@@ -1073,6 +1177,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             {(isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando' || analysisStatus === 'checkpoint') && (
               <button
                 type="button"
+                data-testid="chat-stop"
                 onClick={handleCancelTurn}
                 className="codex-pill-btn codex-pill-btn-secondary interactive-btn"
                 style={{ padding: '6px 12px', minHeight: '36px', fontSize: '11px', fontWeight: '600', color: '#ef4444', borderColor: '#ef4444' }}
@@ -1140,49 +1245,138 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           aria-live="polite"
           style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
         >
-          {messages.map((msg) => (
+          {analysisStatus === 'erro' && analysisMessage && (
             <div
-              key={msg.id}
+              role="alert"
               style={{
+                padding: '8px 10px',
+                borderRadius: '8px',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                color: '#fecaca',
+                fontSize: '11px',
+                lineHeight: '1.4',
                 display: 'flex',
-                flexDirection: 'column',
-                alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                animation: 'message-slide-in 0.25s ease-out'
+                alignItems: 'flex-start',
+                gap: '6px',
               }}
             >
-              <div
-                style={{
-                  maxWidth: '88%',
-                  backgroundColor: msg.role === 'user' ? '#0284c7' : 'rgba(255, 255, 255, 0.07)',
-                  color: '#ffffff',
-                  padding: '8px 12px',
-                  borderRadius: msg.role === 'user' ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
-                  border: msg.role === 'user' ? 'none' : '1px solid rgba(255, 255, 255, 0.09)',
-                  fontSize: '12px',
-                  lineHeight: '1.45',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
-                }}
-              >
-                <MessageMarkdown content={msg.content} />
-              </div>
+              <AlertCircle size={13} style={{ marginTop: '1px', flexShrink: 0 }} />
+              <span>{analysisMessage}</span>
             </div>
-          ))}
-
-          {/* Reasoning / Thinking Accordion (Controlled by Settings showThinking) */}
-          {(activity?.length > 0 || (!Array.isArray(activity) && showThinking && thoughts.length > 0)) && (
-            <GroupedReasoning
-              activity={activity}
-              turn={activeTurn}
-              showReasoning={showThinking}
-              thoughts={thoughts.map((t, i) =>
-                typeof t === 'string'
-                  ? { id: `thought-${i}`, text: t, timestamp: Date.now() - (thoughts.length - i) * 1000 }
-                  : t
-              )}
-              isStreaming={isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
-              onInspectSubagent={setInspectingSubagent}
-            />
           )}
+          {(() => {
+            const activityAssigned = new Set();
+            return (
+              <>
+                {messages.map((msg) => {
+                  let msgActivity = [];
+                  let msgTurn = null;
+                  let msgReasoningThoughts = [];
+                  const hasVisibleMessage = msg.role !== 'assistant'
+                    || extractMessageText(msg.content).trim().length > 0;
+
+                  if (msg.role === 'assistant') {
+                    msgActivity = activityForAssistantMessage(messages, msg, activity);
+                    msgReasoningThoughts = reasoningThoughtsForAssistantMessage(msg);
+                    msgActivity.forEach(a => activityAssigned.add(a.id));
+
+                    const turnId = msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id;
+                    if (turnId && Array.isArray(turns)) {
+                      msgTurn = turns.find(t => t.id === turnId) || null;
+                    }
+                  }
+
+                  return (
+                    <React.Fragment key={msg.id}>
+                      {msg.role === 'assistant' && (msgActivity.length > 0 || msgReasoningThoughts.length > 0) && (
+                        <GroupedReasoning
+                          activity={msgActivity}
+                          turn={msgTurn}
+                          showReasoning={showThinking}
+                          thoughts={msgReasoningThoughts}
+                          isStreaming={isRunning && Boolean(activeStreamTurnId) && msgTurn?.id === activeStreamTurnId}
+                          onInspectSubagent={setInspectingSubagent}
+                        />
+                      )}
+                      {hasVisibleMessage && (
+                        <div
+                          data-testid="chat-message"
+                          data-message-role={msg.role}
+                          data-message-id={msg.id}
+                          data-message-kind={msg.id === 'welcome' ? 'welcome' : 'conversation'}
+                          data-turn-id={msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id || undefined}
+                          data-message-status={msg.status?.type || msg.status || 'complete'}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: msg.role === 'user' ? 'flex-end' : 'flex-start',
+                            animation: 'message-slide-in 0.25s ease-out'
+                          }}
+                        >
+                          <div
+                            style={{
+                              maxWidth: '88%',
+                              backgroundColor: msg.role === 'user' ? '#0284c7' : 'rgba(255, 255, 255, 0.07)',
+                              color: '#ffffff',
+                              padding: '8px 12px',
+                              borderRadius: msg.role === 'user' ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
+                              border: msg.role === 'user' ? 'none' : '1px solid rgba(255, 255, 255, 0.09)',
+                              fontSize: '12px',
+                              lineHeight: '1.45',
+                              boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
+                            }}
+                          >
+                            <MessageMarkdown content={msg.content} />
+                          </div>
+                        </div>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+
+                {/* Leftover / Streaming Activity */}
+                {(() => {
+                  const leftoverActivity = Array.isArray(activity)
+                    ? activity.filter(a => !activityAssigned.has(a.id))
+                    : [];
+
+                  // Removemos o fallback de "thoughts legacy" de acordo com os limites da spec
+
+
+                  // Agrupe as atividades restantes por turn_id para evitar mesclar turnos órfãos distintos
+                  if (leftoverActivity.length > 0) {
+                    const activityByTurn = new Map();
+                    leftoverActivity.forEach(a => {
+                      const tId = a.turn_id || 'unknown';
+                      if (!activityByTurn.has(tId)) activityByTurn.set(tId, []);
+                      activityByTurn.get(tId).push(a);
+                    });
+
+                    return Array.from(activityByTurn.entries()).map(([tId, actGroup]) => {
+                      const leftoverTurn = tId !== 'unknown' && Array.isArray(turns)
+                        ? turns.find(t => t.id === tId) || null
+                        : null;
+
+                      return (
+                        <GroupedReasoning
+                          key={`leftover-${tId}`}
+                          activity={actGroup}
+                          turn={leftoverTurn}
+                          showReasoning={showThinking}
+                          thoughts={[]}
+                          isStreaming={isRunning && Boolean(activeStreamTurnId) && tId !== 'unknown' && tId === activeStreamTurnId}
+                          onInspectSubagent={setInspectingSubagent}
+                        />
+                      );
+                    });
+                  }
+
+                  return null;
+                })()}
+              </>
+            );
+          })()}
 
           {/* AGY 2.0 Question Trigger Pill inside stream if checkpoint active */}
           {analysisStatus === 'checkpoint' && (
@@ -1206,6 +1400,28 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
               <Sparkles size={13} color="#38bdf8" />
               <span>Agente Maestro digitando</span>
               <span aria-hidden="true" style={{ display: 'inline-block', width: '2px', height: '14px', backgroundColor: '#38bdf8', animation: 'pulse-caret 1s infinite' }} />
+            </div>
+          )}
+
+          {sendError && (
+            <div
+              role="alert"
+              data-testid="chat-send-error"
+              style={{
+                padding: '8px 10px',
+                borderRadius: '8px',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                color: '#fecaca',
+                fontSize: '11px',
+                lineHeight: '1.4',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '6px',
+              }}
+            >
+              <AlertCircle size={13} style={{ marginTop: '1px', flexShrink: 0 }} />
+              <span>{sendError}</span>
             </div>
           )}
 

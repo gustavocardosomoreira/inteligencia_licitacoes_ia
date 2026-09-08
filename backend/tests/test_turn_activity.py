@@ -71,6 +71,63 @@ def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload
     assert "provider-signature" not in json.dumps(tool_call)
 
 
+def test_repeated_same_tool_calls_keep_distinct_safe_activity_rows(db_session):
+    workspace = Workspace(
+        id="repeated-tool-workspace",
+        descricao_necessidade="sedans",
+        criterios_json="{}",
+    )
+    db_session.add(workspace)
+    db_session.commit()
+
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn("repeated-tool-workspace")
+
+    for call_id in ("provider-call-one", "provider-call-two"):
+        service.record_event(
+            "repeated-tool-workspace",
+            turn_id,
+            AgentEvent(
+                AgentEventType.TOOL_CALL,
+                {
+                    "tool_name": "obter_detalhes_candidato",
+                    "call_id": call_id,
+                },
+            ),
+        )
+        service.record_event(
+            "repeated-tool-workspace",
+            turn_id,
+            AgentEvent(
+                AgentEventType.TOOL_RESULT,
+                {
+                    "tool_name": "obter_detalhes_candidato",
+                    "call_id": call_id,
+                    "status": "completed",
+                },
+            ),
+        )
+
+    rows = service.list_activity("repeated-tool-workspace", turn_id=turn_id)
+    tool_rows = [row for row in rows if row.event_type == "tool"]
+
+    assert len(tool_rows) == 2
+    assert [row.sequence for row in tool_rows] == [0, 1]
+    assert len({row.step_id for row in tool_rows}) == 2
+    assert [row.status for row in tool_rows] == ["completed", "completed"]
+    assert all(
+        json.loads(row.metadata_json) == {"tool_name": "obter_detalhes_candidato"}
+        for row in tool_rows
+    )
+    serialized = json.dumps(
+        [serialize_activity(row) for row in tool_rows],
+        ensure_ascii=False,
+        default=str,
+    )
+    assert "provider-call-one" not in serialized
+    assert "provider-call-two" not in serialized
+
+
 def test_live_checkpoint_projection_keeps_only_safe_application_handle():
     safe = public_agent_event_payload(
         AgentEvent(
@@ -129,6 +186,70 @@ def test_checkpoint_activity_keeps_safe_resume_handle_and_options(db_session):
     serialized = serialize_activity(row)
     assert serialized["metadata"] == json.loads(row.metadata_json)
     assert "provider_payload" not in json.dumps(serialized, default=str)
+
+
+def test_distinct_checkpoints_in_one_turn_keep_distinct_ordered_activity_rows(db_session):
+    workspace = Workspace(
+        id="multi-checkpoint-workspace",
+        descricao_necessidade="notebooks",
+        criterios_json="{}",
+    )
+    db_session.add(workspace)
+    db_session.commit()
+    service = TurnActivityService(db_session)
+    turn_id = service.start_turn("multi-checkpoint-workspace")
+
+    for checkpoint_id, question in (
+        ("input-priority", "Qual prioridade?"),
+        ("input-format", "Qual formato?"),
+    ):
+        service.record_event(
+            "multi-checkpoint-workspace",
+            turn_id,
+            AgentEvent(
+                AgentEventType.CHECKPOINT,
+                {
+                    "checkpoint_id": checkpoint_id,
+                    "pergunta": question,
+                    "opcoes": [{"id": "1", "label": "Primeira"}],
+                },
+            ),
+        )
+
+    rows = [
+        row
+        for row in service.list_activity("multi-checkpoint-workspace", turn_id=turn_id)
+        if row.event_type == "checkpoint"
+    ]
+    assert len(rows) == 2
+    assert [row.sequence for row in rows] == [0, 1]
+    assert len({row.step_id for row in rows}) == 2
+    assert all(row.step_id.startswith("checkpoint:") for row in rows)
+    assert [json.loads(row.metadata_json)["checkpoint_id"] for row in rows] == [
+        "input-priority",
+        "input-format",
+    ]
+
+    # Replaying the same application checkpoint remains idempotent.
+    service.record_event(
+        "multi-checkpoint-workspace",
+        turn_id,
+        AgentEvent(
+            AgentEventType.CHECKPOINT,
+            {
+                "checkpoint_id": "input-format",
+                "pergunta": "Qual formato?",
+                "opcoes": [{"id": "1", "label": "Primeira"}],
+            },
+        ),
+    )
+    replayed = [
+        row
+        for row in service.list_activity("multi-checkpoint-workspace", turn_id=turn_id)
+        if row.event_type == "checkpoint"
+    ]
+    assert len(replayed) == 2
+    assert [row.sequence for row in replayed] == [0, 1]
 
 
 def test_activity_service_assigns_ordered_turn_events_and_safe_metadata(db_session):
@@ -238,6 +359,39 @@ def test_activity_turns_are_owned_by_conversation_and_cascade_on_delete(db_sessi
     db_session.commit()
     assert db_session.query(WorkspaceTurn).filter_by(id=turn_id).one_or_none() is None
     assert db_session.query(WorkspaceTurnActivity).filter_by(turn_id=turn_id).one_or_none() is None
+
+
+def test_active_turn_conflicts_only_with_the_same_conversation(db_session):
+    workspace = Workspace(
+        id="conversation-concurrency-workspace",
+        descricao_necessidade="objeto",
+        criterios_json="{}",
+    )
+    conversation_a = WorkspaceConversation(
+        id="conversation-concurrency-a",
+        workspace=workspace,
+        title="Conversa A",
+    )
+    conversation_b = WorkspaceConversation(
+        id="conversation-concurrency-b",
+        workspace=workspace,
+        title="Conversa B",
+    )
+    db_session.add_all([workspace, conversation_a, conversation_b])
+    db_session.commit()
+
+    service = TurnActivityService(db_session)
+    turn_a = service.start_turn(workspace.id, conversation_id=conversation_a.id)
+
+    with pytest.raises(ValueError, match="conversa já possui um turno ativo"):
+        service.start_turn(workspace.id, conversation_id=conversation_a.id)
+
+    turn_b = service.start_turn(workspace.id, conversation_id=conversation_b.id)
+    assert turn_a != turn_b
+    assert db_session.query(WorkspaceTurn).filter_by(
+        workspace_id=workspace.id,
+        outcome_status="running",
+    ).count() == 2
 
 
 def test_mark_awaiting_input_keeps_turn_open_until_answered(db_session):

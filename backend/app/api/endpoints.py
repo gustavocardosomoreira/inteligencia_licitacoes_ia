@@ -164,6 +164,29 @@ def listar_provedores_llm(db: Session = Depends(get_db)):
     """
     return db.query(LLMProvider).order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
 
+
+@router.post("/llm/test")
+async def testar_router_llm():
+    """Executa uma chamada mínima pelo RouterLLM configurado no runtime atual."""
+    try:
+        llm = obter_llm(thread_id=f"router-test-{uuid.uuid4().hex[:8]}")
+        response = await asyncio.to_thread(llm.invoke, "Responda somente OK.")
+        content = response.content
+        if not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False)
+
+        return {
+            "ok": True,
+            "response": content,
+            "model_used": response.additional_kwargs.get("model_used"),
+        }
+    except Exception as exc:
+        logger.exception("Falha no teste manual do RouterLLM")
+        raise HTTPException(
+            status_code=502,
+            detail=f"Falha no teste do RouterLLM: {exc}",
+        ) from exc
+
 @router.post("/config/llm", response_model=LLMProviderSchema)
 def criar_provedor_llm(provider: LLMProviderSchema, db: Session = Depends(get_db)):
     """

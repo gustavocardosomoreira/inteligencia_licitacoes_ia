@@ -1620,24 +1620,31 @@ class WorkspaceService:
     def _conversation_lease_is_active(
         self, db: Session, workspace_id: str, conversation: WorkspaceConversation
     ) -> bool:
-        lease = db.query(WorkspaceConversationLease).filter_by(
-            workspace_id=workspace_id
-        ).first()
-        if lease is None:
-            return False
-        expires_at = lease.expires_at
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if expires_at <= datetime.now(timezone.utc):
-            return False
         default = self.get_conversation(db, workspace_id, create_default=False)
-        leased_conversation_id = lease.conversation_id or (default.id if default else None)
-        # During a rolling deployment older turns may have stored the SDK
-        # identity here; new turns store the durable resource ID.
-        return leased_conversation_id in {
-            conversation.id,
-            conversation.sdk_conversation_id,
+        is_default = default is not None and default.id == conversation.id
+        identities = {
+            value
+            for value in (conversation.id, conversation.sdk_conversation_id)
+            if value
         }
+        now = datetime.now(timezone.utc)
+        leases = db.query(WorkspaceConversationLease).filter_by(
+            workspace_id=workspace_id
+        ).all()
+        for lease in leases:
+            # Null rows only exist on pre-migration schemas and refer to the
+            # legacy default conversation. SDK identities are accepted during
+            # rolling upgrades; the current schema stores the durable ID.
+            if lease.conversation_id not in identities and not (
+                lease.conversation_id is None and is_default
+            ):
+                continue
+            expires_at = lease.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at > now:
+                return True
+        return False
 
     def _remove_conversation_storage(
         self,
@@ -1734,12 +1741,32 @@ class WorkspaceService:
         conversation_id: Optional[str] = None,
         ttl_seconds: int = 300,
     ) -> bool:
-        """Atomically reserve the default conversation for one active turn."""
+        """Atomically reserve one conversation for one active turn."""
+        if conversation_id is None:
+            conversation = self.ensure_default_conversation(db, workspace_id)
+            if conversation is None:
+                db.rollback()
+                return False
+            conversation_id = conversation.id
+        else:
+            conversation = self.get_conversation(
+                db,
+                workspace_id,
+                conversation_id,
+                create_default=False,
+            )
+            if conversation is None:
+                db.rollback()
+                return False
+            conversation_id = conversation.id
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(seconds=ttl_seconds)
         lease = (
             db.query(WorkspaceConversationLease)
-            .filter_by(workspace_id=workspace_id)
+            .filter_by(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+            )
             .with_for_update()
             .first()
         )
@@ -1772,25 +1799,38 @@ class WorkspaceService:
         return True
 
     def release_conversation_lease(
-        self, db: Session, workspace_id: str, lease_token: str
+        self,
+        db: Session,
+        workspace_id: str,
+        lease_token: str,
+        conversation_id: Optional[str] = None,
     ) -> None:
         """Release only the lease owned by this turn."""
-        (
-            db.query(WorkspaceConversationLease)
-            .filter_by(workspace_id=workspace_id, lease_token=lease_token)
-            .delete(synchronize_session=False)
+        query = db.query(WorkspaceConversationLease).filter_by(
+            workspace_id=workspace_id,
+            lease_token=lease_token,
         )
+        if conversation_id is not None:
+            query = query.filter_by(conversation_id=conversation_id)
+        query.delete(synchronize_session=False)
         db.commit()
 
     def renew_conversation_lease(
-        self, db: Session, workspace_id: str, lease_token: str, ttl_seconds: int = 300
+        self,
+        db: Session,
+        workspace_id: str,
+        lease_token: str,
+        ttl_seconds: int = 300,
+        conversation_id: Optional[str] = None,
     ) -> bool:
         """Extend an owned lease without allowing another turn to claim it."""
-        lease = (
-            db.query(WorkspaceConversationLease)
-            .filter_by(workspace_id=workspace_id, lease_token=lease_token)
-            .first()
+        query = db.query(WorkspaceConversationLease).filter_by(
+            workspace_id=workspace_id,
+            lease_token=lease_token,
         )
+        if conversation_id is not None:
+            query = query.filter_by(conversation_id=conversation_id)
+        lease = query.first()
         if lease is None:
             return False
         lease.expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
@@ -1883,6 +1923,23 @@ class WorkspaceService:
             ordered_candidates = self._decision_service.schedule_candidates(
                 db, workspace_id
             )
+            # The workspace candidates endpoint is the complete directory, not
+            # the transient automatic focus queue. User-excluded candidates
+            # therefore remain visible (and reversible) even though the
+            # scheduler intentionally omits them from automatic work.
+            scheduled_ids = {candidate.id for candidate in ordered_candidates}
+            excluded_candidates = [
+                candidate
+                for candidate in query.all()
+                if candidate.id not in scheduled_ids
+            ]
+            excluded_candidates.sort(
+                key=lambda candidate: (
+                    candidate.es_rank if candidate.es_rank is not None else 2**31 - 1,
+                    candidate.id,
+                )
+            )
+            ordered_candidates.extend(excluded_candidates)
             if effective_filter:
                 requested_triage = effective_filter.upper()
                 ordered_candidates = [
@@ -2385,11 +2442,13 @@ class WorkspaceService:
             content = getattr(msg, "content", None) if hasattr(msg, "content") else (msg.get("content") if isinstance(msg, dict) else None)
             candidate_id = getattr(msg, "candidate_id", None) if hasattr(msg, "candidate_id") else (msg.get("candidate_id") if isinstance(msg, dict) else None)
             reasoning = getattr(msg, "reasoning", None) if hasattr(msg, "reasoning") else (msg.get("reasoning") if isinstance(msg, dict) else None)
+            turn_id = getattr(msg, "turn_id", None) if hasattr(msg, "turn_id") else (msg.get("turn_id") if isinstance(msg, dict) else None)
 
             chat_item = WorkspaceChat(
                 workspace_id=workspace_id,
                 conversation_id=conversation.id,
                 candidate_id=candidate_id,
+                turn_id=turn_id,
                 role=role,
                 content=content,
                 reasoning=reasoning if role == "assistant" else None,
@@ -2403,4 +2462,3 @@ class WorkspaceService:
 
         db.refresh(ws)
         return new_chats
-

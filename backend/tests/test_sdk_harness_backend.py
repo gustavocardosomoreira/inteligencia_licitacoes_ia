@@ -3,7 +3,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
-from app.db.workspace_models import Workspace, WorkspaceConversationLease
+from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease
 from app.services.maestro_agent import InvalidSavedAgentConversationError
 from app.services.maestro_agent import MaestroAgentService, WorkspaceAgentRuntime
 from app.services.workspace_service import WorkspaceService
@@ -92,17 +92,34 @@ def test_workspace_conversation_lease_is_exclusive_and_refreshable(db_session):
     db_session.add(ws)
     db_session.commit()
     service = WorkspaceService()
+    conversation_a = service.ensure_default_conversation(db_session, ws.id)
+    conversation_b = WorkspaceConversation(workspace_id=ws.id, title="Conversa B")
+    db_session.add(conversation_b)
+    db_session.commit()
 
-    assert service.acquire_conversation_lease(db_session, ws.id, "turn-a")
-    assert not service.acquire_conversation_lease(db_session, ws.id, "turn-b")
-    assert service.acquire_conversation_lease(db_session, ws.id, "turn-a")
-    service.release_conversation_lease(db_session, ws.id, "turn-b")
-    assert service.acquire_conversation_lease(db_session, ws.id, "turn-b") is False
+    assert service.acquire_conversation_lease(db_session, ws.id, "turn-a", conversation_a.id)
+    assert not service.acquire_conversation_lease(db_session, ws.id, "turn-b", conversation_a.id)
+    assert service.acquire_conversation_lease(db_session, ws.id, "turn-a", conversation_a.id)
+    assert service.acquire_conversation_lease(db_session, ws.id, "turn-b", conversation_b.id)
+    service.release_conversation_lease(
+        db_session, ws.id, "turn-b", conversation_id=conversation_a.id
+    )
+    assert db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=ws.id,
+        conversation_id=conversation_b.id,
+        lease_token="turn-b",
+    ).one_or_none() is not None
+    assert service.acquire_conversation_lease(
+        db_session, ws.id, "turn-b", conversation_a.id
+    ) is False
 
-    lease = db_session.query(WorkspaceConversationLease).filter_by(workspace_id=ws.id).one()
+    lease = db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=ws.id,
+        conversation_id=conversation_a.id,
+    ).one()
     lease.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
     db_session.commit()
-    assert service.acquire_conversation_lease(db_session, ws.id, "turn-b")
+    assert service.acquire_conversation_lease(db_session, ws.id, "turn-b", conversation_a.id)
 
 
 def test_workspace_conversation_lease_can_be_renewed_by_owner(db_session):
@@ -110,11 +127,32 @@ def test_workspace_conversation_lease_can_be_renewed_by_owner(db_session):
     db_session.add(ws)
     db_session.commit()
     service = WorkspaceService()
+    conversation = service.ensure_default_conversation(db_session, ws.id)
+    db_session.commit()
 
-    assert service.acquire_conversation_lease(db_session, ws.id, "turn-renew", ttl_seconds=1)
-    before = db_session.query(WorkspaceConversationLease).filter_by(workspace_id=ws.id).one().expires_at
+    assert service.acquire_conversation_lease(
+        db_session, ws.id, "turn-renew", conversation.id, ttl_seconds=1
+    )
+    before = db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=ws.id,
+        conversation_id=conversation.id,
+    ).one().expires_at
 
-    assert service.renew_conversation_lease(db_session, ws.id, "turn-renew", ttl_seconds=300)
-    after = db_session.query(WorkspaceConversationLease).filter_by(workspace_id=ws.id).one().expires_at
+    assert service.renew_conversation_lease(
+        db_session,
+        ws.id,
+        "turn-renew",
+        ttl_seconds=300,
+        conversation_id=conversation.id,
+    )
+    after = db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=ws.id,
+        conversation_id=conversation.id,
+    ).one().expires_at
     assert after > before
-    assert not service.renew_conversation_lease(db_session, ws.id, "other-turn")
+    assert not service.renew_conversation_lease(
+        db_session,
+        ws.id,
+        "other-turn",
+        conversation_id=conversation.id,
+    )

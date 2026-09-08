@@ -180,6 +180,34 @@ class TestCacheOnlyEnrichment:
         assert len(result) == 1
         assert result[0]["titulo"] == "Edital.pdf"
 
+    def test_normalizes_real_pncp_file_shape_before_building_composite_id(
+        self, enrichment_service, db_session
+    ):
+        """Raw PNCP /arquivos records expose sequencialDocumento/tipoDocumentoId."""
+        arquivos = [
+            {
+                "sequencialDocumento": 3,
+                "titulo": "EDITAL 278-25.pdf",
+                "tipoDocumentoId": 2,
+                "tipoDocumentoNome": "Edital",
+            }
+        ]
+        cand = _make_candidate(db_session, arquivos_json=json.dumps(arquivos))
+
+        result = enrichment_service.enrich_candidate_files(cand)
+
+        assert result == [
+            {
+                "sequencialDocumento": 3,
+                "titulo": "EDITAL 278-25.pdf",
+                "tipoDocumentoId": 2,
+                "tipoDocumentoNome": "Edital",
+                "source": "compra",
+                "id": "compra__3",
+                "tipo_documento_nome": "Edital",
+            }
+        ]
+
     def test_does_not_call_pncp_when_cache_populated(self, enrichment_service, mock_pncp_client, db_session):
         """When all caches are warm, PNCPClient is never called."""
         arquivos = [{"id": 1, "titulo": "Edital.pdf", "tipo_documento_id": 1}]

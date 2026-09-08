@@ -54,7 +54,7 @@ export function WorkspacePage() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '6px 12px 8px 12px', boxSizing: 'border-box' }}>
+    <div data-testid="workspace-shell" style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '6px 12px 8px 12px', boxSizing: 'border-box' }}>
       {/* Top Streamlined Bar */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '34px', minHeight: '34px', marginBottom: '6px', paddingBottom: '4px', borderBottom: '1px solid var(--color-border)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>

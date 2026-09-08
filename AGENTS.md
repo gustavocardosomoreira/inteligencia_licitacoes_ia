@@ -1,0 +1,14 @@
+# Operational guardrails
+
+- Scope all work to this repository (`inteligencia_licitacoes_ia`) and its worktrees, plus the Railway project `supportive-delight` (`7c3d5110-4b24-46f5-b80f-dcefd175b915`). If a target cannot be proven to belong to this scope, stop before changing it.
+- Keep Git `main` immutable. Make changes only on `dev` or another non-`main` branch/worktree; never commit to, merge into, rebase, reset, force-update, or push `main`.
+- Preserve existing user work. Do not reset, clean, delete, or overwrite unrelated local changes or worktrees.
+
+## Railway
+
+- Railway `dev` (`f2d6e1e7-fc8a-46a8-b0a2-4ab6b316a369`) is the authorized development environment. Observing it and deploying/redeploying application code to it are allowed when needed for the active task.
+- Preserve all existing `dev` data and state, including databases, volumes, services, and stored provider credentials. Do not delete, truncate, reset, recreate, or replace them.
+- Treat Railway production (`ed70593f-6ba6-43ec-8ecf-9546e26c0e2e`) as immutable: no deploys or mutations.
+- Keep billing and runtime/resource configuration unchanged unless the user explicitly authorizes the exact change. This includes plans, spend/usage limits, CPU/vCPU, memory, storage sizing, replicas/scaling, regions, networking, domains, variables/secrets, and service/deployment settings.
+- Use the provider/API configuration already stored in `dev`; do not rotate, replace, or expose credentials unless the user explicitly requests that exact action.
+- Do not access or modify any other Railway project visible in the account.

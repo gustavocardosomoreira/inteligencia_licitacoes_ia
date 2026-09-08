@@ -20,6 +20,13 @@ from app.domain.agent_contract import AgentEvent, AgentEventType
 
 
 _DONE = object()
+_InteractionKey = tuple[str, bool, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class _AnsweredInteraction:
+    selected_option_indexes: tuple[int, ...]
+    freeform_response: str
 
 
 @dataclass(frozen=True)
@@ -53,7 +60,11 @@ class TurnControl:
         self._input_ready = asyncio.Event()
         self._events: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         self._pending_input: PendingTurnInput | None = None
+        self._pending_interaction_key: _InteractionKey | None = None
         self._answer_future: asyncio.Future[agy_types.QuestionHookResult] | None = None
+        self._answered_interactions: dict[_InteractionKey, _AnsweredInteraction] = {}
+        self._last_answered_interaction_key: _InteractionKey | None = None
+        self._interaction_call_counts: dict[_InteractionKey, int] = {}
 
     @property
     def pending_input(self) -> PendingTurnInput | None:
@@ -63,6 +74,35 @@ class TurnControl:
     def response_ready(self) -> asyncio.Event:
         """Event set once the lazy AGY response is attached."""
         return self._response_ready
+
+    def latest_answered_interaction(self) -> dict[str, Any] | None:
+        """Return the latest accepted HITL interaction without provider-specific IDs."""
+        interaction_key = self._last_answered_interaction_key
+        if interaction_key is None:
+            return None
+        answered = self._answered_interactions.get(interaction_key)
+        if answered is None:
+            return None
+        question, is_multi_select, option_labels = interaction_key
+        return {
+            "question": question,
+            "options": list(option_labels),
+            "is_multi_select": is_multi_select,
+            "selected_option_indexes": list(answered.selected_option_indexes),
+            "freeform_response": answered.freeform_response,
+        }
+
+    def answered_interaction_questions(self) -> list[str]:
+        """Return distinct HITL questions already answered in this live turn."""
+        return [question for question, _is_multi, _options in self._answered_interactions]
+
+    def interaction_call_count(self, question: str) -> int:
+        """Return how many real HITL calls used the given question in this turn."""
+        return sum(
+            count
+            for (candidate, _is_multi, _options), count in self._interaction_call_counts.items()
+            if candidate == question
+        )
 
     async def input_ready(self) -> dict[str, Any]:
         """Wait until AGY asks a supported user interaction."""
@@ -117,9 +157,6 @@ class TurnControl:
         if checkpoint_id != pending.checkpoint_id:
             return False
 
-        freeform = freeform_response if freeform_response is not None else answer or ""
-        if not isinstance(freeform, str):
-            freeform = str(freeform)
         selected = selected_option_ids or []
         if (
             not isinstance(selected, list)
@@ -127,16 +164,40 @@ class TurnControl:
             or not all(isinstance(item, str) and 0 < len(item) <= 120 for item in selected)
         ):
             return False
-        future.set_result(
-            agy_types.QuestionHookResult(
-                responses=[
-                    agy_types.QuestionResponse(
-                        selected_option_ids=selected or None,
-                        freeform_response=freeform[:2_000],
-                    )
-                ]
-            )
+        if freeform_response is not None:
+            freeform = freeform_response
+        elif answer is not None:
+            freeform = answer
+        else:
+            # A selected option and a write-in answer are distinct SDK inputs.
+            # Sending the numeric option id as both makes the tool result
+            # ambiguous (for example, ``A1: Rapidez, 1``) and can cause the
+            # provider to reopen the same checkpoint.
+            freeform = ""
+        if not isinstance(freeform, str):
+            freeform = str(freeform)
+        result = agy_types.QuestionHookResult(
+            responses=[
+                agy_types.QuestionResponse(
+                    selected_option_ids=selected or None,
+                    freeform_response=freeform[:2_000],
+                )
+            ]
         )
+        if self._pending_interaction_key is not None:
+            option_indexes = {
+                option["id"]: index for index, option in enumerate(pending.options)
+            }
+            self._answered_interactions[self._pending_interaction_key] = _AnsweredInteraction(
+                selected_option_indexes=tuple(
+                    option_indexes[selected_id]
+                    for selected_id in selected
+                    if selected_id in option_indexes
+                ),
+                freeform_response=freeform[:2_000],
+            )
+            self._last_answered_interaction_key = self._pending_interaction_key
+        future.set_result(result)
         return True
 
     async def handle_interaction(
@@ -151,11 +212,36 @@ class TurnControl:
         first = questions[0] if questions else None
         question = str(getattr(first, "question", "") or "A execução precisa da sua orientação.")[:2_000]
         options: list[dict[str, str]] = []
-        for option in (getattr(first, "options", []) or [])[:20]:
+        # The public HITL contract deliberately stays small and actionable.
+        # Provider models may ignore the prompt and generate a long candidate
+        # list, so enforce the UI limit at the application boundary.
+        for option in (getattr(first, "options", []) or [])[:3]:
             option_id = str(getattr(option, "id", "") or "")[:120]
             text = str(getattr(option, "text", "") or "")[:200]
             if option_id and text:
                 options.append({"id": option_id, "label": text})
+
+        interaction_key: _InteractionKey = (
+            question,
+            bool(getattr(first, "is_multi_select", False)),
+            tuple(option["label"] for option in options),
+        )
+        self._interaction_call_counts[interaction_key] = (
+            self._interaction_call_counts.get(interaction_key, 0) + 1
+        )
+        answered = self._answered_interactions.get(interaction_key)
+        if answered is not None:
+            selected_option_ids = [
+                options[index]["id"] for index in answered.selected_option_indexes
+            ]
+            return agy_types.QuestionHookResult(
+                responses=[
+                    agy_types.QuestionResponse(
+                        selected_option_ids=selected_option_ids or None,
+                        freeform_response=answered.freeform_response,
+                    )
+                ]
+            )
 
         pending = PendingTurnInput(
             checkpoint_id=f"input-{uuid.uuid4().hex}",
@@ -164,6 +250,7 @@ class TurnControl:
         )
         loop = asyncio.get_running_loop()
         self._pending_input = pending
+        self._pending_interaction_key = interaction_key
         self._input_ready.set()
         self._answer_future = loop.create_future()
         if self.cancel_requested:
@@ -180,6 +267,7 @@ class TurnControl:
             return agy_types.QuestionHookResult(responses=[], cancelled=True)
         finally:
             self._pending_input = None
+            self._pending_interaction_key = None
             self._answer_future = None
             self._input_ready.clear()
 

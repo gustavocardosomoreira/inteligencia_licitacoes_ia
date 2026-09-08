@@ -115,6 +115,7 @@ class WorkspaceCandidate(Base):
     metadata_json = Column(Text, nullable=True)        # Cached metadados_contratacao
     metadata_fetched_at = Column(DateTime(timezone=True), nullable=True)
     arquivos_json = Column(Text, nullable=True)        # Cached list of attached files
+    extracoes_json = Column(Text, nullable=True)       # Persisted document extraction results
     embedding_json = Column(Text, nullable=True)       # Vector embedding serialized as JSON list
 
     atas_json = Column(Text, nullable=True)              # Cached list of ata file metadata (raw PNCP)
@@ -207,12 +208,12 @@ class WorkspaceConversation(Base):
 
 
 class WorkspaceConversationLease(Base):
-    """Database-visible lease for the single default AGY conversation."""
+    """Database-visible lease for one durable AGY conversation."""
 
     __tablename__ = "workspace_conversation_leases"
 
     workspace_id = Column(String, ForeignKey("workspaces.id"), primary_key=True)
-    conversation_id = Column(String, nullable=True)
+    conversation_id = Column(String, primary_key=True, nullable=False)
     lease_token = Column(String, nullable=False, index=True)
     acquired_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     expires_at = Column(DateTime(timezone=True), nullable=False)

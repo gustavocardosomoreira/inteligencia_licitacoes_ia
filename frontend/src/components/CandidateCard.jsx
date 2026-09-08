@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+
+const DEEP_ANALYSIS_ENABLED = import.meta.env.VITE_DEEP_ANALYSIS_ENABLED === 'true';
 import { DeepAnalysisView } from './DeepAnalysisView';
 
 function formatDateOnly(isoString) {
@@ -17,13 +19,57 @@ function formatDateOnly(isoString) {
 
 export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' }) {
   const [isDeepAnalysisExpanded, setIsDeepAnalysisExpanded] = useState(false);
+  const [isUpdatingDisposition, setIsUpdatingDisposition] = useState(false);
 
   const openCandidateDetail = useWorkspaceStore((state) => state.openCandidateDetail);
   const expandedCandidateId = useWorkspaceStore((state) => state.expandedCandidateId);
   const toggleCandidateExpansion = useWorkspaceStore((state) => state.toggleCandidateExpansion);
   const startDeepAnalysis = useWorkspaceStore((state) => state.startDeepAnalysis);
+  const setCandidateDisposition = useWorkspaceStore((state) => state.setCandidateDisposition);
+  const candidateDecisionStates = useWorkspaceStore((state) => state.candidateDecisionStates || {});
+  const decisionState = candidateDecisionStates[candidate.id];
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const isBeingEvaluated = useWorkspaceStore((state) => (state.evaluatingCandidateIds || []).includes(candidate.id));
+
+  const userDisposition = decisionState?.user_disposition || candidate.user_disposition || 'neutral';
+  const semanticTriage = decisionState?.semantic_triage
+    || candidate.semantic_triage
+    || candidate.triagem_resultado
+    || candidate.slm_tier
+    || 'PENDENTE';
+  const workspaceRevisions = [...new Set(
+    Object.values(candidateDecisionStates)
+      .flatMap(state => [
+        state?.current_referential_revision,
+        state?.semantic_triage_referential_revision,
+        state?.disposition_referential_revision,
+      ])
+      .filter(Boolean)
+  )];
+  const hasReferentialRevision = Boolean(
+    decisionState?.current_referential_revision
+    || decisionState?.semantic_triage_referential_revision
+    || decisionState?.disposition_referential_revision
+    || workspaceRevisions.length === 1
+  );
+
+  const dispositionLabel = userDisposition === 'excluded'
+    ? 'Excluído pelo usuário'
+    : userDisposition === 'prioritized'
+      ? 'Priorizado pelo usuário'
+      : 'Neutro';
+
+  const handleDisposition = async (event, disposition, reason) => {
+    event.stopPropagation();
+    setIsUpdatingDisposition(true);
+    try {
+      await setCandidateDisposition(candidate.id, disposition, reason);
+    } catch (error) {
+      console.error('Erro ao atualizar decisão do candidato:', error);
+    } finally {
+      setIsUpdatingDisposition(false);
+    }
+  };
 
   const formatValorEstimado = (val, isSigiloso) => {
     if (isSigiloso || val === -1) {
@@ -209,9 +255,127 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
             justify: 'center'
           }}
         >
+          <div
+            style={{
+              padding: '6px 8px',
+              borderRadius: '4px',
+              border: '1px solid #e2e8f0',
+              backgroundColor: '#ffffff',
+              fontSize: '11px',
+              lineHeight: '1.45',
+              color: '#334155'
+            }}
+          >
+            <div><strong>Triagem IA:</strong> {semanticTriage}</div>
+            <div><strong>Decisão:</strong> {dispositionLabel}</div>
+          </div>
+
+          {userDisposition === 'excluded' ? (
+            <button
+              onClick={(e) => handleDisposition(
+                e,
+                'neutral',
+                'Reintroduzido pelo usuário na fila de pesquisa',
+              )}
+              disabled={isUpdatingDisposition || !hasReferentialRevision}
+              style={{
+                padding: '6px 12px',
+                fontSize: '12px',
+                fontWeight: '700',
+                fontFamily: "'Raleway', sans-serif",
+                backgroundColor: '#ffffff',
+                color: '#047857',
+                border: '1px solid #047857',
+                borderRadius: '4px',
+                cursor: isUpdatingDisposition || !hasReferentialRevision ? 'not-allowed' : 'pointer',
+                opacity: isUpdatingDisposition || !hasReferentialRevision ? 0.55 : 1,
+                textAlign: 'center',
+                width: '100%'
+              }}
+              title={hasReferentialRevision ? 'Reintroduzir na fila automática' : 'Aguardando revisão referencial ativa'}
+            >
+              Reintroduzir
+            </button>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+              {userDisposition !== 'prioritized' && (
+                <button
+                  onClick={(e) => handleDisposition(
+                    e,
+                    'prioritized',
+                    'Priorizado pelo usuário para pesquisa',
+                  )}
+                  disabled={isUpdatingDisposition || !hasReferentialRevision}
+                  style={{
+                    padding: '5px 6px',
+                    fontSize: '11px',
+                    fontWeight: '700',
+                    backgroundColor: '#ffffff',
+                    color: '#0369a1',
+                    border: '1px solid #0369a1',
+                    borderRadius: '4px',
+                    cursor: isUpdatingDisposition || !hasReferentialRevision ? 'not-allowed' : 'pointer',
+                    opacity: isUpdatingDisposition || !hasReferentialRevision ? 0.55 : 1,
+                  }}
+                  title={hasReferentialRevision ? 'Priorizar na fila automática' : 'Aguardando revisão referencial ativa'}
+                >
+                  Priorizar
+                </button>
+              )}
+              <button
+                onClick={(e) => handleDisposition(
+                  e,
+                  'excluded',
+                  'Excluído pelo usuário da fila automática e da amostra padrão',
+                )}
+                disabled={isUpdatingDisposition || !hasReferentialRevision}
+                style={{
+                  padding: '5px 6px',
+                  fontSize: '11px',
+                  fontWeight: '700',
+                  backgroundColor: '#ffffff',
+                  color: '#b45309',
+                  border: '1px solid #b45309',
+                  borderRadius: '4px',
+                  cursor: isUpdatingDisposition || !hasReferentialRevision ? 'not-allowed' : 'pointer',
+                  opacity: isUpdatingDisposition || !hasReferentialRevision ? 0.55 : 1,
+                }}
+                title={hasReferentialRevision ? 'Excluir da fila automática e da amostra padrão' : 'Aguardando revisão referencial ativa'}
+              >
+                Excluir
+              </button>
+              {userDisposition === 'prioritized' && (
+                <button
+                  onClick={(e) => handleDisposition(
+                    e,
+                    'neutral',
+                    'Prioridade removida pelo usuário',
+                  )}
+                  disabled={isUpdatingDisposition || !hasReferentialRevision}
+                  style={{
+                    padding: '5px 6px',
+                    fontSize: '11px',
+                    fontWeight: '700',
+                    backgroundColor: '#ffffff',
+                    color: '#475569',
+                    border: '1px solid #94a3b8',
+                    borderRadius: '4px',
+                    cursor: isUpdatingDisposition || !hasReferentialRevision ? 'not-allowed' : 'pointer',
+                    opacity: isUpdatingDisposition || !hasReferentialRevision ? 0.55 : 1,
+                  }}
+                  title={hasReferentialRevision ? 'Retornar a decisão do usuário para neutra' : 'Aguardando revisão referencial ativa'}
+                >
+                  Neutralizar
+                </button>
+              )}
+            </div>
+          )}
+
           <button
+            disabled={!DEEP_ANALYSIS_ENABLED}
             onClick={(e) => {
               e.stopPropagation();
+              if (!DEEP_ANALYSIS_ENABLED) return;
               startDeepAnalysis([candidate.id]);
             }}
             style={{
@@ -223,13 +387,18 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
               color: '#ffffff',
               border: 'none',
               borderRadius: '4px',
-              cursor: 'pointer',
+              cursor: DEEP_ANALYSIS_ENABLED ? 'pointer' : 'not-allowed',
+              opacity: DEEP_ANALYSIS_ENABLED ? 1 : 0.6,
               textAlign: 'center',
               width: '100%'
             }}
-            title="Executar análise profunda com o Maestro"
+            title={DEEP_ANALYSIS_ENABLED
+              ? 'Executar análise profunda com o Maestro'
+              : 'Análise profunda temporariamente indisponível durante a estabilização do agente'}
           >
-            {candidate.analise_profunda_status === 'analyzed' ? (isOutdated ? 'Reanalisar Maestro' : 'Reanalisar') : 'Análise Maestro'}
+            {DEEP_ANALYSIS_ENABLED
+              ? (candidate.analise_profunda_status === 'analyzed' ? (isOutdated ? 'Reanalisar Maestro' : 'Reanalisar') : 'Análise Maestro')
+              : 'Análise profunda em implementação'}
           </button>
 
           <button

@@ -8,6 +8,7 @@ does not serialize SDK event payloads.
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import uuid
 from datetime import datetime, timezone
@@ -169,8 +170,21 @@ def _safe_activity_summary(
 
 
 def _safe_step_id(payload: dict[str, Any], fallback: str) -> str:
-    """Use an application-provided stable step id when one is available."""
+    """Use a stable application id without exposing provider call handles."""
+    call_id = payload.get("call_id")
+    if isinstance(call_id, str) and call_id:
+        digest = hashlib.sha256(call_id.encode("utf-8")).hexdigest()[:16]
+        return f"tool-call:{digest}"
     return _safe_identifier(payload.get("step_id"), limit=180) or fallback
+
+
+def _checkpoint_step_id(payload: dict[str, Any]) -> str:
+    """Give each application checkpoint a stable, non-provider activity key."""
+    checkpoint_id = _safe_identifier(payload.get("checkpoint_id"), limit=200)
+    if checkpoint_id:
+        digest = hashlib.sha256(checkpoint_id.encode("utf-8")).hexdigest()[:16]
+        return f"checkpoint:{digest}"
+    return "checkpoint"
 
 
 def _with_trajectory(payload: dict[str, Any], projection: dict[str, Any]) -> dict[str, Any]:
@@ -261,7 +275,7 @@ def project_agent_event(event: AgentEvent) -> dict[str, Any]:
             metadata["options"] = options
         return _with_trajectory(payload, {
             "event_type": "checkpoint",
-            "step_id": "checkpoint",
+            "step_id": _checkpoint_step_id(payload),
             "status": "awaiting_input",
             "summary": question,
             "metadata": metadata,
@@ -321,7 +335,13 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
             payload.get("tool_name") or payload.get("name") or payload.get("tool"),
             limit=_MAX_TOOL_NAME_LENGTH,
         )
-        result = {"tool_name": tool_name, "status": "started"} if tool_name else {"status": "started"}
+        label = tool_name or "ferramenta"
+        result = {
+            "status": "started",
+            "step_id": _safe_step_id(payload, f"tool:{label}"),
+        }
+        if tool_name:
+            result["tool_name"] = tool_name
         if attribution:
             result["trajectory_attribution"] = attribution
         return result
@@ -331,7 +351,11 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
             limit=_MAX_TOOL_NAME_LENGTH,
         )
         failed = payload.get("status") in {"error", "failed", "erro", "falhou"} or bool(payload.get("error"))
-        result = {"status": "failed" if failed else "completed"}
+        label = tool_name or "ferramenta"
+        result = {
+            "status": "failed" if failed else "completed",
+            "step_id": _safe_step_id(payload, f"tool:{label}"),
+        }
         if tool_name:
             result["tool_name"] = tool_name
         if attribution:
@@ -369,6 +393,11 @@ def public_agent_event_payload(event: AgentEvent) -> dict[str, Any]:
         if not isinstance(text, str):
             text = payload.get("content")
         result = {"text": text if isinstance(text, str) else ""}
+        # Delta/snapshot semantics are public transport metadata, not provider
+        # payload. Dropping this bit makes the browser concatenate cumulative
+        # AGY snapshots and duplicates the visible/persisted answer.
+        if isinstance(payload.get("delta"), bool):
+            result["delta"] = payload["delta"]
         if attribution:
             result["trajectory_attribution"] = attribution
         return result
@@ -457,22 +486,26 @@ class TurnActivityService:
         conversation_id: Optional[str] = None,
         turn_id: Optional[str] = None,
     ) -> str:
-        active_turn = (
-            self.db.query(WorkspaceTurn)
-            .filter(
-                WorkspaceTurn.workspace_id == workspace_id,
-                WorkspaceTurn.outcome_status.in_(("running", "awaiting_input", "waiting_for_input")),
-            )
-            .first()
+        resolved_conversation_id = self._conversation_id(workspace_id, conversation_id)
+        active_query = self.db.query(WorkspaceTurn).filter(
+            WorkspaceTurn.workspace_id == workspace_id,
+            WorkspaceTurn.outcome_status.in_(("running", "awaiting_input", "waiting_for_input")),
         )
+        if resolved_conversation_id is None:
+            active_query = active_query.filter(WorkspaceTurn.conversation_id.is_(None))
+        else:
+            active_query = active_query.filter(
+                WorkspaceTurn.conversation_id == resolved_conversation_id
+            )
+        active_turn = active_query.first()
         if active_turn is not None:
-            raise ValueError("Este workspace já possui um turno ativo.")
+            raise ValueError("Esta conversa já possui um turno ativo.")
         resolved_turn_id = turn_id or uuid.uuid4().hex
         self.db.add(
             WorkspaceTurn(
                 id=resolved_turn_id,
                 workspace_id=workspace_id,
-                conversation_id=self._conversation_id(workspace_id, conversation_id),
+                conversation_id=resolved_conversation_id,
                 trajectory_id=resolved_turn_id,
                 trajectory_kind="main",
                 started_at=datetime.now(timezone.utc),
@@ -684,9 +717,6 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
     step_id = _safe_identifier(row.step_id, limit=180) or f"{event_type}:activity"
     summary = _safe_activity_summary(event_type, status, metadata, row.summary)
     turn = row.turn
-    trajectory_id = _safe_identifier(
-        getattr(turn, "trajectory_id", None), limit=_MAX_SUBAGENT_ID_LENGTH
-    )
     parent_turn_id = _safe_identifier(
         getattr(turn, "parent_turn_id", None), limit=180
     )
@@ -703,7 +733,6 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         trajectory_attribution = "unverified" if trajectory_kind == "child" else None
     result = {
         "id": row.id,
-        "workspace_id": row.workspace_id,
         "conversation_id": row.conversation_id,
         "turn_id": row.turn_id,
         "sequence": row.sequence,
@@ -715,7 +744,6 @@ def serialize_activity(row: WorkspaceTurnActivity) -> dict[str, Any]:
         "label": metadata.get("tool_name") or event_type,
         "detail": summary,
         "subagent_id": _safe_identifier(row.subagent_id, limit=_MAX_SUBAGENT_ID_LENGTH),
-        "trajectory_id": trajectory_id,
         "parent_turn_id": parent_turn_id,
         "trajectory_kind": trajectory_kind,
         "trajectory_label": trajectory_label,
@@ -747,16 +775,18 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
         outcome_status = "waiting_for_input"
     result = {
         "id": turn.id,
-        "workspace_id": turn.workspace_id,
         "conversation_id": turn.conversation_id,
         "started_at": turn.started_at,
         "completed_at": turn.completed_at,
         "outcome_status": outcome_status,
-        "trajectory_id": _safe_identifier(turn.trajectory_id, limit=_MAX_SUBAGENT_ID_LENGTH),
         "parent_turn_id": _safe_identifier(turn.parent_turn_id, limit=180),
         "trajectory_kind": turn.trajectory_kind if turn.trajectory_kind in {"main", "child"} else None,
         "trajectory_label": _safe_trajectory_label(turn.trajectory_label),
     }
+    if result["trajectory_kind"] == "child":
+        subagent_id = _safe_identifier(turn.trajectory_id, limit=_MAX_SUBAGENT_ID_LENGTH)
+        if subagent_id:
+            result["subagent_id"] = subagent_id
     if outcome_status == "waiting_for_input":
         checkpoint_id = _safe_identifier(turn.checkpoint_id, limit=200)
         if checkpoint_id:

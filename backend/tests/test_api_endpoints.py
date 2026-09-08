@@ -84,6 +84,27 @@ def test_api_config_llm_crud(client_with_db):
     response = client.get("/api/config/llm")
     assert len(response.json()) == initial_count
 
+
+def test_router_llm_test_endpoint_returns_response_and_model(client_with_db):
+    client, _ = client_with_db
+
+    mock_response = MagicMock()
+    mock_response.content = "OK"
+    mock_response.additional_kwargs = {"model_used": "openai/test-model"}
+
+    with patch("app.api.endpoints.obter_llm") as mock_obter_llm:
+        mock_obter_llm.return_value.invoke.return_value = mock_response
+
+        response = client.post("/api/llm/test")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "response": "OK",
+        "model_used": "openai/test-model",
+    }
+    mock_obter_llm.return_value.invoke.assert_called_once_with("Responda somente OK.")
+
 def test_workflow_api_flow(client_with_db):
     client, db = client_with_db
     
