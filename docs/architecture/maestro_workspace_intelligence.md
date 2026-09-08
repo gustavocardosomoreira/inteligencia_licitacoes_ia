@@ -24,7 +24,9 @@ Every Maestro turn receives a compact **Workspace Directory** containing the sam
 
 The directory is not an empty index. It gives Maestro broad situational awareness and enough information to choose where to look next. Full item lists, file contents, raw extraction payloads, and document text are not included for all candidates.
 
-A **Focus Packet** is assembled when the user references a candidate, the UI selects or prioritizes one, or Maestro autonomously chooses one. It contains:
+A **Candidate Dossier** is the canonical focused record for one candidate. It assembles useful PNCP facts, complete item data, unified contratação/ata/contrato file awareness, archive manifests, cached extractions, research state, freshness, and relevant workspace knowledge behind one interface. Every caller that needs focused candidate detail, including `obter_detalhes_candidato` and context assembly, consumes this dossier rather than fetching and merging a parallel representation.
+
+A **Focus Packet** is a bounded, decision-useful projection of the Candidate Dossier assembled when the user references a candidate, the UI selects or prioritizes one, or Maestro autonomously chooses one. It contains:
 
 - complete useful candidate metadata;
 - item lists and cached structured extractions;
@@ -32,6 +34,8 @@ A **Focus Packet** is assembled when the user references a candidate, the UI sel
 - prior analyses, evidence, user decisions, and freshness;
 - the active research-referential revision;
 - relevant workspace memory and cross-candidate findings.
+
+The `obter_detalhes_candidato` tool is another projection of the same Candidate Dossier. Its tool-oriented shape may differ from the Focus Packet, but its facts, freshness, file identities, archive state, and partial-failure semantics must agree.
 
 Heavy document reading happens inside focused tool calls or child trajectories. The parent Maestro receives compact structured findings and citations, not raw document text.
 
@@ -108,13 +112,17 @@ Safe activity may show progress, tool status, child attribution, evidence counts
 
 ## 6. File and archive awareness
 
-The Focus Packet file manifest includes, when available:
+The Candidate Dossier file manifest includes, when available:
 
 - name, type, source, original size, compressed size, expanded size, page count, hash, and cache state;
 - archive members with their paths, sizes, detected types, page counts, and hashes;
 - nested-archive and extraction status.
 
-Archive inspection is lazy on candidate focus, not eager across the directory. It enforces bounded nesting, member-count and byte quotas, temporary-directory containment, and rejection of traversal paths, symlinks, device files, and encrypted archives unless a later policy explicitly supports them.
+Archive inspection is lazy on candidate focus, not eager across the directory. Focusing a candidate automatically downloads its remote ZIP, RAR, and 7z files into the bounded cache and indexes their directory metadata; it does not read or extract ordinary document contents. The initial operational safeguards are configurable limits of 200 MiB compressed per archive and 500 MiB downloaded across one candidate focus. Downloads stream to disk and stop when a limit is crossed.
+
+The complete persisted archive manifest is distinct from the bounded projection supplied to the model. Manifest indexing initially records at most 10,000 members or 5 MiB of manifest metadata, whichever is reached first, while retaining total counts and truncation state. The Focus Packet and `obter_detalhes_candidato` expose at most 100 archive-member records across the candidate, subject to an additional serialized-context budget. They also expose total, included, and omitted counts; directory and type summaries; archive status; and the most decision-relevant members. A focused manifest query can page and filter the persisted index without requiring `ler_documento`.
+
+Manifest indexing reads archive directory metadata. Hashes, page counts, and document content are added only when already cached or when a selected member is explicitly read. Member extraction and document reading remain separate focused operations. Archive handling enforces bounded nesting, member-count and byte quotas, temporary-directory containment, and rejection of traversal paths, symlinks, device files, and encrypted archives unless a later policy explicitly supports them.
 
 ## 7. Price-research evidence protocol
 
