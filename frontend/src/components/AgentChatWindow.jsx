@@ -72,7 +72,7 @@ export function activityForAssistantMessage(messages, message, activity) {
  */
 function MessageMarkdown({ content }) {
   let text = extractMessageText(content);
-  
+
   // Transform [document.pdf] into a citation link to be parsed by ReactMarkdown.
   // Avoid replacing existing markdown links [text](url).
   text = text.replace(/\[([^\]]+)\](?!\()/g, (match, p1) => {
@@ -461,7 +461,7 @@ function ThreadSwitcher() {
   const activeThreadId = useWorkspaceStore(state => state.activeThreadId);
   const switchThread = useWorkspaceStore(state => state.switchThread);
   const createThread = useWorkspaceStore(state => state.createThread);
-  
+
   const [isOpen, setIsOpen] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [editingThreadId, setEditingThreadId] = useState(null);
@@ -662,7 +662,7 @@ function ThreadSwitcher() {
  * Main AgentChatWindow component integrated with @assistant-ui/react and MaestroRuntimeAdapter.
  * Resolves Issue #76 (Visual Polish & iOS Safe Areas), Issue #78 (Composer), and Issue #80 (Multi-Thread UI).
  * Responsive Dual-Form Shell: Bottom-Center Floating Window ↔ Right-Panel Drawer & Mobile Sheet.
- * 
+ *
  * @param {string} displayMode - Force display mode ('floating' or 'drawer')
  * @param {boolean} isOpen - Whether the chat window is visible
  * @param {Function} onClose - Callback when window is closed
@@ -671,10 +671,10 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const respondCheckpoint = useWorkspaceStore((state) => state.respondCheckpoint);
   const cancelDeepAnalysis = useWorkspaceStore((state) => state.cancelDeepAnalysis);
-  
+
   const activeThreadId = useWorkspaceStore((state) => state.activeThreadId);
   const activeThread = useWorkspaceStore((state) => state.threads.find(t => t.id === activeThreadId));
-  
+
   const globalAnalysisStatus = useWorkspaceStore((state) => state.analysisStatus);
   const globalAnalysisProgress = useWorkspaceStore((state) => state.analysisProgress);
   const globalAnalysisMessage = useWorkspaceStore((state) => state.analysisMessage);
@@ -1147,7 +1147,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             <div style={{ width: '24px', height: '24px', borderRadius: '6px', backgroundColor: 'rgba(56, 189, 248, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <Sparkles size={14} color="#38bdf8" />
             </div>
-            
+
             <ThreadSwitcher />
 
             {analysisProgress?.total > 0 && (
@@ -1275,12 +1275,12 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                   let msgReasoningThoughts = [];
                   const hasVisibleMessage = msg.role !== 'assistant'
                     || extractMessageText(msg.content).trim().length > 0;
-                  
+
                   if (msg.role === 'assistant') {
                     msgActivity = activityForAssistantMessage(messages, msg, activity);
                     msgReasoningThoughts = reasoningThoughtsForAssistantMessage(msg);
                     msgActivity.forEach(a => activityAssigned.add(a.id));
-                    
+
                     const turnId = msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id;
                     if (turnId && Array.isArray(turns)) {
                       msgTurn = turns.find(t => t.id === turnId) || null;
@@ -1340,7 +1340,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                   const leftoverActivity = Array.isArray(activity)
                     ? activity.filter(a => !activityAssigned.has(a.id))
                     : [];
-                  
+
                   // Removemos o fallback de "thoughts legacy" de acordo com os limites da spec
 
 
@@ -1371,7 +1371,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                       );
                     });
                   }
-                  
+
                   return null;
                 })()}
               </>

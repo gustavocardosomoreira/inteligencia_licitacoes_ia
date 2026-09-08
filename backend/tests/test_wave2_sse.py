@@ -48,7 +48,7 @@ async def test_backend_agy_sse_semantics():
                 content_delta="Internal system stuff",
                 content="Internal system stuff"
             )
-            
+
             # Step that is not a public response (should not emit message)
             yield SimpleNamespace(
                 type="FINISH",
