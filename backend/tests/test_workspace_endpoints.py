@@ -728,6 +728,55 @@ def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
     assert '"event_type": "reasoning"' not in response.text
 
 
+def test_workspace_chat_stream_exposes_bounded_provider_reasoning_only_when_requested(client):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation_id = client.post(
+        f"/api/workspace/{workspace_id}/conversations",
+        json={"title": "Reasoning detalhado"},
+    ).json()["id"]
+    provider_reasoning = "Comparando critérios visíveis do provedor."
+
+    async def agy_stream(_context, *, db):
+        yield AgentEvent(AgentEventType.THOUGHT, {"text": provider_reasoning})
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta final", "delta": True})
+        yield AgentEvent(
+            AgentEventType.PIPELINE_STEP,
+            {"step": "agent_run", "status": "completed"},
+        )
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat/stream",
+            json={
+                "message": "Pesquise",
+                "conversation_id": conversation_id,
+                "show_reasoning": True,
+            },
+        )
+
+    assert response.status_code == 200
+    thought_frame = next(
+        frame for frame in response.text.split("\r\n\r\n")
+        if frame.startswith("event: thought")
+    )
+    assert provider_reasoning in thought_frame
+    assert '"summary": "O agente atualizou o raciocínio."' in thought_frame
+
+    activity = client.get(
+        f"/api/workspace/{workspace_id}/activity",
+        params={"conversation_id": conversation_id},
+    ).json()["activity"]
+    reasoning_rows = [item for item in activity if item["event_type"] == "reasoning"]
+    assert len(reasoning_rows) == 1
+    assert reasoning_rows[0]["summary"] == "O agente atualizou o raciocínio."
+    assert provider_reasoning not in json.dumps(reasoning_rows, ensure_ascii=False)
+
+
 def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_session):
     workspace_id = client.post("/api/workspace", json={
         "descricao_necessidade": "Aquisição de Camisetas",

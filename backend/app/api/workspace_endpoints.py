@@ -796,6 +796,7 @@ class WorkspaceChatRequest(BaseModel):
     autonomous_candidate_id: Optional[int] = None
     message: str
     conversation_id: Optional[str] = None
+    show_reasoning: bool = False
 
 
 _CANDIDATE_REFERENCE = re.compile(r"(?<![\w-])@(?:candidate-)?\d+\b", re.IGNORECASE)
@@ -1267,6 +1268,10 @@ async def workspace_chat_stream(
                 ):
                     turn_status = "completed"
                 payload = public_agent_event_payload(event)
+                if req.show_reasoning and event.event_type is AgentEventType.THOUGHT:
+                    reasoning_text = event.payload.get("text")
+                    if isinstance(reasoning_text, str) and reasoning_text.strip():
+                        payload["text"] = reasoning_text[:8_000]
                 payload.update({
                     "turn_id": turn_id,
                     "activity_id": activity_row.id,

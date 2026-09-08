@@ -34,6 +34,18 @@ function extractMessageText(content) {
   return String(content);
 }
 
+function reasoningThoughtsForAssistantMessage(message) {
+  if (message?.role !== 'assistant' || !Array.isArray(message.content)) return [];
+  const turnId = message.metadata?.custom?.turn_id || message.metadata?.turn_id || message.turn_id;
+  return message.content
+    .filter((part) => part?.type === 'reasoning' && typeof part.reasoning === 'string' && part.reasoning.trim())
+    .map((part, index) => ({
+      id: `${message.id || 'assistant'}-reasoning-${index}`,
+      text: part.reasoning,
+      turn_id: turnId,
+    }));
+}
+
 /**
  * Returns only the persisted activity that is explicitly attributable to an
  * assistant message.  Activity must never be assigned by message position:
@@ -1260,11 +1272,13 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 {messages.map((msg) => {
                   let msgActivity = [];
                   let msgTurn = null;
+                  let msgReasoningThoughts = [];
                   const hasVisibleMessage = msg.role !== 'assistant'
                     || extractMessageText(msg.content).trim().length > 0;
                   
                   if (msg.role === 'assistant') {
                     msgActivity = activityForAssistantMessage(messages, msg, activity);
+                    msgReasoningThoughts = reasoningThoughtsForAssistantMessage(msg);
                     msgActivity.forEach(a => activityAssigned.add(a.id));
                     
                     const turnId = msg.metadata?.custom?.turn_id || msg.metadata?.turn_id || msg.turn_id;
@@ -1275,12 +1289,12 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
                   return (
                     <React.Fragment key={msg.id}>
-                      {msg.role === 'assistant' && msgActivity.length > 0 && (
+                      {msg.role === 'assistant' && (msgActivity.length > 0 || msgReasoningThoughts.length > 0) && (
                         <GroupedReasoning
                           activity={msgActivity}
                           turn={msgTurn}
                           showReasoning={showThinking}
-                          thoughts={[]}
+                          thoughts={msgReasoningThoughts}
                           isStreaming={isRunning && Boolean(activeStreamTurnId) && msgTurn?.id === activeStreamTurnId}
                           onInspectSubagent={setInspectingSubagent}
                         />

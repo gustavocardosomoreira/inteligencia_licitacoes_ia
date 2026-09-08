@@ -516,6 +516,133 @@ describe('MaestroRuntimeAdapter - Message Status Property (Regression TDD)', () 
   });
 });
 
+describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useWorkspaceStore.setState({
+      currentWorkspace: null,
+      conversationsLoadedForWorkspace: null,
+      showThinking: false,
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+    });
+  });
+
+  const runReasoningStream = async (showThinking) => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-reasoning' },
+      conversationsLoadedForWorkspace: 'ws-reasoning',
+      showThinking,
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: [{
+          id: 'seed-user',
+          role: 'user',
+          status: { type: 'complete' },
+          content: [{ type: 'text', text: 'Contexto anterior' }],
+          metadata: { custom: {} },
+        }],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+      activeThreadId: 'default',
+    });
+
+    const streamChunk = new TextEncoder().encode(
+      'event: thought\r\ndata: {"turn_id":"turn-reasoning","text":"Comparei os critérios.","delta":true}\r\n\r\n'
+      + 'event: message\r\ndata: {"turn_id":"turn-reasoning","text":"SIM","complete":true}\r\n\r\n'
+      + 'event: pipeline_step\r\ndata: {"turn_id":"turn-reasoning","step":"agent_run","status":"completed"}\r\n\r\n'
+    );
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-reasoning/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-reasoning/chat/stream' && options.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: streamChunk })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-reasoning/chat' && options.method === 'PUT') {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-reasoning',
+      apiBase: 'http://test-api',
+    }));
+    await act(async () => {
+      await result.current.onNewMessage('Avalie');
+    });
+
+    const streamWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
+      url === 'http://test-api/workspace/ws-reasoning/chat/stream' && options.method === 'POST'
+    ));
+    const persistenceWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
+      url === 'http://test-api/workspace/ws-reasoning/chat' && options.method === 'PUT'
+    ));
+    const assistantMessage = useWorkspaceStore.getState().threads[0].messages.at(-1);
+    unmount();
+
+    return {
+      streamBody: JSON.parse(streamWrite[1].body),
+      persistenceBody: JSON.parse(persistenceWrite[1].body),
+      assistantMessage,
+    };
+  };
+
+  it('requests and persists provider-visible reasoning in detailed mode', async () => {
+    const result = await runReasoningStream(true);
+
+    expect(result.streamBody.show_reasoning).toBe(true);
+    expect(result.assistantMessage.content).toEqual([
+      { type: 'reasoning', reasoning: 'Comparei os critérios.' },
+      { type: 'text', text: 'SIM' },
+    ]);
+    expect(result.persistenceBody.messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      content: 'SIM',
+      reasoning: 'Comparei os critérios.',
+      turn_id: 'turn-reasoning',
+    });
+  });
+
+  it('keeps provider-visible reasoning out of concise mode while preserving the generic turn', async () => {
+    const result = await runReasoningStream(false);
+
+    expect(result.streamBody.show_reasoning).toBe(false);
+    expect(result.assistantMessage.content).toEqual([{ type: 'text', text: 'SIM' }]);
+    expect(result.persistenceBody.messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      content: 'SIM',
+      reasoning: null,
+      turn_id: 'turn-reasoning',
+    });
+  });
+});
+
 describe('MaestroRuntimeAdapter - cancellation race', () => {
   beforeEach(() => {
     useWorkspaceStore.setState({

@@ -839,6 +839,8 @@ class WorkspaceAgentRuntime:
                 }
             })
         bridge = self._bridge_factory(router=inference, model="router-maestro")
+        emitted_bridge_reasoning_calls: set[int] = set()
+        native_reasoning_seen = False
 
         def record_realized_local_tool_call(tool_name: str, call_id: Any) -> None:
             if (
@@ -994,16 +996,17 @@ class WorkspaceAgentRuntime:
             return flushed
 
         def events_for_stream_step(step: Any) -> list[AgentEvent]:
-            nonlocal main_trajectory_id, pending_subagent_launch
+            nonlocal main_trajectory_id, pending_subagent_launch, native_reasoning_seen
 
             trajectory_id = normalize_sdk_trajectory_id(getattr(step, "trajectory_id", None))
+            step_index = getattr(step, "step_index", None)
+            step_type = getattr(step, "type", None)
+            step_type_value = getattr(step_type, "value", step_type)
             if main_trajectory_id is None and trajectory_id is not None:
                 main_trajectory_id = trajectory_id
 
             if trajectory_id == main_trajectory_id:
                 tool_calls = getattr(step, "tool_calls", None) or []
-                step_type = getattr(step, "type", None)
-                step_type_value = getattr(step_type, "value", step_type)
                 if step_type_value == "TOOL_CALL":
                     for tool_call in tool_calls:
                         tool_name = getattr(
@@ -1027,6 +1030,66 @@ class WorkspaceAgentRuntime:
                     pending_subagent_launch = False
 
             events = self._events_for_step(step)
+            if (
+                step_type_value == "THINKING"
+                and any(event.event_type is AgentEventType.THOUGHT for event in events)
+            ):
+                native_reasoning_seen = True
+
+            # AGY 0.1.x exposes Thought/thinking_delta, but its local OpenAI
+            # harness drops provider extension fields such as reasoning_content
+            # and reasoning_details. The private bridge therefore keeps a safe
+            # visible-reasoning trace per model call. Fold that trace back into
+            # the existing AGY Thought primitive at the matching tool/text
+            # boundary, unless a newer harness already supplied native thinking.
+            if not native_reasoning_seen:
+                trace_reader = getattr(bridge, "reasoning_trace", None)
+                trace = trace_reader() if callable(trace_reader) else []
+                matching_indices: list[int] = []
+                if step_type_value == "TOOL_CALL":
+                    step_call_ids = {
+                        getattr(tool_call, "id", None)
+                        for tool_call in (getattr(step, "tool_calls", None) or [])
+                    }
+                    matching_indices = [
+                        index
+                        for index, item in enumerate(trace)
+                        if index not in emitted_bridge_reasoning_calls
+                        and step_call_ids.intersection(item.get("tool_call_ids") or [])
+                    ]
+                    if not matching_indices:
+                        matching_indices = [
+                            index
+                            for index, item in enumerate(trace)
+                            if index not in emitted_bridge_reasoning_calls
+                            and (item.get("tool_call_ids") or [])
+                        ][:1]
+                elif step_type_value == "TEXT_RESPONSE":
+                    matching_indices = [
+                        index
+                        for index, item in enumerate(trace)
+                        if index not in emitted_bridge_reasoning_calls
+                        and not (item.get("tool_call_ids") or [])
+                    ]
+
+                bridge_events: list[AgentEvent] = []
+                for index in matching_indices:
+                    emitted_bridge_reasoning_calls.add(index)
+                    for text in trace[index].get("reasoning") or []:
+                        if not isinstance(text, str) or not text:
+                            continue
+                        bridge_events.append(
+                            self._event_for(
+                                agy_types.Thought(
+                                    step_index=(
+                                        step_index if isinstance(step_index, int) else 0
+                                    ),
+                                    text=text,
+                                )
+                            )
+                        )
+                if bridge_events:
+                    events = [*bridge_events, *events]
             projected: list[AgentEvent] = []
             for event in events:
                 if (

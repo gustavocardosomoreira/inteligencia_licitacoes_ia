@@ -1,4 +1,5 @@
 import logging
+import json
 import time
 import threading
 import asyncio
@@ -13,6 +14,7 @@ from langchain_core.callbacks.manager import CallbackManagerForLLMRun, AsyncCall
 from pydantic import Field
 
 from app.llm.circuit_breaker import circuit_breaker
+from app.llm.reasoning import displayable_reasoning_parts
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +56,37 @@ def convert_to_litellm_messages(messages: List[BaseMessage]) -> List[Dict[str, A
             role = "user"
         elif msg.type in ("ai", "assistant"):
             role = "assistant"
+        elif msg.type == "tool":
+            role = "tool"
         else:
             role = "user"
-        litellm_messages.append({"role": role, "content": msg.content})
+        converted: Dict[str, Any] = {"role": role, "content": msg.content}
+        if role == "assistant":
+            additional = getattr(msg, "additional_kwargs", {}) or {}
+            raw_tool_calls = additional.get("tool_calls")
+            if raw_tool_calls:
+                converted["tool_calls"] = raw_tool_calls
+            elif getattr(msg, "tool_calls", None):
+                converted["tool_calls"] = [
+                    {
+                        "id": call.get("id", ""),
+                        "type": "function",
+                        "function": {
+                            "name": call.get("name", ""),
+                            "arguments": json.dumps(call.get("args", {}), ensure_ascii=False),
+                        },
+                    }
+                    for call in msg.tool_calls
+                ]
+            if additional.get("reasoning_details") is not None:
+                converted["reasoning_details"] = additional["reasoning_details"]
+            for name in ("reasoning_content", "reasoning", "thinking"):
+                value = additional.get(name)
+                if isinstance(value, str) and value:
+                    converted[name] = value
+        elif role == "tool":
+            converted["tool_call_id"] = getattr(msg, "tool_call_id", "")
+        litellm_messages.append(converted)
     return litellm_messages
 
 
@@ -67,15 +97,7 @@ def extract_reasoning_deltas(delta: Any) -> List[str]:
     non-empty strings are exposed, so provider metadata and structured/private
     payloads never become user-facing SSE events.
     """
-    if isinstance(delta, dict):
-        values = (delta.get("reasoning_content"), delta.get("reasoning"), delta.get("thinking"))
-    else:
-        values = (
-            getattr(delta, "reasoning_content", None),
-            getattr(delta, "reasoning", None),
-            getattr(delta, "thinking", None),
-        )
-    return [value for value in values if isinstance(value, str) and value.strip()]
+    return displayable_reasoning_parts(delta)
 
 
 def get_rate_limit_config(model_name: str) -> Dict[str, int]:
@@ -685,18 +707,9 @@ class RouterLLM(BaseChatModel):
                     tool_calls = getattr(provider_message, "tool_calls", None)
                     if not isinstance(tool_calls, list):
                         tool_calls = []
-                    reasoning_content = next(
-                        (
-                            value
-                            for value in (
-                                getattr(provider_message, "reasoning_content", None),
-                                getattr(provider_message, "reasoning", None),
-                                getattr(provider_message, "thinking", None),
-                            )
-                            if isinstance(value, str) and value
-                        ),
-                        None,
-                    )
+                    reasoning_parts = extract_reasoning_deltas(provider_message)
+                    reasoning_content = "".join(reasoning_parts) or None
+                    reasoning_details = getattr(provider_message, "reasoning_details", None)
                     finish_reason = getattr(response.choices[0], "finish_reason", None)
                     if not isinstance(finish_reason, str):
                         finish_reason = None
@@ -706,6 +719,7 @@ class RouterLLM(BaseChatModel):
                         additional_kwargs={
                             "model_used": model_used,
                             "reasoning_content": reasoning_content,
+                            **({"reasoning_details": reasoning_details} if reasoning_details is not None else {}),
                             "response_metadata": {
                                 **dict(response),
                                 "finish_reason": finish_reason,

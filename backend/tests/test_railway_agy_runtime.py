@@ -1563,6 +1563,131 @@ class _DuplicateLocalToolAttemptRouter:
         }
 
 
+class _ReasoningAcrossToolRouter:
+    """Provider double for the real AGY reasoning/tool continuation seam."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def astream_raw(self, messages, **_kwargs):
+        self.calls.append(messages)
+        if len(self.calls) == 1:
+            yield {
+                "choices": [{
+                    "delta": {
+                        "role": "assistant",
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "text": "Vou consultar a ferramenta. "},
+                            {"type": "reasoning.encrypted", "data": "opaque-private"},
+                        ],
+                    },
+                    "finish_reason": None,
+                }]
+            }
+            yield {
+                "choices": [{
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call-reasoning-tool",
+                            "type": "function",
+                            "function": {
+                                "name": "ferramenta_simples",
+                                "arguments": json.dumps({"value": "A"}),
+                            },
+                        }],
+                    },
+                    "finish_reason": "tool_calls",
+                }]
+            }
+            return
+
+        yield {
+            "choices": [{
+                "delta": {
+                    "role": "assistant",
+                    "reasoning_content": "Recebi o resultado e vou responder. ",
+                },
+                "finish_reason": None,
+            }]
+        }
+        yield {
+            "choices": [{
+                "delta": {"role": "assistant", "content": "RACIOCÍNIO OK"},
+                "finish_reason": "stop",
+            }]
+        }
+
+
+@pytest.mark.asyncio
+async def test_real_agy_surfaces_reasoning_before_and_after_tool_boundary(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _ReasoningAcrossToolRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    tool_calls = []
+
+    def ferramenta_simples(value: str) -> dict:
+        tool_calls.append(value)
+        return {"ok": True, "value": value}
+
+    context = AgentInputContext(
+        workspace_id="harness-reasoning-tool",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Use ferramenta_simples uma vez e responda.",
+        tools=[ferramenta_simples],
+        metadata={"system_prompt": "Use a ferramenta solicitada e finalize."},
+    )
+
+    events = [
+        event
+        async for event in runtime.stream_run(context)
+    ]
+    meaningful = [
+        event.event_type
+        for event in events
+        if event.event_type in {
+            AgentEventType.THOUGHT,
+            AgentEventType.TOOL_CALL,
+            AgentEventType.TOOL_RESULT,
+            AgentEventType.MESSAGE,
+        }
+    ]
+
+    assert tool_calls == ["A"]
+    first_thought = meaningful.index(AgentEventType.THOUGHT)
+    tool_call = meaningful.index(AgentEventType.TOOL_CALL)
+    second_thought = meaningful.index(AgentEventType.THOUGHT, first_thought + 1)
+    final_message = meaningful.index(AgentEventType.MESSAGE, second_thought + 1)
+    assert first_thought < tool_call < second_thought < final_message
+    assert AgentEventType.TOOL_RESULT in meaningful
+    thoughts = [
+        event.payload.get("text")
+        for event in events
+        if event.event_type is AgentEventType.THOUGHT
+    ]
+    assert thoughts == [
+        "Vou consultar a ferramenta. ",
+        "Recebi o resultado e vou responder. ",
+    ]
+    assert "opaque-private" not in "".join(str(event.payload) for event in events)
+    continuation_assistant_messages = [
+        message
+        for message in router.calls[1]
+        if isinstance(message, AIMessage)
+    ]
+    assert continuation_assistant_messages[0].additional_kwargs["reasoning_details"] == [
+        {"type": "reasoning.text", "text": "Vou consultar a ferramenta. "},
+        {"type": "reasoning.encrypted", "data": "opaque-private"},
+    ]
+
+
 @pytest.mark.asyncio
 async def test_real_agy_choice_resumes_once_without_reopening_the_same_checkpoint(
     tmp_path, monkeypatch

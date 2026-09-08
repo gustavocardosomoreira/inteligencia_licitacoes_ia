@@ -14,9 +14,11 @@ class FakeChunk:
 class FakeRouter:
     def __init__(self):
         self.seen_messages = []
+        self.seen_kwargs = {}
 
-    async def ainvoke(self, messages):
+    async def ainvoke(self, messages, **kwargs):
         self.seen_messages = messages
+        self.seen_kwargs = kwargs
         return {
             "choices": [{
                 "message": {"role": "assistant", "content": "Olá", "tool_calls": [{
@@ -27,8 +29,9 @@ class FakeRouter:
             "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
         }
 
-    async def astream_raw(self, messages):
+    async def astream_raw(self, messages, **kwargs):
         self.seen_messages = messages
+        self.seen_kwargs = kwargs
         yield FakeChunk({"reasoning_content": "Pensando"})
         yield FakeChunk({"content": "Olá", "tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": {"name": "buscar", "arguments": "{\"q\":"}}]})
         yield FakeChunk({"tool_calls": [{"index": 0, "function": {"arguments": "\"água\"}"}}]})
@@ -60,6 +63,40 @@ def test_models_and_non_stream_completion_use_openai_contract():
         assert payload["choices"][0]["message"]["tool_calls"][0]["id"] == "call-1"
         assert payload["usage"]["total_tokens"] == 5
         assert router.seen_messages[0].content == "Oi"
+
+
+def test_non_stream_reasoning_trace_does_not_duplicate_structured_visible_text():
+    class ReasoningRouter(FakeRouter):
+        async def ainvoke(self, messages, **kwargs):
+            self.seen_messages = messages
+            self.seen_kwargs = kwargs
+            return {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "SIM",
+                        "reasoning_content": "Plano. ",
+                        "reasoning_details": [
+                            {"type": "reasoning.text", "text": "Chequei a ferramenta."},
+                            {"type": "reasoning.encrypted", "data": "opaque-private"},
+                        ],
+                    },
+                    "finish_reason": "stop",
+                }],
+            }
+
+    router = ReasoningRouter()
+    with RouterLLMBridge(router=router) as bridge:
+        status, _, _ = _request(f"{bridge.base_url}/chat/completions", {
+            "messages": [{"role": "user", "content": "Oi"}],
+        })
+        trace = bridge.reasoning_trace()
+
+    assert status == 200
+    assert trace == [{
+        "reasoning": ["Plano. Chequei a ferramenta."],
+        "tool_call_ids": [],
+    }]
 
 
 def test_tool_schema_types_are_normalized_for_openai_providers():
@@ -125,7 +162,35 @@ def test_stream_preserves_reasoning_tool_fragments_finish_reason_and_usage():
         assert frames[2]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] == "\"água\"}"
         assert frames[3]["choices"][0]["finish_reason"] == "tool_calls"
         assert frames[-1]["usage"]["total_tokens"] == 5
-        assert body.rstrip().endswith("data: [DONE]")
+    assert body.rstrip().endswith("data: [DONE]")
+
+
+def test_stream_forwards_reasoning_request_and_preserves_structured_reasoning_details():
+    class ReasoningRouter(FakeRouter):
+        async def astream_raw(self, messages, **kwargs):
+            self.seen_messages = messages
+            self.seen_kwargs = kwargs
+            yield FakeChunk({
+                "reasoning_details": [
+                    {"type": "reasoning.text", "text": "Comparando opções."},
+                    {"type": "reasoning.encrypted", "data": "opaque", "id": "private-1"},
+                ]
+            })
+
+    router = ReasoningRouter()
+    with RouterLLMBridge(router=router) as bridge:
+        status, _, body = _request(f"{bridge.base_url}/chat/completions", {
+            "messages": [{"role": "user", "content": "Oi"}],
+            "stream": True,
+            "reasoning": {"effort": "medium"},
+        })
+
+    frames = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: {")]
+    delta = frames[0]["choices"][0]["delta"]
+    assert status == 200
+    assert router.seen_kwargs["reasoning"] == {"effort": "medium"}
+    assert delta["reasoning_content"] == "Comparando opções."
+    assert delta["reasoning_details"][1]["data"] == "opaque"
 
 
 def test_provider_error_is_openai_error_envelope():

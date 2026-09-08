@@ -17,6 +17,8 @@ from typing import Any, Callable, Dict, Optional
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
+from app.llm.reasoning import displayable_reasoning_parts
+
 
 _JSON_SCHEMA_TYPE_NAMES = {
     "STRING": "string",
@@ -35,8 +37,18 @@ def _message_from_openai(message: Dict[str, Any]):
     if role == "system":
         return SystemMessage(content=content)
     if role == "assistant":
+        additional_kwargs: Dict[str, Any] = {}
+        raw_tool_calls = message.get("tool_calls") or []
+        if raw_tool_calls:
+            additional_kwargs["tool_calls"] = raw_tool_calls
+        if message.get("reasoning_details") is not None:
+            additional_kwargs["reasoning_details"] = message["reasoning_details"]
+        for name in ("reasoning_content", "reasoning", "thinking"):
+            value = message.get(name)
+            if isinstance(value, str) and value:
+                additional_kwargs[name] = value
         tool_calls = []
-        for call in message.get("tool_calls") or []:
+        for call in raw_tool_calls:
             function = call.get("function", {}) if isinstance(call, dict) else {}
             arguments = function.get("arguments", {})
             if isinstance(arguments, str):
@@ -53,6 +65,7 @@ def _message_from_openai(message: Dict[str, Any]):
         return AIMessage(
             content=content or "",
             tool_calls=tool_calls,
+            additional_kwargs=additional_kwargs,
         )
     if role == "tool":
         return ToolMessage(content=content, tool_call_id=message.get("tool_call_id", ""))
@@ -104,7 +117,7 @@ def _router_kwargs(request: Dict[str, Any]) -> Dict[str, Any]:
     """Forward the provider-neutral completion options supported by RouterLLM."""
     options = {
         key: request[key]
-        for key in ("tools", "tool_choice", "temperature", "top_p", "max_tokens", "stop", "response_format")
+        for key in ("tools", "tool_choice", "temperature", "top_p", "max_tokens", "stop", "response_format", "reasoning")
         if key in request
     }
     if "tools" in options:
@@ -168,13 +181,17 @@ def _choice_message(response: Any) -> Dict[str, Any]:
     tool_calls = _read_field(message, "tool_calls")
     if tool_calls:
         result["tool_calls"] = _jsonable(tool_calls)
-    reasoning = (
-        _read_field(message, "reasoning_content")
-        or _read_field(message, "reasoning")
-        or _read_field(_read_field(message, "additional_kwargs", {}) or {}, "reasoning_content")
-    )
-    if isinstance(reasoning, str) and reasoning:
-        result["reasoning_content"] = reasoning
+    additional = _read_field(message, "additional_kwargs", {}) or {}
+    reasoning_parts = displayable_reasoning_parts(message)
+    if not reasoning_parts:
+        reasoning_parts = displayable_reasoning_parts(additional)
+    if reasoning_parts:
+        result["reasoning_content"] = "".join(reasoning_parts)
+    reasoning_details = _read_field(message, "reasoning_details")
+    if reasoning_details is None:
+        reasoning_details = _read_field(additional, "reasoning_details")
+    if reasoning_details is not None:
+        result["reasoning_details"] = _jsonable(reasoning_details)
     return result
 
 
@@ -193,12 +210,15 @@ def _delta_from_chunk(chunk: Any) -> Dict[str, Any]:
     result: Dict[str, Any] = {}
     if content is not None:
         result["content"] = content
-    for name in ("reasoning_content", "reasoning", "thinking"):
-        value = _read_field(delta, name)
-        if isinstance(value, str) and value:
-            # OpenAI-compatible clients conventionally carry this extension
-            # under reasoning_content, regardless of the provider's spelling.
-            result["reasoning_content"] = result.get("reasoning_content", "") + value
+    reasoning_parts = displayable_reasoning_parts(delta)
+    if reasoning_parts:
+        # AGY's OpenAI-compatible harness consumes the flattened visible
+        # reasoning channel while structured blocks remain available for
+        # provider continuation.
+        result["reasoning_content"] = "".join(reasoning_parts)
+    reasoning_details = _read_field(delta, "reasoning_details")
+    if reasoning_details is not None:
+        result["reasoning_details"] = _jsonable(reasoning_details)
     tool_calls = _read_field(delta, "tool_calls")
     if tool_calls:
         result["tool_calls"] = _jsonable(tool_calls)
@@ -249,6 +269,7 @@ class _BridgeHandler(BaseHTTPRequestHandler):
                 raise ValueError("messages must be a non-empty array")
             if not all(isinstance(item, dict) for item in messages):
                 raise ValueError("each message must be an object")
+            messages = self.server.bridge.prepare_continuation_messages(messages)
             langchain_messages = [_message_from_openai(item) for item in messages]
             if request.get("stream", False):
                 self.server.bridge.write_stream(self, langchain_messages, request)
@@ -284,6 +305,10 @@ class RouterLLMBridge:
         self.model = model
         self._server: Optional[_BridgeHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+        self._reasoning_lock = threading.Lock()
+        self._reasoning_calls: list[Dict[str, Any]] = []
+        self._reasoning_details_by_tool_call: Dict[str, list[Any]] = {}
+        self._tool_reasoning_history: list[list[Any]] = []
 
     @property
     def base_url(self) -> str:
@@ -341,6 +366,94 @@ class RouterLLMBridge:
             "data": [{"id": self.model, "object": "model", "created": int(time.time()), "owned_by": "router"}],
         }
 
+    def prepare_continuation_messages(
+        self, messages: list[Dict[str, Any]]
+    ) -> list[Dict[str, Any]]:
+        """Restore private reasoning blocks dropped by AGY's local OpenAI harness.
+
+        OpenRouter requires structured reasoning details to be round-tripped
+        with an assistant tool call. AGY 0.1.x keeps the standard OpenAI tool
+        message shape but discards provider extension fields, so the bridge
+        restores only details captured from that exact tool call id.
+        """
+        prepared: list[Dict[str, Any]] = []
+        with self._reasoning_lock:
+            cached = dict(self._reasoning_details_by_tool_call)
+            history = [list(details) for details in self._tool_reasoning_history]
+        tool_history_index = 0
+        for message in messages:
+            item = dict(message)
+            if item.get("role") == "assistant" and item.get("reasoning_details") is None:
+                details: list[Any] = []
+                seen: set[str] = set()
+                for call in item.get("tool_calls") or []:
+                    if not isinstance(call, dict):
+                        continue
+                    call_id = call.get("id")
+                    if not isinstance(call_id, str) or not call_id:
+                        continue
+                    for detail in cached.get(call_id, []):
+                        key = json.dumps(_jsonable(detail), ensure_ascii=False, sort_keys=True)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        details.append(_jsonable(detail))
+                if details:
+                    item["reasoning_details"] = details
+                elif (
+                    not item.get("content")
+                    and tool_history_index < len(history)
+                ):
+                    # AGY 0.1.x rewrites the prior assistant tool-call message
+                    # to an empty assistant placeholder and may replace its id.
+                    # Request order still preserves the model-call boundary.
+                    item["reasoning_details"] = [
+                        _jsonable(detail) for detail in history[tool_history_index]
+                    ]
+                    tool_history_index += 1
+            prepared.append(item)
+        return prepared
+
+    def reasoning_trace(self) -> list[Dict[str, Any]]:
+        """Return the provider-visible reasoning chronology without private blocks."""
+        with self._reasoning_lock:
+            return [
+                {
+                    "reasoning": list(item["reasoning"]),
+                    "tool_call_ids": list(item["tool_call_ids"]),
+                }
+                for item in self._reasoning_calls
+            ]
+
+    def _record_reasoning_call(
+        self,
+        *,
+        reasoning: list[str],
+        reasoning_details: list[Any],
+        tool_call_ids: list[str],
+    ) -> None:
+        visible = [text for text in reasoning if isinstance(text, str) and text]
+        ids = [call_id for call_id in tool_call_ids if isinstance(call_id, str) and call_id]
+        private_details: list[Any] = []
+        private_seen: set[str] = set()
+        for detail in reasoning_details:
+            normalized = _jsonable(detail)
+            key = json.dumps(normalized, ensure_ascii=False, sort_keys=True)
+            if key in private_seen:
+                continue
+            private_seen.add(key)
+            private_details.append(normalized)
+        with self._reasoning_lock:
+            self._reasoning_calls.append({
+                "reasoning": visible,
+                "tool_call_ids": ids,
+            })
+            if private_details:
+                for call_id in ids:
+                    self._reasoning_details_by_tool_call[call_id] = private_details
+                if ids:
+                    self._tool_reasoning_history.append(private_details)
+
     def _router_invoke(self, messages: list[Any], request: Dict[str, Any]) -> Any:
         invoke = getattr(self._router, "ainvoke", None)
         if invoke is None:
@@ -349,11 +462,26 @@ class RouterLLMBridge:
 
     def complete(self, messages: list[Any], request: Dict[str, Any]) -> Dict[str, Any]:
         response = self._router_invoke(messages, request)
+        message = _choice_message(response)
+        visible_reasoning = message.get("reasoning_content")
+        self._record_reasoning_call(
+            reasoning=(
+                [visible_reasoning]
+                if isinstance(visible_reasoning, str) and visible_reasoning
+                else []
+            ),
+            reasoning_details=message.get("reasoning_details") or [],
+            tool_call_ids=[
+                call.get("id", "")
+                for call in message.get("tool_calls") or []
+                if isinstance(call, dict)
+            ],
+        )
         response_id = f"chatcmpl-{uuid.uuid4().hex}"
         choice = {
             "index": 0,
-            "message": _choice_message(response),
-            "finish_reason": _finish_reason(response, "tool_calls" if _choice_message(response).get("tool_calls") else "stop"),
+            "message": message,
+            "finish_reason": _finish_reason(response, "tool_calls" if message.get("tool_calls") else "stop"),
         }
         payload: Dict[str, Any] = {
             "id": response_id,
@@ -381,19 +509,45 @@ class RouterLLMBridge:
             handler.wfile.write(body)
             handler.wfile.flush()
 
-        state: Dict[str, Any] = {"finish_reason": None, "usage": None}
+        state: Dict[str, Any] = {
+            "finish_reason": None,
+            "usage": None,
+            "reasoning": [],
+            "reasoning_details": [],
+            "tool_call_ids": [],
+        }
 
         async def consume() -> None:
             stream = self._router.astream_raw(messages, **_router_kwargs(request))
             if hasattr(stream, "__aiter__"):
                 async for chunk in stream:
                     payload = self._stream_payload(response_id, model, chunk)
+                    delta = payload["choices"][0]["delta"]
+                    visible_reasoning = delta.get("reasoning_content")
+                    if isinstance(visible_reasoning, str) and visible_reasoning:
+                        state["reasoning"].append(visible_reasoning)
+                    details = delta.get("reasoning_details")
+                    if isinstance(details, list):
+                        state["reasoning_details"].extend(details)
+                    for call in delta.get("tool_calls") or []:
+                        if isinstance(call, dict) and isinstance(call.get("id"), str) and call["id"]:
+                            state["tool_call_ids"].append(call["id"])
                     state["finish_reason"] = payload["choices"][0].get("finish_reason") or state["finish_reason"]
                     state["usage"] = payload.get("usage") or state["usage"]
                     send(payload)
             else:
                 for chunk in stream:
                     payload = self._stream_payload(response_id, model, chunk)
+                    delta = payload["choices"][0]["delta"]
+                    visible_reasoning = delta.get("reasoning_content")
+                    if isinstance(visible_reasoning, str) and visible_reasoning:
+                        state["reasoning"].append(visible_reasoning)
+                    details = delta.get("reasoning_details")
+                    if isinstance(details, list):
+                        state["reasoning_details"].extend(details)
+                    for call in delta.get("tool_calls") or []:
+                        if isinstance(call, dict) and isinstance(call.get("id"), str) and call["id"]:
+                            state["tool_call_ids"].append(call["id"])
                     state["finish_reason"] = payload["choices"][0].get("finish_reason") or state["finish_reason"]
                     state["usage"] = payload.get("usage") or state["usage"]
                     send(payload)
@@ -405,6 +559,11 @@ class RouterLLMBridge:
             handler.wfile.write(b"data: [DONE]\n\n")
             handler.wfile.flush()
             return
+        self._record_reasoning_call(
+            reasoning=state["reasoning"],
+            reasoning_details=state["reasoning_details"],
+            tool_call_ids=state["tool_call_ids"],
+        )
         if not state["finish_reason"]:
             send({
                 "id": response_id,

@@ -902,4 +902,83 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
 
     expect(screen.getByTestId('reasoning-pill').textContent).toContain('Pensando');
   });
+
+  it('restores one stopped pill with two tools and provider reasoning from the assistant turn', () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'idle',
+      showThinking: true,
+    });
+
+    Object.assign(mockAdapterData, {
+      messages: [{
+        id: 'assistant-stopped-reasoning',
+        role: 'assistant',
+        content: [
+          { type: 'reasoning', reasoning: 'Vou consultar a lista e depois os detalhes.' },
+          { type: 'text', text: '' },
+        ],
+        metadata: { custom: { turn_id: 'turn-stopped-reasoning' } },
+      }],
+      activity: [
+        {
+          id: 'reasoning-1',
+          turn_id: 'turn-stopped-reasoning',
+          event_type: 'reasoning',
+          status: 'progress',
+          summary: 'O agente atualizou o raciocínio.',
+          created_at: '2026-09-05T12:00:00Z',
+        },
+        {
+          id: 'tool-1',
+          turn_id: 'turn-stopped-reasoning',
+          event_type: 'tool',
+          status: 'completed',
+          summary: 'Executando listar_candidatos.',
+          metadata: { tool_name: 'listar_candidatos' },
+          created_at: '2026-09-05T12:00:01Z',
+        },
+        {
+          id: 'tool-2',
+          turn_id: 'turn-stopped-reasoning',
+          event_type: 'tool',
+          status: 'completed',
+          summary: 'Executando obter_detalhes_candidato.',
+          metadata: { tool_name: 'obter_detalhes_candidato' },
+          created_at: '2026-09-05T12:00:02Z',
+        },
+        {
+          id: 'stopped-1',
+          turn_id: 'turn-stopped-reasoning',
+          event_type: 'progress',
+          status: 'stopped',
+          summary: 'Turno interrompido.',
+          metadata: { step: 'turn' },
+          created_at: '2026-09-05T12:00:03Z',
+        },
+      ],
+      turns: [{
+        id: 'turn-stopped-reasoning',
+        outcome_status: 'stopped',
+        started_at: '2026-09-05T12:00:00Z',
+        completed_at: '2026-09-05T12:00:03Z',
+      }],
+      activeTurn: null,
+      activeStreamTurnId: null,
+      isRunning: false,
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+
+    const pills = screen.getAllByTestId('reasoning-pill');
+    expect(pills).toHaveLength(1);
+    expect(pills[0].textContent).toContain('Stopped');
+    fireEvent.click(pills[0].querySelector('.reasoning-accordion__trigger'));
+    expect(pills[0].textContent).toContain('Vou consultar a lista e depois os detalhes.');
+    expect(pills[0].textContent).toContain('Executando listar_candidatos.');
+    expect(pills[0].textContent).toContain('Executando obter_detalhes_candidato.');
+    expect(pills[0].textContent).not.toContain('O agente atualizou o raciocínio.');
+    expect(screen.queryByTestId('chat-message')).toBeNull();
+  });
 });

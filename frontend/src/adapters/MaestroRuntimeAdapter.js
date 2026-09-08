@@ -1440,6 +1440,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       const text = extractUserText(userContent);
       const streamWorkspaceId = workspaceId;
       const initialStoreState = useWorkspaceStore.getState();
+      const showReasoning = initialStoreState.showThinking === true;
       const streamThreadId = initialStoreState.activeThreadId;
       if (!text || !workspaceId) return;
 
@@ -1531,6 +1532,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       updateStreamMessages(streamMessages);
 
       let accumulatedText = '';
+      let accumulatedReasoning = '';
       let activityIndex = 0;
       let rejectedConcurrentTurn = false;
       const recordLiveActivity = (eventType, data) => {
@@ -1560,7 +1562,12 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       };
 
       const updateRegularAssistantMessage = (isComplete = false) => {
-        const content = [{ type: 'text', text: accumulatedText }];
+        const content = [
+          ...(showReasoning && accumulatedReasoning
+            ? [{ type: 'reasoning', reasoning: accumulatedReasoning }]
+            : []),
+          { type: 'text', text: accumulatedText },
+        ];
         updateStreamMessages((prev) =>
           prev.map((msg) =>
             msg.id === assistantMsgId
@@ -1580,6 +1587,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             },
             body: JSON.stringify({
               message: text,
+              show_reasoning: showReasoning,
               ...(durableConversationId ? { conversation_id: durableConversationId } : {}),
             }),
             signal: abortController.signal,
@@ -1622,8 +1630,16 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
                   accumulatedText += text;
                 }
                 updateRegularAssistantMessage();
-              } else if (eventType === 'thought' && extractChatEventReasoning(data).trim()) {
-                updateRegularAssistantMessage();
+              } else if (eventType === 'thought') {
+                const reasoning = extractChatEventReasoning(data);
+                if (showReasoning && reasoning.trim()) {
+                  if (data.delta === false) {
+                    accumulatedReasoning = reasoning;
+                  } else {
+                    accumulatedReasoning += reasoning;
+                  }
+                  updateRegularAssistantMessage();
+                }
               } else if (eventType === 'checkpoint') {
                 updateStreamThreadState({ checkpointData: data, analysisStatus: 'checkpoint' });
                 if (ownsStreamLifecycle && isStreamWorkspaceVisible()) setIsRunning(false);
@@ -1653,13 +1669,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               } else if (eventType === 'error') {
                 updateStreamThreadState({ analysisStatus: 'erro', checkpointData: null });
                 accumulatedText += `\n\nErro: ${data.mensagem || 'Falha na execução.'}`;
-                updateStreamMessages((prev) =>
-                  prev.map((msg) =>
-                    msg.id === assistantMsgId
-                      ? { ...msg, content: [{ type: 'text', text: accumulatedText }], status: { type: 'complete' } }
-                      : msg
-                  )
-                );
+                updateRegularAssistantMessage(true);
               }
             } catch (parseErr) {
               console.debug('SSE parse skip:', parseErr);
@@ -1709,7 +1719,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             userMsg,
             assistantMsgId,
             accumulatedText,
-            '',
+            showReasoning ? accumulatedReasoning : '',
             completedTurnId,
           );
           streamMessages = finalMessages;

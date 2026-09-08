@@ -24,6 +24,131 @@ describe('ReasoningAccordion live activity lifecycle', () => {
 });
 
 describe('GroupedReasoning safe activity visibility', () => {
+  it('tracks the latest meaningful live state across reasoning, tools, and answer text', () => {
+    const baseTurn = {
+      id: 'turn-stateful',
+      outcome_status: 'running',
+      started_at: new Date().toISOString(),
+    };
+    const reasoning = {
+      id: 1,
+      turn_id: 'turn-stateful',
+      event_type: 'reasoning',
+      status: 'updated',
+      summary: 'O agente atualizou o raciocínio.',
+      created_at: new Date().toISOString(),
+    };
+    const { rerender } = render(
+      <GroupedReasoning activity={[reasoning]} turn={baseTurn} isStreaming />
+    );
+    expect(screen.getByRole('button', { name: /Pensando/i })).toBeTruthy();
+
+    rerender(
+      <GroupedReasoning
+        activity={[
+          reasoning,
+          {
+            id: 2,
+            turn_id: 'turn-stateful',
+            event_type: 'tool',
+            status: 'started',
+            summary: 'listar_candidatos em execução.',
+            metadata: { tool_name: 'listar_candidatos' },
+            created_at: new Date().toISOString(),
+          },
+        ]}
+        turn={baseTurn}
+        isStreaming
+      />
+    );
+    expect(screen.getByRole('button', { name: /Usando listar_candidatos/i })).toBeTruthy();
+
+    rerender(
+      <GroupedReasoning
+        activity={[
+          reasoning,
+          {
+            id: 2,
+            turn_id: 'turn-stateful',
+            event_type: 'tool',
+            status: 'completed',
+            summary: 'listar_candidatos concluída.',
+            metadata: { tool_name: 'listar_candidatos' },
+            created_at: new Date().toISOString(),
+          },
+          { ...reasoning, id: 3 },
+        ]}
+        turn={baseTurn}
+        isStreaming
+      />
+    );
+    expect(screen.getByRole('button', { name: /Pensando/i })).toBeTruthy();
+
+    rerender(
+      <GroupedReasoning
+        activity={[
+          reasoning,
+          {
+            id: 4,
+            turn_id: 'turn-stateful',
+            event_type: 'message',
+            status: 'updated',
+            summary: 'Resposta atualizada.',
+            created_at: new Date().toISOString(),
+          },
+        ]}
+        turn={baseTurn}
+        isStreaming
+      />
+    );
+    expect(screen.getByRole('button', { name: /Respondendo/i })).toBeTruthy();
+  });
+
+  it('renders provider-visible reasoning inside the detailed pill without the generic duplicate', () => {
+    const { container } = render(
+      <GroupedReasoning
+        thoughts={[{
+          id: 'provider-reasoning',
+          text: 'Comparei os critérios retornados pelo provedor.',
+          turn_id: 'turn-provider-reasoning',
+        }]}
+        activity={[{
+          id: 1,
+          turn_id: 'turn-provider-reasoning',
+          event_type: 'reasoning',
+          status: 'updated',
+          summary: 'O agente atualizou o raciocínio.',
+        }]}
+        turn={{ id: 'turn-provider-reasoning', outcome_status: 'completed' }}
+        showReasoning
+      />
+    );
+
+    fireEvent.click(within(container).getByRole('button', { name: /Trabalhou por/i }));
+    expect(within(container).getByText('Comparei os critérios retornados pelo provedor.')).toBeTruthy();
+    expect(within(container).queryByText('O agente atualizou o raciocínio.')).toBeNull();
+  });
+
+  it('keeps a concise reasoning-only pill without exposing reasoning contents', () => {
+    const { container } = render(
+      <GroupedReasoning
+        activity={[{
+          id: 1,
+          turn_id: 'turn-concise',
+          event_type: 'reasoning',
+          status: 'updated',
+          summary: 'O agente atualizou o raciocínio.',
+        }]}
+        turn={{ id: 'turn-concise', outcome_status: 'running' }}
+        showReasoning={false}
+        isStreaming
+      />
+    );
+
+    expect(within(container).getByRole('button', { name: /Pensando/i })).toBeTruthy();
+    expect(container.textContent).not.toContain('O agente atualizou o raciocínio.');
+  });
+
   it('does not render a reasoning pill for a reply with only message and terminal agent progress', () => {
     const { container } = render(
       <GroupedReasoning

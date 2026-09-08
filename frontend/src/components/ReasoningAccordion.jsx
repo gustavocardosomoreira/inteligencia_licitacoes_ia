@@ -24,6 +24,8 @@ export default function ReasoningAccordion({
   defaultExpanded = false,
   isStreaming = false,
   outcomeStatus = null,
+  runningLabel = null,
+  forceVisible = false,
   startedAt = null,
   completedAt = null,
   onCitationClick,
@@ -88,22 +90,23 @@ export default function ReasoningAccordion({
     return () => window.clearInterval(interval);
   }, [isStreaming]);
 
-  if (filteredThoughts.length === 0) return null;
+  if (filteredThoughts.length === 0 && !forceVisible) return null;
 
   // The live pill starts when the first displayable activity reaches the UI.
   // Keep that same clock origin after hydration; the durable turn itself can
   // start earlier while the provider is still preparing its first activity.
-  const firstThoughtAt = new Date(filteredThoughts[0].timestamp || startedAt || Date.now()).getTime();
+  const firstThoughtAt = new Date(filteredThoughts[0]?.timestamp || startedAt || Date.now()).getTime();
   const completedAtValue = completedAt ? new Date(completedAt).getTime() : completedAtRef.current;
   const elapsed = formatElapsed(Math.max(0, (isStreaming ? now : (completedAtValue || now)) - firstThoughtAt));
-  const statusLabel = isStreaming || outcomeStatus === 'running'
-    ? `Pensando · ${filteredThoughts.length} passo${filteredThoughts.length === 1 ? '' : 's'}`
-    : outcomeStatus === 'awaiting_input'
-      ? `Needs your input · ${elapsed}`
-      : outcomeStatus === 'cancelled' || outcomeStatus === 'stopped'
-        ? `Stopped · ${elapsed}`
-        : outcomeStatus === 'failed'
-          ? `Failed · ${elapsed}`
+  const defaultRunningLabel = `Pensando · ${filteredThoughts.length} passo${filteredThoughts.length === 1 ? '' : 's'}`;
+  const statusLabel = outcomeStatus === 'awaiting_input'
+    ? `Needs your input · ${elapsed}`
+    : outcomeStatus === 'cancelled' || outcomeStatus === 'stopped'
+      ? `Stopped · ${elapsed}`
+      : outcomeStatus === 'failed'
+        ? `Failed · ${elapsed}`
+        : isStreaming || outcomeStatus === 'running'
+          ? (runningLabel || defaultRunningLabel)
           : `Trabalhou por ${elapsed}`;
   const trajectory = filteredThoughts.find((thought) => thought.trajectory_id) || {};
   const displayLabel = trajectory.trajectory_label
@@ -190,6 +193,21 @@ export default function ReasoningAccordion({
   );
 }
 
+export function deriveRunningReasoningLabel(activity = []) {
+  const latest = [...(Array.isArray(activity) ? activity : [])].reverse().find((item) => (
+    item?.event_type === 'reasoning'
+    || item?.event_type === 'tool'
+    || item?.event_type === 'message'
+  ));
+  if (!latest) return 'Pensando…';
+  if (latest.event_type === 'message') return 'Respondendo…';
+  if (latest.event_type === 'reasoning') return 'Pensando…';
+  if (latest.event_type === 'tool' && latest.status === 'started') {
+    return `Usando ${latest.metadata?.tool_name || 'ferramenta'}…`;
+  }
+  return 'Executando…';
+}
+
 /**
  * GroupedReasoning — Renders all subagent groups + main agent thoughts.
  */
@@ -203,8 +221,17 @@ export function GroupedReasoning({
   onInspectSubagent,
 }) {
   const hasActivityProjection = Array.isArray(activity);
+  const providerMainThoughts = showReasoning
+    ? thoughts.filter((thought) => !thought.subagent_id)
+    : [];
   const normalizedActivity = useMemo(() => (hasActivityProjection ? activity : [])
     .filter((item) => showReasoning || item.event_type !== 'reasoning')
+    .filter((item) => !(
+      showReasoning
+      && providerMainThoughts.length > 0
+      && item.event_type === 'reasoning'
+      && !(item.trajectory_kind === 'child' && item.trajectory_attribution === 'verified')
+    ))
     .filter((item) => item.event_type !== 'message' || (
       item.trajectory_kind === 'child'
       && item.trajectory_attribution === 'verified'
@@ -231,11 +258,13 @@ export function GroupedReasoning({
       status: item.status,
       tool_name: item.metadata?.tool_name,
       error: item.event_type === 'error',
-    })), [activity, hasActivityProjection, showReasoning]);
+    })), [activity, hasActivityProjection, providerMainThoughts.length, showReasoning]);
   // Activity is the source for the shared pill whenever the adapter supplies
   // a projection (including an empty one). The omitted prop preserves the
   // standalone component's legacy thoughts-only behavior.
-  const visibleThoughts = hasActivityProjection ? normalizedActivity : thoughts;
+  const visibleThoughts = hasActivityProjection
+    ? [...normalizedActivity, ...(showReasoning ? thoughts : [])]
+    : thoughts;
 
   const outcomeStatus = turn?.outcome_status || (() => {
     const latest = [...(Array.isArray(activity) ? activity : [])].reverse().find((item) => item);
@@ -255,18 +284,30 @@ export function GroupedReasoning({
     return Array.from(ids);
   }, [visibleThoughts]);
 
-  if (visibleThoughts.length === 0) return null;
+  const hasConciseMainReasoningState = hasActivityProjection
+    && !showReasoning
+    && activity.some((item) => (
+      item.event_type === 'reasoning'
+      && !(item.trajectory_kind === 'child' && item.trajectory_attribution === 'verified')
+    ));
+  if (visibleThoughts.length === 0 && !hasConciseMainReasoningState) return null;
 
   const mainThoughts = visibleThoughts.filter((thought) => !thought.subagent_id);
   const mainTrajectory = mainThoughts.find((thought) => thought.trajectory_id) || {};
+  const mainActivity = (Array.isArray(activity) ? activity : []).filter((item) => !(
+    item.trajectory_kind === 'child' && item.trajectory_attribution === 'verified'
+  ));
+  const mainRunningLabel = deriveRunningReasoningLabel(mainActivity);
+  const mainTurnId = mainThoughts[0]?.turn_id || mainActivity[0]?.turn_id || turn?.id;
+  const showMainPill = mainThoughts.length > 0 || hasConciseMainReasoningState;
 
   return (
     <div className="grouped-reasoning">
       {/* Main agent thoughts */}
-      {mainThoughts.length > 0 && (
+      {showMainPill && (
         <div
           data-testid="reasoning-pill"
-          data-turn-id={mainThoughts[0]?.turn_id || turn?.id || undefined}
+          data-turn-id={mainTurnId || undefined}
           data-streaming={isStreaming ? 'true' : 'false'}
           data-trajectory-id={mainTrajectory.trajectory_id || undefined}
           data-parent-turn-id={mainTrajectory.parent_turn_id || undefined}
@@ -276,9 +317,11 @@ export function GroupedReasoning({
           <ReasoningAccordion
             thoughts={visibleThoughts}
             subagentId={null}
-            turnId={mainThoughts[0]?.turn_id || turn?.id}
+            turnId={mainTurnId}
             isStreaming={isStreaming}
             outcomeStatus={outcomeStatus}
+            runningLabel={mainRunningLabel}
+            forceVisible={hasConciseMainReasoningState}
             startedAt={turn?.started_at}
             completedAt={turn?.completed_at}
             onCitationClick={onCitationClick}
