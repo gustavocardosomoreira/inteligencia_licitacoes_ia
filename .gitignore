@@ -42,3 +42,15 @@ migration_export/
 # Playwright E2E artifacts
 frontend/test-results/
 frontend/playwright-report/
+
+# Local validation / deployment artifacts
+/node_modules/
+/test-results/
+/.wave2-backend-deploy.tar
+/.wave2-backend-deploy/
+/backend/.pytest-tmp/
+/backend/Python/
+/frontend/e2e/provider-smoke.tmp.spec.js
+/frontend/e2e/railway-wave2-hitl-diagnostic.spec.js
+/frontend/e2e/railway-wave2-ui-live.spec.js
+/frontend/playwright.railway.tmp.config.js

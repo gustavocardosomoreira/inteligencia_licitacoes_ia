@@ -128,16 +128,9 @@ Historical note: at the 2026-09-07 checkpoint, no runtime code had changed after
 
 ## Current worktree state
 
-At the 2026-09-08 audit checkpoint, branch `codex/dev-wave2-sync` is aligned with `origin/dev` at `94edd74` before the closing audit commit. Preserve the unrelated dirty/untracked evidence below:
+At the 2026-09-08 integration-preparation checkpoint, `origin/dev` contains the completed Wave 2 audit. The local validation/deployment artifacts accumulated during stabilization are intentionally ignored by `.gitignore` so they no longer pollute branch status. The primary-source reasoning research note is now tracked under `docs/research/` because it remains useful for the future reasoning work.
 
-- modified `frontend/entrypoint.sh`;
-- untracked `.wave2-backend-deploy.tar` and `.wave2-backend-deploy/`;
-- untracked `backend/.pytest-tmp/`, `backend/Python/`, and `test-results/`;
-- untracked `docs/research/reasoning-streaming-agent-pill-primary-sources.md`;
-- untracked `frontend/e2e/provider-smoke.tmp.spec.js`, `frontend/e2e/railway-wave2-hitl-diagnostic.spec.js`, and `frontend/e2e/railway-wave2-ui-live.spec.js`;
-- untracked `frontend/playwright.railway.tmp.config.js` and root `node_modules/`.
-
-Preserve all of them. These evidence/scratch files are not part of the closing audit commit. `frontend/entrypoint.sh` is LF-only (`LF=30`, `CRLF=0`); CRLF previously caused `BACKEND_PORT: bad variable name` in Railway. Do not normalize it to CRLF. The only intended closing audit changes are this handoff and `frontend/vite.config.js`.
+`frontend/entrypoint.sh` remains LF-only in the committed tree; CRLF previously caused `BACKEND_PORT: bad variable name` in Railway. Do not normalize it to CRLF.
 
 `AGENTS.md` was not changed by this task and must remain unchanged.
 
