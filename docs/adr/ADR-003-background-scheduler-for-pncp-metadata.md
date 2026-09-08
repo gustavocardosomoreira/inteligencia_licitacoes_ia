@@ -21,7 +21,7 @@ PNCP metadata, file lists, atas, and contratos need to be pre-fetched for worksp
 
 6. **Decoupled from user requests:** User/LLM tool calls (e.g., `obter_detalhes_candidato`) are direct and never throttled by the scheduler. They check `WorkspaceCandidate.*_json` first, then call PNCP endpoints directly if missing. The scheduler is purely a background optimization.
 
-7. **Metadata only:** The scheduler caches file metadata (names, URLs, types), not actual file bytes. Downloads happen on-demand via `ler_documento`.
+7. **Metadata only:** The scheduler caches file metadata (names, URLs, types), not actual file bytes. Focused operations own all byte downloads: `ler_documento` downloads a selected document or archive member for reading, while Candidate Dossier assembly may download a focused ZIP, RAR, or 7z file solely to persist its bounded manifest. Neither path runs through or consumes the scheduler queue.
 
 ## Consequences
 

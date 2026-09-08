@@ -157,9 +157,13 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > enough to support autonomous selection but excludes eager raw files and full item payloads.
 > _Avoid_: empty candidate index, full workspace dump.
 
-> **`domain:focusPacket`** — Complete useful metadata, items, file/archive manifest,
-> evidence, analyses, freshness, and relevant memory assembled for a referenced,
-> prioritized, or autonomously selected candidate.
+> **`domain:candidateDossier`** — Canonical focused record of one candidate, combining
+> its useful PNCP facts, items, file and archive awareness, evidence, analyses, decisions,
+> freshness, and relevant workspace knowledge.
+> _Avoid_: independently assembled tool detail, duplicated candidate hydration.
+
+> **`domain:focusPacket`** — Bounded, decision-useful projection of a Candidate Dossier
+> supplied to Maestro for a referenced, prioritized, or autonomously selected candidate.
 > _Avoid_: permanent prompt expansion, raw-document replay.
 
 ---
