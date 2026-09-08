@@ -46,6 +46,7 @@ frontend/playwright-report/
 # Local validation / deployment artifacts
 /node_modules/
 /test-results/
+/diff.txt
 /.wave2-backend-deploy.tar
 /.wave2-backend-deploy/
 /backend/.pytest-tmp/
