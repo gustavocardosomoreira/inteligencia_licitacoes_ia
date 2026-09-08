@@ -1,14 +1,14 @@
 # Wave 2 Agent Behavior Stabilization — Codex Goal Handoff
 
-`updated`: 2026-09-07
+`updated`: 2026-09-08
 
 `worktree`: `E:\gusta\Antigravity Projects\inteligencia_licitacoes_ia\.worktrees\dev-direct`
 
 `branch`: `codex/dev-wave2-sync`
 
-`final runtime HEAD`: `e7a2dcc1147c79a14a3bd3a94f1a5e6f410c4cb2`
+`audited origin/dev HEAD`: `94edd747b41dee578c02baf2e5a23eeb722695ca`
 
-`origin/dev before the docs-only closing commit`: `e7a2dcc1147c79a14a3bd3a94f1a5e6f410c4cb2`
+`historical Wave 2 gate checkpoint`: `e7a2dcc1147c79a14a3bd3a94f1a5e6f410c4cb2`
 
 `target`: GitHub `dev` and Railway DEV only
 
@@ -16,11 +16,36 @@ This file is the authoritative continuation state. Read it completely before cha
 
 ## Final status
 
-The Wave 2 release gate is green on Railway DEV. All in-scope cases 1–10 and 13–19 have terminal green evidence, the final backend runtime commit is deployed successfully, and the frontend deployment used for the live matrix is healthy.
+The Wave 2 release gate is green on Railway DEV. All in-scope cases 1–10 and 13–19 have terminal green evidence. After the original `e7a2dcc` gate checkpoint, additional HITL/router/reasoning commits landed through `94edd74`; on 2026-09-08 the user manually reran the complete in-scope matrix against the current DEV product and reported every case green.
 
 The embedded-browser executor became unavailable during the final validation. After recording that concrete blocker, the remaining live scenarios were executed with real Chromium Playwright from an isolated GitHub Actions validator branch against the public Railway DEV frontend. No Railway upload/redeploy/restart command was used for that fallback. The successful validator run is `34078545038` on branch `codex/wave2-live-validator`; cases 16, 17, 18, and 19 all passed there against the deployed DEV product.
 
 Deep Analysis cases 11–12 and the full `obter_detalhes_candidato` expansion remain intentionally outside this gate.
+
+## 2026-09-08 closure audit
+
+The post-gate continuation through `94edd74` was audited before declaring the Wave complete. The later commits include HITL identity/continuation fixes, RouterLLM compatibility/cooldown work, and provider-visible reasoning work for #110. Future issues #109, #111, and #112 were intentionally not implemented in this closure pass.
+
+Final validation for the audited state:
+
+- User manual Railway DEV matrix: cases 1–10 and 13–19 all green; cases 11–12 remain out of scope.
+- Wave-focused backend suite: `137 passed, 5 skipped`.
+- Frontend unit suite: `140 passed` across 18 files.
+- Frontend production build: passed.
+- Frontend lint: zero errors; remaining warnings are non-blocking and mostly pre-existing.
+- `git diff --check` for the audited Wave range: clean.
+
+The audit found one Wave-owned test-harness defect: plain `npm test` allowed Vitest to discover Playwright files under `frontend/e2e/`, producing 17 failed suites even though all 140 unit tests passed. `frontend/vite.config.js` now restricts Vitest discovery to `src/**/*.test.{js,jsx,ts,tsx}`; the subsequent plain `npm test` run passed `140/140`.
+
+A full backend `pytest -q` run produced `694 passed, 18 failed, 10 skipped`. Those 18 failures were classified outside this Wave rather than hidden:
+
+- 9 `test_router_retry_policy.py` failures were full-suite state contamination from the pre-existing DB-first `_get_active_configs()` behavior (dating to July); the file passes `10/10` in isolation and the Wave-focused suite passes cleanly.
+- 1 `test_run_local_database.py` failure requires `backend/venv/Scripts/python.exe`, which is absent in this worktree; it is an environment fixture issue, not a runtime regression.
+- 8 `test_workspace_conversations.py` failures exercise pre-existing conversation-storage/default-sentinel behavior (`_can_pin_directory_fd`, locked-path cleanup, and legacy default sentinel). Neither `workspace_service.py` nor that test file changed from the Wave baseline to the audited HEAD.
+
+Known future behavior remains intentionally deferred: #112 covers preserving multiple independently expandable reasoning spans interleaved with tool calls instead of the current aggregate reasoning display. It is not a Wave 2 release blocker.
+
+**Closure conclusion:** after the Vitest discovery fix, no unresolved regression attributable to the Wave remains in the audited scope. Wave 2 can be treated as complete; planning or executing the eventual merge to `main` is a separate phase and must not begin without explicit user approval.
 
 ## Fixed scope and authorization
 
@@ -99,36 +124,37 @@ No further product defect was proven by the four stale local contract failures. 
 - Full local Playwright contract suite: 16/16 passed.
 - Expected cancellation runs may log frontend `AbortError: BodyStreamBuffer was aborted`; durable state assertions still pass as `Stopped`.
 
-No runtime code changed after `e7a2dcc`; the remaining change is this docs-only final handoff.
+Historical note: at the 2026-09-07 checkpoint, no runtime code had changed after `e7a2dcc`. That statement was superseded by the post-gate continuation audited on 2026-09-08 and documented above.
 
 ## Current worktree state
 
-At this checkpoint, `git status --short --branch` reports branch `codex/dev-wave2-sync` aligned with `origin/dev` and these preserved changes/evidence:
+At the 2026-09-08 audit checkpoint, branch `codex/dev-wave2-sync` is aligned with `origin/dev` at `94edd74` before the closing audit commit. Preserve the unrelated dirty/untracked evidence below:
 
-- modified `docs/handoffs/wave2-agent-behavior-goal-handoff.md`;
 - modified `frontend/entrypoint.sh`;
 - untracked `.wave2-backend-deploy.tar` and `.wave2-backend-deploy/`;
 - untracked `backend/.pytest-tmp/`, `backend/Python/`, and `test-results/`;
-- untracked `frontend/e2e/railway-wave2-hitl-diagnostic.spec.js` and `frontend/e2e/railway-wave2-ui-live.spec.js`.
+- untracked `docs/research/reasoning-streaming-agent-pill-primary-sources.md`;
+- untracked `frontend/e2e/provider-smoke.tmp.spec.js`, `frontend/e2e/railway-wave2-hitl-diagnostic.spec.js`, and `frontend/e2e/railway-wave2-ui-live.spec.js`;
+- untracked `frontend/playwright.railway.tmp.config.js` and root `node_modules/`.
 
-Preserve all of them. The two untracked Wave 2 specs are validation evidence and are not part of the `dev` closing commit. `frontend/entrypoint.sh` is LF-only (`LF=30`, `CRLF=0`); CRLF previously caused `BACKEND_PORT: bad variable name` in Railway. Do not normalize it to CRLF. This handoff file is an intentional additional modification.
+Preserve all of them. These evidence/scratch files are not part of the closing audit commit. `frontend/entrypoint.sh` is LF-only (`LF=30`, `CRLF=0`); CRLF previously caused `BACKEND_PORT: bad variable name` in Railway. Do not normalize it to CRLF. The only intended closing audit changes are this handoff and `frontend/vite.config.js`.
 
 `AGENTS.md` was not changed by this task and must remain unchanged.
 
 A normal `git fetch origin dev` may fail because the shared repository has a broken internal Codex ref under `refs/codex/turn-diffs/checkpoints/...`. `git ls-remote origin refs/heads/dev` works. Do not delete or repair that unrelated internal ref.
 
-## Final Railway deployment state
+## Historical Railway deployment state at the original gate checkpoint
 
-Railway CLI remained observation-only during the final pass.
+Railway CLI remained observation-only during that pass. These IDs document the original `e7a2dcc` gate checkpoint; the 2026-09-08 user-run manual matrix above is the current behavioral validation for the later audited HEAD.
 
 - Backend service: `backend`, ID `a0583175-4721-4642-b1b8-c3b0213e602b`.
 - Frontend service: `frontend`, ID `fa18b42a-addf-4e80-a680-7fded595f652`.
 - Public frontend: `https://frontend-dev-5151.up.railway.app/`.
-- Final backend runtime deployment `9c1f7c34-cac6-4b1a-8927-f30f8e13f67f`: `SUCCESS`, commit `e7a2dcc1147c79a14a3bd3a94f1a5e6f410c4cb2` (`Hide internal HITL replay answers`).
-- Frontend deployment used by the live matrix `a4b29b64-4e6e-45a5-b375-9f3a67dcbc00`: `SUCCESS`. The final live UI matrix passed against this deployed frontend/backend combination.
+- Backend runtime deployment `9c1f7c34-cac6-4b1a-8927-f30f8e13f67f`: `SUCCESS`, commit `e7a2dcc1147c79a14a3bd3a94f1a5e6f410c4cb2` (`Hide internal HITL replay answers`).
+- Frontend deployment used by that live matrix `a4b29b64-4e6e-45a5-b375-9f3a67dcbc00`: `SUCCESS`. The historical live UI matrix passed against this deployed frontend/backend combination.
 - Historical failed deployments remain recorded as evidence; neither replaced the healthy deployments above.
 
-The final runtime deployment was produced by the GitHub `dev` push. No `railway up`, `railway redeploy`, or `railway restart` command was used for the final runtime correction.
+That runtime deployment was produced by the GitHub `dev` push. No `railway up`, `railway redeploy`, or `railway restart` command was used for the correction.
 
 ## Railway matrix
 
@@ -141,21 +167,21 @@ After that deployment reached `SUCCESS`, the isolated GitHub Actions live valida
 - case 18: `SUCCESS` — concurrent conversation B remained independent while conversation A waited on HITL;
 - case 19: `SUCCESS` — completed-turn timer stayed frozen across reload and retry created a clean second turn.
 
-Therefore the complete in-scope Railway matrix 1–10 and 13–19 is green on the final DEV runtime.
+That validator established the original gate. On 2026-09-08 the user manually reran the complete in-scope matrix after all later commits through `94edd74`; cases 1–10 and 13–19 all remained green.
 
 ## Final acceptance gate
 
-- [x] Cases 1–10 and 13–19 are green against `Motocicleta` on the final Railway runtime.
+- [x] Cases 1–10 and 13–19 are green against `Motocicleta` on the current audited Railway DEV product.
 - [x] Single and multi-stage HITL, exact replay idempotency, two real same-tool calls, activity ordering/privacy, isolation, concurrency conflict behavior, timers, reload, retry, cancellation, and no-empty-bubble behavior all pass.
 - [x] There is exactly one durable assistant answer per completed turn, excluding the fixed welcome.
 - [x] No blocking loop, `error in input stream`, generic activity, technical-internal leakage, stale timer, cross-contamination, or unsafe shared DB-session behavior remains in the validated matrix.
-- [x] The affected backend runtime deployment is `SUCCESS`; the frontend deployment used by the live matrix is also `SUCCESS`.
+- [x] Historical deployment evidence is retained, and the later audited state has a complete user-run manual matrix green.
 - [x] Failure traces, Playwright artifacts, local test evidence, deployment IDs, and the successful final validator run are retained.
-- [x] This handoff records the final runtime SHA, exact local/Railway results, deployment IDs, and the future queue.
+- [x] This handoff records the audited `origin/dev` SHA, exact local/manual results, historical deployment IDs, and the future queue.
 
 Future queue:
 
 - Deep Analysis behavior and document-analysis quality.
 - Full canonical `obter_detalhes_candidato` expansion: complete candidate metadata, PNCP line items, attachment files including `tipo_documento_nome`, and cached extractions, as documented in `docs/architecture/domain_and_hitl_protocol.md`.
 
-The product gate is green. Commit and push only this intentional docs-only handoff change to `origin/dev`; preserve all unrelated dirty/untracked evidence. A docs-only closing commit does not require a service deploy unless repository automation actually triggers one.
+The product gate is green. The intended closing audit commit contains only this handoff plus the Vitest discovery fix in `frontend/vite.config.js`; preserve all unrelated dirty/untracked evidence. Do not start merge-to-`main` planning or execution without explicit user approval.
