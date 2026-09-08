@@ -1,7 +1,9 @@
 # Operational guardrails
 
 - Scope all work to this repository (`inteligencia_licitacoes_ia`) and its worktrees, plus the Railway project `supportive-delight` (`7c3d5110-4b24-46f5-b80f-dcefd175b915`). If a target cannot be proven to belong to this scope, stop before changing it.
-- Keep Git `main` immutable. Make changes only on `dev` or another non-`main` branch/worktree; never commit to, merge into, rebase, reset, force-update, or push `main`.
+- For features and bug fixes, prefer a dedicated non-`main` branch/worktree. Implement, verify, and commit there, then merge into `main` and push `main` when the active task requests or authorizes integration.
+- Avoid direct implementation commits on `main`; use them only when the user explicitly requests the exact edit and it can be made without disturbing existing work.
+- Never rebase, reset, force-update, or force-push `main`.
 - Preserve existing user work. Do not reset, clean, delete, or overwrite unrelated local changes or worktrees.
 
 ## Railway
