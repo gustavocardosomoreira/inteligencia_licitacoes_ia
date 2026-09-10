@@ -111,6 +111,19 @@ def test_probe_evaluator_accepts_exact_two_tool_flow():
             ),
             "incorrect_terminal_response",
         ),
+        (
+            ProbeTrace(
+                llm_calls=2,
+                responded_calls=2,
+                tool_calls=[
+                    ToolObservation(PROBE_TOOL_A, 1, True),
+                    ToolObservation(PROBE_TOOL_B, 2, True),
+                ],
+                tool_results=[(PROBE_TOOL_A, 1), (PROBE_TOOL_B, 2)],
+                terminal_text=EXPECTED_TERMINAL,
+            ),
+            "continuation_failure",
+        ),
     ],
 )
 def test_probe_evaluator_classifies_failures_separately(trace, expected_stage):

@@ -220,6 +220,10 @@ def evaluate_probe_trace(trace: ProbeTrace) -> tuple[dict[str, str], Optional[st
     if not second_result_calls:
         return checks, "continuation_failure", "A ferramenta B não concluiu no harness AGY."
 
+    if trace.llm_calls <= second.llm_call_index:
+        checks["continuation_after_tool_result"] = "failed"
+        return checks, "continuation_failure", "O modelo não continuou após o resultado da ferramenta B."
+
     checks["terminal_response"] = "passed" if trace.terminal_text == EXPECTED_TERMINAL else "failed"
     if trace.terminal_text != EXPECTED_TERMINAL:
         return checks, "incorrect_terminal_response", f"A resposta terminal não foi exatamente {EXPECTED_TERMINAL}."
