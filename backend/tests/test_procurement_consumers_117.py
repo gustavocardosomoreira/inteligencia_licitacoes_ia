@@ -16,8 +16,8 @@ from app.procurement import (
     ResourceState,
 )
 from app.procurement.transport import PNCPMetadataTransport
-from app.services.candidate_detail import CandidateDetailService, apply_procurement_hydration
 from app.services.scheduler import MetadataScheduler
+from app.workspace_core.service import WorkspaceCoreService
 
 
 NCP = "00000000000191-1-000001/2026"
@@ -36,31 +36,6 @@ def _result(kind, data):
         data=data,
         fetched_at=datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc),
     )
-
-
-def test_foreground_candidate_detail_uses_metadata_only_procurement_resources():
-    db = _db()
-    workspace = Workspace(id="ws", descricao_necessidade="objeto", criterios_json="{}")
-    candidate = WorkspaceCandidate(workspace_id="ws", numero_controle_pncp=NCP, title="Edital")
-    db.add_all([workspace, candidate])
-    db.commit()
-
-    procurement = MagicMock()
-    procurement.hydrate.return_value = HydrationResult(
-        numero_controle_pncp=NCP,
-        resources={
-            ResourceKind.METADATA.value: _result(ResourceKind.METADATA, {"objetoCompra": "Água"}),
-            ResourceKind.ITEMS.value: _result(ResourceKind.ITEMS, []),
-        },
-    )
-    service = CandidateDetailService(procurement=procurement)
-
-    detail = service.get_candidate_detail(db, "ws", candidate.id, fetch_files=False)
-
-    assert detail["metadata"]["objetoCompra"] == "Água"
-    args = procurement.hydrate.call_args
-    assert args.args[2] == [ResourceKind.METADATA, ResourceKind.ITEMS]
-    assert args.kwargs["execution_class"] == ExecutionClass.FOREGROUND
 
 
 def test_scheduler_uses_same_procurement_contract_with_background_intent_and_file_metadata_only():
@@ -118,40 +93,6 @@ def test_metadata_transport_never_downloads_file_bytes():
     client.baixar_arquivo.assert_not_called()
 
 
-def test_verified_empty_deep_cache_does_not_delete_nonempty_legacy_candidate_projection():
-    db = _db()
-    workspace = Workspace(id="ws-legacy", descricao_necessidade="objeto", criterios_json="{}")
-    candidate = WorkspaceCandidate(
-        workspace_id=workspace.id,
-        numero_controle_pncp=NCP,
-        title="Edital",
-        metadata_json='{"objetoCompra":"Legado","itens":[{"numeroItem":9}]}',
-        arquivos_json='[{"id":3,"titulo":"legado.pdf"}]',
-    )
-    db.add_all([workspace, candidate])
-    db.commit()
-
-    procurement = MagicMock()
-    procurement.hydrate.return_value = HydrationResult(
-        numero_controle_pncp=NCP,
-        resources={
-            ResourceKind.METADATA.value: _result(ResourceKind.METADATA, {}),
-            ResourceKind.ITEMS.value: _result(ResourceKind.ITEMS, []),
-            ResourceKind.CONTRATACAO_FILES.value: _result(ResourceKind.CONTRATACAO_FILES, []),
-        },
-    )
-    detail = CandidateDetailService(procurement=procurement).get_candidate_detail(
-        db,
-        workspace.id,
-        candidate.id,
-        fetch_files=True,
-    )
-
-    assert detail["metadata"]["objetoCompra"] == "Legado"
-    assert detail["metadata"]["itens"] == [{"numeroItem": 9}]
-    assert detail["arquivos"] == [{"id": 3, "titulo": "legado.pdf"}]
-
-
 def test_metadata_success_preserves_legacy_items_when_items_fetch_failed():
     candidate = WorkspaceCandidate(
         workspace_id="ws-partial",
@@ -174,7 +115,7 @@ def test_metadata_success_preserves_legacy_items_when_items_fetch_failed():
         },
     )
 
-    apply_procurement_hydration(candidate, hydration)
+    WorkspaceCoreService._apply_procurement_hydration(candidate, hydration)
 
     projected = json.loads(candidate.metadata_json)
     assert projected["objetoCompra"] == "Atualizado"
@@ -202,7 +143,7 @@ def test_entity_hydration_does_not_overwrite_legacy_file_projections():
         },
     )
 
-    apply_procurement_hydration(candidate, hydration)
+    WorkspaceCoreService._apply_procurement_hydration(candidate, hydration)
 
     assert candidate.atas_json == '[{"id":1,"titulo":"ata.pdf"}]'
     assert candidate.contratos_json == '[{"id":2,"titulo":"contrato.pdf"}]'

@@ -12,7 +12,7 @@ This handoff describes interfaces made available by the modular refactor for the
 
 ## Acquisition and document interfaces
 
-`ProcurementDiscovery` owns shared PNCP candidate/source discovery through the Procurement boundary. `ProcurementAcquisition` owns cache-aware hydration and external acquisition policy. `ProcurementFileService` owns file identity and retrieval, while `ProcurementDocumentService` owns document materialization/extraction-facing access. `CandidateDetailService` composes current candidate metadata/file detail from those supported interfaces. `WorkspaceDocumentDownloadService` demonstrates ZIP packaging without bypassing Procurement ownership.
+`ProcurementDiscovery` owns shared PNCP candidate/source discovery through the Procurement boundary. `ProcurementAcquisition` owns cache-aware hydration and external acquisition policy. `ProcurementFileService` owns file identity and retrieval, while `ProcurementDocumentService` owns document materialization/extraction-facing access. `CandidateDossierCases` composes bounded focused candidate projections from those supported interfaces and the Workspace/Price Research owners. `WorkspaceDocumentDownloadService` packages ZIP downloads directly over scoped Workspace and Procurement interfaces.
 
 The Dossier must reuse these interfaces for source acquisition and document identity instead of creating a second PNCP client/cache path. Procurement source facts remain mode-neutral; Dossier composition must not mutate Referential lifecycle or reinterpret Price Research evidence eligibility.
 

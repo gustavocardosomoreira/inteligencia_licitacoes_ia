@@ -227,9 +227,22 @@ class ProcurementDocumentService:
                     f"cached document exceeds byte limit ({max_bytes})"
                 )
             return cached
+
+        def remote_chunks():
+            chunks = iter(self._transport.stream(ref))
+            while True:
+                if db.in_transaction():
+                    raise RuntimeError(
+                        "bounded remote document materialization requires an idle caller transaction"
+                    )
+                try:
+                    yield next(chunks)
+                except StopIteration:
+                    return
+
         return self._store.persist_stream(
             db,
             ref,
-            self._transport.stream(ref),
+            remote_chunks(),
             max_bytes=max_bytes,
         )

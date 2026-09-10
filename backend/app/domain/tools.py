@@ -148,11 +148,12 @@ from app.services.ingestion import IngestionService
 from app.services.pdf_extraction import extrair_texto_pdf
 from app.domain.pncp_enums import get_tipo_documento_nome
 from app.procurement import (
+    PNCPFileSource,
     ProcurementDiscovery,
     ProcurementDocumentService,
     ProcurementFileService,
 )
-from app.services.file_enrichment import FileEnrichmentService
+from app.candidate_dossier import CandidateDossierCases, CandidateDossierNotFound
 from app.price_research import PriceResearchCases
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.candidate_decision_service import CandidateDecisionService
@@ -191,10 +192,6 @@ def create_domain_tools(
     ingestion_svc = IngestionService(db_session=db)
     procurement_files = ProcurementFileService()
     procurement_documents = ProcurementDocumentService()
-    file_enrichment_svc = FileEnrichmentService(
-        procurement_files=procurement_files,
-        db=db,
-    )
     price_evidence_svc = PriceEvidenceService()
     decision_svc = CandidateDecisionService()
     workspace_core_svc = WorkspaceCoreService(
@@ -227,6 +224,16 @@ def create_domain_tools(
         discovery=procurement_discovery,
         workspace_core=workspace_core_svc,
     )
+    candidate_dossier_cases = CandidateDossierCases(
+        policy=policy,
+        procurement_files=procurement_files,
+        procurement_documents=procurement_documents,
+        decision_service=decision_svc,
+        price_evidence_service=price_evidence_svc,
+        workspace_cases=workspace_cases,
+        decision_cases=decision_cases,
+        price_research_cases=price_research_cases,
+    )
     document_extraction_cache: Dict[tuple[int, str, str], Dict[str, Any]] = {}
 
     memory_categories = {
@@ -257,6 +264,21 @@ def create_domain_tools(
             contratos_fetched_at=candidate.contratos_fetched_at,
             analise_profunda_json=candidate.analise_profunda_json,
         )
+
+    def _candidate_legacy_files(candidate: Any) -> Dict[PNCPFileSource, List[Dict[str, Any]]]:
+        result: Dict[PNCPFileSource, List[Dict[str, Any]]] = {}
+        for attr, source in (
+            ("arquivos_json", PNCPFileSource.compra),
+            ("atas_json", PNCPFileSource.ata),
+            ("contratos_json", PNCPFileSource.contrato),
+        ):
+            try:
+                value = json.loads(getattr(candidate, attr) or "[]")
+            except (TypeError, ValueError):
+                value = []
+            if procurement_files.is_verified_legacy_projection(source, value):
+                result[source] = value
+        return result
 
     def _resolve_referential_revision(
         candidate_id: Optional[int] = None,
@@ -424,39 +446,43 @@ def create_domain_tools(
         collisions across PNCP source types. Pass these composite IDs to
         ``ler_documento(arquivo=...)`` for deterministic routing.
         """
-        persisted = workspace_cases.get_candidate(
-            db, tool_context, workspace_id, candidate_id
-        )
-        if persisted is None:
+        try:
+            projection = candidate_dossier_cases.candidate_details(
+                db,
+                tool_context,
+                workspace_id,
+                int(candidate_id),
+            ).to_dict()
+        except CandidateDossierNotFound:
             return {"erro": f"Candidato {candidate_id} não encontrado neste workspace."}
-        cand = _candidate_file_snapshot(persisted)
-        if db.in_transaction():
-            db.rollback()
-
-        # Delegate enrichment to FileEnrichmentService
-        file_result = file_enrichment_svc.enrich_candidate_files_result(cand)
-        refreshed = workspace_cases.get_candidate(
-            db, tool_context, workspace_id, candidate_id
+        candidate = dict(projection.pop("candidate", {}))
+        analyses = projection.get("analyses", [])
+        freshness = dict(projection.get("freshness", {}))
+        file_section = projection.get("sections", {}).get("files", {})
+        if isinstance(file_section, dict):
+            provenance = file_section.get("provenance", {})
+            acquisition = (
+                provenance.get("file_acquisition")
+                if isinstance(provenance, dict)
+                else None
+            )
+            freshness["file_acquisition"] = (
+                dict(acquisition) if isinstance(acquisition, dict) else dict(file_section)
+            )
+        projection["freshness"] = freshness
+        return _json_safe(
+            {
+                **candidate,
+                **projection,
+                "analise_profunda_json": (
+                    json.dumps(analyses[0], ensure_ascii=False)
+                    if len(analyses) == 1
+                    else json.dumps(analyses, ensure_ascii=False)
+                    if analyses
+                    else None
+                ),
+            }
         )
-        if refreshed is None:
-            return {"erro": f"Candidato {candidate_id} não encontrado neste workspace."}
-
-        return {
-            "id": refreshed.id,
-            "numero_controle_pncp": refreshed.numero_controle_pncp,
-            "title": refreshed.title,
-            "description": refreshed.description,
-            "orgao_nome": refreshed.orgao_nome,
-            "uf": refreshed.uf,
-            "valor_estimado": refreshed.valor_estimado,
-            "valor_homologado": refreshed.valor_homologado,
-            "arquivos": file_result.public_files(),
-            "freshness": _json_safe({
-                "files": refreshed.arquivos_fetched_at or cand.arquivos_fetched_at,
-                "file_acquisition": file_result.status(),
-            }),
-            "analise_profunda_json": refreshed.analise_profunda_json
-        }
 
 
     def ler_documento(
@@ -511,7 +537,12 @@ def create_domain_tools(
         if db.in_transaction():
             db.rollback()
 
-        file_result = file_enrichment_svc.enrich_candidate_files_result(cand)
+        file_result = procurement_files.list_files(
+            db,
+            cand.numero_controle_pncp,
+            include_related=bool(cand.tem_resultado),
+            legacy_files=_candidate_legacy_files(cand),
+        )
         files = file_result.files if isinstance(file_result.files, list) else []
         document_ref = None
         if arquivo is not None:

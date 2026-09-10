@@ -12,9 +12,15 @@ from sse_starlette.sse import EventSourceResponse
 from app.db.session import get_db
 from app.domain.agent_contract import AgentEventType
 from app.api.execution_dependencies import get_authorization_policy, get_execution_context
+from app.candidate_dossier import (
+    ArchiveManifestQuery,
+    CandidateDossierNotFound,
+    CandidateDossierCases,
+    ProjectionBudgetExceeded,
+    ReferentialRevisionConflict,
+)
 from app.price_research import PriceResearchCases
 from app.services.candidate_decision_service import CandidateDecisionService
-from app.services.candidate_detail import CandidateDetailService
 from app.services.ingestion import IngestionService
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.report_service import ReportService
@@ -179,22 +185,25 @@ def get_workspace_core(db: Session = Depends(get_db)) -> WorkspaceCoreService:
 
 def get_workspace_context_service(
     decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> WorkspaceContextService:
-    return WorkspaceContextService(decision_service=decisions)
+    return WorkspaceContextService(
+        decision_service=decisions,
+        authorization_policy=policy,
+    )
 
 
-def get_candidate_detail_service() -> CandidateDetailService:
-    return CandidateDetailService()
+def get_candidate_dossier_cases(
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
+) -> CandidateDossierCases:
+    return CandidateDossierCases(policy=policy, decision_service=decisions)
 
 
 def get_document_download_service(
     core: WorkspaceCoreService = Depends(get_workspace_core),
-    detail: CandidateDetailService = Depends(get_candidate_detail_service),
 ) -> WorkspaceDocumentDownloadService:
-    return WorkspaceDocumentDownloadService(
-        workspace_core=core,
-        candidate_detail=detail,
-    )
+    return WorkspaceDocumentDownloadService(workspace_core=core)
 
 
 def _short_session_factory(db: Session):
@@ -1121,6 +1130,7 @@ async def run_agent_task(
         conversation=conversation,
         db=db,
         context_service=context_service,
+        execution_context=execution_context,
         turn_id=turn_id,
         autonomous_candidate_id=req.autonomous_candidate_id,
     )
@@ -1221,6 +1231,7 @@ def _workspace_turn_context(
     *,
     db: Optional[Session] = None,
     context_service: Optional[WorkspaceContextService] = None,
+    execution_context: Optional[ExecutionContext] = None,
     autonomous_candidate_id: Optional[int] = None,
 ):
     from app.domain.agent_contract import AgentInputContext
@@ -1235,6 +1246,7 @@ def _workspace_turn_context(
         workspace_context = context_service.build_workspace_turn_context(
             db,
             ws.id,
+            context=execution_context,
             at_reference=at_reference,
             selected_candidate_id=candidate_id,
             autonomous_candidate_id=autonomous_candidate_id,
@@ -1328,6 +1340,7 @@ async def workspace_chat(
         conversation,
         db=db,
         context_service=context_service,
+        execution_context=execution_context,
         turn_id=turn_id,
         autonomous_candidate_id=req.autonomous_candidate_id,
     )
@@ -1455,6 +1468,7 @@ async def workspace_chat_stream(
         conversation,
         db=db,
         context_service=context_service,
+        execution_context=execution_context,
         turn_id=turn_id,
         autonomous_candidate_id=req.autonomous_candidate_id,
     )
@@ -1730,21 +1744,77 @@ def get_candidate_detail(
     fetch_files: bool = Query(default=False, description="Se true, inclui listagem de anexos"),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
-    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
-    detail_service: CandidateDetailService = Depends(get_candidate_detail_service),
+    dossier_cases: CandidateDossierCases = Depends(get_candidate_dossier_cases),
 ):
     try:
-        candidate = workspace_cases.get_candidate(db, context, workspace_id, candidate_id)
-    except (AuthorizationDenied, ValueError) as exc:
-        _raise_case_error(exc, not_found=True)
-    if candidate is None:
-        raise HTTPException(status_code=404, detail="Candidato ou metadados não encontrados")
-    detail = detail_service.get_candidate_detail(
-        db, workspace_id, candidate_id, fetch_files=fetch_files
-    )
-    if not detail:
-        raise HTTPException(status_code=404, detail="Candidato ou metadados não encontrados")
+        detail = dossier_cases.candidate_details(
+            db,
+            context,
+            workspace_id,
+            candidate_id,
+        ).to_dict()
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    except CandidateDossierNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        _raise_case_error(exc)
+    except ProjectionBudgetExceeded as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except ReferentialRevisionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not fetch_files:
+        detail["arquivos"] = []
     return detail
+
+
+@router.get(
+    "/{workspace_id}/candidate/{candidate_id}/archive-manifest",
+    summary="Consultar manifesto paginado dos arquivos compactados de um candidato",
+)
+def get_candidate_archive_manifest(
+    workspace_id: str,
+    candidate_id: int,
+    archive_id: Optional[str] = Query(default=None),
+    path: Optional[str] = Query(default=None),
+    name: Optional[str] = Query(default=None),
+    detected_type: Optional[str] = Query(default=None),
+    source: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    cursor: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    dossier_cases: CandidateDossierCases = Depends(get_candidate_dossier_cases),
+):
+    try:
+        query = ArchiveManifestQuery(
+            archive_id=archive_id,
+            path=path,
+            name=name,
+            detected_type=detected_type,
+            source=source,
+            status=status,
+            limit=limit,
+            cursor=cursor,
+        )
+        return dossier_cases.archive_manifest_page(
+            db,
+            context,
+            workspace_id,
+            candidate_id,
+            query,
+        ).to_dict()
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    except CandidateDossierNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        _raise_case_error(exc)
+    except ProjectionBudgetExceeded as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except ReferentialRevisionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 @router.get("/{workspace_id}/download-all-files", summary="Baixar e compactar (ZIP) todos os arquivos anexos dos candidatos")
 def download_all_files_zip(

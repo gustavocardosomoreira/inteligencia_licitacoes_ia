@@ -324,9 +324,26 @@ def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_mem
             {
                 "schema_version": 1,
                 "entries": [
-                    {"scope": "workspace", "instruction": "Regra global: preserve fontes oficiais."},
-                    {"candidate_id": 1, "scope": "candidate", "instruction": "CANDIDATO 1"},
-                    {"candidate_id": 2, "scope": "candidate", "instruction": "CANDIDATO 2"},
+                    {
+                        "scope": "workspace",
+                        "instruction": "Regra global: preserve fontes oficiais.",
+                        "confirmation_state": "confirmed",
+                        "provenance": {"source": "user"},
+                    },
+                    {
+                        "candidate_id": 1,
+                        "scope": "workspace",
+                        "instruction": "CANDIDATO 1",
+                        "confirmation_state": "confirmed",
+                        "provenance": {"source": "user"},
+                    },
+                    {
+                        "candidate_id": 2,
+                        "scope": "workspace",
+                        "instruction": "CANDIDATO 2",
+                        "confirmation_state": "confirmed",
+                        "provenance": {"source": "user"},
+                    },
                 ],
             }
         ),
@@ -638,6 +655,9 @@ def test_focus_packet_memory_allows_only_bounded_experiential_fields():
                         "insight": "Use fontes oficiais.",
                         "created_at": "2026-08-30T00:00:00+00:00",
                         "candidate_id": 1,
+                        "confirmation_state": "confirmed",
+                        "scope": "workspace",
+                        "provenance": {"source": "user"},
                         "raciocinio_comparacao": "não expor",
                         "provider_payload": {"token": "não expor"},
                         "unexpected": "não projetar",
@@ -665,6 +685,9 @@ def test_focus_packet_memory_allows_only_bounded_experiential_fields():
             "insight": "Use fontes oficiais.",
             "created_at": "2026-08-30T00:00:00+00:00",
             "candidate_id": 1,
+            "confirmation_state": "confirmed",
+            "scope": "workspace",
+            "provenance": {"source": "user"},
         }
     ]
 
@@ -688,6 +711,9 @@ def test_focus_packet_projects_persisted_child_findings_with_citations():
                 "findings": [
                     {
                         "summary": "Prazo de entrega identificado.",
+                        "status": "supported",
+                        "capability": "pesquisa_precos",
+                        "referential_revision": "rev-finding-1",
                         "citations": [{"file": "tr.pdf", "page": 4}],
                         "document_text": "não projetar",
                         "provider_payload": {"secret": "não projetar"},
@@ -707,12 +733,16 @@ def test_focus_packet_projects_persisted_child_findings_with_citations():
     assert packet.findings == [
         {
             "summary": "Prazo de entrega identificado.",
+            "status": "supported",
+            "capability": "pesquisa_precos",
+            "referential_revision": "rev-finding-1",
             "citations": [{"file": "tr.pdf", "page": 4}],
+            "freshness": "fresh",
         }
     ]
 
 
-def test_focus_packet_uses_evidence_revision_without_decision_state():
+def test_focus_packet_does_not_promote_assessment_revision_to_active_referential():
     db = _database()
     workspace = Workspace(
         id="workspace-evidence-revision-fallback",
@@ -761,11 +791,11 @@ def test_focus_packet_uses_evidence_revision_without_decision_state():
     ).focus_packet
 
     assert packet is not None
-    assert packet.active_referential_revision == "rev-evidence-1"
+    assert packet.active_referential_revision is None
     assert packet.evidence[0]["assessments"][0]["referential_revision"] == "rev-evidence-1"
 
 
-def test_focus_packet_marks_unavailable_remote_archive_deferred():
+def test_focus_packet_marks_failed_remote_archive_explicitly():
     db = _database()
     workspace = Workspace(
         id="workspace-focus-remote-archive-deferred",
@@ -794,17 +824,22 @@ def test_focus_packet_marks_unavailable_remote_archive_deferred():
         def download_e_armazenar_arquivo(self, **_kwargs):
             return None
 
+    class UnavailableDocuments:
+        def materialize_bounded(self, *_args, **_kwargs):
+            return None
+
     ingestion = StubIngestion()
     packet = WorkspaceContextService(
         procurement_acquisition=_ProcurementFromIngestion(ingestion),
+        procurement_documents=UnavailableDocuments(),
     ).build_workspace_turn_context(
         db, workspace.id, selected_candidate_id=candidate.id
     ).focus_packet
 
     assert packet is not None
-    assert packet.files[0]["cache_state"] == "deferred"
-    assert packet.files[0]["archive_status"] == "deferred"
-    assert packet.archive_manifest["status"] == "deferred"
+    assert packet.files[0]["cache_state"] == "failed"
+    assert packet.files[0]["archive_status"] == "failed"
+    assert packet.archive_manifest["status"] == "failed"
     assert packet.archive_manifest["archive_type"] == "7z"
     assert packet.archive_manifest["source_url"] == "https://example.test/anexos.7z"
 

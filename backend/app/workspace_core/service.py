@@ -22,6 +22,7 @@ from app.db.workspace_models import (
     WorkspaceConversationLease,
     WorkspaceTurn,
 )
+from app.procurement import ResourceKind, ResourceState
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.services.quick_discard import avaliar_descarte_rapido
@@ -493,11 +494,74 @@ class WorkspaceCoreService:
         candidate = self.get_candidate(db, workspace_id, candidate_id)
         if candidate is None:
             return False
-        from app.services.candidate_detail import apply_procurement_hydration
-
-        apply_procurement_hydration(candidate, hydration)
+        self._apply_procurement_hydration(candidate, hydration)
         db.commit()
         return True
+
+    @staticmethod
+    def _apply_procurement_hydration(candidate: WorkspaceCandidate, hydration: Any) -> None:
+        """Project owner-provided Procurement facts into legacy Workspace cache columns."""
+        metadata_result = hydration.get(ResourceKind.METADATA)
+        items_result = hydration.get(ResourceKind.ITEMS)
+
+        def usable(result: Any) -> bool:
+            return result.state in {
+                ResourceState.FRESH,
+                ResourceState.EMPTY,
+                ResourceState.STALE,
+            }
+
+        try:
+            metadata = json.loads(candidate.metadata_json) if candidate.metadata_json else {}
+        except (TypeError, ValueError):
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+
+        if usable(metadata_result):
+            incoming = metadata_result.data if isinstance(metadata_result.data, dict) else {}
+            incoming = dict(incoming)
+            incoming.pop("itens", None)
+            metadata.update(incoming)
+            if metadata_result.fetched_at is not None:
+                candidate.metadata_fetched_at = metadata_result.fetched_at
+        if usable(items_result):
+            incoming_items = items_result.data if isinstance(items_result.data, list) else []
+            existing_items = metadata.get("itens") if isinstance(metadata.get("itens"), list) else []
+            if incoming_items or not existing_items:
+                metadata["itens"] = incoming_items
+
+        if usable(metadata_result) or usable(items_result):
+            candidate.metadata_json = json.dumps(metadata, ensure_ascii=False)
+            estimated = metadata.get("valorTotalEstimado")
+            if not estimated:
+                estimated = sum(
+                    (item.get("valorUnitarioEstimado") or 0.0)
+                    * (item.get("quantidade") or 1.0)
+                    for item in metadata.get("itens", [])
+                    if isinstance(item, dict) and item.get("valorUnitarioEstimado")
+                )
+            if estimated and not candidate.valor_estimado:
+                candidate.valor_estimado = estimated
+            homologated = metadata.get("valorTotalHomologado")
+            if homologated is not None and candidate.valor_homologado is None:
+                candidate.valor_homologado = homologated
+            if metadata.get("sigiloso"):
+                candidate.sigiloso = True
+
+        files_result = hydration.get(ResourceKind.CONTRATACAO_FILES)
+        if usable(files_result):
+            files = files_result.data if isinstance(files_result.data, list) else []
+            try:
+                existing_files = json.loads(candidate.arquivos_json) if candidate.arquivos_json else []
+            except (TypeError, ValueError):
+                existing_files = []
+            if not isinstance(existing_files, list):
+                existing_files = []
+            if files or not existing_files:
+                candidate.arquivos_json = json.dumps(files, ensure_ascii=False)
+                if files_result.fetched_at is not None:
+                    candidate.arquivos_fetched_at = files_result.fetched_at
 
     def update_criteria(
         self, db: Session, workspace_id: str, new_criterios: Dict[str, Any]

@@ -9,14 +9,14 @@ from sqlalchemy.orm import sessionmaker
 from app.db.session import get_db, Base
 from app.api.workspace_endpoints import (
     get_candidate_decision_service,
-    get_candidate_detail_service,
+    get_candidate_dossier_cases,
     get_document_download_service,
     get_workspace_context_service,
     get_workspace_core,
 )
+from app.candidate_dossier import CandidateDossierCases, ProjectionBudgetExceeded
 from app.domain.models import ContratacaoPNCP
 from app.services.candidate_decision_service import CandidateDecisionService
-from app.services.candidate_detail import CandidateDetailService
 from app.services.workspace_context_service import WorkspaceContextService
 from app.services.workspace_document_download import WorkspaceDocumentDownloadService
 from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
@@ -113,11 +113,13 @@ def client(db_session, mock_ingestion):
         decision_service=decisions,
         procurement_acquisition=procurement,
     )
-    detail_service = CandidateDetailService(procurement=procurement)
+    dossier_cases = CandidateDossierCases(
+        procurement_acquisition=procurement,
+        decision_service=decisions,
+    )
     download_service = WorkspaceDocumentDownloadService(
         workspace_core=core,
         procurement_acquisition=procurement,
-        candidate_detail=detail_service,
     )
 
     def override_get_db():
@@ -128,12 +130,26 @@ def client(db_session, mock_ingestion):
     app.dependency_overrides[get_candidate_decision_service] = lambda: decisions
     app.dependency_overrides[get_workspace_core] = lambda: core
     app.dependency_overrides[get_workspace_context_service] = lambda: context_service
-    app.dependency_overrides[get_candidate_detail_service] = lambda: detail_service
+    app.dependency_overrides[get_candidate_dossier_cases] = lambda: dossier_cases
     app.dependency_overrides[get_document_download_service] = lambda: download_service
     
     test_client = TestClient(app)
     yield test_client
     app.dependency_overrides.clear()
+
+
+def test_candidate_detail_projection_budget_failure_is_not_reported_as_not_found(client):
+    class _BudgetFailureDossier:
+        def candidate_details(self, *_args, **_kwargs):
+            raise ProjectionBudgetExceeded("candidate detail budget exhausted")
+
+    from main import app
+
+    app.dependency_overrides[get_candidate_dossier_cases] = lambda: _BudgetFailureDossier()
+    response = client.get("/api/workspace/ws-budget/candidate/41")
+
+    assert response.status_code == 500
+    assert "budget exhausted" in response.json()["detail"]
 
 def test_create_and_get_workspace_endpoints(client):
     # Create workspace

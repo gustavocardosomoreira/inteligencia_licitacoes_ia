@@ -49,6 +49,20 @@ class ReferentialRevisionService:
             .all()
         )
 
+    def get_revision(
+        self,
+        db: Session,
+        workspace_id: str,
+        revision_id: str,
+    ) -> Optional[ResearchReferentialRevision]:
+        """Return one immutable Workspace-owned Referential Revision."""
+        self._workspace(db, workspace_id)
+        return (
+            db.query(ResearchReferentialRevision)
+            .filter_by(workspace_id=workspace_id, revision_id=revision_id)
+            .first()
+        )
+
     def _next_sequence(self, db: Session, workspace_id: str) -> int:
         current = (
             db.query(func.max(ResearchReferentialRevision.sequence))

@@ -64,6 +64,7 @@ WORKSPACE_SUPPORTED_ROUTES = {
     "get_conversation_chat",
     "save_conversation_chat",
     "get_candidate_detail",
+    "get_candidate_archive_manifest",
     "download_all_files_zip",
     "download_candidate_files_zip",
     "report_preview",

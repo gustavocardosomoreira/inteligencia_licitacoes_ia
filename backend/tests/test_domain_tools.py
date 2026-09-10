@@ -196,7 +196,7 @@ def test_salvar_aprendizado_persists_bounded_experiential_memory(db_session):
 
 
 def test_obter_detalhes_candidato(db_session):
-    """Tool delegates enrichment to FileEnrichmentService."""
+    """Tool is a thin adapter over the canonical Candidate Dossier seam."""
     arquivos_mock = [
         {"id": 1, "titulo": "Termo_de_Referencia.pdf", "tipo_documento_id": 4, "tipo_documento_nome": "Termo de Referência", "source": "compra"},
         {"id": 2, "titulo": "Ata_de_Sessao_Lances.pdf", "tipo_documento_id": 16, "tipo_documento_nome": "Outros", "source": "compra"}
@@ -211,24 +211,44 @@ def test_obter_detalhes_candidato(db_session):
     db_session.add_all([ws, cand])
     db_session.commit()
 
-    with patch("app.domain.tools.FileEnrichmentService") as MockEnrichment:
-        mock_instance = MockEnrichment.return_value
-        acquisition = MagicMock()
-        acquisition.public_files.return_value = arquivos_mock
-        acquisition.status.return_value = {
-            "state": "stale",
-            "resources": {"contratacao_files": "stale"},
-            "legacy_sources": [],
-            "errors": {"contratacao_files": "refresh unavailable"},
+    with patch("app.domain.tools.CandidateDossierCases") as MockDossier:
+        projection = MockDossier.return_value.candidate_details.return_value
+        projection.to_dict.return_value = {
+            "candidate": {
+                "id": cand.id,
+                "numero_controle_pncp": cand.numero_controle_pncp,
+                "title": None,
+                "description": None,
+                "orgao_nome": cand.orgao_nome,
+                "uf": None,
+                "valor_estimado": None,
+                "valor_homologado": None,
+            },
+            "metadata": {},
+            "items": [],
+            "arquivos": arquivos_mock,
+            "analyses": [],
+            "freshness": {"files": "stale"},
+            "sections": {
+                "files": {
+                    "state": "stale",
+                    "provenance": {
+                        "file_acquisition": {
+                            "state": "stale",
+                            "resources": {"contratacao_files": "stale"},
+                            "legacy_sources": [],
+                            "errors": {
+                                "contratacao_files": "refresh unavailable"
+                            },
+                        }
+                    },
+                }
+            },
         }
-        mock_instance.enrich_candidate_files_result.return_value = acquisition
         tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-1")}
         details = tools["obter_detalhes_candidato"](candidate_id=cand.id)
 
-        # Verify service was called with the candidate
-        mock_instance.enrich_candidate_files_result.assert_called_once()
-        call_args = mock_instance.enrich_candidate_files_result.call_args[0][0]
-        assert call_args.id == cand.id
+        MockDossier.return_value.candidate_details.assert_called_once()
 
     assert "arquivos" in details
     assert len(details["arquivos"]) == 2
