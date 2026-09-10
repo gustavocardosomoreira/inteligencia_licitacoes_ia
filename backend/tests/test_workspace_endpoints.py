@@ -9,6 +9,7 @@ from app.db.session import get_db, Base
 from app.api.workspace_endpoints import get_workspace_service
 from app.domain.models import ContratacaoPNCP
 from app.services.workspace_service import WorkspaceService
+from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease, WorkspaceTurn
@@ -58,7 +59,36 @@ def mock_ingestion():
 
 @pytest.fixture
 def client(db_session, mock_ingestion):
-    service = WorkspaceService(ingestion_service=mock_ingestion)
+    class MockProcurement:
+        def hydrate(self, _db, ncp, resources, **_kwargs):
+            results = {}
+            meta = None
+            for resource in resources:
+                ref = resource if isinstance(resource, ResourceRef) else ResourceRef(resource)
+                data = None
+                if ref.kind == ResourceKind.METADATA:
+                    meta = mock_ingestion.buscar_metadados_com_cache(ncp)
+                    data = meta.model_dump() if meta else None
+                    if isinstance(data, dict):
+                        data = {k: v for k, v in data.items() if k not in {"itens", "items"}}
+                elif ref.kind == ResourceKind.ITEMS:
+                    meta = meta or mock_ingestion.buscar_metadados_com_cache(ncp)
+                    data = list(getattr(meta, "itens", []) or []) if meta else []
+                elif ref.kind == ResourceKind.CONTRATACAO_FILES:
+                    data = mock_ingestion.buscar_arquivos_com_cache(ncp)
+                state = ResourceState.EMPTY if data in (None, [], {}) else ResourceState.FRESH
+                results[ref.key] = ResourceResult(
+                    ref=ref,
+                    state=state,
+                    data=data,
+                    fetched_at=datetime.now(timezone.utc),
+                )
+            return HydrationResult(numero_controle_pncp=ncp, resources=results)
+
+    service = WorkspaceService(
+        ingestion_service=mock_ingestion,
+        procurement_acquisition=MockProcurement(),
+    )
 
     def override_get_db():
         yield db_session

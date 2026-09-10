@@ -1,6 +1,7 @@
 """Regression tests for the workspace candidate-detail file-cache seam."""
 
 import pytest
+from datetime import datetime, timezone
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from unittest.mock import MagicMock
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
 from app.services.workspace_service import WorkspaceService
 
 
@@ -34,15 +36,28 @@ def test_candidate_detail_fetches_files_through_shared_cache_and_records_freshne
     db_session.commit()
 
     ingestion = MagicMock()
-    ingestion.buscar_arquivos_com_cache.return_value = [{"id": 1, "titulo": "Edital.pdf"}]
-    service = WorkspaceService(ingestion_service=ingestion)
+    procurement = MagicMock()
+    procurement.hydrate.return_value = HydrationResult(
+        numero_controle_pncp=candidate.numero_controle_pncp,
+        resources={
+            ResourceKind.CONTRATACAO_FILES.value: ResourceResult(
+                ref=ResourceRef(ResourceKind.CONTRATACAO_FILES),
+                state=ResourceState.FRESH,
+                data=[{"id": 1, "titulo": "Edital.pdf"}],
+                fetched_at=datetime.now(timezone.utc),
+            )
+        },
+    )
+    service = WorkspaceService(ingestion_service=ingestion, procurement_acquisition=procurement)
 
     detail = service.get_candidate_detail(
         db_session, workspace.id, candidate.id, fetch_files=True
     )
 
     assert detail["arquivos"] == [{"id": 1, "titulo": "Edital.pdf"}]
-    ingestion.buscar_arquivos_com_cache.assert_called_once_with(candidate.numero_controle_pncp)
+    requested = procurement.hydrate.call_args.args[2]
+    assert ResourceKind.CONTRATACAO_FILES in requested
+    ingestion.buscar_arquivos_com_cache.assert_not_called()
     ingestion.listar_arquivos.assert_not_called()
     db_session.refresh(candidate)
     assert candidate.arquivos_fetched_at is not None
@@ -62,21 +77,28 @@ def test_candidate_detail_projects_homologated_value_from_serialized_metadata(
     db_session.add_all([workspace, candidate])
     db_session.commit()
 
-    metadata = SimpleNamespace(
-        itens=[],
-        valorTotalEstimado=None,
-        valorTotalHomologado=None,
-        sigiloso=False,
-        model_dump=lambda: {
-            "valorTotalEstimado": None,
-            "valorTotalHomologado": 8798.0,
-            "sigiloso": False,
-            "itens": [],
+    procurement = MagicMock()
+    procurement.hydrate.return_value = HydrationResult(
+        numero_controle_pncp=candidate.numero_controle_pncp,
+        resources={
+            ResourceKind.METADATA.value: ResourceResult(
+                ref=ResourceRef(ResourceKind.METADATA),
+                state=ResourceState.FRESH,
+                data={
+                    "valorTotalEstimado": None,
+                    "valorTotalHomologado": 8798.0,
+                    "sigiloso": False,
+                },
+            ),
+            ResourceKind.ITEMS.value: ResourceResult(
+                ref=ResourceRef(ResourceKind.ITEMS),
+                state=ResourceState.EMPTY,
+                data=[],
+            ),
         },
     )
     ingestion = MagicMock()
-    ingestion.buscar_metadados_com_cache.return_value = metadata
-    service = WorkspaceService(ingestion_service=ingestion)
+    service = WorkspaceService(ingestion_service=ingestion, procurement_acquisition=procurement)
 
     detail = service.get_candidate_detail(db_session, workspace.id, candidate.id)
 
@@ -104,7 +126,12 @@ def test_candidate_detail_backfills_projection_from_existing_metadata_cache(
     db_session.commit()
 
     ingestion = MagicMock()
-    service = WorkspaceService(ingestion_service=ingestion)
+    procurement = MagicMock()
+    procurement.hydrate.return_value = HydrationResult(
+        numero_controle_pncp=candidate.numero_controle_pncp,
+        resources={},
+    )
+    service = WorkspaceService(ingestion_service=ingestion, procurement_acquisition=procurement)
 
     detail = service.get_candidate_detail(db_session, workspace.id, candidate.id)
 

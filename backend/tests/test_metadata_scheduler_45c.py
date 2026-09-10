@@ -11,8 +11,7 @@ Seams under test:
 
 import pytest
 from unittest.mock import MagicMock, patch, call
-from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
+from datetime import datetime, timedelta
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -133,7 +132,7 @@ class TestGetCandidatesNeedingEnrichment:
         result = scheduler._get_candidates_needing_enrichment(db_session, "ws-1")
         assert len(result) == 1
 
-    def test_skips_fully_enriched_candidates(self, scheduler, db_session):
+    def test_legacy_projection_does_not_exclude_candidate_from_procurement_acquisition(self, scheduler, db_session):
         self._make_candidate(
             db_session, "ws-1", "ncp-1",
             metadata_json='{"key":"val"}',
@@ -143,7 +142,7 @@ class TestGetCandidatesNeedingEnrichment:
         )
 
         result = scheduler._get_candidates_needing_enrichment(db_session, "ws-1")
-        assert len(result) == 0
+        assert len(result) == 1
 
     def test_returns_partially_enriched_candidates(self, scheduler, db_session):
         """Candidate with metadata but no atas/contratos should still be queued."""
@@ -168,8 +167,21 @@ class TestGetCandidatesNeedingEnrichment:
         assert result[1].numero_controle_pncp == "ncp-2"
 
     def test_no_active_workspace_falls_back_to_most_recent(self, scheduler, db_session):
-        ws_old = Workspace(id="ws-old", descricao_necessidade="old", criterios_json="{}", created_at=datetime.utcnow() - timedelta(days=1))
-        ws_new = Workspace(id="ws-new", descricao_necessidade="new", criterios_json="{}", created_at=datetime.utcnow())
+        now = datetime.utcnow()
+        ws_old = Workspace(
+            id="ws-old",
+            descricao_necessidade="old",
+            criterios_json="{}",
+            created_at=now - timedelta(days=1),
+            updated_at=now - timedelta(days=1),
+        )
+        ws_new = Workspace(
+            id="ws-new",
+            descricao_necessidade="new",
+            criterios_json="{}",
+            created_at=now,
+            updated_at=now,
+        )
         db_session.add_all([ws_old, ws_new])
         db_session.flush()
         self._make_candidate(db_session, "ws-old", "ncp-old")
@@ -207,25 +219,3 @@ class TestWorkspaceOrdering:
         # Only returns active workspace candidates when active is set
         assert len(result) == 1
         assert result[0].workspace_id == "ws-active"
-
-
-@pytest.mark.parametrize(
-    ("fetch_type", "cache_field", "freshness_field"),
-    [
-        ("metadata", "metadata_json", "metadata_fetched_at"),
-        ("atas", "atas_json", "atas_fetched_at"),
-        ("contratos", "contratos_json", "contratos_fetched_at"),
-    ],
-)
-def test_needs_fetch_accepts_postgresql_aware_freshness_timestamp(
-    scheduler, fetch_type, cache_field, freshness_field
-):
-    """Scheduler TTL checks must accept PostgreSQL's aware timestamps."""
-    candidate = SimpleNamespace(
-        **{
-            cache_field: '{"cached": true}',
-            freshness_field: datetime.now(timezone.utc),
-        }
-    )
-
-    assert scheduler._needs_fetch(candidate, fetch_type) is False

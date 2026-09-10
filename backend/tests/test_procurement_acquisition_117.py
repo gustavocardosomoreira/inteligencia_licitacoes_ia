@@ -1,0 +1,400 @@
+import threading
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.db.models import Base, CacheContratacao
+from app.integrations.pncp import PNCPClient
+from app.procurement import (
+    ExecutionClass,
+    ProcurementAcquisition,
+    ResourceKind,
+    ResourceRef,
+    ResourceState,
+)
+
+
+NCP = "00000000000191-1-000001/2026"
+
+
+class FakeClock:
+    def __init__(self, value=None):
+        self.value = value or datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc)
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, delta):
+        self.value += delta
+
+
+class FakeTransport:
+    def __init__(self, responses=None):
+        self.responses = responses or {}
+        self.calls = []
+
+    def fetch(self, ncp, ref):
+        self.calls.append((ncp, ref.key))
+        value = self.responses.get(ref.key)
+        if isinstance(value, Exception):
+            raise value
+        if callable(value):
+            return value()
+        return value
+
+
+@pytest.fixture
+def sessions(tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'procurement.sqlite'}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(bind=engine)
+    return sessionmaker(bind=engine)
+
+
+def test_cold_and_warm_cache_keep_metadata_and_items_separate(sessions):
+    clock = FakeClock()
+    transport = FakeTransport(
+        {
+            ResourceKind.METADATA.value: {"objetoCompra": "Água"},
+            ResourceKind.ITEMS.value: [{"numeroItem": 1}],
+        }
+    )
+    acquisition = ProcurementAcquisition(transport, clock=clock)
+
+    with sessions() as db:
+        cold = acquisition.hydrate(db, NCP, [ResourceKind.METADATA, ResourceKind.ITEMS])
+        warm = acquisition.hydrate(db, NCP, [ResourceKind.METADATA, ResourceKind.ITEMS])
+
+    assert cold.get(ResourceKind.METADATA).state == ResourceState.FRESH
+    assert cold.get(ResourceKind.ITEMS).state == ResourceState.FRESH
+    assert warm.get(ResourceKind.METADATA).from_cache is True
+    assert warm.get(ResourceKind.ITEMS).from_cache is True
+    assert transport.calls == [
+        (NCP, ResourceKind.METADATA.value),
+        (NCP, ResourceKind.ITEMS.value),
+    ]
+    with sessions() as db:
+        source_types = {
+            row.source_type
+            for row in db.query(CacheContratacao).filter_by(numero_controle_pncp=NCP).all()
+        }
+    assert "procurement:v1:metadata" in source_types
+    assert "procurement:v1:items" in source_types
+
+
+def test_empty_failed_stale_and_unattempted_are_distinct_and_restart_safe(sessions):
+    clock = FakeClock()
+    transport = FakeTransport(
+        {
+            ResourceKind.CONTRATACAO_FILES.value: [],
+            ResourceKind.ATA_ENTITIES.value: RuntimeError("pncp down"),
+            ResourceKind.METADATA.value: {"objetoCompra": "cached"},
+        }
+    )
+    acquisition = ProcurementAcquisition(transport, clock=clock)
+
+    with sessions() as db:
+        first = acquisition.hydrate(
+            db,
+            NCP,
+            [ResourceKind.CONTRATACAO_FILES, ResourceKind.ATA_ENTITIES, ResourceKind.METADATA],
+        )
+    assert first.get(ResourceKind.CONTRATACAO_FILES).state == ResourceState.EMPTY
+    assert first.get(ResourceKind.ATA_ENTITIES).state == ResourceState.FAILED
+    assert first.get(ResourceKind.CONTRATO_ENTITIES).state == ResourceState.UNATTEMPTED
+
+    clock.advance(timedelta(days=91))
+    transport.responses[ResourceKind.METADATA.value] = RuntimeError("refresh failed")
+    restarted = ProcurementAcquisition(transport, clock=clock)
+    with sessions() as db:
+        stale = restarted.hydrate(db, NCP, [ResourceKind.METADATA])
+        retry_failed = restarted.hydrate(db, NCP, [ResourceKind.ATA_ENTITIES])
+
+    metadata = stale.get(ResourceKind.METADATA)
+    assert metadata.state == ResourceState.STALE
+    assert metadata.data == {"objetoCompra": "cached"}
+    assert metadata.error == "refresh failed"
+    assert retry_failed.get(ResourceKind.ATA_ENTITIES).state == ResourceState.FAILED
+    assert transport.calls.count((NCP, ResourceKind.ATA_ENTITIES.value)) == 2
+
+
+def test_ambiguous_legacy_empty_is_refetched_but_proven_entity_shape_can_project(sessions):
+    with sessions() as db:
+        db.add_all(
+            [
+                CacheContratacao(
+                    numero_controle_pncp=NCP,
+                    source_type="atas",
+                    dados_json="[]",
+                ),
+                CacheContratacao(
+                    numero_controle_pncp="00000000000191-1-000002/2026",
+                    source_type="contratos",
+                    dados_json='[{"numeroContrato":"C-1","objeto":"Serviço"}]',
+                ),
+            ]
+        )
+        db.commit()
+
+    transport = FakeTransport({ResourceKind.ATA_ENTITIES.value: [{"numeroAtaRegistroPreco": "A-1"}]})
+    acquisition = ProcurementAcquisition(transport)
+    with sessions() as db:
+        refreshed = acquisition.hydrate(db, NCP, [ResourceKind.ATA_ENTITIES])
+        projected = acquisition.hydrate(
+            db,
+            "00000000000191-1-000002/2026",
+            [ResourceKind.CONTRATO_ENTITIES],
+        )
+
+    assert refreshed.get(ResourceKind.ATA_ENTITIES).data == [{"numeroAtaRegistroPreco": "A-1"}]
+    assert (NCP, ResourceKind.ATA_ENTITIES.value) in transport.calls
+    contract = projected.get(ResourceKind.CONTRATO_ENTITIES)
+    assert contract.data[0]["numeroContrato"] == "C-1"
+    assert contract.legacy_projection is True
+    with sessions() as db:
+        legacy = db.query(CacheContratacao).filter_by(
+            numero_controle_pncp=NCP,
+            source_type="atas",
+        ).one()
+        assert legacy.dados_json == "[]"
+
+
+def test_stale_proven_legacy_data_survives_failed_refresh(sessions):
+    old = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with sessions() as db:
+        db.add(
+            CacheContratacao(
+                numero_controle_pncp=NCP,
+                source_type="contratos",
+                dados_json='[{"numeroContrato":"OLD","objeto":"Serviço"}]',
+                updated_at=old,
+            )
+        )
+        db.commit()
+
+    clock = FakeClock(datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc))
+    transport = FakeTransport({ResourceKind.CONTRATO_ENTITIES.value: RuntimeError("provider unavailable")})
+    acquisition = ProcurementAcquisition(transport, clock=clock)
+    with sessions() as db:
+        result = acquisition.hydrate(db, NCP, [ResourceKind.CONTRATO_ENTITIES])
+
+    contract = result.get(ResourceKind.CONTRATO_ENTITIES)
+    assert contract.state == ResourceState.STALE
+    assert contract.data == [{"numeroContrato": "OLD", "objeto": "Serviço"}]
+    assert contract.error == "provider unavailable"
+    with sessions() as db:
+        assert db.query(CacheContratacao).filter_by(
+            numero_controle_pncp=NCP,
+            source_type="contratos",
+        ).one().dados_json.startswith('[{"numeroContrato"')
+
+
+def test_partial_resource_failure_preserves_successful_sibling(sessions):
+    transport = FakeTransport(
+        {
+            ResourceKind.METADATA.value: RuntimeError("metadata failed"),
+            ResourceKind.ITEMS.value: [{"numeroItem": 7}],
+        }
+    )
+    acquisition = ProcurementAcquisition(transport)
+    with sessions() as db:
+        result = acquisition.hydrate(db, NCP, [ResourceKind.METADATA, ResourceKind.ITEMS])
+
+    assert result.get(ResourceKind.METADATA).state == ResourceState.FAILED
+    assert result.get(ResourceKind.ITEMS).state == ResourceState.FRESH
+    assert result.get(ResourceKind.ITEMS).data == [{"numeroItem": 7}]
+
+
+def test_entity_files_have_independent_cache_identity(sessions):
+    ata = "00000000000191-1-000010/2026"
+    contrato = "00000000000191-1-000020/2026"
+    ata_ref = ResourceRef(ResourceKind.ATA_FILES, ata)
+    contrato_ref = ResourceRef(ResourceKind.CONTRATO_FILES, contrato)
+    transport = FakeTransport(
+        {
+            ata_ref.key: [{"titulo": "ata.pdf"}],
+            contrato_ref.key: [{"titulo": "contrato.pdf"}],
+        }
+    )
+    acquisition = ProcurementAcquisition(transport)
+    with sessions() as db:
+        result = acquisition.hydrate(db, NCP, [ata_ref, contrato_ref])
+
+    assert result.get(ata_ref).data == [{"titulo": "ata.pdf"}]
+    assert result.get(contrato_ref).data == [{"titulo": "contrato.pdf"}]
+    with sessions() as db:
+        source_types = [row.source_type for row in db.query(CacheContratacao).all()]
+    assert f"procurement:v1:ata_files:{ata}" in source_types
+    assert f"procurement:v1:contrato_files:{contrato}" in source_types
+
+
+def test_foreground_bypasses_inflight_background_and_failed_background_cannot_replace_success(sessions):
+    background_entered = threading.Event()
+    foreground_entered = threading.Event()
+    release_background = threading.Event()
+    call_lock = threading.Lock()
+    calls = 0
+
+    class BlockingTransport:
+        def fetch(self, _ncp, ref):
+            nonlocal calls
+            assert ref.kind == ResourceKind.METADATA
+            with call_lock:
+                calls += 1
+                call_no = calls
+            if call_no == 1:
+                background_entered.set()
+                assert release_background.wait(timeout=3)
+                raise RuntimeError("background failed")
+            foreground_entered.set()
+            return {"objetoCompra": "foreground"}
+
+    clock = FakeClock()
+    acquisition = ProcurementAcquisition(BlockingTransport(), clock=clock)
+    outcomes = {}
+
+    def run(name, execution_class):
+        with sessions() as db:
+            outcomes[name] = acquisition.hydrate(
+                db,
+                NCP,
+                [ResourceKind.METADATA],
+                execution_class=execution_class,
+            )
+
+    background = threading.Thread(target=run, args=("background", ExecutionClass.BACKGROUND))
+    foreground = threading.Thread(target=run, args=("foreground", ExecutionClass.FOREGROUND))
+    background.start()
+    assert background_entered.wait(timeout=3)
+    foreground.start()
+    assert foreground_entered.wait(timeout=3), "foreground waited behind background work"
+    foreground.join(timeout=3)
+    release_background.set()
+    background.join(timeout=3)
+
+    assert outcomes["foreground"].get(ResourceKind.METADATA).data == {"objetoCompra": "foreground"}
+    with sessions() as db:
+        warm = acquisition.hydrate(db, NCP, [ResourceKind.METADATA])
+    assert warm.get(ResourceKind.METADATA).state == ResourceState.FRESH
+    assert warm.get(ResourceKind.METADATA).data == {"objetoCompra": "foreground"}
+
+
+def test_shared_pncp_client_cooldown_gate_uses_fake_clock():
+    monotonic = [10.0]
+    sleeps = []
+
+    def clock():
+        return monotonic[0]
+
+    def sleeper(seconds):
+        sleeps.append(seconds)
+        monotonic[0] += seconds
+
+    client = PNCPClient(clock=clock, sleeper=sleeper)
+    client._extend_cooldown(2.5)
+    response = MagicMock(status_code=200)
+    session = MagicMock()
+    session.request.return_value = response
+
+    assert client._request_with_retry(session, "GET", "https://example.test") is response
+    assert sleeps == [2.5]
+    session.request.assert_called_once()
+
+
+def test_429_retry_after_extends_common_transport_cooldown():
+    import requests
+
+    monotonic = [0.0]
+    sleeps = []
+
+    def clock():
+        return monotonic[0]
+
+    def sleeper(seconds):
+        sleeps.append(seconds)
+        monotonic[0] += seconds
+
+    response_429 = MagicMock(status_code=429, headers={"Retry-After": "3"})
+    response_429.raise_for_status.side_effect = requests.exceptions.HTTPError(
+        response=response_429
+    )
+    response_200 = MagicMock(status_code=200)
+    response_200.raise_for_status.return_value = None
+    session = MagicMock()
+    session.request.side_effect = [response_429, response_200]
+    client = PNCPClient(max_attempts=2, clock=clock, sleeper=sleeper)
+
+    assert client._request_with_retry(session, "GET", "https://example.test") is response_200
+    assert sleeps == [3.0]
+    assert session.request.call_count == 2
+
+
+def test_terminal_429_keeps_retry_after_for_next_caller():
+    import requests
+
+    monotonic = [0.0]
+    sleeps = []
+
+    def clock():
+        return monotonic[0]
+
+    def sleeper(seconds):
+        sleeps.append(seconds)
+        monotonic[0] += seconds
+
+    response_429 = MagicMock(status_code=429, headers={"Retry-After": "4"})
+    response_429.raise_for_status.side_effect = requests.exceptions.HTTPError(
+        response=response_429
+    )
+    first_session = MagicMock()
+    first_session.request.return_value = response_429
+    client = PNCPClient(max_attempts=1, clock=clock, sleeper=sleeper)
+
+    with pytest.raises(requests.exceptions.HTTPError):
+        client._request_with_retry(first_session, "GET", "https://example.test/first")
+
+    response_200 = MagicMock(status_code=200)
+    response_200.raise_for_status.return_value = None
+    second_session = MagicMock()
+    second_session.request.return_value = response_200
+
+    assert client._request_with_retry(second_session, "GET", "https://example.test/second") is response_200
+    assert sleeps == [4.0]
+    second_session.request.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("method_name", "args"),
+    [
+        ("list_licitacao_itens_strict", (NCP,)),
+        ("listar_arquivos_strict", (NCP,)),
+        ("buscar_atas_por_compra_strict", ("00000000000191", 2026, 1)),
+        ("buscar_contratos_por_compra_strict", ("00000000000191", 2026, 1)),
+    ],
+)
+def test_strict_collection_fetch_rejects_malformed_http_200(method_name, args):
+    client = PNCPClient(max_attempts=1)
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"unexpected": "shape"}
+    response.raise_for_status.return_value = None
+    client._request_with_retry = MagicMock(return_value=response)
+
+    with pytest.raises(Exception, match="coleção ausente"):
+        getattr(client, method_name)(*args)
+
+
+@pytest.mark.parametrize("payload", [[], {}])
+def test_strict_metadata_fetch_rejects_malformed_http_200(payload):
+    client = PNCPClient(max_attempts=1)
+    response = MagicMock(status_code=200)
+    response.json.return_value = payload
+    response.raise_for_status.return_value = None
+    client._request_with_retry = MagicMock(return_value=response)
+
+    with pytest.raises(Exception, match="objeto ausente ou inválido"):
+        client.buscar_metadados_contratacao_strict(NCP)

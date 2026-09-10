@@ -1,0 +1,244 @@
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+from typing import Any, Callable, Iterable, Mapping, Optional, Protocol
+
+from sqlalchemy.orm import Session
+
+from app.procurement.cache_store import CacheRecord, CacheState, SQLAlchemyProcurementCacheStore
+
+
+class ExecutionClass(str, Enum):
+    FOREGROUND = "foreground"
+    ACTIVE_BACKGROUND = "active_background"
+    BACKGROUND = "background"
+
+
+class ResourceKind(str, Enum):
+    METADATA = "metadata"
+    ITEMS = "items"
+    CONTRATACAO_FILES = "contratacao_files"
+    ATA_ENTITIES = "ata_entities"
+    CONTRATO_ENTITIES = "contrato_entities"
+    ATA_FILES = "ata_files"
+    CONTRATO_FILES = "contrato_files"
+
+
+class ResourceState(str, Enum):
+    FRESH = "fresh"
+    EMPTY = "empty"
+    STALE = "stale"
+    FAILED = "failed"
+    UNATTEMPTED = "unattempted"
+
+
+@dataclass(frozen=True)
+class ResourceRef:
+    kind: ResourceKind
+    entity_id: Optional[str] = None
+
+    @property
+    def key(self) -> str:
+        if self.entity_id:
+            return f"{self.kind.value}:{self.entity_id}"
+        return self.kind.value
+
+
+@dataclass(frozen=True)
+class ResourceResult:
+    ref: ResourceRef
+    state: ResourceState
+    data: Any = None
+    fetched_at: Optional[datetime] = None
+    attempted_at: Optional[datetime] = None
+    error: Optional[str] = None
+    from_cache: bool = False
+    legacy_projection: bool = False
+
+    @property
+    def usable(self) -> bool:
+        return self.state in {ResourceState.FRESH, ResourceState.EMPTY, ResourceState.STALE}
+
+
+@dataclass(frozen=True)
+class HydrationResult:
+    numero_controle_pncp: str
+    resources: Mapping[str, ResourceResult]
+
+    def get(self, ref_or_kind: ResourceRef | ResourceKind) -> ResourceResult:
+        ref = ref_or_kind if isinstance(ref_or_kind, ResourceRef) else ResourceRef(ref_or_kind)
+        return self.resources.get(
+            ref.key,
+            ResourceResult(ref=ref, state=ResourceState.UNATTEMPTED),
+        )
+
+
+class ProcurementTransport(Protocol):
+    def fetch(self, numero_controle_pncp: str, ref: ResourceRef) -> Any: ...
+
+
+class ProcurementAcquisition:
+    """Deep metadata interface hiding cache-aside coordination from callers."""
+
+    def __init__(
+        self,
+        transport: ProcurementTransport,
+        *,
+        ttl: timedelta = timedelta(days=90),
+        clock: Callable[[], datetime] | None = None,
+        store_factory: Callable[[Session], SQLAlchemyProcurementCacheStore] | None = None,
+    ):
+        self._transport = transport
+        self._ttl = ttl
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._store_factory = store_factory or SQLAlchemyProcurementCacheStore.from_session
+        self._inflight_lock = threading.Lock()
+        self._inflight: dict[tuple[str, str, str], threading.Event] = {}
+
+    def hydrate(
+        self,
+        db: Session,
+        numero_controle_pncp: str,
+        resources: Iterable[ResourceRef | ResourceKind],
+        *,
+        execution_class: ExecutionClass = ExecutionClass.FOREGROUND,
+    ) -> HydrationResult:
+        refs = [r if isinstance(r, ResourceRef) else ResourceRef(r) for r in resources]
+        store = self._store_factory(db)
+        results: dict[str, ResourceResult] = {}
+        for ref in refs:
+            results[ref.key] = self._hydrate_one(
+                store,
+                numero_controle_pncp,
+                ref,
+                execution_class,
+            )
+        return HydrationResult(numero_controle_pncp=numero_controle_pncp, resources=results)
+
+    def _hydrate_one(
+        self,
+        store: SQLAlchemyProcurementCacheStore,
+        numero_controle_pncp: str,
+        ref: ResourceRef,
+        execution_class: ExecutionClass,
+    ) -> ResourceResult:
+        now = self._clock()
+        cached = store.read(numero_controle_pncp, ref)
+        cached_result = self._cached_result(ref, cached, now)
+        if cached_result and cached_result.state in {ResourceState.FRESH, ResourceState.EMPTY}:
+            return cached_result
+
+        inflight_key = (numero_controle_pncp, ref.key, execution_class.value)
+        owner, event = self._claim_inflight(inflight_key)
+        if not owner:
+            event.wait()
+            refreshed = store.read(numero_controle_pncp, ref)
+            result = self._cached_result(ref, refreshed, self._clock())
+            return result or ResourceResult(ref=ref, state=ResourceState.UNATTEMPTED)
+
+        attempted_at = self._clock()
+        try:
+            data = self._transport.fetch(numero_controle_pncp, ref)
+            fetched_at = self._clock()
+            stored = store.write_success(
+                numero_controle_pncp,
+                ref,
+                data,
+                attempted_at=attempted_at,
+                fetched_at=fetched_at,
+            )
+            return self._record_to_result(ref, stored, from_cache=False)
+        except Exception as exc:
+            stored = store.write_failure(
+                numero_controle_pncp,
+                ref,
+                attempted_at=attempted_at,
+                error=str(exc),
+                prior=cached,
+            )
+            return self._record_to_result(ref, stored, from_cache=False)
+        finally:
+            self._release_inflight(inflight_key, event)
+
+    def _cached_result(
+        self,
+        ref: ResourceRef,
+        record: Optional[CacheRecord],
+        now: datetime,
+    ) -> Optional[ResourceResult]:
+        if record is None:
+            return None
+        if record.state == CacheState.FAILED:
+            return self._record_to_result(ref, record, from_cache=True)
+        if record.fetched_at is None:
+            return self._record_to_result(ref, record, from_cache=True)
+        age = now - record.fetched_at.astimezone(timezone.utc)
+        if age > self._ttl:
+            return ResourceResult(
+                ref=ref,
+                state=ResourceState.STALE,
+                data=record.data,
+                fetched_at=record.fetched_at,
+                attempted_at=record.attempted_at,
+                error=record.error,
+                from_cache=True,
+                legacy_projection=record.legacy_projection,
+            )
+        return self._record_to_result(ref, record, from_cache=True)
+
+    @staticmethod
+    def _record_to_result(
+        ref: ResourceRef,
+        record: CacheRecord,
+        *,
+        from_cache: bool,
+    ) -> ResourceResult:
+        if record.state == CacheState.FAILED:
+            state = ResourceState.FAILED
+        elif record.state == CacheState.STALE:
+            state = ResourceState.STALE
+        elif record.data is None or record.data == [] or record.data == {}:
+            state = ResourceState.EMPTY
+        else:
+            state = ResourceState.FRESH
+        return ResourceResult(
+            ref=ref,
+            state=state,
+            data=record.data,
+            fetched_at=record.fetched_at,
+            attempted_at=record.attempted_at,
+            error=record.error,
+            from_cache=from_cache,
+            legacy_projection=record.legacy_projection,
+        )
+
+    def _claim_inflight(self, key: tuple[str, str, str]) -> tuple[bool, threading.Event]:
+        with self._inflight_lock:
+            existing = self._inflight.get(key)
+            if existing is not None:
+                return False, existing
+            event = threading.Event()
+            self._inflight[key] = event
+            return True, event
+
+    def _release_inflight(self, key: tuple[str, str, str], event: threading.Event) -> None:
+        with self._inflight_lock:
+            self._inflight.pop(key, None)
+            event.set()
+
+
+_default_acquisition: Optional[ProcurementAcquisition] = None
+_default_lock = threading.Lock()
+
+
+def get_procurement_acquisition() -> ProcurementAcquisition:
+    global _default_acquisition
+    with _default_lock:
+        if _default_acquisition is None:
+            from app.procurement.transport import PNCPMetadataTransport
+
+            _default_acquisition = ProcurementAcquisition(PNCPMetadataTransport())
+        return _default_acquisition

@@ -31,6 +31,8 @@ from app.services.archive_manifest import ArchiveManifestInspector, ArchiveMembe
 from app.services.focus_packet import FocusPacketService
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.workspace_context import WorkspaceContextAssembler, WorkspaceTurnContext
+from app.services.candidate_detail import CandidateDetailService
+from app.procurement import ProcurementAcquisition
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,8 @@ class WorkspaceService:
         ingestion_service: Optional[IngestionService] = None,
         decision_service: Optional[CandidateDecisionService] = None,
         context_assembler: Optional[WorkspaceContextAssembler] = None,
+        procurement_acquisition: Optional[ProcurementAcquisition] = None,
+        candidate_detail_service: Optional[CandidateDetailService] = None,
     ):
         self._ingestion_service = ingestion_service
         self._decision_service = decision_service or CandidateDecisionService()
@@ -53,6 +57,9 @@ class WorkspaceService:
             focus_service=FocusPacketService(
                 archive_manifest_loader=self._load_archive_manifests
             )
+        )
+        self._candidate_detail_service = candidate_detail_service or CandidateDetailService(
+            procurement=procurement_acquisition
         )
         self._embedding_provider = None
         self._ranking_engine = None
@@ -1921,89 +1928,12 @@ class WorkspaceService:
         candidate_id: int,
         fetch_files: bool = False
     ) -> Optional[Dict[str, Any]]:
-        """
-        Lazy fetches PNCP metadata and files for a candidate if not already cached.
-        """
-        cand = db.query(WorkspaceCandidate).filter_by(id=candidate_id, workspace_id=workspace_id).first()
-        if not cand:
-            return None
-
-        # Fetch metadata if missing
-        if not cand.metadata_json:
-            try:
-                meta_obj = self.get_ingestion_service(db).buscar_metadados_com_cache(cand.numero_controle_pncp)
-                if meta_obj:
-                    metadata_payload = meta_obj.model_dump()
-                    cand.metadata_json = json.dumps(metadata_payload, ensure_ascii=False)
-                    cand.metadata_fetched_at = datetime.utcnow()
-                    
-                    # Update valor_estimado, valor_homologado and sigiloso if missing on candidate
-                    val = meta_obj.valorTotalEstimado
-                    val_hom = getattr(meta_obj, "valorTotalHomologado", None)
-                    if val_hom is None:
-                        val_hom = metadata_payload.get("valorTotalHomologado")
-                    is_sig = getattr(meta_obj, "sigiloso", False)
-
-                    if not val and meta_obj.itens:
-                        val = sum((it.get('valorUnitarioEstimado') or 0.0) * (it.get('quantidade') or 1.0) for it in meta_obj.itens if it.get('valorUnitarioEstimado'))
-                    if val and (cand.valor_estimado is None or cand.valor_estimado == 0.0):
-                        cand.valor_estimado = val
-                    if val_hom is not None and cand.valor_homologado is None:
-                        cand.valor_homologado = val_hom
-                    if is_sig and not cand.sigiloso:
-                        cand.sigiloso = True
-            except Exception as e:
-                logger.error(f"Error fetching metadata for {cand.numero_controle_pncp}: {e}")
-
-        # Keep the homologated-value projection in sync when metadata was already cached.
-        if cand.metadata_json and cand.valor_homologado is None:
-            cached_metadata = json.loads(cand.metadata_json)
-            if isinstance(cached_metadata, dict):
-                cached_val_hom = cached_metadata.get("valorTotalHomologado")
-                if cached_val_hom is not None:
-                    cand.valor_homologado = cached_val_hom
-
-
-        # Fetch files only if explicitly requested (e.g. opening file drawer)
-        if fetch_files and not cand.arquivos_json:
-            try:
-                arquivos = self.get_ingestion_service(db).buscar_arquivos_com_cache(
-                    cand.numero_controle_pncp
-                )
-                if arquivos is not None:
-                    cand.arquivos_json = json.dumps(arquivos, ensure_ascii=False)
-                    cand.arquivos_fetched_at = datetime.utcnow()
-            except Exception as e:
-                logger.error(f"Error fetching files for {cand.numero_controle_pncp}: {e}")
-
-
-        db.commit()
-
-        metadata_dict = json.loads(cand.metadata_json) if cand.metadata_json else None
-        arquivos_list = json.loads(cand.arquivos_json) if cand.arquivos_json else []
-
-        return {
-            "candidate": {
-                "id": cand.id,
-                "numero_controle_pncp": cand.numero_controle_pncp,
-                "title": cand.title,
-                "description": cand.description,
-                "valor_estimado": cand.valor_estimado,
-                "valor_homologado": cand.valor_homologado,
-                "sigiloso": cand.sigiloso,
-                "orgao_nome": cand.orgao_nome,
-                "uf": cand.uf,
-                "data_publicacao": cand.data_publicacao,
-                "triagem_resultado": cand.triagem_resultado,
-                "triagem_justificativa": cand.triagem_justificativa,
-                "slm_tier": cand.triagem_resultado,
-                "slm_reasoning": cand.triagem_justificativa,
-                "user_flag": cand.user_flag,
-                "blended_rank": cand.blended_rank
-            },
-            "metadata": metadata_dict,
-            "arquivos": arquivos_list
-        }
+        return self._candidate_detail_service.get_candidate_detail(
+            db,
+            workspace_id,
+            candidate_id,
+            fetch_files=fetch_files,
+        )
 
     def download_all_files_zip(self, db: Session, workspace_id: str, max_candidates: int = 50) -> Optional[tuple[bytes, str]]:
         """
