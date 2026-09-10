@@ -15,6 +15,7 @@ from app.procurement.documents import (
     ProcurementDocumentService,
     ProcurementDocumentStore,
 )
+from app.procurement.discovery import ProcurementDiscovery
 from app.procurement.identity import DocumentRef
 from app.procurement.files import FileAcquisitionResult, ProcurementFileService
 
@@ -27,6 +28,7 @@ __all__ = [
     "ResourceResult",
     "ResourceState",
     "get_procurement_acquisition",
+    "ProcurementDiscovery",
     "DocumentRef",
     "PNCPDocumentTransport",
     "ProcurementDocumentService",

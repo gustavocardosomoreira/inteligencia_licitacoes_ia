@@ -85,6 +85,11 @@ class PNCPClient:
     - Suporte aos 5 módulos core: search_licitacoes, search_atas_rp, buscar_metadados_contratacao, list_licitacao_arquivos, baixar_arquivo.
     """
 
+    # Provider cooldown is process-wide. Foreground, tools and scheduler may
+    # use distinct client/session instances, but none may bypass a 429 gate.
+    _cooldown_lock = threading.Lock()
+    _cooldown_until = 0.0
+
     def __init__(
         self,
         timeout: int = 27,
@@ -97,8 +102,6 @@ class PNCPClient:
         self.max_attempts = max_attempts
         self._clock = clock or time.monotonic
         self._sleep = sleeper or time.sleep
-        self._cooldown_lock = threading.Lock()
-        self._cooldown_until = 0.0
 
         # Sessão 1: Evasão WAF / Cloudflare no /api/search/ (Navegador Real)
         self.search_session = requests.Session()
@@ -184,15 +187,19 @@ class PNCPClient:
         raise RuntimeError(f"Falha na requisição para {url}")
 
     def _extend_cooldown(self, seconds: float) -> None:
-        with self._cooldown_lock:
-            self._cooldown_until = max(self._cooldown_until, self._clock() + max(0.0, seconds))
+        with PNCPClient._cooldown_lock:
+            PNCPClient._cooldown_until = max(
+                PNCPClient._cooldown_until,
+                self._clock() + max(0.0, seconds),
+            )
 
     def _wait_for_cooldown(self) -> None:
         while True:
-            with self._cooldown_lock:
-                remaining = self._cooldown_until - self._clock()
-            if remaining <= 0:
-                return
+            with PNCPClient._cooldown_lock:
+                remaining = PNCPClient._cooldown_until - self._clock()
+                if remaining <= 0:
+                    PNCPClient._cooldown_until = 0.0
+                    return
             self._sleep(remaining)
 
     def buscar_contratacoes_por_texto(

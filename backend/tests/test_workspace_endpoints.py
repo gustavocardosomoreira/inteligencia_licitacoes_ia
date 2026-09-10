@@ -130,26 +130,12 @@ def test_create_and_get_workspace_endpoints(client):
     assert len(cands) == 1
     assert cands[0]["numero_controle_pncp"] == "00000000000191-1-000001/2026"
 
-def test_flag_candidate_endpoint(client):
-    # Create workspace first
-    payload = {
-        "descricao_necessidade": "Água mineral",
-        "criterios": {"objeto": "água mineral"},
-        "max_pncp_results": 10
-    }
-    create_res = client.post("/api/workspace", json=payload)
-    ws_id = create_res.json()["id"]
-
-    cands_res = client.get(f"/api/workspace/{ws_id}/candidates")
-    cand_id = cands_res.json()[0]["id"]
-
-    # Flag candidate
-    flag_res = client.post(f"/api/workspace/{ws_id}/flag", json={
-        "candidate_id": cand_id,
-        "user_flag": "applicable"
-    })
-    assert flag_res.status_code == 200
-    assert flag_res.json()["user_flag"] == "applicable"
+def test_retired_candidate_flag_endpoint_is_not_exposed(client):
+    response = client.post(
+        "/api/workspace/any-workspace/flag",
+        json={"candidate_id": 1, "user_flag": "applicable"},
+    )
+    assert response.status_code == 404
 
 
 def test_legacy_workspace_triage_controls_are_retired(client):

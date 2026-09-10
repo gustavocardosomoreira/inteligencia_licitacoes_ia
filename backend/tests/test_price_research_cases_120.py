@@ -1,0 +1,414 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.api.execution_dependencies import get_authorization_policy
+from app.db.models import Base
+from app.db.session import get_db
+from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.domain.tools import create_domain_tools
+from app.price_research import PriceResearchCases
+from app.services.candidate_decision_service import CandidateDecisionService
+from app.services.price_evidence_service import PriceEvidenceService
+from app.services.report_service import ReportService
+from app.workspace_core import (
+    AuthorizationDenied,
+    ExecutionContext,
+    ExecutionOrigin,
+    PermitAllAuthorizationPolicy,
+    ReferentialRevisionService,
+)
+
+
+class _DenyAllPolicy:
+    def authorize(self, context, **kwargs):
+        raise AuthorizationDenied("negado pelo teste #120")
+
+
+@pytest.fixture()
+def database(tmp_path):
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'price-research-120.db').as_posix()}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(bind=engine)
+    factory = sessionmaker(bind=engine)
+    try:
+        yield engine, factory
+    finally:
+        Base.metadata.drop_all(bind=engine)
+
+
+def _workspace(db, workspace_id: str, *, mode: str = "pesquisa_precos") -> Workspace:
+    workspace = Workspace(
+        id=workspace_id,
+        descricao_necessidade="Aquisição de notebooks",
+        criterios_json=json.dumps({"objeto": "notebook 16 GB"}),
+        modo_operacao=mode,
+    )
+    db.add(workspace)
+    db.commit()
+    return workspace
+
+
+def _candidate(db, workspace_id: str, candidate_id: int) -> WorkspaceCandidate:
+    candidate = WorkspaceCandidate(
+        id=candidate_id,
+        workspace_id=workspace_id,
+        numero_controle_pncp=f"pncp-{workspace_id}-{candidate_id}",
+        title=f"Candidato {candidate_id}",
+    )
+    db.add(candidate)
+    db.commit()
+    return candidate
+
+
+def _cases(policy=None, *, reports=None):
+    decisions = CandidateDecisionService()
+    evidence = PriceEvidenceService()
+    referentials = ReferentialRevisionService(decisions)
+    cases = PriceResearchCases(
+        evidence,
+        policy or PermitAllAuthorizationPolicy(),
+        referentials,
+        reports=reports,
+    )
+    return cases, evidence, referentials
+
+
+def _observation_fields(candidate_id: int, revision: str = "rev-1"):
+    return {
+        "candidate_id": candidate_id,
+        "source_identity": f"pncp:source-{candidate_id}",
+        "item_key": "1",
+        "description": "Notebook 16 GB",
+        "unit": "UN",
+        "unit_price": 4500,
+        "evidence_quote": "Notebook 16 GB - R$ 4.500,00",
+        "verification_state": "verified",
+        "discovery_referential_revision": revision,
+    }
+
+
+def test_price_research_runs_after_benchmarking_without_converting_capability_state(database):
+    _, factory = database
+    db = factory()
+    try:
+        workspace = _workspace(db, "ws-benchmark-first", mode="benchmarking")
+        candidate = _candidate(db, workspace.id, 1201)
+        cases, _, referentials = _cases()
+        context = ExecutionContext.http(workspace.id)
+        referentials.confirm_revision(
+            db, workspace.id, "rev-1", actor=context.audit_actor()
+        )
+
+        observation = cases.create_observation(
+            db, context, workspace.id, **_observation_fields(candidate.id)
+        )
+        assessment = cases.assess_observation(
+            db,
+            context,
+            workspace.id,
+            observation["id"],
+            referential_revision="rev-1",
+            score=95,
+            rationale="Mesmo objeto, unidade e especificação",
+        )
+        frozen = cases.freeze_sample(
+            db,
+            context,
+            workspace.id,
+            [assessment["id"]],
+            referential_revision="rev-1",
+        )
+
+        assert db.get(Workspace, workspace.id).modo_operacao == "benchmarking"
+        assert frozen["referential_revision"] == "rev-1"
+        assert frozen["entries"][0]["observation"]["id"] == observation["id"]
+    finally:
+        db.close()
+
+
+def test_price_research_rejects_cross_workspace_child_and_denying_policy_before_effect(database):
+    _, factory = database
+    db = factory()
+    try:
+        first = _workspace(db, "ws-price-first")
+        second = _workspace(db, "ws-price-second")
+        candidate = _candidate(db, second.id, 1202)
+        permitted, _, second_refs = _cases()
+        second_context = ExecutionContext.http(second.id)
+        second_refs.confirm_revision(
+            db, second.id, "rev-1", actor=second_context.audit_actor()
+        )
+        observation = permitted.create_observation(
+            db, second_context, second.id, **_observation_fields(candidate.id)
+        )
+
+        with pytest.raises(ValueError, match="não encontrada"):
+            permitted.get_observation(
+                db,
+                ExecutionContext.http(first.id),
+                first.id,
+                observation["id"],
+            )
+
+        denied, _, _ = _cases(_DenyAllPolicy())
+        with pytest.raises(AuthorizationDenied, match="negado"):
+            denied.create_observation(
+                db,
+                ExecutionContext.http(first.id),
+                first.id,
+                **_observation_fields(9999),
+            )
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_report_releases_transaction_and_rejects_revision_superseded_during_inference(database):
+    _, factory = database
+    db = factory()
+    try:
+        workspace = _workspace(db, "ws-stale-report")
+        decisions = CandidateDecisionService()
+        referentials = ReferentialRevisionService(decisions)
+        context = ExecutionContext.http(workspace.id)
+        referentials.confirm_revision(
+            db, workspace.id, "rev-1", actor=context.audit_actor()
+        )
+        evidence = PriceEvidenceService()
+        report_service = ReportService(price_evidence_service=evidence)
+
+        async def supersede_during_inference(**kwargs):
+            assert db.in_transaction() is False
+            concurrent = factory()
+            try:
+                row = concurrent.get(Workspace, workspace.id)
+                row.criterios_json = json.dumps({"objeto": "notebook 32 GB"})
+                concurrent.commit()
+                ReferentialRevisionService(CandidateDecisionService()).confirm_successor(
+                    concurrent,
+                    workspace.id,
+                    actor="system:concurrent-test@system",
+                )
+            finally:
+                concurrent.close()
+            return {
+                "sintese_executiva": "stale",
+                "parecer_tecnico_auditavel": "stale",
+                "boas_praticas_alertas": [],
+            }
+
+        report_service.gerar_sintese_maestro = supersede_during_inference
+        cases = PriceResearchCases(
+            evidence,
+            PermitAllAuthorizationPolicy(),
+            referentials,
+            reports=report_service,
+        )
+
+        with pytest.raises(ValueError, match="não é a revisão ativa rev-2"):
+            await cases.consolidated_report(
+                db,
+                context,
+                workspace.id,
+                referential_revision="rev-1",
+            )
+
+        db.expire_all()
+        assert db.get(Workspace, workspace.id).active_referential_revision == "rev-2"
+    finally:
+        db.close()
+
+
+def test_http_price_adapter_uses_shared_denying_policy(database):
+    from main import app
+
+    _, factory = database
+    db = factory()
+    _workspace(db, "ws-price-http-deny")
+    db.close()
+
+    def override_get_db():
+        session = factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_authorization_policy] = lambda: _DenyAllPolicy()
+    try:
+        response = TestClient(app).post(
+            "/api/workspace/ws-price-http-deny/price-observations",
+            json=_observation_fields(9999),
+        )
+        assert response.status_code == 403
+    finally:
+        app.dependency_overrides.pop(get_authorization_policy, None)
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_http_price_adapter_rejects_cross_workspace_child(database):
+    from main import app
+
+    _, factory = database
+    db = factory()
+    try:
+        first = _workspace(db, "ws-price-http-first")
+        second = _workspace(db, "ws-price-http-second")
+        candidate = _candidate(db, second.id, 1203)
+        cases, _, referentials = _cases()
+        second_context = ExecutionContext.http(second.id)
+        referentials.confirm_revision(
+            db, second.id, "rev-1", actor=second_context.audit_actor()
+        )
+        observation = cases.create_observation(
+            db, second_context, second.id, **_observation_fields(candidate.id)
+        )
+        first_id = first.id
+    finally:
+        db.close()
+
+    def override_get_db():
+        session = factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        response = TestClient(app).get(
+            f"/api/workspace/{first_id}/price-observations/{observation['id']}"
+        )
+        assert response.status_code == 404
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_price_tool_adapter_uses_scoped_case_for_policy_and_workspace(database):
+    _, factory = database
+    db = factory()
+    try:
+        workspace = _workspace(db, "ws-price-tool")
+        denied_tools = {
+            tool.__name__: tool
+            for tool in create_domain_tools(
+                db=db,
+                workspace_id=workspace.id,
+                execution_context=ExecutionContext.system(
+                    workspace.id,
+                    subject="test-agent",
+                    origin=ExecutionOrigin.AGENT_TOOL,
+                ),
+                authorization_policy=_DenyAllPolicy(),
+            )
+        }
+        with pytest.raises(AuthorizationDenied, match="negado"):
+            denied_tools["gerar_relatorio_art23"]()
+
+        cross_scope_tools = {
+            tool.__name__: tool
+            for tool in create_domain_tools(
+                db=db,
+                workspace_id=workspace.id,
+                execution_context=ExecutionContext.system(
+                    "ws-other",
+                    subject="test-agent",
+                    origin=ExecutionOrigin.AGENT_TOOL,
+                ),
+            )
+        }
+        with pytest.raises(ValueError, match="ExecutionContext"):
+            cross_scope_tools["gerar_relatorio_art23"]()
+    finally:
+        db.close()
+
+
+def test_price_tool_rejects_revision_superseded_during_pncp_expansion(
+    database, monkeypatch
+):
+    _, factory = database
+    db = factory()
+    workspace_id = "ws-price-tool-stale-expansion"
+    try:
+        workspace = _workspace(db, workspace_id)
+        referentials = ReferentialRevisionService(CandidateDecisionService())
+        context = ExecutionContext.system(
+            workspace.id,
+            subject="test-agent",
+            origin=ExecutionOrigin.AGENT_TOOL,
+        )
+        referentials.confirm_revision(
+            db, workspace.id, "rev-1", actor=context.audit_actor()
+        )
+
+        class SupersedingIngestion:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def buscar_lista_contratacoes(self, **kwargs):
+                assert db.in_transaction() is False
+                concurrent = factory()
+                try:
+                    row = concurrent.get(Workspace, workspace_id)
+                    row.criterios_json = json.dumps({"objeto": "notebook 32 GB"})
+                    concurrent.commit()
+                    ReferentialRevisionService(
+                        CandidateDecisionService()
+                    ).confirm_successor(
+                        concurrent,
+                        workspace_id,
+                        actor="system:concurrent-test@system",
+                    )
+                finally:
+                    concurrent.close()
+                return [
+                    SimpleNamespace(
+                        numero_controle_pncp="pncp-stale-expansion",
+                        title="Compra stale",
+                        description="Notebook",
+                        valorTotalHomologado=4200,
+                        valorTotalEstimado=4500,
+                        orgao_nome="Órgão teste",
+                        uf="RJ",
+                        data_publicacao_pncp=None,
+                    )
+                ]
+
+            def buscar_atas_rp(self, **kwargs):
+                return []
+
+        monkeypatch.setattr("app.domain.tools.IngestionService", SupersedingIngestion)
+        tools = {
+            tool.__name__: tool
+            for tool in create_domain_tools(
+                db=db,
+                workspace_id=workspace_id,
+                referential_revision="rev-1",
+                execution_context=context,
+            )
+        }
+
+        with pytest.raises(ValueError, match="não é a revisão ativa rev-2"):
+            tools["buscar_evidencias_preco"]("notebook")
+
+        db.expire_all()
+        assert db.get(Workspace, workspace_id).active_referential_revision == "rev-2"
+        assert (
+            db.query(WorkspaceCandidate)
+            .filter_by(
+                workspace_id=workspace_id,
+                numero_controle_pncp="pncp-stale-expansion",
+            )
+            .first()
+            is None
+        )
+    finally:
+        db.close()

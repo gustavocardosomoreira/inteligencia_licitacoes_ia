@@ -4,7 +4,7 @@ import asyncio
 import re
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
@@ -12,6 +12,10 @@ from sse_starlette.sse import EventSourceResponse
 from app.db.session import get_db
 from app.db.workspace_models import WorkspaceTurn
 from app.domain.agent_contract import AgentEventType
+from app.api.execution_dependencies import get_authorization_policy, get_execution_context
+from app.price_research import PriceResearchCases
+from app.services.price_evidence_service import PriceEvidenceService
+from app.services.report_service import ReportService
 from app.services.workspace_service import WorkspaceService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.services.turn_activity import (
@@ -29,7 +33,6 @@ from app.workspace_core import (
     ConversationCases,
     ExecutionContext,
     FrozenReportCases,
-    PermitAllAuthorizationPolicy,
     ReferentialRevisionService,
     ResearchCohortCases,
     WorkspaceLifecycleCases,
@@ -65,11 +68,6 @@ class ResearchCapabilityRequest(BaseModel):
 class EvaluateBatchRequest(BaseModel):
     candidate_ids: Optional[List[int]] = None
     limit: int = Field(default=50, ge=1, le=200)
-
-class FlagCandidateRequest(BaseModel):
-    candidate_id: int
-    user_flag: Optional[str] = Field(default=None, description="applicable, unapplicable, or null")
-
 
 class QuickViabilityRequest(BaseModel):
     candidate_id: int
@@ -183,20 +181,23 @@ def get_workspace_service(db: Session = Depends(get_db)) -> WorkspaceService:
     return WorkspaceService(ingestion_service=ingestion)
 
 
-def get_execution_context(request: Request) -> ExecutionContext:
-    """Build the current HTTP scope on the server; request bodies never define identity."""
-    return ExecutionContext.http(request.path_params.get("workspace_id"))
-
-
-def get_authorization_policy() -> AuthorizationPolicy:
-    """Compatibility policy only; this is deliberately not authentication."""
-    return PermitAllAuthorizationPolicy()
-
-
 def get_referential_service(
     service: WorkspaceService = Depends(get_workspace_service),
 ) -> ReferentialRevisionService:
     return ReferentialRevisionService(service.decision_service)
+
+
+def get_price_report_cases(
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    referentials: ReferentialRevisionService = Depends(get_referential_service),
+) -> PriceResearchCases:
+    evidence = PriceEvidenceService()
+    return PriceResearchCases(
+        evidence,
+        policy,
+        referentials,
+        reports=ReportService(price_evidence_service=evidence),
+    )
 
 
 def get_workspace_cases(
@@ -441,9 +442,6 @@ def get_workspace_candidates(
     workspace_id: str,
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
-    triagem_resultado: Optional[str] = Query(default=None, description="Filtra por MATCH, COMPLETO, PARCIAL, DISCARD"),
-    slm_tier: Optional[str] = Query(default=None, description="Deprecated alias para triagem_resultado"),
-    user_flag: Optional[str] = Query(default=None, description="Filtra por applicable, unapplicable"),
     exclude_discarded: bool = Query(default=False, description="Excluir candidatos descartados pelo Quick Discard"),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
@@ -456,8 +454,6 @@ def get_workspace_candidates(
             workspace_id,
             limit=limit,
             offset=offset,
-            triagem_resultado=triagem_resultado or slm_tier,
-            user_flag=user_flag,
             exclude_discarded=exclude_discarded,
         )
     except (AuthorizationDenied, ValueError) as exc:
@@ -890,24 +886,6 @@ def evaluate_batch(
     service: WorkspaceService = Depends(get_workspace_service)
 ):
     raise HTTPException(status_code=410, detail="Triagem automática legada aposentada")
-
-@router.post("/{workspace_id}/flag", summary="Sinalizar candidato (👍 / 👎)")
-def flag_candidate(
-    workspace_id: str,
-    req: FlagCandidateRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
-):
-    try:
-        cand = cases.flag_candidate(
-            db, context, workspace_id, req.candidate_id, req.user_flag
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        _raise_case_error(exc)
-    if not cand:
-        raise HTTPException(status_code=404, detail="Candidato não encontrado")
-    return cand
 
 @router.post("/{workspace_id}/rerank", summary="Obter candidatos na ordem natural de busca PNCP")
 def rerank_workspace(
@@ -1706,14 +1684,15 @@ class ReportExportRequest(BaseModel):
 async def report_preview(
     workspace_id: str,
     req: ReportPreviewRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: PriceResearchCases = Depends(get_price_report_cases),
 ):
-    from app.services.report_service import ReportService
-    service = ReportService()
     try:
-        data = await service.obter_dados_relatorio_consolidado(
-            db=db,
-            workspace_id=workspace_id,
+        return await cases.consolidated_report(
+            db,
+            context,
+            workspace_id,
             candidate_ids=req.candidate_ids,
             metrica_ref=req.metrica_referencia,
             observacoes_usuario=req.observacoes_usuario,
@@ -1724,24 +1703,26 @@ async def report_preview(
             objective_threshold=req.objective_threshold,
             objective_referential_revision=req.objective_referential_revision,
         )
-        return data
+    except AuthorizationDenied as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=404, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erro ao gerar prévia do relatório: {e}")
+        raise HTTPException(status_code=500, detail=f"Erro ao gerar prévia do relatório: {e}") from e
 
 @router.post("/{workspace_id}/relatorio/export", summary="Exportar o Relatório Consolidado (Excel .xlsx 3 abas, PDF ou JSON)")
 async def report_export(
     workspace_id: str,
     req: ReportExportRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: PriceResearchCases = Depends(get_price_report_cases),
 ):
-    from app.services.report_service import ReportService
-    service = ReportService()
     try:
-        data = await service.obter_dados_relatorio_consolidado(
-            db=db,
-            workspace_id=workspace_id,
+        data = await cases.consolidated_report(
+            db,
+            context,
+            workspace_id,
             candidate_ids=req.candidate_ids,
             metrica_ref=req.metrica_referencia,
             observacoes_usuario=req.observacoes_usuario,
@@ -1752,37 +1733,22 @@ async def report_export(
             objective_threshold=req.objective_threshold,
             objective_referential_revision=req.objective_referential_revision,
         )
-        fmt = (req.format or "excel").lower()
-
-        if fmt == "excel":
-            excel_stream = service.gerar_planilha_excel(data)
-            filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.xlsx"
-            return Response(
-                content=excel_stream.getvalue(),
-                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                headers={"Content-Disposition": f'attachment; filename="{filename}"'}
-            )
-        elif fmt == "pdf":
-            pdf_stream = service.gerar_relatorio_pdf(data)
-            filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.pdf"
-            return Response(
-                content=pdf_stream.getvalue(),
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'attachment; filename="{filename}"'}
-            )
-        elif fmt == "json":
-            json_bytes = json.dumps(data, ensure_ascii=False, indent=2, default=str).encode("utf-8")
-            filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.json"
-            return Response(
-                content=json_bytes,
-                media_type="application/json",
-                headers={"Content-Disposition": f'attachment; filename="{filename}"'}
-            )
-        else:
-            raise HTTPException(status_code=400, detail=f"Formato de exportação '{req.format}' inválido. Use excel, pdf ou json.")
+        content, media_type, extension = cases.render_report_export(
+            context, workspace_id, data, req.format
+        )
+        filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.{extension}"
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except AuthorizationDenied as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        if "Formato de exportação" in str(e):
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        raise HTTPException(status_code=404, detail=str(e)) from e
     except Exception as e:
         logger.exception("Erro ao exportar relatorio:")
-        raise HTTPException(status_code=500, detail=f"Erro ao exportar relatório: {e}")
+        raise HTTPException(status_code=500, detail=f"Erro ao exportar relatório: {e}") from e
 

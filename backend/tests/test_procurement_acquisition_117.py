@@ -1,5 +1,6 @@
 import threading
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,6 +12,7 @@ from app.integrations.pncp import PNCPClient
 from app.procurement import (
     ExecutionClass,
     ProcurementAcquisition,
+    ProcurementDiscovery,
     ResourceKind,
     ResourceRef,
     ResourceState,
@@ -54,6 +56,76 @@ def sessions(tmp_path):
     )
     Base.metadata.create_all(bind=engine)
     return sessionmaker(bind=engine)
+
+
+def test_procurement_discovery_owns_search_options_and_normalization():
+    calls = []
+
+    class FakeIngestion:
+        def buscar_lista_contratacoes(self, **kwargs):
+            calls.append(("contracts", kwargs))
+            return [
+                SimpleNamespace(
+                    numero_controle_pncp="pncp-contract",
+                    title="Notebook",
+                    description="Notebook 16 GB",
+                    valorTotalEstimado=4500,
+                    valorTotalHomologado=4200,
+                    orgao_nome="Órgão teste",
+                    uf="RJ",
+                    data_publicacao_pncp=None,
+                )
+            ]
+
+        def buscar_atas_rp(self, **kwargs):
+            calls.append(("atas", kwargs))
+            return [
+                SimpleNamespace(
+                    numero_controle_pncp_ata="pncp-ata",
+                    numero_ata="1/2026",
+                    objeto="Notebook",
+                    valor_estimado=4400,
+                    valor_homologado=4100,
+                    orgao_nome="Órgão teste",
+                    uf="RJ",
+                    permite_adesao=True,
+                    situacao="vigente",
+                )
+            ]
+
+    discovery = ProcurementDiscovery(FakeIngestion())
+
+    contracts = discovery.search_contracts(
+        term="notebook", max_results=7, status="encerradas"
+    )
+    discovery.search_atas(term="notebook", max_results=5)
+    atas = discovery.search_atas(
+        term="notebook", max_results=5, only_current=False
+    )
+
+    assert calls == [
+        (
+            "contracts",
+            {
+                "termo_busca": "notebook",
+                "max_resultados": 7,
+                "status": "encerradas",
+            },
+        ),
+        ("atas", {"palavra_chave": "notebook", "tamanho_pagina": 5}),
+        (
+            "atas",
+            {
+                "palavra_chave": "notebook",
+                "tamanho_pagina": 5,
+                "somente_vigentes": False,
+            },
+        ),
+    ]
+    assert contracts[0]["numero_controle_pncp"] == "pncp-contract"
+    assert contracts[0]["valor_homologado"] == 4200
+    assert atas[0]["numero_controle_pncp"] == "pncp-ata"
+    assert atas[0]["tipo_documento"] == "ata"
 
 
 def test_cold_and_warm_cache_keep_metadata_and_items_separate(sessions):
@@ -303,6 +375,29 @@ def test_shared_pncp_client_cooldown_gate_uses_fake_clock():
 
     assert client._request_with_retry(session, "GET", "https://example.test") is response
     assert sleeps == [2.5]
+    session.request.assert_called_once()
+
+
+def test_pncp_cooldown_is_shared_across_client_instances():
+    monotonic = [20.0]
+    sleeps = []
+
+    def clock():
+        return monotonic[0]
+
+    def sleeper(seconds):
+        sleeps.append(seconds)
+        monotonic[0] += seconds
+
+    first = PNCPClient(clock=clock, sleeper=sleeper)
+    second = PNCPClient(clock=clock, sleeper=sleeper)
+    first._extend_cooldown(1.75)
+    response = MagicMock(status_code=200)
+    session = MagicMock()
+    session.request.return_value = response
+
+    assert second._request_with_retry(session, "GET", "https://example.test") is response
+    assert sleeps == [1.75]
     session.request.assert_called_once()
 
 

@@ -82,6 +82,15 @@ class WorkspaceService:
                 workspace_id
             ),
         )
+        from app.workspace_core.cases import WorkspaceLifecycleCases
+        from app.workspace_core.execution import PermitAllAuthorizationPolicy
+        from app.workspace_core.referential import ReferentialRevisionService
+
+        self._workspace_lifecycle_cases = WorkspaceLifecycleCases(
+            self._workspace_core,
+            PermitAllAuthorizationPolicy(),
+            ReferentialRevisionService(self._decision_service),
+        )
 
     @property
     def decision_service(self) -> CandidateDecisionService:
@@ -1161,10 +1170,13 @@ class WorkspaceService:
         estimated_value_min: Optional[float] = None,
         estimated_value_max: Optional[float] = None,
     ) -> Workspace:
-        return self._workspace_core.create_workspace(
+        from app.workspace_core.execution import ExecutionContext
+
+        return self._workspace_lifecycle_cases.create(
             db,
-            descricao_necessidade,
-            criterios,
+            ExecutionContext.system(subject="workspace-service-compat"),
+            descricao_necessidade=descricao_necessidade,
+            criterios=criterios,
             max_pncp_results=max_pncp_results,
             tipo_busca=tipo_busca,
             estimated_value_min=estimated_value_min,
@@ -1448,9 +1460,6 @@ class WorkspaceService:
         workspace_id: str,
         limit: int = 50,
         offset: int = 0,
-        triagem_resultado: Optional[str] = None,
-        slm_tier: Optional[str] = None,
-        user_flag: Optional[str] = None,
         exclude_discarded: bool = False,
     ) -> List[WorkspaceCandidate]:
         return self._workspace_core.get_candidates(
@@ -1458,9 +1467,6 @@ class WorkspaceService:
             workspace_id,
             limit=limit,
             offset=offset,
-            triagem_resultado=triagem_resultado,
-            slm_tier=slm_tier,
-            user_flag=user_flag,
             exclude_discarded=exclude_discarded,
         )
 
@@ -1471,17 +1477,6 @@ class WorkspaceService:
         new_criterios: Dict[str, Any],
     ) -> Optional[Workspace]:
         return self._workspace_core.update_criteria(db, workspace_id, new_criterios)
-
-    def flag_candidate(
-        self,
-        db: Session,
-        workspace_id: str,
-        candidate_id: int,
-        user_flag: Optional[str],
-    ) -> Optional[WorkspaceCandidate]:
-        return self._workspace_core.flag_candidate(
-            db, workspace_id, candidate_id, user_flag
-        )
 
     def rerank_workspace(self, db: Session, workspace_id: str) -> List[WorkspaceCandidate]:
         return self._workspace_core.rerank_workspace(db, workspace_id)

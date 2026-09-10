@@ -195,6 +195,43 @@ def test_successor_confirmation_requires_a_changed_referential_snapshot(db_sessi
     ] == ["rev-1"]
 
 
+def test_workspace_creation_releases_transaction_before_procurement_discovery(db_session):
+    decisions = CandidateDecisionService()
+    service = WorkspaceService(decision_service=decisions)
+    referentials = ReferentialRevisionService(decisions)
+    observed = {}
+
+    class FakeDiscovery:
+        def discover(self, **kwargs):
+            observed["in_transaction"] = db_session.in_transaction()
+            observed["search_terms"] = kwargs["search_terms"]
+            return []
+
+    cases = WorkspaceLifecycleCases(
+        service.workspace_core,
+        PermitAllAuthorizationPolicy(),
+        referentials,
+        discovery=FakeDiscovery(),
+    )
+
+    workspace = cases.create(
+        db_session,
+        ExecutionContext.http(),
+        descricao_necessidade="Aquisição de servidores",
+        criterios={"objeto": "servidores", "sinonimos_tecnicos": ["rack"]},
+        max_pncp_results=10,
+        tipo_busca="editais",
+    )
+
+    assert observed == {
+        "in_transaction": False,
+        "search_terms": ["servidores", "rack"],
+    }
+    assert workspace.status == "ready"
+    assert workspace.total_candidates == 0
+    assert workspace.active_referential_revision == "rev-1"
+
+
 def test_context_actor_is_server_derived_and_client_actor_remains_untrusted(db_session):
     _, _, decisions, _, _, _, _ = _cases()
     workspace = _workspace(db_session, "ws-actor")

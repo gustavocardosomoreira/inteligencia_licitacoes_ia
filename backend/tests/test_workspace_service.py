@@ -92,7 +92,7 @@ def test_create_workspace_quick_discard_stays_separate_from_semantic_triage(db_s
     assert state is not None
     assert state.quick_viability == "discarded"
     assert state.quick_viability_reason
-    assert candidate.triagem_resultado is None
+    assert service.get_candidates(db_session, ws.id, exclude_discarded=True) == []
 
 def test_save_workspace_chat_history_rejects_invalid_sdk_identity(db_session, mock_ingestion):
     service = WorkspaceService(ingestion_service=mock_ingestion)
@@ -113,30 +113,6 @@ def test_save_workspace_chat_history_rejects_invalid_sdk_identity(db_session, mo
         )
 
     assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id is None
-
-def test_flag_candidate_and_active_learning(db_session, mock_ingestion):
-    service = WorkspaceService(ingestion_service=mock_ingestion)
-    
-    ws = service.create_workspace(
-        db=db_session,
-        descricao_necessidade="Água mineral",
-        criterios={"objeto": "água mineral"},
-        max_pncp_results=10
-    )
-
-    candidates = service.get_candidates(db_session, ws.id)
-    first_cand = candidates[0]
-
-    # Flag first candidate as applicable
-    updated = service.flag_candidate(db_session, ws.id, first_cand.id, "applicable")
-    assert updated.user_flag == "applicable"
-
-    # The directory remains complete; the recognized legacy flag only affects focus priority.
-    directory = service.get_candidates(db_session, ws.id, user_flag="applicable")
-    focus = service.decision_service.get_focus_queue(db_session, ws.id)
-    assert len(directory) == 2
-    assert focus[0].id == first_cand.id
-
 
 def test_candidate_directory_keeps_user_exclusion_visible_while_focus_queue_omits_it(
     db_session, mock_ingestion
@@ -167,6 +143,7 @@ def test_candidate_directory_keeps_user_exclusion_visible_while_focus_queue_omit
     assert excluded_id in visible_ids
     assert len(visible_ids) == 2
     assert excluded_id not in focus_ids
+
 
 def test_update_criteria(db_session, mock_ingestion):
     service = WorkspaceService(ingestion_service=mock_ingestion)

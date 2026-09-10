@@ -1,6 +1,6 @@
 # Backend modular refactor
 
-Status: ready-for-agent. Architecture aligned with the user on 2026-09-08; ticket breakdown pending review.
+Status: ready-for-agent. Architecture aligned with the user on 2026-09-08; legacy pre-triage persistence policy superseded by the user on 2026-09-09.
 
 Tracker: https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/115
 
@@ -14,7 +14,7 @@ The immediate need is a dependable shared foundation for the existing Pesquisa d
 
 Refactor incrementally into one deployable modular backend. Keep a temporary compatibility facade while moving real behavior into Workspace Core, Procurement/PNCP, Price Research and the existing Agent Runtime. Use cohesive application cases for UI, tool and scheduler entry points. Each case obtains workspace scope and delegates to modules that own their invariants.
 
-Remove the abandoned pre-triage behavior end to end. Preserve deterministic quick viability, reversible user disposition, broad candidate discovery, verified evidence, current interaction contracts and all stored research data. Share PNCP acquisition and cache behavior while retaining separate foreground and background scheduling policies. Record future capabilities without building placeholder abstractions.
+Remove the abandoned pre-triage behavior end to end. Preserve deterministic quick viability, reversible canonical user disposition, broad candidate discovery, verified evidence, current interaction contracts and supported research data. Retired pre-triage fields and compatibility projections are not part of the target application or target database. Share PNCP acquisition and cache behavior while retaining separate foreground and background scheduling policies. Record future capabilities without building placeholder abstractions.
 
 ## User Stories
 
@@ -42,7 +42,7 @@ Remove the abandoned pre-triage behavior end to end. Preserve deterministic quic
 22. As a future administrator, I want a common execution-context seam for access decisions, so that authentication and membership can later be enforced consistently.
 23. As an operator, I want request-body actor labels distinguished from trusted identity, so that current audit metadata is not mistaken for implemented access control.
 24. As a maintainer, I want business rules exercised through stable module interfaces, so that internal refactors do not require rewriting implementation-shaped tests.
-25. As an operator, I want incremental, data-preserving migration in a non-main branch, so that existing databases, credentials and unrelated work remain intact.
+25. As an operator, I want incremental migration in a non-main branch that preserves supported research, credentials and unrelated work while allowing obsolete pre-triage state to be removed from the target database.
 26. As a maintainer, I want a verifiable end to the temporary facade, so that incremental migration does not leave two permanent architectures.
 27. As a maintainer, I want the later Candidate Dossier to consume shared source acquisition, so that its dedicated spec can focus on canonical composition and bounded projections.
 28. As a researcher, I want a Workspace to remain valid when I use only Price Research, so that the flexible lifecycle does not complicate the common pure case.
@@ -80,23 +80,17 @@ Remove the abandoned pre-triage behavior end to end. Preserve deterministic quic
 - Distinguish contratação metadata/items, related ata/contrato entities and each entity's files in the cache contract. Existing ambiguous cache values are treated as unverified and safely refreshed or projected only when their shape is proven. Any persistent schema/version expansion is additive; no truncation or destructive data migration.
 - Deduplicate discoveries by PNCP identity and preserve canonical natural ordering. Catalog matches remain positive-only discovery signals, never eligibility evidence or negative gates.
 
-### Retire abandoned behavior and preserve data
+### Retire abandoned behavior and remove its persistence contract
 
 - Remove first-party UI state/actions, automatic triggers, routes and runtime callers for legacy light-LLM triage, evaluate-batch, blended-score reranking and the superseded LangGraph research workflow. Remove dormant pre-triage-only implementations when no valid consumers remain. Preserve unrelated provider configuration and supported AGY routes mounted in the same routers.
 - Removed legacy commands must return an explicit unsupported/retired outcome if a transitional route remains; they must never report success or execute the old behavior. Other supported response contracts remain compatible.
-- Preserve stored legacy columns and historical classifications as non-authoritative data through this refactor. Do not drop columns or rewrite old machine outcomes into current user decisions. Explicit stored user actions may be translated by a documented, idempotent compatibility mapping; newer canonical decisions take precedence and ambiguous records remain visible without automatic exclusion.
+- Do not preserve retired pre-triage columns, flags or read-time compatibility projections as part of the target application contract. During the incremental migration they may exist only while still required by an unmigrated first-party caller; #122 removes them once #121 has migrated the remaining runtime/scheduler callers.
+- The target schema must remove pre-triage-only state, including `Workspace.auto_triage_enabled` and the retired `WorkspaceCandidate` fields `blended_rank`, `triagem_resultado`, `triagem_justificativa`, `triagem_avaliado_em`, `user_flag` and `user_flag_at`, together with obsolete indexes/factories that exist only for that pipeline. Canonical `CandidateDecisionState` and revision-aware research results remain the supported decision/history model.
+- A development database recreation is acceptable during the final #122 cleanup if that is the safest way to establish the clean target schema. It is not required when a clean migration is straightforward. Railway production remains immutable and is never reset by this refactor.
 
-### Legacy user-action compatibility mapping
+### Canonical user disposition
 
-The compatibility projection for persisted `WorkspaceCandidate.user_flag` is read-only and idempotent. It does not write a `CandidateDecisionState` merely because an old record is read:
-
-| Persisted legacy `user_flag` | Effective disposition while no explicit canonical disposition exists |
-| --- | --- |
-| `applicable`, `prioritized` | `prioritized` |
-| `unapplicable`, `excluded` | `excluded` |
-| null, blank, or any other/ambiguous value | `neutral` |
-
-Once a canonical disposition has been explicitly recorded, it takes precedence over this projection, including when it reintroduces a historically excluded candidate. Legacy machine fields such as `triagem_resultado`, triage scores and `blended_rank` never participate in this mapping and remain historical evidence only.
+`CandidateDecisionState.user_disposition` is the only supported user prioritization/exclusion state in the target application. Retired `WorkspaceCandidate.user_flag` values are not projected into canonical decisions in the new application/database and do not influence directory ordering, focus selection, reports, statistics or UI defaults.
 - Quick viability stays deterministic, advisory and non-terminal. It is not a report-eligibility predicate and does not restore blended ranking. Semantic assessment can remain an explicit revisioned research result; it is no longer a mandatory automatic pre-triage stage. Legacy triage flags and scores do not feed current queue selection, counts or statistics.
 - Preserve lightweight grounded extraction workers, document retrieval/RAG strategies and current supported inference. The removal concerns the abandoned pipeline, not model size as a general capability.
 
@@ -114,7 +108,7 @@ Once a canonical disposition has been explicitly recorded, it takes precedence o
 - WorkspaceService is frozen as a transitional facade. Migrated methods only delegate. Migrate all supported first-party endpoints, tools and scheduler consumers, then remove the facade and unused factories/imports. No live or test caller may require the old implementation at completion.
 - Candidate Dossier remains a canonical focused record; this refactor does not implement its dedicated assembler, expand obter_detalhes_candidato, or unify all Focus Packet/tool projections. Both existing paths may consume the new acquisition interface while keeping their supported response shapes. No independent dossier store is added.
 - Benchmarking remains disabled as currently documented. Preserve its distinct planned evidence and completion semantics; no placeholder is promoted to production.
-- Update active docs and prompts to distinguish retained advisory assessments from the removed pre-triage stage. Historical research is preserved and labelled historical. The final Wave handoff remains owned by the original conversation.
+- Update active docs and prompts to distinguish retained advisory assessments from the removed pre-triage stage. Supported revision-aware research history is preserved; retired pre-triage persistence is removed at migration exit. The final Wave handoff remains owned by the original conversation.
 
 ## Testing Decisions
 
@@ -126,7 +120,7 @@ Once a canonical disposition has been explicitly recorded, it takes precedence o
 - Price coverage: immutable observations; revisioned comparability; unchanged 5/3 and homologated-first policy; report sample reproducibility; legacy card estimates excluded; stale in-flight results not approved under a new revision.
 - Runtime coverage: established AgentProtocol, normalized events, streaming, durable conversations, checkpoints, cancellation, trajectory attribution and provider retry behavior. Reuse existing Wave regression cases without executing optional expensive live scenarios by default.
 - Authorization seam coverage: inject a denying policy and exercise HTTP, agent tool and background entry points; each rejects before reading/writing the scoped resource. Current production availability is not represented as real authentication.
-- Retirement coverage: old stored flags cannot trigger a model call, reorder the directory or alter evidence; removed first-party frontend actions disappear; legacy routes no longer execute old behavior; supported provider/configuration routes still work.
+- Retirement coverage: no supported first-party path reads or writes retired pre-triage fields; removed first-party frontend actions disappear; legacy routes no longer execute old behavior; the final target schema contains no pre-triage-only columns/indexes; supported provider/configuration routes still work.
 - Add narrow architecture checks for forbidden cross-module imports/direct transports and facade consumers. Pair these with behavioral tests; file layout alone is not evidence of correctness.
 - Prior art: current workspace integration/decision tests, file enrichment and metadata scheduler tests, fetch/cache tests, price evidence/report tests, document/archive tests, frontend workspace store/card/report tests and AGY/RouterLLM/Wave tests.
 - Run targeted suites per slice, frontend lint/build when touched, then the full applicable local backend/frontend suites and standards/spec review once at integration. Record pre-existing/environment-dependent failures separately. Existing 62-test acquisition/decision baseline is historical evidence and must not be presented as validation of this refactor.
@@ -136,7 +130,7 @@ Once a canonical disposition has been explicitly recorded, it takes precedence o
 - Candidate Dossier / obter_detalhes_candidato dedicated spec and feature expansion; final Wave handoff update.
 - Implementing Benchmarking, new Deep Analysis modes, alternative agent orchestration or inference-provider features.
 - Full authentication, authorization product policy, tenant data migrations or permission-management UI.
-- PostgreSQL/SQLite migration, destructive cache resets, rewriting historical research or deleting stored provider credentials.
+- General PostgreSQL/SQLite platform migration, destructive cache resets, rewriting supported revision-aware research or deleting stored provider credentials. A scoped development-database recreation solely to establish the #122 clean target schema is explicitly allowed if needed.
 - Microservices, new queues/brokers, generic CQRS/event sourcing or speculative plugin frameworks.
 - Mutating main, production Railway, unrelated worktrees, or infrastructure/resource/billing configuration.
 

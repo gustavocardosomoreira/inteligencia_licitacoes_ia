@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
@@ -59,6 +58,7 @@ class WorkspaceCoreService:
         estimated_value_min: Optional[float] = None,
         estimated_value_max: Optional[float] = None,
     ) -> Workspace:
+        """Create only durable Workspace state; remote discovery is an application-case concern."""
         criterios = dict(criterios or {})
         if not criterios.get("objeto"):
             criterios["objeto"] = descricao_necessidade
@@ -74,118 +74,38 @@ class WorkspaceCoreService:
         )
         db.add(workspace)
         db.commit()
-        db.refresh(workspace)
+        return workspace
 
-        termo_busca = criterios.get("objeto") or descricao_necessidade
-        sinonimos = criterios.get("sinonimos_tecnicos", [])
-        search_terms = [termo_busca] + [
-            item for item in sinonimos if item and item != termo_busca
-        ][:3]
-        ingestion = self.get_ingestion_service(db)
-        raw_by_identity: dict[str, dict[str, Any]] = {}
-        limit_per_term = min(100, max_pncp_results)
+    def persist_discovered_candidates(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidates: Sequence[dict[str, Any]],
+        *,
+        descricao_necessidade: str,
+    ) -> Workspace:
+        """Persist a Procurement-owned discovery result after revalidating workspace scope."""
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace is None:
+            raise ValueError(f"Workspace {workspace_id} não encontrado")
 
-        def ata_payload(ata: Any) -> dict[str, Any]:
-            return {
-                "numero_controle_pncp": ata.numero_controle_pncp_ata,
-                "title": f"Ata {ata.numero_ata or ''}",
-                "description": ata.objeto,
-                "valor_estimado": ata.valor_estimado,
-                "valor_homologado": ata.valor_homologado,
-                "sigiloso": False,
-                "orgao_nome": ata.orgao_nome,
-                "uf": ata.uf,
-                "data_publicacao": getattr(ata, "data_publicacao_pncp", None),
-                "tipo_documento": "ata",
-                "permite_adesao": ata.permite_adesao,
-                "data_encerramento_proposta": None,
-                "tem_resultado": True,
-                "situacao": ata.situacao,
-            }
-
-        def edital_payload(edital: Any) -> dict[str, Any]:
-            return {
-                "numero_controle_pncp": edital.numero_controle_pncp,
-                "title": edital.title,
-                "description": edital.description,
-                "valor_estimado": edital.valorTotalEstimado,
-                "valor_homologado": edital.valorTotalHomologado,
-                "sigiloso": getattr(edital, "sigiloso", False),
-                "orgao_nome": edital.orgao_nome,
-                "uf": edital.uf,
-                "data_publicacao": edital.data_publicacao_pncp,
-                "tipo_documento": "edital",
-                "permite_adesao": None,
-                "data_encerramento_proposta": getattr(
-                    edital, "data_encerramento_proposta", None
-                ),
-                "tem_resultado": getattr(edital, "existe_resultado", False),
-                "situacao": getattr(edital, "situacao", None),
-            }
-
-        for term in search_terms:
-            if len(raw_by_identity) >= max_pncp_results:
-                break
-            try:
-                if tipo_busca in ("editais", "ambos"):
-                    for edital in ingestion.buscar_lista_contratacoes(
-                        termo_busca=term, max_resultados=limit_per_term
-                    ):
-                        raw_by_identity.setdefault(
-                            edital.numero_controle_pncp, edital_payload(edital)
-                        )
-                if tipo_busca in ("atas", "ambos"):
-                    for ata in ingestion.buscar_atas_rp(
-                        palavra_chave=term, tamanho_pagina=limit_per_term
-                    ):
-                        raw_by_identity.setdefault(
-                            ata.numero_controle_pncp, ata_payload(ata)
-                        )
-            except Exception as exc:
-                logger.error("Error searching for term '%s': %s", term, exc)
-
-        if not raw_by_identity:
-            stop_words = {
-                "compra",
-                "contratacao",
-                "empresa",
-                "especializada",
-                "prestacao",
-                "servicos",
-                "para",
-                "festa",
-                "cidade",
-                "estado",
-                "orgao",
-                "municipio",
-                "aquisicao",
-                "projeto",
-                "fornecimento",
-            }
-            words = [
-                word.lower()
-                for word in re.findall(
-                    r"\b[a-zA-ZáéíóúãõâêîôûçÁÉÍÓÚÃÕÂÊÎÔÛÇ]{4,}\b",
-                    termo_busca,
-                )
-                if word.lower() not in stop_words
-            ]
-            for keyword in words:
-                try:
-                    for edital in ingestion.buscar_lista_contratacoes(
-                        termo_busca=keyword, max_resultados=limit_per_term
-                    ):
-                        raw_by_identity.setdefault(
-                            edital.numero_controle_pncp, edital_payload(edital)
-                        )
-                        if len(raw_by_identity) >= max_pncp_results:
-                            break
-                except Exception as exc:
-                    logger.error("Error in keyword fallback '%s': %s", keyword, exc)
-
-        candidates = list(raw_by_identity.values())[:max_pncp_results]
-        for index, payload in enumerate(candidates):
-            rank = index + 1
+        existing_identities = {
+            identity
+            for (identity,) in (
+                db.query(WorkspaceCandidate.numero_controle_pncp)
+                .filter_by(workspace_id=workspace_id)
+                .all()
+            )
+            if identity
+        }
+        next_rank = len(existing_identities) + 1
+        for payload in candidates:
+            identity = payload.get("numero_controle_pncp")
+            if not identity or identity in existing_identities:
+                continue
+            rank = next_rank
+            next_rank += 1
+            existing_identities.add(identity)
             db.add(
                 WorkspaceCandidate(
                     workspace_id=workspace.id,
@@ -243,9 +163,9 @@ class WorkspaceCoreService:
             logger.info(
                 "Quick Viability: %s/%s candidatos receberam sinal consultivo de atenção",
                 attention_count,
-                len(candidates),
+                len(persisted_candidates),
             )
-        workspace.total_candidates = len(candidates)
+        workspace.total_candidates = len(persisted_candidates)
         workspace.status = "ready"
         db.commit()
         db.refresh(workspace)
@@ -255,28 +175,155 @@ class WorkspaceCoreService:
     def get_workspace(db: Session, workspace_id: str) -> Optional[Workspace]:
         return db.query(Workspace).filter_by(id=workspace_id).first()
 
+    def get_candidate_projection(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> Optional[Dict[str, Any]]:
+        """Return the Workspace-owned fields needed by another application case."""
+        candidate = (
+            db.query(WorkspaceCandidate)
+            .filter_by(id=candidate_id, workspace_id=workspace_id)
+            .first()
+        )
+        if candidate is None:
+            return None
+        return {
+            "id": candidate.id,
+            "workspace_id": candidate.workspace_id,
+            "numero_controle_pncp": candidate.numero_controle_pncp,
+            "title": candidate.title,
+            "orgao_nome": candidate.orgao_nome,
+            "uf": candidate.uf,
+            "valor_estimado": candidate.valor_estimado,
+            "valor_homologado": candidate.valor_homologado,
+            "data_publicacao": candidate.data_publicacao,
+        }
+
+    def upsert_candidate_discoveries(
+        self,
+        db: Session,
+        workspace_id: str,
+        records: Sequence[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Persist mode-neutral candidate membership from normalized source facts."""
+        if self.get_workspace(db, workspace_id) is None:
+            raise ValueError(f"Workspace {workspace_id} não encontrado")
+        existing = {
+            row.numero_controle_pncp: row
+            for row in db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id)
+            .all()
+        }
+        projections: List[Dict[str, Any]] = []
+        new_rows: List[WorkspaceCandidate] = []
+        for record in records:
+            identity = str(record.get("numero_controle_pncp") or "").strip()
+            if not identity:
+                continue
+            row = existing.get(identity)
+            is_new = row is None
+            if row is None:
+                row = WorkspaceCandidate(
+                    workspace_id=workspace_id,
+                    numero_controle_pncp=identity,
+                    title=record.get("title") or identity,
+                    description=record.get("description"),
+                    valor_estimado=record.get("valor_estimado"),
+                    valor_homologado=record.get("valor_homologado"),
+                    sigiloso=bool(record.get("sigiloso") or False),
+                    orgao_nome=record.get("orgao_nome"),
+                    uf=record.get("uf"),
+                    data_publicacao=record.get("data_publicacao"),
+                    tipo_documento=record.get("tipo_documento") or "edital",
+                    permite_adesao=record.get("permite_adesao"),
+                    data_encerramento_proposta=record.get("data_encerramento_proposta"),
+                    tem_resultado=bool(record.get("tem_resultado") or False),
+                )
+                db.add(row)
+                existing[identity] = row
+                new_rows.append(row)
+            projections.append({"row": row, "new_candidate": is_new})
+
+        if new_rows:
+            db.commit()
+            for row in new_rows:
+                db.refresh(row)
+
+        return [
+            {
+                "candidate_id": item["row"].id,
+                "numero_controle_pncp": item["row"].numero_controle_pncp,
+                "title": item["row"].title,
+                "orgao_nome": item["row"].orgao_nome,
+                "uf": item["row"].uf,
+                "valor_estimado": item["row"].valor_estimado,
+                "valor_homologado": item["row"].valor_homologado,
+                "data_publicacao": item["row"].data_publicacao,
+                "new_candidate": item["new_candidate"],
+            }
+            for item in projections
+        ]
+
+    def append_candidate_extraction(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+        extraction: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Update the legacy extraction cache while Workspace Core owns the row."""
+        candidate = (
+            db.query(WorkspaceCandidate)
+            .filter_by(id=candidate_id, workspace_id=workspace_id)
+            .first()
+        )
+        if candidate is None:
+            return None
+        try:
+            existing = json.loads(candidate.extracoes_json) if candidate.extracoes_json else []
+            if not isinstance(existing, list):
+                existing = [existing]
+        except (TypeError, ValueError):
+            existing = []
+        existing.append(extraction)
+        candidate.extracoes_json = json.dumps(existing, ensure_ascii=False)
+        db.commit()
+        db.refresh(candidate)
+        return self.get_candidate_projection(db, workspace_id, candidate_id)
+
     def get_candidates(
         self,
         db: Session,
         workspace_id: str,
         limit: int = 50,
         offset: int = 0,
-        triagem_resultado: Optional[str] = None,
-        slm_tier: Optional[str] = None,
-        user_flag: Optional[str] = None,
         exclude_discarded: bool = False,
     ) -> List[WorkspaceCandidate]:
-        return (
+        candidates = (
             db.query(WorkspaceCandidate)
             .filter_by(workspace_id=workspace_id)
             .order_by(
                 WorkspaceCandidate.es_rank.asc().nullslast(),
                 WorkspaceCandidate.id.asc(),
             )
-            .offset(offset)
-            .limit(limit)
             .all()
         )
+        states = {
+            state.candidate_id: state
+            for state in self._decisions.list_states(db, workspace_id)
+        }
+
+        if exclude_discarded:
+            candidates = [
+                candidate
+                for candidate in candidates
+                if states.get(candidate.id) is None
+                or states[candidate.id].quick_viability != "discarded"
+            ]
+
+        return candidates[offset : offset + limit]
 
     def update_criteria(
         self, db: Session, workspace_id: str, new_criterios: Dict[str, Any]
@@ -289,27 +336,6 @@ class WorkspaceCoreService:
         self.rerank_workspace(db, workspace_id)
         db.refresh(workspace)
         return workspace
-
-    def flag_candidate(
-        self,
-        db: Session,
-        workspace_id: str,
-        candidate_id: int,
-        user_flag: Optional[str],
-    ) -> Optional[WorkspaceCandidate]:
-        candidate = (
-            db.query(WorkspaceCandidate)
-            .filter_by(id=candidate_id, workspace_id=workspace_id)
-            .first()
-        )
-        if candidate is None:
-            return None
-        candidate.user_flag = user_flag
-        candidate.user_flag_at = datetime.now(timezone.utc) if user_flag else None
-        db.commit()
-        self.rerank_workspace(db, workspace_id)
-        db.refresh(candidate)
-        return candidate
 
     def rerank_workspace(
         self, db: Session, workspace_id: str

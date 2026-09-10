@@ -1,0 +1,1102 @@
+"""Scoped application cases for revision-aware Price Research."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Optional, Protocol, Sequence
+
+from sqlalchemy.orm import Session
+
+from app.procurement.discovery import ProcurementDiscovery
+from app.services.price_evidence_service import PriceEvidenceService
+from app.workspace_core.execution import AuthorizationPolicy, ExecutionContext
+from app.workspace_core.referential import ReferentialRevisionService
+from app.workspace_core.service import WorkspaceCoreService
+
+
+class _ReportGateway(Protocol):
+    async def obter_dados_relatorio_consolidado(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    def gerar_planilha_excel(self, dados: dict[str, Any]) -> Any: ...
+
+    def gerar_relatorio_pdf(self, dados: dict[str, Any]) -> Any: ...
+
+
+class PriceResearchCases:
+    """Coordinate scope/revision checks around the existing price-evidence module."""
+
+    def __init__(
+        self,
+        evidence: PriceEvidenceService,
+        policy: AuthorizationPolicy,
+        referentials: ReferentialRevisionService,
+        *,
+        reports: Optional[_ReportGateway] = None,
+        discovery: Optional[ProcurementDiscovery] = None,
+        workspace_core: Optional[WorkspaceCoreService] = None,
+    ) -> None:
+        self._evidence = evidence
+        self._policy = policy
+        self._referentials = referentials
+        self._reports = reports
+        self._discovery = discovery
+        self._workspace_core = workspace_core
+
+    @property
+    def policy(self):
+        return self._evidence.policy
+
+    def _authorize(
+        self,
+        context: ExecutionContext,
+        *,
+        action: str,
+        workspace_id: str,
+        resource_kind: Optional[str] = None,
+        resource_id: Optional[str] = None,
+    ) -> None:
+        if context.workspace_id is not None and context.workspace_id != workspace_id:
+            raise ValueError("ExecutionContext não corresponde ao workspace solicitado")
+        self._policy.authorize(
+            context,
+            action=action,
+            workspace_id=workspace_id,
+            resource_kind=resource_kind,
+            resource_id=resource_id,
+        )
+
+    def revalidate_scope(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        action: str = "price_research.access",
+    ) -> None:
+        self._authorize(context, action=action, workspace_id=workspace_id)
+        self._evidence._workspace(db, workspace_id)
+
+    def authorize_scope(
+        self,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        action: str = "price_research.access",
+    ) -> None:
+        """Authorize a scoped adapter before it performs its own child lookup."""
+        self._authorize(context, action=action, workspace_id=workspace_id)
+
+    def _require_workflow_dependencies(
+        self,
+    ) -> tuple[ProcurementDiscovery, WorkspaceCoreService]:
+        if self._discovery is None or self._workspace_core is None:
+            raise RuntimeError("Dependências do workflow de Price Research não configuradas")
+        return self._discovery, self._workspace_core
+
+    def _after_external_wait(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        action: str,
+        referential_revision: Optional[str],
+    ) -> None:
+        if db.in_transaction():
+            db.rollback()
+        db.expire_all()
+        self.revalidate_scope(db, context, workspace_id, action=action)
+        if referential_revision:
+            self.require_active_revision(
+                db, context, workspace_id, referential_revision
+            )
+
+    @staticmethod
+    def _source_value(result: Any, *names: str) -> Optional[float]:
+        for name in names:
+            value = getattr(result, name, None)
+            if value is None and isinstance(result, dict):
+                value = result.get(name)
+            if value in (None, ""):
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if number > 0:
+                return number
+        return None
+
+    @classmethod
+    def _source_basis(cls, result: Any) -> Optional[str]:
+        if cls._source_value(result, "valorTotalHomologado", "valor_homologado") is not None:
+            return "homologated"
+        if cls._source_value(result, "valorTotalEstimado", "valor_estimado") is not None:
+            return "estimated"
+        return None
+
+    @staticmethod
+    def _source_field(result: Any, *names: str) -> Any:
+        for name in names:
+            value = getattr(result, name, None)
+            if value is None and isinstance(result, dict):
+                value = result.get(name)
+            if value is not None:
+                return value
+        return None
+
+    @classmethod
+    def _source_identity(cls, result: Any) -> Optional[str]:
+        identity = cls._source_field(
+            result, "numero_controle_pncp", "numeroControlePNCP", "numero_controle_pncp_ata"
+        )
+        clean = str(identity or "").strip()
+        return clean or None
+
+    @classmethod
+    def _candidate_record(cls, result: Any) -> Optional[dict[str, Any]]:
+        identity = cls._source_identity(result)
+        if identity is None:
+            return None
+        return {
+            "numero_controle_pncp": identity,
+            "title": cls._source_field(result, "title", "numero_ata") or identity,
+            "description": cls._source_field(result, "description", "objeto"),
+            "valor_estimado": cls._source_value(
+                result, "valorTotalEstimado", "valor_estimado"
+            ),
+            "valor_homologado": cls._source_value(
+                result, "valorTotalHomologado", "valor_homologado"
+            ),
+            "sigiloso": bool(cls._source_field(result, "sigiloso") or False),
+            "orgao_nome": cls._source_field(result, "orgao_nome"),
+            "uf": cls._source_field(result, "uf"),
+            "data_publicacao": cls._source_field(
+                result, "data_publicacao_pncp", "data_publicacao"
+            ),
+            "tipo_documento": cls._source_field(result, "tipo_documento") or "edital",
+            "permite_adesao": cls._source_field(result, "permite_adesao"),
+            "data_encerramento_proposta": cls._source_field(
+                result, "data_encerramento_proposta"
+            ),
+            "tem_resultado": bool(
+                cls._source_field(result, "tem_resultado", "existe_resultado") or False
+            ),
+        }
+
+    def require_active_revision(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        revision: str,
+        *,
+        client_actor: Optional[str] = None,
+    ) -> str:
+        self._authorize(
+            context,
+            action="price_research.revision.use",
+            workspace_id=workspace_id,
+        )
+        return self._referentials.require_active(
+            db,
+            workspace_id,
+            revision,
+            actor=context.audit_actor(client_actor),
+        )
+
+    def create_observation(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        candidate_id = int(fields["candidate_id"])
+        self._authorize(
+            context,
+            action="price_research.observation.create",
+            workspace_id=workspace_id,
+            resource_kind="candidate",
+            resource_id=str(candidate_id),
+        )
+        discovery_revision = fields.get("discovery_referential_revision")
+        if discovery_revision:
+            fields["discovery_referential_revision"] = self.require_active_revision(
+                db, context, workspace_id, discovery_revision
+            )
+        observation = self._evidence.create_observation(db, workspace_id, **fields)
+        return self._evidence.observation_payload(observation)
+
+    def list_observations(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        candidate_id: Optional[int] = None,
+        source_identity: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="price_research.observation.list",
+            workspace_id=workspace_id,
+        )
+        return [
+            self._evidence.observation_payload(row)
+            for row in self._evidence.list_observations(
+                db,
+                workspace_id,
+                candidate_id=candidate_id,
+                source_identity=source_identity,
+            )
+        ]
+
+    def get_observation(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        observation_id: str,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.observation.read",
+            workspace_id=workspace_id,
+            resource_kind="price_observation",
+            resource_id=observation_id,
+        )
+        return self._evidence.observation_payload(
+            self._evidence._observation(db, workspace_id, observation_id)
+        )
+
+    def assess_observation(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        observation_id: str,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.assessment.create",
+            workspace_id=workspace_id,
+            resource_kind="price_observation",
+            resource_id=observation_id,
+        )
+        fields["referential_revision"] = self.require_active_revision(
+            db, context, workspace_id, fields["referential_revision"]
+        )
+        assessment = self._evidence.assess_comparability(
+            db, workspace_id, observation_id, **fields
+        )
+        return self._evidence.assessment_payload(assessment)
+
+    def list_assessments(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        observation_id: str,
+        *,
+        referential_revision: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="price_research.assessment.list",
+            workspace_id=workspace_id,
+            resource_kind="price_observation",
+            resource_id=observation_id,
+        )
+        return [
+            self._evidence.assessment_payload(row)
+            for row in self._evidence.list_assessments(
+                db,
+                workspace_id,
+                observation_id,
+                referential_revision=referential_revision,
+            )
+        ]
+
+    def promote_assessment(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        observation_id: str,
+        assessment_id: str,
+        *,
+        client_actor: Optional[str],
+        rationale: str,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.assessment.promote",
+            workspace_id=workspace_id,
+            resource_kind="price_assessment",
+            resource_id=assessment_id,
+        )
+        prior = self._evidence._assessment(db, workspace_id, assessment_id)
+        if prior.observation_id != observation_id:
+            raise ValueError("Avaliação não pertence à observação")
+        self.require_active_revision(
+            db,
+            context,
+            workspace_id,
+            prior.referential_revision,
+            client_actor=client_actor,
+        )
+        assessment = self._evidence.promote_partial_assessment(
+            db,
+            workspace_id,
+            assessment_id,
+            actor=context.audit_actor(client_actor),
+            rationale=rationale,
+        )
+        return self._evidence.assessment_payload(assessment)
+
+    def collection_status(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        referential_revision: str,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.collection.read",
+            workspace_id=workspace_id,
+        )
+        return self._evidence.collection_status(
+            db, workspace_id, referential_revision, **kwargs
+        )
+
+    def report_projection(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        referential_revision: str,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.report.read",
+            workspace_id=workspace_id,
+        )
+        return self._evidence.report_projection(
+            db,
+            workspace_id,
+            referential_revision=referential_revision,
+            **kwargs,
+        )
+
+    def freeze_sample(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        assessment_ids: Sequence[str],
+        *,
+        referential_revision: str,
+        client_actor: Optional[str] = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.report.freeze",
+            workspace_id=workspace_id,
+        )
+        revision = self.require_active_revision(
+            db,
+            context,
+            workspace_id,
+            referential_revision,
+            client_actor=client_actor,
+        )
+        report = self._evidence.freeze_sample(
+            db,
+            workspace_id,
+            assessment_ids,
+            referential_revision=revision,
+            created_by=context.audit_actor(client_actor),
+            **kwargs,
+        )
+        return self._evidence.get_frozen_sample(db, workspace_id, report.id)
+
+    def get_frozen_sample(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        report_id: str,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.report.read",
+            workspace_id=workspace_id,
+            resource_kind="frozen_report",
+            resource_id=report_id,
+        )
+        return self._evidence.get_frozen_sample(db, workspace_id, report_id)
+
+    def create_normalization_proposal(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.normalization.create",
+            workspace_id=workspace_id,
+        )
+        proposal = self._evidence.create_normalization_proposal(
+            db, workspace_id, **fields
+        )
+        return self._evidence.normalization_proposal_payload(proposal)
+
+    def list_normalization_proposals(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        approval_state: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="price_research.normalization.list",
+            workspace_id=workspace_id,
+        )
+        return [
+            self._evidence.normalization_proposal_payload(row)
+            for row in self._evidence.list_normalization_proposals(
+                db, workspace_id, approval_state=approval_state
+            )
+        ]
+
+    def approve_normalization_proposal(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        proposal_id: str,
+        *,
+        client_actor: Optional[str],
+        rationale: str,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.normalization.approve",
+            workspace_id=workspace_id,
+            resource_kind="normalization_proposal",
+            resource_id=proposal_id,
+        )
+        proposal = self._evidence.approve_normalization_proposal(
+            db,
+            workspace_id,
+            proposal_id,
+            actor=context.audit_actor(client_actor),
+            rationale=rationale,
+        )
+        return self._evidence.normalization_proposal_payload(proposal)
+
+    def create_derived_observation(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.derived.create",
+            workspace_id=workspace_id,
+        )
+        client_actor = fields.pop("approved_by", None)
+        derived = self._evidence.create_derived_observation(
+            db,
+            workspace_id,
+            approved_by=context.audit_actor(client_actor),
+            **fields,
+        )
+        return {
+            "id": derived.id,
+            "workspace_id": derived.workspace_id,
+            "candidate_id": derived.candidate_id,
+            "input_observation_ids": json.loads(derived.derived_from_observation_ids_json),
+            "description": derived.description,
+            "unit": derived.unit,
+            "price": derived.price,
+            "formula": derived.formula,
+            "assumptions": derived.assumptions,
+            "policy_scope": derived.policy_scope,
+            "approved_by": derived.approved_by,
+            "normalization_proposal_id": derived.normalization_proposal_id,
+            "source_unit": derived.source_unit,
+            "before_score": derived.before_score,
+            "after_score": derived.after_score,
+            "provenance": derived.provenance,
+        }
+
+    def assess_derived_observation(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        derived_observation_id: str,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.derived.assess",
+            workspace_id=workspace_id,
+            resource_kind="derived_price_observation",
+            resource_id=derived_observation_id,
+        )
+        fields["referential_revision"] = self.require_active_revision(
+            db, context, workspace_id, fields["referential_revision"]
+        )
+        assessment = self._evidence.assess_derived_comparability(
+            db,
+            workspace_id,
+            derived_observation_id,
+            **fields,
+        )
+        return self._evidence.assessment_payload(assessment)
+
+    def latest_referential_revision(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+    ) -> Optional[str]:
+        self._authorize(
+            context,
+            action="price_research.revision.read",
+            workspace_id=workspace_id,
+        )
+        return self._evidence.latest_referential_revision(db, workspace_id)
+
+    def _workflow_revision(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        requested: Optional[str],
+    ) -> Optional[str]:
+        clean = str(requested or "").strip()
+        if clean:
+            return self.require_active_revision(db, context, workspace_id, clean)
+        active = self._referentials.active_revision_id(db, workspace_id)
+        if active:
+            return self.require_active_revision(db, context, workspace_id, active)
+        return None
+
+    def _persist_discovery_candidates(
+        self,
+        db: Session,
+        workspace_id: str,
+        results: Sequence[Any],
+        *,
+        basis: str,
+    ) -> list[dict[str, Any]]:
+        _, workspace_core = self._require_workflow_dependencies()
+        normalized: list[dict[str, Any]] = []
+        for result in results:
+            if self._source_basis(result) != basis:
+                continue
+            record = self._candidate_record(result)
+            if record is None:
+                continue
+            normalized.append(record)
+        persisted = workspace_core.upsert_candidate_discoveries(
+            db, workspace_id, normalized
+        )
+        payloads: list[dict[str, Any]] = []
+        for candidate, record in zip(persisted, normalized):
+            source_value = (
+                record["valor_homologado"]
+                if basis == "homologated"
+                else record["valor_estimado"]
+            )
+            payloads.append(
+                {
+                    "candidate_id": candidate["candidate_id"],
+                    "numero_controle_pncp": candidate["numero_controle_pncp"],
+                    "title": candidate["title"],
+                    "orgao": candidate["orgao_nome"],
+                    "uf": candidate["uf"],
+                    "valor_estimado": candidate["valor_estimado"],
+                    "valor_homologado": candidate["valor_homologado"],
+                    "price_basis": basis,
+                    "price_value": source_value,
+                    "price_origin": "source_document",
+                    "source_identity": f"pncp:{candidate['numero_controle_pncp']}",
+                    "evidence_status": "candidate_only",
+                    "requires_document_verification": True,
+                    "new_candidate": candidate["new_candidate"],
+                }
+            )
+        return payloads
+
+    def expand_evidence(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        query: str,
+        referential_revision: Optional[str] = None,
+        objective: str = "neutral",
+        search_limit: int = 20,
+    ) -> dict[str, Any]:
+        """Run bounded homologated-first Price Research expansion."""
+        discovery, _ = self._require_workflow_dependencies()
+        query_text = str(query or "").strip()
+        if not query_text:
+            return {"status": "erro", "erro": "query é obrigatória"}
+        try:
+            limit = max(1, min(int(search_limit), 50))
+        except (TypeError, ValueError):
+            return {"status": "erro", "erro": "search_limit deve ser inteiro"}
+
+        self.revalidate_scope(
+            db, context, workspace_id, action="price_research.tool.expand"
+        )
+        active_revision = self._workflow_revision(
+            db, context, workspace_id, referential_revision
+        )
+        if active_revision:
+            collection = self.collection_status(
+                db,
+                context,
+                workspace_id,
+                active_revision,
+                objective=objective,
+            )
+        else:
+            collection = {
+                "referential_revision": None,
+                "objective": objective,
+                "direct_observations": 0,
+                "target_direct_observations": self.policy.target_direct_observations,
+                "minimum_direct_observations": self.policy.minimum_direct_observations,
+            }
+
+        direct_count = int(collection.get("direct_observations", 0) or 0)
+        target = int(
+            collection.get(
+                "target_direct_observations", self.policy.target_direct_observations
+            )
+        )
+        if direct_count >= target:
+            return {
+                "status": "target_met",
+                "phase": "complete",
+                "workspace_id": workspace_id,
+                "query": query_text,
+                "collection": collection,
+                "searches": [],
+                "candidates": [],
+                "homologated_search_exhausted": False,
+                "estimated_fallback_allowed": False,
+                "estimated_fallback_used": False,
+            }
+
+        if db.in_transaction():
+            db.rollback()
+        errors: list[str] = []
+        try:
+            homologated_contracts = discovery.search_contracts(
+                term=query_text,
+                max_results=limit,
+                status="encerradas",
+            ) or []
+        except Exception as exc:
+            homologated_contracts = []
+            errors.append(f"contratacoes homologadas: {exc}")
+        try:
+            homologated_atas = discovery.search_atas(
+                term=query_text,
+                only_current=False,
+                max_results=limit,
+            ) or []
+        except Exception as exc:
+            homologated_atas = []
+            errors.append(f"atas homologadas: {exc}")
+
+        homologated_contracts = [
+            result
+            for result in homologated_contracts
+            if self._source_basis(result) == "homologated"
+        ]
+        homologated_atas = [
+            result
+            for result in homologated_atas
+            if self._source_basis(result) == "homologated"
+        ]
+        homologated_results = [*homologated_contracts, *homologated_atas]
+        self._after_external_wait(
+            db,
+            context,
+            workspace_id,
+            action="price_research.tool.expand",
+            referential_revision=active_revision,
+        )
+        homologated_candidates = self._persist_discovery_candidates(
+            db,
+            workspace_id,
+            homologated_results,
+            basis="homologated",
+        )
+        observed_candidate_ids = {
+            observation["candidate_id"]
+            for observation in self.list_observations(db, context, workspace_id)
+        }
+        homologated_candidates = [
+            candidate
+            for candidate in homologated_candidates
+            if candidate["new_candidate"]
+            or candidate["candidate_id"] not in observed_candidate_ids
+        ]
+        homologated_route_exhausted = (
+            not errors
+            and len(homologated_contracts) < limit
+            and len(homologated_atas) < limit
+        )
+        homologated_search_exhausted = (
+            homologated_route_exhausted and not homologated_candidates
+        )
+        searches = [
+            {
+                "basis": "homologated",
+                "sources": ["contratacoes_encerradas", "atas_registro_preco"],
+                "results": len(homologated_results),
+                "new_candidates": sum(
+                    item["new_candidate"] for item in homologated_candidates
+                ),
+                "route_exhausted": homologated_route_exhausted,
+            }
+        ]
+        if not homologated_search_exhausted:
+            return {
+                "status": "homologated_search",
+                "phase": "homologated",
+                "workspace_id": workspace_id,
+                "query": query_text,
+                "collection": collection,
+                "searches": searches,
+                "candidates": homologated_candidates,
+                "homologated_search_exhausted": False,
+                "estimated_fallback_allowed": False,
+                "estimated_fallback_used": False,
+                "next_action": "review_homologated_candidates_before_estimated_fallback",
+                "errors": errors,
+            }
+
+        if db.in_transaction():
+            db.rollback()
+        try:
+            estimated_contracts = discovery.search_contracts(
+                term=query_text,
+                max_results=limit,
+                status="todos",
+            ) or []
+        except Exception as exc:
+            estimated_contracts = []
+            errors.append(f"contratacoes estimadas publicadas: {exc}")
+        try:
+            estimated_atas = discovery.search_atas(
+                term=query_text,
+                only_current=False,
+                max_results=limit,
+            ) or []
+        except Exception as exc:
+            estimated_atas = []
+            errors.append(f"atas estimadas publicadas: {exc}")
+        estimated_contracts = [
+            result
+            for result in estimated_contracts
+            if self._source_basis(result) == "estimated"
+        ]
+        estimated_atas = [
+            result
+            for result in estimated_atas
+            if self._source_basis(result) == "estimated"
+        ]
+        estimated_results = [*estimated_contracts, *estimated_atas]
+        self._after_external_wait(
+            db,
+            context,
+            workspace_id,
+            action="price_research.tool.expand",
+            referential_revision=active_revision,
+        )
+        estimated_candidates = self._persist_discovery_candidates(
+            db,
+            workspace_id,
+            estimated_results,
+            basis="estimated",
+        )
+        searches.append(
+            {
+                "basis": "estimated",
+                "sources": ["contratacoes_publicadas", "atas_registro_preco"],
+                "results": len(estimated_results),
+                "new_candidates": sum(
+                    item["new_candidate"] for item in estimated_candidates
+                ),
+                "route_exhausted": (
+                    len(estimated_contracts) < limit and len(estimated_atas) < limit
+                ),
+            }
+        )
+        return {
+            "status": (
+                "estimated_fallback" if estimated_candidates else "homologated_exhausted"
+            ),
+            "phase": "estimated",
+            "workspace_id": workspace_id,
+            "query": query_text,
+            "collection": collection,
+            "searches": searches,
+            "candidates": estimated_candidates,
+            "homologated_search_exhausted": True,
+            "estimated_fallback_allowed": True,
+            "estimated_fallback_used": bool(estimated_candidates),
+            "next_action": "extract_and_assess_source_documents",
+            "errors": errors,
+        }
+
+    def extract_price_table(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+        *,
+        extractor: Callable[[], dict[str, Any]],
+        arquivo: Any = None,
+        price_basis: Optional[str] = None,
+        referential_revision: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Guard deep extraction and persist only revalidated Price Research output."""
+        _, workspace_core = self._require_workflow_dependencies()
+        self.authorize_scope(
+            context, workspace_id, action="price_research.tool.extract"
+        )
+        clean_revision = str(referential_revision or "").strip()
+        requested_revision = (
+            self.require_active_revision(db, context, workspace_id, clean_revision)
+            if clean_revision
+            else None
+        )
+        if db.in_transaction():
+            db.rollback()
+        result = extractor()
+        if result.get("status") != "sucesso":
+            return result
+
+        self._after_external_wait(
+            db,
+            context,
+            workspace_id,
+            action="price_research.tool.extract",
+            referential_revision=requested_revision,
+        )
+        candidate = workspace_core.get_candidate_projection(
+            db, workspace_id, candidate_id
+        )
+        if candidate is None:
+            return {
+                "status": "erro",
+                "erro": f"Candidato {candidate_id} não encontrado no workspace {workspace_id}",
+            }
+
+        itens = list(result.get("itens") or [])
+        workspace_core.append_candidate_extraction(
+            db,
+            workspace_id,
+            candidate_id,
+            {
+                "arquivo": arquivo,
+                "resumo_contextual": result.get("resumo_contextual"),
+                "cobertura": result.get("cobertura"),
+                "itens": itens,
+                "todos_verificados": bool(result.get("todos_verificados")),
+            },
+        )
+
+        observations: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        source = dict(result.pop("_source", {}) or {})
+        if not price_basis:
+            warnings.append(
+                "price_basis explícito é obrigatório para persistir observações."
+            )
+        elif not requested_revision:
+            warnings.append(
+                "referential_revision confirmado é obrigatório para persistir observações."
+            )
+        elif not source.get("source_identity"):
+            warnings.append(
+                "Identidade canônica do documento ausente; observações não persistidas."
+            )
+        else:
+            source_name = source.get("source_document_name")
+            for index, item in enumerate(itens):
+                if not item.get("verificado"):
+                    continue
+                unit_price = item.get("valor_unitario")
+                total_price = item.get("valor_total")
+                if not (
+                    (isinstance(unit_price, (int, float)) and unit_price > 0)
+                    or (isinstance(total_price, (int, float)) and total_price > 0)
+                ):
+                    continue
+                mode = str(item.get("modo_adjudicacao") or "").lower()
+                observation_level = "lot" if "lote" in mode else "item"
+                item_key = str(
+                    item.get("item_key")
+                    or item.get("item_num")
+                    or f"{observation_level}-{index + 1}"
+                )
+                try:
+                    observations.append(
+                        self.create_observation(
+                            db,
+                            context,
+                            workspace_id,
+                            candidate_id=candidate_id,
+                            source_identity=source["source_identity"],
+                            source_kind=source.get("source_type"),
+                            source_reference=candidate["numero_controle_pncp"],
+                            source_document_id=(
+                                str(source["arquivo_id"])
+                                if source.get("arquivo_id") is not None
+                                else None
+                            ),
+                            source_document_name=source_name,
+                            observation_level=observation_level,
+                            item_key=item_key,
+                            description=str(item.get("descricao") or "").strip(),
+                            quantity=item.get("quantidade"),
+                            unit=str(item.get("unidade") or "").strip(),
+                            unit_price=unit_price,
+                            total_price=total_price,
+                            observed_at=candidate.get("data_publicacao"),
+                            price_basis=price_basis,
+                            price_origin="source_document",
+                            evidence_quote=str(item.get("evidence_quote") or "").strip(),
+                            evidence_page=item.get("pagina"),
+                            evidence_pdf_path=(
+                                item.get("pdf_path")
+                                or source.get("pdf_path")
+                                or source.get("file_path")
+                            ),
+                            verification_state="verified",
+                            discovery_referential_revision=requested_revision,
+                        )
+                    )
+                except (TypeError, ValueError) as exc:
+                    warnings.append(
+                        f"item {item_key}: observação não persistida ({exc})"
+                    )
+
+        result.update(
+            {
+                "observations": observations,
+                "observation_ids": [item["id"] for item in observations],
+                "observations_created": len(observations),
+                "observation_warnings": warnings,
+                "referential_revision": requested_revision,
+            }
+        )
+        return result
+
+    async def consolidated_report(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.report.generate",
+            workspace_id=workspace_id,
+        )
+        if self._reports is None:
+            raise RuntimeError("ReportService não configurado para este caso")
+        requested_revision = kwargs.get("referential_revision")
+        if requested_revision is None:
+            requested_revision = self._referentials.active_revision_id(db, workspace_id)
+            if requested_revision is not None:
+                kwargs["referential_revision"] = requested_revision
+        if requested_revision:
+            self.require_active_revision(
+                db, context, workspace_id, requested_revision
+            )
+        result = await self._reports.obter_dados_relatorio_consolidado(
+            db=db,
+            workspace_id=workspace_id,
+            **kwargs,
+        )
+        # External inference may have overlapped a different request that
+        # superseded the workspace Referential. Never revalidate from an ORM
+        # identity-map snapshot captured before that wait.
+        if db.in_transaction():
+            db.rollback()
+        db.expire_all()
+        self.revalidate_scope(
+            db,
+            context,
+            workspace_id,
+            action="price_research.report.generate",
+        )
+        if requested_revision:
+            self.require_active_revision(
+                db, context, workspace_id, requested_revision
+            )
+        return result
+
+    def render_report_export(
+        self,
+        context: ExecutionContext,
+        workspace_id: str,
+        report_data: dict[str, Any],
+        format_name: str,
+    ) -> tuple[bytes, str, str]:
+        """Render an already-scoped report without another database/network operation."""
+        self._authorize(
+            context,
+            action="price_research.report.export",
+            workspace_id=workspace_id,
+        )
+        if self._reports is None:
+            raise RuntimeError("ReportService não configurado para este caso")
+        normalized = str(format_name or "excel").strip().lower()
+        if normalized == "excel":
+            stream = self._reports.gerar_planilha_excel(report_data)
+            return (
+                stream.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "xlsx",
+            )
+        if normalized == "pdf":
+            stream = self._reports.gerar_relatorio_pdf(report_data)
+            return stream.getvalue(), "application/pdf", "pdf"
+        if normalized == "json":
+            content = json.dumps(
+                report_data, ensure_ascii=False, indent=2, default=str
+            ).encode("utf-8")
+            return content, "application/json", "json"
+        raise ValueError(
+            f"Formato de exportação '{format_name}' inválido. Use excel, pdf ou json."
+        )

@@ -113,7 +113,7 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
   });
 
-  it('shows only canonical semantic assessment as current and labels legacy triage as historical', () => {
+  it('shows only canonical candidate assessment state', () => {
     const setCandidateDisposition = vi.fn().mockResolvedValue({});
     useWorkspaceStore.setState({
       setCandidateDisposition,
@@ -133,7 +133,6 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
         candidate={{
           ...dummyCandidateA,
           semantic_triage: 'MATCH',
-          triagem_resultado: 'DISCARD',
           user_disposition: 'excluded',
         }}
         isHighlighted={false}
@@ -144,11 +143,6 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     expect(screen.getByText('Avaliação semântica:')).toBeDefined();
     expect(screen.getByText('MATCH')).toBeDefined();
     expect(screen.getByText(/Viabilidade rápida:/i)).toBeDefined();
-    expect(screen.getByText((_, element) => (
-      element?.tagName === 'DIV'
-      && element.textContent === 'Triagem histórica: DISCARD — não usada para decisão'
-    ))).toBeDefined();
-    expect(screen.queryByText('Triagem IA:')).toBeNull();
     expect(screen.getByText(/Excluído pelo usuário/i)).toBeDefined();
 
     fireEvent.click(screen.getByRole('button', { name: /Reintroduzir/i }));

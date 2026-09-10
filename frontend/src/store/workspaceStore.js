@@ -489,33 +489,6 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  flagCandidate: async (candidateId, flag) => {
-    const ws = get().currentWorkspace;
-    if (!ws) return;
-
-    // Optimistic UI update
-    set(state => ({
-      candidates: state.candidates.map(c => 
-        c.id === candidateId ? { ...c, user_flag: flag } : c
-      )
-    }));
-
-    try {
-      const res = await fetch(`${API_BASE}/workspace/${ws.id}/flag`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ candidate_id: candidateId, user_flag: flag })
-      });
-
-      if (res.ok) {
-        // Trigger active learning re-ranking load
-        await get().loadCandidates(ws.id);
-      }
-    } catch (err) {
-      console.error("Error flagging candidate:", err);
-    }
-  },
-
   setCandidateDisposition: async (candidateId, disposition, reason) => {
     const ws = get().currentWorkspace;
     if (!ws) return null;
@@ -533,6 +506,7 @@ export const useWorkspaceStore = create((set, get) => ({
     const referentialRevision = currentState?.current_referential_revision
       || currentState?.semantic_triage_referential_revision
       || currentState?.disposition_referential_revision
+      || ws.active_referential_revision
       || (workspaceRevisions.length === 1 ? workspaceRevisions[0] : null);
     if (!referentialRevision) {
       const message = 'Não há revisão referencial ativa para registrar esta decisão.';

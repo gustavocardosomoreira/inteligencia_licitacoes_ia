@@ -666,6 +666,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         ws = db.query(Workspace).filter_by(id=workspace_id).first()
         if not ws:
             raise ValueError(f"Workspace {workspace_id} não encontrado.")
+        descricao_necessidade = ws.descricao_necessidade
 
         dados_compilados = self.compilar_dados_candidatos(
             db,
@@ -688,8 +689,13 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             dados_compilados["valores_para_estatistica"], effective_metric
         )
 
+        # Everything needed by the remote synthesis is now an in-memory
+        # snapshot. Do not hold an ORM transaction across inference.
+        if db.in_transaction():
+            db.rollback()
+
         sintese_llm = await self.gerar_sintese_maestro(
-            descricao_necessidade=ws.descricao_necessidade,
+            descricao_necessidade=descricao_necessidade,
             estatisticas=estatisticas,
             itens_tabela=dados_compilados["itens_tabela"],
             evidencias=dados_compilados["evidencias_citacoes"],
@@ -708,7 +714,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
 
         relatorio_payload = {
             "workspace_id": workspace_id,
-            "descricao_necessidade": ws.descricao_necessidade,
+            "descricao_necessidade": descricao_necessidade,
             "data_geracao": datetime.utcnow().strftime("%d/%m/%Y %H:%M:%S"),
             "estatisticas": estatisticas,
             "sintese_executiva": sintese_llm["sintese_executiva"],

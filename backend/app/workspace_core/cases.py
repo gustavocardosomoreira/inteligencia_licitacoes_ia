@@ -12,6 +12,7 @@ from typing import Any, Optional, Sequence
 from sqlalchemy.orm import Session
 
 from app.db.workspace_models import ResearchReferentialRevision, Workspace
+from app.procurement.discovery import ProcurementDiscovery
 from app.services.candidate_decision_service import CandidateDecisionService
 
 from .execution import AuthorizationPolicy, ExecutionContext
@@ -55,21 +56,51 @@ class WorkspaceLifecycleCases(_ScopedCases):
         service: WorkspaceCoreService,
         policy: AuthorizationPolicy,
         referentials: ReferentialRevisionService,
+        discovery: Optional[ProcurementDiscovery] = None,
     ) -> None:
         super().__init__(policy)
         self._service = service
         self._referentials = referentials
+        self._discovery = discovery
 
     def create(self, db: Session, context: ExecutionContext, **kwargs: Any) -> Workspace:
         self._authorize(context, action="workspace.create")
+        descricao_necessidade = str(kwargs.get("descricao_necessidade") or "")
+        criterios = dict(kwargs.get("criterios") or {})
+        termo_busca = criterios.get("objeto") or descricao_necessidade
+        sinonimos = criterios.get("sinonimos_tecnicos", [])
+        search_terms = [termo_busca] + [
+            item for item in sinonimos if item and item != termo_busca
+        ][:3]
+        max_results = int(kwargs.get("max_pncp_results", 200))
+        tipo_busca = str(kwargs.get("tipo_busca") or "editais")
+
         workspace = self._service.create_workspace(db=db, **kwargs)
+        workspace_id = workspace.id
         self._referentials.confirm_initial(
             db,
-            workspace.id,
+            workspace_id,
             actor=context.audit_actor(),
         )
-        db.refresh(workspace)
-        return workspace
+        # Referential confirmation refreshes ORM state after its commit. End
+        # that read transaction before any remote PNCP wait.
+        db.rollback()
+
+        discovery = self._discovery or ProcurementDiscovery(
+            self._service.get_ingestion_service()
+        )
+        candidates = discovery.discover(
+            search_terms=search_terms,
+            fallback_source=termo_busca,
+            max_results=max_results,
+            tipo_busca=tipo_busca,
+        )
+        return self._service.persist_discovered_candidates(
+            db,
+            workspace_id,
+            candidates,
+            descricao_necessidade=descricao_necessidade,
+        )
 
     def list(
         self,
@@ -155,23 +186,6 @@ class WorkspaceLifecycleCases(_ScopedCases):
         db.commit()
         db.refresh(workspace)
         return workspace
-
-    def flag_candidate(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        candidate_id: int,
-        user_flag: Optional[str],
-    ):
-        self._authorize(
-            context,
-            action="workspace.candidate.flag",
-            workspace_id=workspace_id,
-            resource_kind="candidate",
-            resource_id=str(candidate_id),
-        )
-        return self._service.flag_candidate(db, workspace_id, candidate_id, user_flag)
 
     def natural_order(self, db: Session, context: ExecutionContext, workspace_id: str):
         self._authorize(context, action="workspace.candidates.order", workspace_id=workspace_id)

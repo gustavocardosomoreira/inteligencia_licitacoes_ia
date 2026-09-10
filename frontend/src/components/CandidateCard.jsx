@@ -40,10 +40,6 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
     discarded: 'atenção (advisória)',
     unknown: 'não avaliada',
   }[quickViability] || `${quickViability} (advisória)`;
-  const legacyTriage = candidate.legacy_triage_resultado
-    || candidate.triagem_resultado
-    || candidate.slm_tier
-    || null;
   const workspaceRevisions = [...new Set(
     Object.values(candidateDecisionStates)
       .flatMap(state => [
@@ -275,9 +271,6 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
           >
             <div><strong>Avaliação semântica:</strong> {semanticTriage}</div>
             <div><strong>Viabilidade rápida:</strong> {quickViabilityLabel}</div>
-            {legacyTriage && (
-              <div><strong>Triagem histórica:</strong> {legacyTriage} — não usada para decisão</div>
-            )}
             <div><strong>Decisão:</strong> {dispositionLabel}</div>
           </div>
 

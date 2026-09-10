@@ -151,13 +151,23 @@ from app.integrations.pncp import PNCPClient
 from app.procurement import (
     PNCPDocumentTransport,
     ProcurementAcquisition,
+    ProcurementDiscovery,
     ProcurementDocumentService,
     ProcurementFileService,
 )
 from app.procurement.transport import PNCPMetadataTransport
 from app.services.file_enrichment import FileEnrichmentService
+from app.price_research import PriceResearchCases
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.candidate_decision_service import CandidateDecisionService
+from app.workspace_core import (
+    AuthorizationPolicy,
+    ExecutionContext,
+    ExecutionOrigin,
+    PermitAllAuthorizationPolicy,
+    ReferentialRevisionService,
+    WorkspaceCoreService,
+)
 
 
 
@@ -167,6 +177,8 @@ def create_domain_tools(
     notebooklm_service: Optional[Any] = None,
     router_llm: Optional[Any] = None,
     referential_revision: Optional[str] = None,
+    execution_context: Optional[ExecutionContext] = None,
+    authorization_policy: Optional[AuthorizationPolicy] = None,
 ) -> List[Any]:
     """
     Factory that returns domain tools bound to a specific database session and workspace_id.
@@ -191,6 +203,23 @@ def create_domain_tools(
     )
     price_evidence_svc = PriceEvidenceService()
     decision_svc = CandidateDecisionService()
+    workspace_core_svc = WorkspaceCoreService(
+        ingestion_service=ingestion_svc,
+        decision_service=decision_svc,
+    )
+    default_referential_revision = referential_revision
+    tool_context = execution_context or ExecutionContext.system(
+        workspace_id,
+        subject="domain-tools",
+        origin=ExecutionOrigin.AGENT_TOOL,
+    )
+    price_research_cases = PriceResearchCases(
+        price_evidence_svc,
+        authorization_policy or PermitAllAuthorizationPolicy(),
+        ReferentialRevisionService(decision_svc),
+        discovery=ProcurementDiscovery(ingestion_svc),
+        workspace_core=workspace_core_svc,
+    )
     document_extraction_cache: Dict[tuple[int, str, str], Dict[str, Any]] = {}
 
     memory_categories = {
@@ -218,14 +247,14 @@ def create_domain_tools(
             state_revision = getattr(state, "current_referential_revision", None)
             if isinstance(state_revision, str) and state_revision.strip():
                 return state_revision.strip()
-        observations = price_evidence_svc.list_observations(
-            db, workspace_id, candidate_id=candidate_id
+        observations = price_research_cases.list_observations(
+            db, tool_context, workspace_id, candidate_id=candidate_id
         )
         revisions = {
-            str(observation.discovery_referential_revision).strip()
+            str(observation.get("discovery_referential_revision")).strip()
             for observation in observations
-            if isinstance(observation.discovery_referential_revision, str)
-            and observation.discovery_referential_revision.strip()
+            if isinstance(observation.get("discovery_referential_revision"), str)
+            and observation.get("discovery_referential_revision").strip()
         }
         return next(iter(revisions)) if len(revisions) == 1 else None
 
@@ -706,18 +735,25 @@ def create_domain_tools(
         This compatibility wrapper is retained for callers that still import
         the historical tool name, but it no longer treats candidate cards or
         legacy estimated fields as report evidence.  The canonical HTTP
-        report endpoints use the same PriceEvidenceService projection.
+        report endpoints use the same Price Research projection.
         """
+        price_research_cases.revalidate_scope(
+            db,
+            tool_context,
+            workspace_id,
+            action="price_research.tool.report",
+        )
         candidates = db.query(WorkspaceCandidate).filter_by(
             workspace_id=workspace_id
         ).all()
-        revision = referential_revision or price_evidence_svc.latest_referential_revision(
-            db, workspace_id
+        revision = referential_revision or price_research_cases.latest_referential_revision(
+            db, tool_context, workspace_id
         )
         projection = None
         if revision:
-            projection = price_evidence_svc.report_projection(
+            projection = price_research_cases.report_projection(
                 db,
+                tool_context,
                 workspace_id,
                 referential_revision=revision,
                 homologated_search_exhausted=homologated_search_exhausted,
@@ -735,8 +771,8 @@ def create_domain_tools(
             "referential_revision": revision,
             "direct_observations": 0,
             "distinct_sources": 0,
-            "target_direct_observations": price_evidence_svc.policy.target_direct_observations,
-            "minimum_direct_observations": price_evidence_svc.policy.minimum_direct_observations,
+            "target_direct_observations": price_research_cases.policy.target_direct_observations,
+            "minimum_direct_observations": price_research_cases.policy.minimum_direct_observations,
             "minimum_met": False,
             "target_met": False,
             "limitation_required": False,
@@ -931,268 +967,29 @@ def create_domain_tools(
         ``homologated_search_exhausted`` flag.  Search results are candidates
         for document extraction only; they are never PriceObservations.
         """
-        query_text = str(query or "").strip()
-        if not query_text:
-            return {"status": "erro", "erro": "query é obrigatória"}
-        try:
-            limit = max(1, min(int(search_limit), 50))
-        except (TypeError, ValueError):
-            return {"status": "erro", "erro": "search_limit deve ser inteiro"}
-
-        collection: Dict[str, Any]
-        if referential_revision:
-            collection = price_evidence_svc.collection_status(
-                db,
-                workspace_id,
-                referential_revision,
-                objective=objective,
-            )
-        else:
-            collection = {
-                "referential_revision": None,
-                "objective": objective,
-                "direct_observations": 0,
-                "target_direct_observations": price_evidence_svc.policy.target_direct_observations,
-                "minimum_direct_observations": price_evidence_svc.policy.minimum_direct_observations,
-            }
-
-        direct_count = int(collection.get("direct_observations", 0) or 0)
-        target = int(collection.get("target_direct_observations", price_evidence_svc.policy.target_direct_observations))
-        if direct_count >= target:
-            return {
-                "status": "target_met",
-                "phase": "complete",
-                "workspace_id": workspace_id,
-                "query": query_text,
-                "collection": collection,
-                "searches": [],
-                "candidates": [],
-                "homologated_search_exhausted": False,
-                "estimated_fallback_allowed": False,
-                "estimated_fallback_used": False,
-            }
-
-        errors: List[str] = []
-        try:
-            homologated_contracts = ingestion_svc.buscar_lista_contratacoes(
-                termo_busca=query_text,
-                max_resultados=limit,
-                status="encerradas",
-            ) or []
-        except Exception as exc:
-            homologated_contracts = []
-            errors.append(f"contratacoes homologadas: {exc}")
-        try:
-            homologated_atas = ingestion_svc.buscar_atas_rp(
-                palavra_chave=query_text,
-                somente_vigentes=False,
-                tamanho_pagina=limit,
-            ) or []
-        except Exception as exc:
-            homologated_atas = []
-            errors.append(f"atas homologadas: {exc}")
-
-        homologated_results = [
-            result
-            for result in [*homologated_contracts, *homologated_atas]
-            if _search_result_basis(result) == "homologated"
-        ]
-        homologated_contracts_filtered = [
-            result for result in homologated_contracts
-            if _search_result_basis(result) == "homologated"
-        ]
-        homologated_atas_filtered = [
-            result for result in homologated_atas
-            if _search_result_basis(result) == "homologated"
-        ]
-        homologated_candidates, _ = _persist_search_results(
-            homologated_results,
-            basis="homologated",
-        )
-        observed_candidate_ids = {
-            observation.candidate_id
-            for observation in price_evidence_svc.list_observations(db, workspace_id)
-        }
-        homologated_candidates = [
-            candidate
-            for candidate in homologated_candidates
-            if candidate["new_candidate"]
-            or candidate["candidate_id"] not in observed_candidate_ids
-        ]
-        homologated_route_exhausted = (
-            not errors
-            and len(homologated_contracts_filtered) < limit
-            and len(homologated_atas_filtered) < limit
-        )
-        # A discovered homologated candidate still needs extraction and
-        # assessment.  Do not supplement it with estimates in the same turn;
-        # repeat the bounded route after the candidate has been reviewed.
-        homologated_search_exhausted = homologated_route_exhausted and not homologated_candidates
-        searches = [{
-            "basis": "homologated",
-            "sources": ["contratacoes_encerradas", "atas_registro_preco"],
-            "results": len(homologated_results),
-            "new_candidates": sum(item["new_candidate"] for item in homologated_candidates),
-            "route_exhausted": homologated_route_exhausted,
-        }]
-
-        if not homologated_search_exhausted:
-            return {
-                "status": "homologated_search",
-                "phase": "homologated",
-                "workspace_id": workspace_id,
-                "query": query_text,
-                "collection": collection,
-                "searches": searches,
-                "candidates": homologated_candidates,
-                "homologated_search_exhausted": False,
-                "estimated_fallback_allowed": False,
-                "estimated_fallback_used": False,
-                "next_action": "review_homologated_candidates_before_estimated_fallback",
-                "errors": errors,
-            }
-
-        try:
-            estimated_contracts = ingestion_svc.buscar_lista_contratacoes(
-                termo_busca=query_text,
-                max_resultados=limit,
-                status="todos",
-            ) or []
-        except Exception as exc:
-            estimated_contracts = []
-            errors.append(f"contratacoes estimadas publicadas: {exc}")
-        try:
-            estimated_atas = ingestion_svc.buscar_atas_rp(
-                palavra_chave=query_text,
-                somente_vigentes=False,
-                tamanho_pagina=limit,
-            ) or []
-        except Exception as exc:
-            estimated_atas = []
-            errors.append(f"atas estimadas publicadas: {exc}")
-        estimated_results = [
-            result
-            for result in [*estimated_contracts, *estimated_atas]
-            if _search_result_basis(result) == "estimated"
-        ]
-        estimated_contracts_filtered = [
-            result for result in estimated_contracts
-            if _search_result_basis(result) == "estimated"
-        ]
-        estimated_atas_filtered = [
-            result for result in estimated_atas
-            if _search_result_basis(result) == "estimated"
-        ]
-        estimated_candidates, _ = _persist_search_results(
-            estimated_results,
-            basis="estimated",
-        )
-        searches.append({
-            "basis": "estimated",
-            "sources": ["contratacoes_publicadas", "atas_registro_preco"],
-            "results": len(estimated_results),
-            "new_candidates": sum(item["new_candidate"] for item in estimated_candidates),
-            "route_exhausted": (
-                len(estimated_contracts_filtered) < limit
-                and len(estimated_atas_filtered) < limit
+        return price_research_cases.expand_evidence(
+            db,
+            tool_context,
+            workspace_id,
+            query=query,
+            referential_revision=(
+                referential_revision or default_referential_revision
             ),
-        })
-        return {
-            "status": "estimated_fallback" if estimated_candidates else "homologated_exhausted",
-            "phase": "estimated",
-            "workspace_id": workspace_id,
-            "query": query_text,
-            "collection": collection,
-            "searches": searches,
-            "candidates": estimated_candidates,
-            "homologated_search_exhausted": True,
-            "estimated_fallback_allowed": True,
-            "estimated_fallback_used": bool(estimated_candidates),
-            "next_action": "extract_and_assess_source_documents",
-            "errors": errors,
-        }
-    def _persist_extracted_observations(
-        candidate: WorkspaceCandidate,
-        leitura: Dict[str, Any],
-        itens: List[Dict[str, Any]],
-        *,
-        price_basis: Optional[str],
-        referential_revision: Optional[str],
-    ) -> tuple[List[Dict[str, Any]], List[str]]:
-        """Persist only verified, explicitly sourced item/lot prices."""
-        warnings: List[str] = []
-        if not price_basis:
-            return [], ["price_basis explícito é obrigatório para persistir observações."]
-        if not referential_revision:
-            return [], ["referential_revision confirmado é obrigatório para persistir observações."]
-        source_identity = leitura.get("source_identity")
-        if not source_identity:
-            return [], [
-                "Identidade canônica do documento ausente; observações não persistidas."
-            ]
-        source_name = leitura.get("source_document_name")
-        observations: List[Dict[str, Any]] = []
-        for index, item in enumerate(itens):
-            if not item.get("verificado"):
-                continue
-            unit_price = item.get("valor_unitario")
-            total_price = item.get("valor_total")
-            if not (
-                (isinstance(unit_price, (int, float)) and unit_price > 0)
-                or (isinstance(total_price, (int, float)) and total_price > 0)
-            ):
-                continue
-            mode = str(item.get("modo_adjudicacao") or "").lower()
-            observation_level = "lot" if "lote" in mode else "item"
-            item_key = str(item.get("item_key") or item.get("item_num") or f"{observation_level}-{index + 1}")
-            try:
-                observation = price_evidence_svc.create_observation(
-                    db,
-                    workspace_id,
-                    candidate.id,
-                    source_identity=source_identity,
-                    source_kind=leitura.get("source_type"),
-                    source_reference=candidate.numero_controle_pncp,
-                    source_document_id=(str(leitura["arquivo_id"]) if leitura.get("arquivo_id") is not None else None),
-                    source_document_name=source_name,
-                    observation_level=observation_level,
-                    item_key=item_key,
-                    description=str(item.get("descricao") or "").strip(),
-                    quantity=item.get("quantidade"),
-                    unit=str(item.get("unidade") or "").strip(),
-                    unit_price=unit_price,
-                    total_price=total_price,
-                    observed_at=candidate.data_publicacao,
-                    price_basis=price_basis,
-                    price_origin="source_document",
-                    evidence_quote=str(item.get("evidence_quote") or "").strip(),
-                    evidence_page=item.get("pagina"),
-                    evidence_pdf_path=item.get("pdf_path") or leitura.get("pdf_path") or leitura.get("file_path"),
-                    verification_state="verified",
-                    discovery_referential_revision=referential_revision,
-                )
-            except (TypeError, ValueError) as exc:
-                warnings.append(f"item {item_key}: observação não persistida ({exc})")
-                continue
-            observations.append(price_evidence_svc.observation_payload(observation))
-        return observations, warnings
+            objective=objective,
+            search_limit=search_limit,
+        )
 
-    def extrair_tabela_de_precos(
+    def _extract_price_table_deep(
         candidate_id: int,
         arquivo: Optional[Union[str, int]] = None,
         criterios_atuais: Optional[Dict[str, Any]] = None,
         contexto_maestro: Optional[str] = None,
-        price_basis: Optional[str] = None,
-        referential_revision: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Extrai itens e preços de um documento de licitação usando estruturação avançada
         e verificação rigorosa contra alucinação.
         """
         from app.domain.verification import _verificar_evidencia, ItemExtraido
-        
-        # Handle sigiloso candidates gracefully by attempting ler_documento first
-        cand = db.query(WorkspaceCandidate).filter_by(id=candidate_id, workspace_id=workspace_id).first()
 
         # 1. Obter texto via ler_documento
         resultado_leitura = ler_documento(
@@ -1219,6 +1016,11 @@ def create_domain_tools(
                 "status": "erro",
                 "erro": "A extração estruturada deve ser executada dentro do runtime AGY.",
             }
+
+        # The document snapshot is now in memory. Do not retain an ORM
+        # transaction while waiting for model inference.
+        if db.in_transaction():
+            db.rollback()
             
         pages = _document_pages(extraction, resultado_leitura.get("pdf_path", ""))
         selected, pending, source_context = _select_document_passages(pages, 15_000, prefer_prices=True)
@@ -1344,39 +1146,6 @@ def create_domain_tools(
                 break
             
         summary = f"Encontrados {len(itens_finais)} itens nos trechos fornecidos. {coverage_summary}"
-
-        # 4. Salvar resultados no banco (extracoes_json)
-        candidate = db.query(WorkspaceCandidate).filter_by(id=candidate_id).first()
-        if candidate:
-            try:
-                existentes = json.loads(candidate.extracoes_json) if candidate.extracoes_json else []
-                if not isinstance(existentes, list):
-                    existentes = [existentes]
-            except Exception:
-                existentes = []
-                
-            nova_extracao = {
-                "arquivo": arquivo,
-                "resumo_contextual": summary,
-                "cobertura": coverage,
-                "itens": itens_finais,
-                "todos_verificados": not todos_falharam
-            }
-            existentes.append(nova_extracao)
-            candidate.extracoes_json = json.dumps(existentes, ensure_ascii=False)
-            db.commit()
-
-        observation_revision = _resolve_referential_revision(
-            candidate_id, referential_revision
-        )
-        observations, observation_warnings = _persist_extracted_observations(
-            cand or candidate,
-            resultado_leitura,
-            itens_finais,
-            price_basis=price_basis,
-            referential_revision=observation_revision,
-        )
-            
         return {
             "status": "sucesso",
             "candidate_id": candidate_id,
@@ -1385,12 +1154,35 @@ def create_domain_tools(
             "cobertura": coverage,
             "trechos_selecionados": [_passage_reference(p) for p in selected],
             "todos_verificados": not todos_falharam,
-            "observations": observations,
-            "observation_ids": [item["id"] for item in observations],
-            "observations_created": len(observations),
-            "observation_warnings": observation_warnings,
-            "referential_revision": observation_revision,
+            "_source": resultado_leitura,
         }
+
+    def extrair_tabela_de_precos(
+        candidate_id: int,
+        arquivo: Optional[Union[str, int]] = None,
+        criterios_atuais: Optional[Dict[str, Any]] = None,
+        contexto_maestro: Optional[str] = None,
+        price_basis: Optional[str] = None,
+        referential_revision: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Run the existing deep extractor behind the scoped Price Research case."""
+        return price_research_cases.extract_price_table(
+            db,
+            tool_context,
+            workspace_id,
+            candidate_id,
+            extractor=lambda: _extract_price_table_deep(
+                candidate_id,
+                arquivo=arquivo,
+                criterios_atuais=criterios_atuais,
+                contexto_maestro=contexto_maestro,
+            ),
+            arquivo=arquivo,
+            price_basis=price_basis,
+            referential_revision=(
+                referential_revision or default_referential_revision
+            ),
+        )
 
     def comparar_candidato(
         candidate_id: int,

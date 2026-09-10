@@ -12,6 +12,8 @@ Benchmark Research remains a documented future capability until its evidence mod
 
 The retired automatic light-LLM pre-triage, batch scoring and authoritative reranking are intentionally removed. Quick viability remains a deterministic, advisory metadata signal and cannot exclude candidates or establish evidence eligibility. Historical assessments and evidence remain preserved. Lightweight models for grounded extraction and document retrieval remain supported.
 
+2026-09-09 amendment: the user explicitly removed the compatibility requirement for retired pre-triage persistence in the target application/database. The incremental branch may temporarily carry those fields while unmigrated #121 callers still exist, but #122 must remove the pre-triage-only columns, projections and factories rather than preserve them as historical compatibility. Canonical `CandidateDecisionState` and revision-aware research artifacts remain the supported history model. A scoped development-database recreation is acceptable if needed; production remains immutable.
+
 ## Considered options
 
 - Keeping WorkspaceService as the final implementation preserves conflicting ownership and scattered policy.
