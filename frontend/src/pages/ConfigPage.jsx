@@ -1,8 +1,113 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { Settings, Plus, Trash2, ArrowUp, ArrowDown, Edit2, CheckCircle2, XCircle, ShieldAlert, Cpu, ExternalLink, Activity, Power, DollarSign, Layers, GripVertical, Sparkles, Eye, EyeOff, PanelRight } from 'lucide-react';
+import {
+  Activity,
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  CheckCircle2,
+  ChevronDown,
+  Cpu,
+  Edit2,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  GripVertical,
+  Layers,
+  MoreHorizontal,
+  PanelRight,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
 import { API_BASE } from '../config/api';
 import { readJson, responseErrorMessage } from '../services/httpResponse';
+import './ConfigPage.css';
+
+const PERIODS = [
+  { value: 'today', label: 'Hoje' },
+  { value: 'week', label: '7 dias' },
+  { value: 'month', label: '30 dias' },
+];
+
+const TIER_LABELS = {
+  any: 'Any',
+  maestro: 'Maestro',
+  worker: 'Worker',
+};
+
+const numberFormatter = new Intl.NumberFormat('pt-BR');
+
+function getUsage(status, period) {
+  const raw = status?.usage?.[period];
+  return {
+    total_tokens: raw?.total_tokens || 0,
+    prompt_tokens: raw?.prompt_tokens || 0,
+    completion_tokens: raw?.completion_tokens || 0,
+    estimated_cost: raw?.estimated_cost || 0,
+    call_count: raw?.call_count || 0,
+  };
+}
+
+function formatTimestamp(value) {
+  if (!value) return 'Sem chamadas';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function getProviderHealth(provider, status) {
+  if (!provider.enabled) {
+    return { tone: 'neutral', label: 'Desativado', detail: 'Fora do roteamento' };
+  }
+  if (!status) {
+    return { tone: 'neutral', label: 'Sem telemetria', detail: 'Status indisponível' };
+  }
+  if (status.circuit_state === 'open') {
+    return {
+      tone: 'danger',
+      label: 'Circuito aberto',
+      detail: `Cooldown ${status.circuit_cooldown_remaining || 0}s`,
+    };
+  }
+  if (status.circuit_state === 'half_open') {
+    return { tone: 'warning', label: 'Recuperando', detail: 'Circuito semiaberto' };
+  }
+  if (status.rate_limited) {
+    return {
+      tone: 'warning',
+      label: 'Limitado',
+      detail: status.rate_limit_remaining_seconds
+        ? `Retoma em ${status.rate_limit_remaining_seconds}s`
+        : 'Rate limit temporário',
+    };
+  }
+  return { tone: 'success', label: 'Saudável', detail: 'Circuito fechado' };
+}
+
+function StatusDot({ tone = 'neutral' }) {
+  return <span className={`config-status-dot config-status-dot--${tone}`} aria-hidden="true" />;
+}
+
+function ToggleSwitch({ checked, disabled, label, onClick, className = '' }) {
+  return (
+    <button
+      type="button"
+      className={`config-switch ${checked ? 'is-on' : ''} ${className}`}
+      aria-label={label}
+      aria-pressed={checked}
+      disabled={disabled}
+      onClick={onClick}
+    />
+  );
+}
 
 export function ConfigPage() {
   const showThinking = useWorkspaceStore((state) => state.showThinking);
@@ -10,18 +115,22 @@ export function ConfigPage() {
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
   const setDefaultChatLayout = useWorkspaceStore((state) => state.setDefaultChatLayout);
 
+  const [view, setView] = useState('root');
   const [providers, setProviders] = useState([]);
   const [statusData, setStatusData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
-  const [period, setPeriod] = useState('today'); // 'today' | 'week' | 'month'
+  const [telemetryError, setTelemetryError] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+  const [pendingAction, setPendingAction] = useState(null);
+  const [period, setPeriod] = useState('today');
   const [routerTest, setRouterTest] = useState({ status: 'idle', message: '', modelUsed: null });
-
-  // Drag-and-Drop state
+  const [expandedProviderId, setExpandedProviderId] = useState(null);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [draggedIndex, setDraggedIndex] = useState(null);
   const [dragOverIndex, setDragOverIndex] = useState(null);
 
-  // Form State
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [formData, setFormData] = useState({
@@ -38,63 +147,204 @@ export function ConfigPage() {
     base_backoff_seconds: 1.0,
     tier: 'any',
     enabled: true,
-    priority: 1
+    priority: 1,
   });
 
-  const fetchData = async () => {
-    setLoading(true);
+  const dialogRef = useRef(null);
+  const firstFieldRef = useRef(null);
+  const restoreFocusRef = useRef(null);
+  const rootTitleRef = useRef(null);
+  const routerTitleRef = useRef(null);
+
+  const fetchData = async ({ background = false } = {}) => {
+    if (background) setRefreshing(true);
+    else setLoading(true);
     setError(null);
+    setTelemetryError(null);
+
     try {
       const [provRes, statusRes] = await Promise.all([
         fetch(`${API_BASE}/config/llm`),
-        fetch(`${API_BASE}/llm/status`)
+        fetch(`${API_BASE}/llm/status`),
       ]);
 
-      if (provRes.ok) {
-        const data = await readJson(provRes, 'Lista de provedores');
-        setProviders(data);
-      } else {
-        throw new Error(await responseErrorMessage(
-          provRes,
-          'Falha ao carregar provedores de LLM',
-        ));
+      if (!provRes.ok) {
+        throw new Error(await responseErrorMessage(provRes, 'Falha ao carregar provedores de LLM'));
       }
 
+      const data = await readJson(provRes, 'Lista de provedores');
+      setProviders(data);
+
       if (statusRes.ok) {
-        const sData = await readJson(statusRes, 'Status dos provedores');
-        setStatusData(sData.providers || []);
+        const statusPayload = await readJson(statusRes, 'Status dos provedores');
+        setStatusData(statusPayload.providers || []);
+      } else {
+        setStatusData([]);
+        setTelemetryError(await responseErrorMessage(statusRes, 'Telemetria temporariamente indisponível'));
       }
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(fetchData, 15000);
+    const interval = setInterval(() => fetchData({ background: true }), 15000);
     return () => clearInterval(interval);
   }, []);
 
-  const handleOpenNew = () => {
-    setEditingId(null);
-    setFormData({
-      name: '',
-      model: 'openai/gpt-4o',
-      api_key: '',
-      api_base: '',
-      input_token_limit: 128000,
-      output_token_limit: 4096,
-      monthly_cost_limit: 100.0,
-      timeout: 30,
-      retries: 1,
-      max_retries: 3,
-      base_backoff_seconds: 1.0,
-      tier: 'any',
-      enabled: true,
-      priority: providers.length + 1
+  useEffect(() => {
+    if (!showForm) return undefined;
+
+    const dialog = dialogRef.current;
+    const previousFocus = restoreFocusRef.current;
+    firstFieldRef.current?.focus();
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setShowForm(false);
+        return;
+      }
+      if (event.key !== 'Tab' || !dialog) return;
+
+      const focusable = Array.from(
+        dialog.querySelectorAll(
+          'button:not(:disabled), input:not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    dialog?.addEventListener('keydown', handleKeyDown);
+    return () => {
+      dialog?.removeEventListener('keydown', handleKeyDown);
+      previousFocus?.focus?.();
+    };
+  }, [showForm]);
+
+  const statusById = useMemo(
+    () => new Map(statusData.map((status) => [status.id, status])),
+    [statusData],
+  );
+
+  const overview = useMemo(() => {
+    const enabled = providers.filter((provider) => provider.enabled);
+    const attention = enabled.filter((provider) => {
+      const status = statusById.get(provider.id);
+      return status?.circuit_state === 'open' || status?.circuit_state === 'half_open' || status?.rate_limited;
     });
+    const enabledWithStatus = enabled.filter((provider) => statusById.has(provider.id));
+    const healthy = Math.max(0, enabledWithStatus.length - attention.length);
+    const totals = providers.reduce(
+      (acc, provider) => {
+        const usage = getUsage(statusById.get(provider.id), period);
+        acc.tokens += usage.total_tokens;
+        acc.cost += usage.estimated_cost;
+        acc.calls += usage.call_count;
+        return acc;
+      },
+      { tokens: 0, cost: 0, calls: 0 },
+    );
+    const latestStatus = statusData
+      .filter((status) => status.last_call?.timestamp)
+      .sort((a, b) => new Date(b.last_call.timestamp) - new Date(a.last_call.timestamp))[0];
+    const latestProvider = latestStatus
+      ? providers.find((provider) => provider.id === latestStatus.id)
+      : null;
+
+    return {
+      enabled: enabled.length,
+      attention: attention.length,
+      healthy,
+      totals,
+      latestStatus,
+      latestProvider,
+    };
+  }, [period, providers, statusById, statusData]);
+
+  const routerSummary = useMemo(() => {
+    if (error) return { tone: 'danger', label: 'Indisponível', detail: 'Não foi possível carregar os providers' };
+    if (loading && providers.length === 0) return { tone: 'neutral', label: 'Carregando', detail: 'Lendo configuração' };
+    if (telemetryError) return { tone: 'neutral', label: 'Status indisponível', detail: `${overview.enabled} ativos` };
+    if (overview.enabled === 0) return { tone: 'neutral', label: 'Sem rota ativa', detail: 'Nenhum provider habilitado' };
+    if (overview.attention > 0) {
+      return {
+        tone: 'warning',
+        label: 'Atenção',
+        detail: `${overview.attention} provider${overview.attention === 1 ? '' : 's'} com atenção`,
+      };
+    }
+    return {
+      tone: 'success',
+      label: 'Operacional',
+      detail: `${overview.healthy} saudável${overview.healthy === 1 ? '' : 'is'}`,
+    };
+  }, [error, loading, overview, providers.length, telemetryError]);
+
+  const navigateToRouter = (providerId = null) => {
+    if (providerId != null) setExpandedProviderId(providerId);
+    setView('router');
+    requestAnimationFrame(() => routerTitleRef.current?.focus());
+  };
+
+  const navigateToRoot = () => {
+    setView('root');
+    setExpandedProviderId(null);
+    requestAnimationFrame(() => rootTitleRef.current?.focus());
+  };
+
+  const openForm = (provider = null) => {
+    restoreFocusRef.current = document.activeElement;
+    setEditingId(provider?.id ?? null);
+    setFormData(
+      provider
+        ? {
+            name: provider.name || '',
+            model: provider.model || '',
+            api_key: provider.api_key || '',
+            api_base: provider.api_base || '',
+            input_token_limit: provider.input_token_limit || 128000,
+            output_token_limit: provider.output_token_limit || 4096,
+            monthly_cost_limit: provider.monthly_cost_limit || 100.0,
+            timeout: provider.timeout || 30,
+            retries: provider.retries || 1,
+            max_retries: provider.max_retries !== undefined ? provider.max_retries : 3,
+            base_backoff_seconds:
+              provider.base_backoff_seconds !== undefined ? provider.base_backoff_seconds : 1.0,
+            tier: provider.tier || 'any',
+            enabled: provider.enabled !== undefined ? provider.enabled : true,
+            priority: provider.priority || 1,
+          }
+        : {
+            name: '',
+            model: 'openai/gpt-4o',
+            api_key: '',
+            api_base: '',
+            input_token_limit: 128000,
+            output_token_limit: 4096,
+            monthly_cost_limit: 100.0,
+            timeout: 30,
+            retries: 1,
+            max_retries: 3,
+            base_backoff_seconds: 1.0,
+            tier: 'any',
+            enabled: true,
+            priority: providers.length + 1,
+          },
+    );
     setShowForm(true);
   };
 
@@ -102,715 +352,784 @@ export function ConfigPage() {
     setRouterTest({ status: 'loading', message: '', modelUsed: null });
     try {
       const res = await fetch(`${API_BASE}/llm/test`, { method: 'POST' });
-      if (!res.ok) {
-        throw new Error(await responseErrorMessage(res, 'Falha ao testar o RouterLLM'));
-      }
-
+      if (!res.ok) throw new Error(await responseErrorMessage(res, 'Falha ao testar o RouterLLM'));
       const data = await readJson(res, 'Teste do RouterLLM');
       setRouterTest({
         status: 'success',
         message: data.response || '(resposta vazia)',
-        modelUsed: data.model_used || null
+        modelUsed: data.model_used || null,
       });
-      fetchData();
+      fetchData({ background: true });
     } catch (err) {
       setRouterTest({ status: 'error', message: err.message, modelUsed: null });
     }
   };
 
-  const handleEdit = (provider) => {
-    setEditingId(provider.id);
-    setFormData({
-      name: provider.name || '',
-      model: provider.model || '',
-      api_key: provider.api_key || '',
-      api_base: provider.api_base || '',
-      input_token_limit: provider.input_token_limit || 128000,
-      output_token_limit: provider.output_token_limit || 4096,
-      monthly_cost_limit: provider.monthly_cost_limit || 100.0,
-      timeout: provider.timeout || 30,
-      retries: provider.retries || 1,
-      max_retries: provider.max_retries !== undefined ? provider.max_retries : 3,
-      base_backoff_seconds: provider.base_backoff_seconds !== undefined ? provider.base_backoff_seconds : 1.0,
-      tier: provider.tier || 'any',
-      enabled: provider.enabled !== undefined ? provider.enabled : true,
-      priority: provider.priority || 1
-    });
-    setShowForm(true);
-  };
-
-  const handleDelete = async (id) => {
-    if (!window.confirm('Tem certeza que deseja remover este provedor de LLM?')) return;
+  const handleDelete = async (provider) => {
+    if (!window.confirm(`Tem certeza que deseja remover o provedor “${provider.name}”?`)) return;
+    setPendingAction(`delete-${provider.id}`);
+    setFeedback(null);
     try {
-      const res = await fetch(`${API_BASE}/config/llm/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        fetchData();
-      } else {
-        alert('Erro ao excluir provedor.');
-      }
+      const res = await fetch(`${API_BASE}/config/llm/${provider.id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(await responseErrorMessage(res, 'Erro ao excluir provedor'));
+      setFeedback({ type: 'success', message: `${provider.name} foi removido.` });
+      if (expandedProviderId === provider.id) setExpandedProviderId(null);
+      await fetchData({ background: true });
     } catch (err) {
-      alert(`Erro: ${err.message}`);
+      setFeedback({ type: 'error', message: err.message });
+    } finally {
+      setPendingAction(null);
     }
   };
 
-  const handleToggle = async (id, currentEnabled) => {
-    const nextState = !currentEnabled;
+  const handleToggle = async (provider) => {
+    const nextState = !provider.enabled;
+    setPendingAction(`toggle-${provider.id}`);
+    setFeedback(null);
     try {
-      const res = await fetch(`${API_BASE}/config/llm/${id}/toggle`, {
+      const res = await fetch(`${API_BASE}/config/llm/${provider.id}/toggle`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: nextState })
+        body: JSON.stringify({ enabled: nextState }),
       });
-      if (res.ok) {
-        fetchData();
-      }
+      if (!res.ok) throw new Error(await responseErrorMessage(res, 'Erro ao alterar status do provedor'));
+      setFeedback({
+        type: 'success',
+        message: `${provider.name} foi ${nextState ? 'habilitado' : 'desabilitado'} no Router.`,
+      });
+      await fetchData({ background: true });
     } catch (err) {
-      console.error('Erro ao alternar status:', err);
+      setFeedback({ type: 'error', message: err.message });
+    } finally {
+      setPendingAction(null);
     }
   };
 
   const handleTierChange = async (provider, newTier) => {
+    setPendingAction(`tier-${provider.id}`);
+    setFeedback(null);
     try {
-      const updated = { ...provider, tier: newTier };
       const res = await fetch(`${API_BASE}/config/llm/${provider.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated)
+        body: JSON.stringify({ ...provider, tier: newTier }),
       });
-      if (res.ok) {
-        fetchData();
-      }
+      if (!res.ok) throw new Error(await responseErrorMessage(res, 'Erro ao atualizar tier do provedor'));
+      setFeedback({ type: 'success', message: `Papel de ${provider.name} atualizado para ${TIER_LABELS[newTier]}.` });
+      await fetchData({ background: true });
     } catch (err) {
-      console.error('Erro ao atualizar tier:', err);
+      setFeedback({ type: 'error', message: err.message });
+    } finally {
+      setPendingAction(null);
     }
   };
 
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    setPendingAction('save-provider');
+    setFeedback(null);
     try {
       const url = editingId ? `${API_BASE}/config/llm/${editingId}` : `${API_BASE}/config/llm`;
       const method = editingId ? 'PUT' : 'POST';
-
       const res = await fetch(url, {
-        method: method,
+        method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData)
+        body: JSON.stringify(formData),
       });
-
-      if (res.ok) {
-        setShowForm(false);
-        fetchData();
-      } else {
-        const message = await responseErrorMessage(
-          res,
-          'Falha ao salvar o provedor de LLM',
-        );
-        alert(`Erro ao salvar: ${message}`);
-      }
+      if (!res.ok) throw new Error(await responseErrorMessage(res, 'Falha ao salvar o provedor de LLM'));
+      const providerName = formData.name;
+      const wasEditing = Boolean(editingId);
+      setShowForm(false);
+      setFeedback({
+        type: 'success',
+        message: wasEditing ? `${providerName} foi atualizado.` : `${providerName} foi adicionado ao Router.`,
+      });
+      await fetchData({ background: true });
     } catch (err) {
-      alert(`Erro: ${err.message}`);
+      setFeedback({ type: 'error', message: err.message });
+    } finally {
+      setPendingAction(null);
     }
   };
 
   const handleReorder = async (fromIndex, toIndex) => {
     if (fromIndex === null || toIndex === null || fromIndex === toIndex) return;
-    if (fromIndex < 0 || fromIndex >= providers.length) return;
-    if (toIndex < 0 || toIndex >= providers.length) return;
+    if (fromIndex < 0 || fromIndex >= providers.length || toIndex < 0 || toIndex >= providers.length) return;
 
     const newProviders = [...providers];
     const [movedItem] = newProviders.splice(fromIndex, 1);
     newProviders.splice(toIndex, 0, movedItem);
-
     setProviders(newProviders);
-
-    const orderedIds = newProviders.map((p) => p.id);
+    setPendingAction('reorder');
+    setFeedback(null);
 
     try {
       const res = await fetch(`${API_BASE}/config/llm/order`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: orderedIds })
+        body: JSON.stringify({ ids: newProviders.map((provider) => provider.id) }),
       });
-      if (res.ok) {
-        fetchData();
-      } else {
-        fetchData();
-      }
+      if (!res.ok) throw new Error(await responseErrorMessage(res, 'Erro ao atualizar prioridade dos provedores'));
+      setFeedback({ type: 'success', message: 'Prioridade dos provedores atualizada.' });
+      await fetchData({ background: true });
     } catch (err) {
-      console.error('Error updating order:', err);
-      fetchData();
+      setFeedback({ type: 'error', message: err.message });
+      await fetchData({ background: true });
+    } finally {
+      setPendingAction(null);
     }
   };
 
   const handleMovePriority = (index, direction) => {
     if (direction === 'up' && index === 0) return;
     if (direction === 'down' && index === providers.length - 1) return;
-    const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    handleReorder(index, targetIndex);
+    handleReorder(index, direction === 'up' ? index - 1 : index + 1);
   };
 
-  const getStatusObj = (id) => statusData.find((s) => s.id === id);
+  const toggleChatLayout = () => {
+    setDefaultChatLayout(defaultChatLayout === 'drawer' ? 'floating' : 'drawer');
+  };
+
+  const renderLiveFeedback = () => (
+    <div className="config-live-region" aria-live="polite" aria-atomic="true">
+      {feedback && !showForm && (
+        <div
+          className={`config-feedback config-feedback--${feedback.type}`}
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+        >
+          {feedback.type === 'success' ? (
+            <CheckCircle2 size={15} aria-hidden="true" />
+          ) : (
+            <XCircle size={15} aria-hidden="true" />
+          )}
+          <span>{feedback.message}</span>
+        </div>
+      )}
+      {telemetryError && (
+        <div className="config-feedback config-feedback--warning" role="status">
+          <ShieldAlert size={15} aria-hidden="true" />
+          <span>{telemetryError}. A configuração dos providers continua disponível.</span>
+        </div>
+      )}
+    </div>
+  );
+
+  const renderMiniProvider = (provider, index) => {
+    const health = getProviderHealth(provider, statusById.get(provider.id));
+    const isBusy = pendingAction === `toggle-${provider.id}` || pendingAction === 'reorder';
+    return (
+      <div className="config-router-mini-row" key={provider.id}>
+        <span className="config-router-mini-priority">#{index + 1}</span>
+        <div className="config-router-mini-id">
+          <strong title={provider.name}>{provider.name}</strong>
+          <span title={provider.model}>{provider.model}</span>
+        </div>
+        <div className="config-router-mini-health" title={`${health.label} — ${health.detail}`}>
+          <StatusDot tone={health.tone} />
+          <span>{health.label}</span>
+        </div>
+        <ToggleSwitch
+          checked={provider.enabled}
+          disabled={isBusy}
+          label={`${provider.enabled ? 'Desativar' : 'Ativar'} ${provider.name}`}
+          onClick={() => handleToggle(provider)}
+          className="config-switch--compact"
+        />
+        <button
+          type="button"
+          className="config-kebab"
+          aria-label={`Mais configurações para ${provider.name}`}
+          onClick={() => navigateToRouter(provider.id)}
+        >
+          <MoreHorizontal size={18} aria-hidden="true" />
+        </button>
+      </div>
+    );
+  };
 
   return (
-    <div style={{ padding: '24px 32px', maxWidth: '1150px', margin: '0 auto', height: '100%', overflowY: 'auto', boxSizing: 'border-box' }}>
-      {/* Page Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
-        <div>
-          <h1 style={{ fontSize: '22px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '10px', letterSpacing: '-0.3px' }}>
-            <Cpu size={22} color="var(--color-primary)" /> Router LLM — Resiliência & Telemetria
-          </h1>
-          <p style={{ fontSize: '13px', color: 'var(--color-text-secondary)', marginTop: '4px', fontFamily: 'var(--font-sans)' }}>
-            Monitoramento em tempo real de Circuit Breaker, Exponential Backoff, Contador de Tokens e Estimador de Custo.
-          </p>
-        </div>
+    <div className="config-page">
+      {view === 'root' ? (
+        <div className="config-settings-root">
+          <header className="config-settings-head">
+            <div className="config-eyebrow">Preferências</div>
+            <h1 ref={rootTitleRef} tabIndex="-1">Configurações</h1>
+            <p>Ajuste o comportamento do aplicativo e dos subsistemas. Os detalhes operacionais ficam disponíveis quando você precisa deles.</p>
+          </header>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          {/* Period Selector */}
-          <div style={{ display: 'flex', backgroundColor: 'var(--color-surface)', borderRadius: 'var(--radius-card)', border: '1px solid var(--color-border)', padding: '2px' }}>
-            {['today', 'week', 'month'].map((p) => (
-              <button
-                key={p}
-                onClick={() => setPeriod(p)}
-                style={{
-                  padding: '4px 12px',
-                  borderRadius: 'var(--radius-sm)',
-                  fontSize: '11px',
-                  fontWeight: '700',
-                  fontFamily: 'var(--font-sans)',
-                  border: 'none',
-                  backgroundColor: period === p ? 'var(--color-primary)' : 'transparent',
-                  color: period === p ? '#ffffff' : 'var(--color-text-muted)',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                {p === 'today' ? 'Hoje' : p === 'week' ? '7 Dias' : '30 Dias'}
-              </button>
-            ))}
-          </div>
+          {renderLiveFeedback()}
 
-          <button
-            type="button"
-            onClick={handleTestRouter}
-            disabled={routerTest.status === 'loading'}
-            className="codex-pill-btn codex-pill-btn-secondary"
-            style={{ padding: '6px 14px', fontSize: '12px', fontWeight: '700', fontFamily: 'var(--font-sans)' }}
-          >
-            <Activity size={14} /> {routerTest.status === 'loading' ? 'Testando...' : 'Testar Router'}
-          </button>
-
-          <button onClick={handleOpenNew} className="codex-pill-btn" style={{ padding: '6px 14px', fontSize: '12px', fontWeight: '700', fontFamily: 'var(--font-sans)' }}>
-            <Plus size={14} /> Adicionar Provedor
-          </button>
-        </div>
-      </div>
-
-      {routerTest.status !== 'idle' && routerTest.status !== 'loading' && (
-        <div
-          style={{
-            padding: '12px 16px',
-            backgroundColor: routerTest.status === 'success' ? 'rgba(34, 197, 94, 0.1)' : 'var(--color-danger-bg)',
-            border: `1px solid ${routerTest.status === 'success' ? 'rgba(34, 197, 94, 0.35)' : 'var(--color-danger-border)'}`,
-            borderRadius: 'var(--radius-card)',
-            color: routerTest.status === 'success' ? '#22c55e' : 'var(--color-danger)',
-            marginBottom: '20px',
-            fontSize: '12px',
-            fontFamily: 'var(--font-sans)'
-          }}
-        >
-          <strong>{routerTest.status === 'success' ? 'Router OK' : 'Falha no Router'}</strong>
-          {routerTest.modelUsed && <span> · {routerTest.modelUsed}</span>}
-          <div style={{ marginTop: '4px', fontFamily: 'var(--font-mono)', color: 'var(--color-text-secondary)', whiteSpace: 'pre-wrap' }}>
-            {routerTest.message}
-          </div>
-        </div>
-      )}
-
-      {error && (
-        <div style={{ padding: '12px 16px', backgroundColor: 'var(--color-danger-bg)', border: '1px solid var(--color-danger-border)', borderRadius: 'var(--radius-card)', color: 'var(--color-danger)', marginBottom: '20px', fontSize: '13px', fontFamily: 'var(--font-sans)' }}>
-          <ShieldAlert size={16} style={{ display: 'inline', marginRight: '8px' }} /> {error}
-        </div>
-      )}
-
-      {/* Form Modal / Panel */}
-      {showForm && (
-        <div className="codex-card" style={{ marginBottom: '28px', padding: '20px', borderLeft: '4px solid var(--color-primary)', backgroundColor: 'var(--color-surface)' }}>
-          <h3 style={{ fontSize: '15px', fontWeight: '700', fontFamily: 'var(--font-display)', marginBottom: '16px', color: 'var(--color-primary)' }}>
-            {editingId ? 'Editar Provedor LLM' : 'Novo Provedor LLM'}
-          </h3>
-
-          <form onSubmit={handleSubmit} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>Nome do Provedor</label>
-              <input
-                type="text"
-                className="codex-input"
-                placeholder="Ex: Gemini 1.5 Flash ou Groq Llama 3"
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                required
-              />
+          <section className="config-settings-section" aria-labelledby="config-agent-title">
+            <div className="config-section-copy">
+              <h2 id="config-agent-title">Agente</h2>
+              <p>Comportamento do assistente durante a conversa.</p>
             </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>Modelo (LiteLLM Format)</label>
-              <input
-                type="text"
-                className="codex-input"
-                placeholder="Ex: gemini/gemini-1.5-flash, openai/gpt-4o, groq/llama-3.3-70b-versatile"
-                value={formData.model}
-                onChange={(e) => setFormData({ ...formData, model: e.target.value })}
-                required
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>API Key</label>
-              <input
-                type="password"
-                className="codex-input"
-                placeholder="sk-... / AIza..."
-                value={formData.api_key}
-                onChange={(e) => setFormData({ ...formData, api_key: e.target.value })}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>API Base URL (Opcional)</label>
-              <input
-                type="text"
-                className="codex-input"
-                placeholder="Ex: http://localhost:11434"
-                value={formData.api_base}
-                onChange={(e) => setFormData({ ...formData, api_base: e.target.value })}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>Max Retries (Intra-Provedor Backoff)</label>
-              <input
-                type="number"
-                className="codex-input"
-                value={formData.max_retries}
-                onChange={(e) => setFormData({ ...formData, max_retries: parseInt(e.target.value) || 3 })}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>Base Backoff (segundos)</label>
-              <input
-                type="number"
-                step="0.5"
-                className="codex-input"
-                value={formData.base_backoff_seconds}
-                onChange={(e) => setFormData({ ...formData, base_backoff_seconds: parseFloat(e.target.value) || 1.0 })}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', marginBottom: '4px', color: 'var(--color-text-secondary)' }}>Tier do Provedor (Papel Agêntico)</label>
-              <select
-                className="codex-input"
-                value={formData.tier}
-                onChange={(e) => setFormData({ ...formData, tier: e.target.value })}
-              >
-                <option value="any">Qualquer / Fallback Geral (any)</option>
-                <option value="maestro">Maestro / Orquestrador Pro (maestro)</option>
-                <option value="worker">Worker / Micro-Skill Flash (worker)</option>
-              </select>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '20px' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '500' }}>
-                <input
-                  type="checkbox"
-                  checked={formData.enabled}
-                  onChange={(e) => setFormData({ ...formData, enabled: e.target.checked })}
-                />
-                Habilitar no Router
-              </label>
-            </div>
-
-
-            <div style={{ gridColumn: 'span 2', display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '16px' }}>
-              <button
-                type="button"
-                onClick={() => setShowForm(false)}
-                className="codex-pill-btn codex-pill-btn-secondary"
-                style={{ padding: '8px 16px', fontSize: '13px' }}
-              >
-                Cancelar
-              </button>
-              <button type="submit" className="codex-pill-btn" style={{ padding: '8px 16px', fontSize: '13px' }}>
-                {editingId ? 'Salvar Alterações' : 'Cadastrar Provedor'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Preferências do Agente Maestro & Chat */}
-      <div className="codex-card" style={{ marginBottom: '24px', padding: '20px 24px', backgroundColor: 'var(--color-surface)', borderLeft: '4px solid #0284c7' }}>
-        <h3 style={{ fontSize: '15px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px' }}>
-          <Sparkles size={16} color="#0284c7" /> Preferências do Agente Maestro & Chat
-        </h3>
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
-          {/* Verbosity / Thinking Control */}
-          <div style={{ padding: '14px', backgroundColor: 'var(--color-surface-subtle)', borderRadius: '8px', border: '1px solid var(--color-border)' }}>
-            <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              {showThinking ? <Eye size={13} color="#0284c7" /> : <EyeOff size={13} color="#64748b" />}
-              Exibição de Raciocínio (Chain-of-Thought)
-            </div>
-            <div style={{ fontSize: '11.5px', color: 'var(--color-text-muted)', marginBottom: '10px' }}>
-              Controla se as etapas internas e raciocínios dos subagentes são exibidos no chat.
-            </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => setShowThinking(false)}
-                className={`codex-pill-btn ${!showThinking ? '' : 'codex-pill-btn-secondary'}`}
-                style={{
-                  padding: '4px 12px',
-                  fontSize: '11px',
-                  backgroundColor: !showThinking ? '#0284c7' : 'transparent',
-                  color: !showThinking ? '#ffffff' : 'var(--color-text-secondary)',
-                  border: !showThinking ? '1px solid #0284c7' : '1px solid var(--color-border)'
-                }}
-              >
-                Modo Conciso (Padrão)
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowThinking(true)}
-                className={`codex-pill-btn ${showThinking ? '' : 'codex-pill-btn-secondary'}`}
-                style={{
-                  padding: '4px 12px',
-                  fontSize: '11px',
-                  backgroundColor: showThinking ? '#0284c7' : 'transparent',
-                  color: showThinking ? '#ffffff' : 'var(--color-text-secondary)',
-                  border: showThinking ? '1px solid #0284c7' : '1px solid var(--color-border)'
-                }}
-              >
-                Modo Detalhado (CoT Ativo)
-              </button>
-            </div>
-          </div>
-
-          {/* Default Window Layout */}
-          <div style={{ padding: '14px', backgroundColor: 'var(--color-surface-subtle)', borderRadius: '8px', border: '1px solid var(--color-border)' }}>
-            <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <PanelRight size={13} color="#0284c7" />
-              Comportamento de Abertura do Chat (Desktop)
-            </div>
-            <div style={{ fontSize: '11.5px', color: 'var(--color-text-muted)', marginBottom: '10px' }}>
-              Define se ao clicar no botão ícone o assistente abre como janela flutuante inferior ou painel lateral.
-            </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => setDefaultChatLayout('floating')}
-                className={`codex-pill-btn ${defaultChatLayout === 'floating' ? '' : 'codex-pill-btn-secondary'}`}
-                style={{
-                  padding: '4px 12px',
-                  fontSize: '11px',
-                  backgroundColor: defaultChatLayout === 'floating' ? '#0284c7' : 'transparent',
-                  color: defaultChatLayout === 'floating' ? '#ffffff' : 'var(--color-text-secondary)',
-                  border: defaultChatLayout === 'floating' ? '1px solid #0284c7' : '1px solid var(--color-border)'
-                }}
-              >
-                Janela Central Inferior
-              </button>
-              <button
-                type="button"
-                onClick={() => setDefaultChatLayout('drawer')}
-                className={`codex-pill-btn ${defaultChatLayout === 'drawer' ? '' : 'codex-pill-btn-secondary'}`}
-                style={{
-                  padding: '4px 12px',
-                  fontSize: '11px',
-                  backgroundColor: defaultChatLayout === 'drawer' ? '#0284c7' : 'transparent',
-                  color: defaultChatLayout === 'drawer' ? '#ffffff' : 'var(--color-text-secondary)',
-                  border: defaultChatLayout === 'drawer' ? '1px solid #0284c7' : '1px solid var(--color-border)'
-                }}
-              >
-                Painel Lateral (Drawer)
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Providers Detailed List */}
-      {loading && providers.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-muted)' }}>Carregando dados de telemetria...</div>
-      ) : providers.length === 0 ? (
-        <div className="codex-card" style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-          Nenhum provedor de LLM cadastrado. Clique em <strong>"Adicionar Provedor"</strong> para cadastrar.
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {providers.map((p, idx) => {
-            const st = getStatusObj(p.id);
-            const rawUsage = st?.usage?.[period];
-            const usageObj = {
-              total_tokens: rawUsage?.total_tokens || 0,
-              prompt_tokens: rawUsage?.prompt_tokens || 0,
-              completion_tokens: rawUsage?.completion_tokens || 0,
-              estimated_cost: rawUsage?.estimated_cost || 0.0,
-              call_count: rawUsage?.call_count || 0
-            };
-            const cbState = st?.circuit_state || 'closed';
-            const isRateLimited = st?.rate_limited || false;
-
-            return (
-              <div
-                key={p.id}
-                draggable
-                onDragStart={(e) => {
-                  setDraggedIndex(idx);
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('text/plain', idx.toString());
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverIndex !== idx) {
-                    setDragOverIndex(idx);
-                  }
-                }}
-                onDragLeave={() => {
-                  if (dragOverIndex === idx) {
-                    setDragOverIndex(null);
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (draggedIndex !== null && draggedIndex !== idx) {
-                    handleReorder(draggedIndex, idx);
-                  }
-                  setDraggedIndex(null);
-                  setDragOverIndex(null);
-                }}
-                onDragEnd={() => {
-                  setDraggedIndex(null);
-                  setDragOverIndex(null);
-                }}
-                className="codex-card"
-                style={{
-                  padding: '20px 24px',
-                  borderLeft: `4px solid ${
-                    !p.enabled ? '#6b7280' : cbState === 'open' ? '#ef4444' : cbState === 'half_open' || isRateLimited ? '#eab308' : '#22c55e'
-                  }`,
-                  opacity: draggedIndex === idx ? 0.4 : p.enabled ? 1 : 0.65,
-                  borderTop: dragOverIndex === idx && draggedIndex !== idx ? '2px dashed var(--color-primary)' : undefined,
-                  borderRight: dragOverIndex === idx && draggedIndex !== idx ? '2px dashed var(--color-primary)' : undefined,
-                  borderBottom: dragOverIndex === idx && draggedIndex !== idx ? '2px dashed var(--color-primary)' : undefined,
-                  boxShadow: dragOverIndex === idx && draggedIndex !== idx ? '0 0 12px rgba(59, 130, 246, 0.4)' : undefined,
-                  transition: 'all 0.15s ease'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                  {/* Left Column: Priority & Identity */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <div
-                      style={{ cursor: 'grab', color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center' }}
-                      title="Arrastar para reordenar prioridade"
-                    >
-                      <GripVertical size={20} />
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                      <button
-                        disabled={idx === 0}
-                        onClick={() => handleMovePriority(idx, 'up')}
-                        className="codex-pill-btn codex-pill-btn-secondary"
-                        style={{ padding: '2px 6px', opacity: idx === 0 ? 0.3 : 1 }}
-                        title="Aumentar prioridade"
-                      >
-                        <ArrowUp size={12} />
-                      </button>
-                      <button
-                        disabled={idx === providers.length - 1}
-                        onClick={() => handleMovePriority(idx, 'down')}
-                        className="codex-pill-btn codex-pill-btn-secondary"
-                        style={{ padding: '2px 6px', opacity: idx === providers.length - 1 ? 0.3 : 1 }}
-                        title="Diminuir prioridade"
-                      >
-                        <ArrowDown size={12} />
-                      </button>
-                    </div>
-
-                    <div style={{ minWidth: '32px', textAlign: 'center', fontWeight: '700', fontFamily: 'var(--font-mono)', color: 'var(--color-primary)', fontSize: '18px', marginTop: '2px' }}>
-                      #{idx + 1}
-                    </div>
-
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <h4 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)' }}>{p.name}</h4>
-
-                        {/* Toggle Button */}
-                        <button
-                          onClick={() => handleToggle(p.id, p.enabled)}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            padding: '3px 8px',
-                            borderRadius: 'var(--radius-pill)',
-                            fontSize: '11px',
-                            fontWeight: '600',
-                            border: 'none',
-                            backgroundColor: p.enabled ? 'rgba(34, 197, 94, 0.15)' : 'rgba(107, 114, 128, 0.15)',
-                            color: p.enabled ? '#22c55e' : '#9ca3af',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          <Power size={11} /> {p.enabled ? 'ATIVO' : 'DESATIVADO'}
-                        </button>
-
-                        {/* Circuit State Badge */}
-                        <span
-                          style={{
-                            fontSize: '10px',
-                            padding: '2px 8px',
-                            borderRadius: 'var(--radius-pill)',
-                            fontFamily: 'var(--font-mono)',
-                            fontWeight: '600',
-                            backgroundColor:
-                              cbState === 'open' ? 'rgba(239, 68, 68, 0.2)' : cbState === 'half_open' ? 'rgba(234, 179, 8, 0.2)' : 'rgba(34, 197, 94, 0.15)',
-                            color: cbState === 'open' ? '#ef4444' : cbState === 'half_open' ? '#eab308' : '#22c55e'
-                          }}
-                        >
-                          CIRCUIT: {cbState.toUpperCase()}
-                        </span>
-
-                        {/* Tier Selector Badge */}
-                        <select
-                          value={p.tier || 'any'}
-                          onChange={(e) => handleTierChange(p, e.target.value)}
-                          style={{
-                            fontSize: '11px',
-                            fontWeight: '600',
-                            padding: '2px 8px',
-                            borderRadius: 'var(--radius-pill)',
-                            border: '1px solid var(--color-border)',
-                            backgroundColor:
-                              p.tier === 'maestro' ? 'rgba(239, 68, 68, 0.15)' : p.tier === 'worker' ? 'rgba(59, 130, 246, 0.15)' : 'rgba(107, 114, 128, 0.15)',
-                            color: p.tier === 'maestro' ? '#ef4444' : p.tier === 'worker' ? '#3b82f6' : '#9ca3af',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          <option value="any">TIER: ANY</option>
-                          <option value="maestro">TIER: MAESTRO (PRO)</option>
-                          <option value="worker">TIER: WORKER (FLASH)</option>
-                        </select>
-
-                        {isRateLimited && (
-                          <span style={{ fontSize: '10px', padding: '2px 8px', borderRadius: 'var(--radius-pill)', backgroundColor: 'rgba(234, 179, 8, 0.2)', color: '#eab308', fontWeight: '600' }}>
-                            ⚡ RATE LIMITED
-                          </span>
-                        )}
-
-                      </div>
-
-                      <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', marginTop: '4px' }}>
-                        Modelo: <span style={{ color: 'var(--color-text-secondary)' }}>{p.model}</span>
-                        <span> | Retries: {p.max_retries || 3}x</span>
-                        <span> | Base Backoff: {p.base_backoff_seconds || 1.0}s</span>
-                        <span> | Timeout: {p.timeout || 30}s</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Actions & Links */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    {st?.dashboard_url && (
-                      <a
-                        href={st.dashboard_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="codex-pill-btn codex-pill-btn-secondary"
-                        style={{ padding: '5px 10px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px', textDecoration: 'none' }}
-                        title="Verificar limites e consumo no site do provedor"
-                      >
-                        <ExternalLink size={12} /> Provider Dashboard
-                      </a>
-                    )}
-
-                    <button
-                      onClick={() => handleEdit(p)}
-                      className="codex-pill-btn codex-pill-btn-secondary"
-                      style={{ padding: '5px 10px', fontSize: '11px' }}
-                    >
-                      <Edit2 size={12} /> Editar
-                    </button>
-
-                    <button
-                      onClick={() => handleDelete(p.id)}
-                      className="codex-pill-btn codex-pill-btn-secondary"
-                      style={{ padding: '5px 10px', fontSize: '11px', color: '#ef4444' }}
-                    >
-                      <Trash2 size={12} /> Excluir
-                    </button>
+            <div className="config-settings-list">
+              <div className="config-setting-row">
+                <div className="config-setting-main">
+                  <span className="config-setting-icon" aria-hidden="true">
+                    {showThinking ? <Eye size={18} /> : <EyeOff size={18} />}
+                  </span>
+                  <div className="config-setting-label">
+                    <strong>Exibir raciocínio</strong>
+                    <span>Mostra as etapas internas do agente durante a conversa.</span>
                   </div>
                 </div>
-
-                {/* Telemetry Metrics Row */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px', marginTop: '16px', paddingTop: '16px', borderTop: '1px solid var(--color-border)' }}>
-                  {/* Tokens */}
-                  <div style={{ backgroundColor: 'var(--color-surface)', padding: '10px 14px', borderRadius: 'var(--radius-md)' }}>
-                    <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <Layers size={12} color="var(--color-primary)" /> Tokens Consumidos
-                    </div>
-                    <div style={{ fontSize: '16px', fontWeight: '700', fontFamily: 'var(--font-mono)', marginTop: '2px', color: 'var(--color-text)' }}>
-                      {usageObj.total_tokens.toLocaleString('pt-BR')}
-                    </div>
-                    <div style={{ fontSize: '10px', color: 'var(--color-text-muted)', marginTop: '2px' }}>
-                      P: {usageObj.prompt_tokens.toLocaleString()} | C: {usageObj.completion_tokens.toLocaleString()}
-                    </div>
-                  </div>
-
-                  {/* Estimated Cost */}
-                  <div style={{ backgroundColor: 'var(--color-surface)', padding: '10px 14px', borderRadius: 'var(--radius-md)' }}>
-                    <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <DollarSign size={12} color="#22c55e" /> Custo Estimado
-                    </div>
-                    <div style={{ fontSize: '16px', fontWeight: '700', fontFamily: 'var(--font-mono)', marginTop: '2px', color: '#22c55e' }}>
-                      ${usageObj.estimated_cost.toFixed(4)} USD
-                    </div>
-                    <div style={{ fontSize: '10px', color: 'var(--color-text-muted)', marginTop: '2px' }}>
-                      {usageObj.call_count} chamadas realizadas
-                    </div>
-                  </div>
-
-                  {/* Last Call Latency */}
-                  <div style={{ backgroundColor: 'var(--color-surface)', padding: '10px 14px', borderRadius: 'var(--radius-md)' }}>
-                    <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <Activity size={12} color="#3b82f6" /> Útima Latência
-                    </div>
-                    <div style={{ fontSize: '16px', fontWeight: '700', fontFamily: 'var(--font-mono)', marginTop: '2px', color: 'var(--color-text)' }}>
-                      {st?.last_call?.latency ? `${st.last_call.latency}s` : 'N/A'}
-                    </div>
-                    <div style={{ fontSize: '10px', color: 'var(--color-text-muted)', marginTop: '2px' }}>
-                      Status: {st?.last_call?.status || 'Sem chamadas'}
-                    </div>
-                  </div>
-
-                  {/* Health / Circuit Status */}
-                  <div style={{ backgroundColor: 'var(--color-surface)', padding: '10px 14px', borderRadius: 'var(--radius-md)' }}>
-                    <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>Status de Recuperação</div>
-                    <div style={{ fontSize: '14px', fontWeight: '700', marginTop: '4px', color: cbState === 'open' ? '#ef4444' : '#22c55e' }}>
-                      {cbState === 'open' ? `Cooldown: ${st?.circuit_cooldown_remaining || 0}s` : 'OK'}
-                    </div>
-                    <div style={{ fontSize: '10px', color: 'var(--color-text-muted)', marginTop: '2px' }}>
-                      Falhas na janela: {st?.circuit_failure_count || 0}/3
-                    </div>
-                  </div>
+                <div className="config-setting-control">
+                  <span className="config-value-text">{showThinking ? 'Ativo' : 'Desativado'}</span>
+                  <ToggleSwitch
+                    checked={showThinking}
+                    label={`${showThinking ? 'Desativar' : 'Ativar'} exibição de raciocínio`}
+                    onClick={() => setShowThinking(!showThinking)}
+                  />
                 </div>
               </div>
-            );
-          })}
+
+              <div className="config-setting-row">
+                <div className="config-setting-main">
+                  <span className="config-setting-icon" aria-hidden="true"><PanelRight size={18} /></span>
+                  <div className="config-setting-label">
+                    <strong>Abertura do chat</strong>
+                    <span>Como o assistente abre por padrão no computador.</span>
+                  </div>
+                </div>
+                <div className="config-setting-control">
+                  <span className="config-value-text">
+                    {defaultChatLayout === 'drawer' ? 'Painel lateral' : 'Janela central inferior'}
+                  </span>
+                  <button type="button" className="config-btn config-btn--secondary" onClick={toggleChatLayout}>
+                    Alterar
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="config-settings-section" aria-labelledby="config-routing-title">
+            <div className="config-section-copy">
+              <h2 id="config-routing-title">Modelos e roteamento</h2>
+              <p>Disponibilidade, prioridade e fallback dos modelos.</p>
+            </div>
+            <div className="config-router-card">
+              <div className="config-router-card-head">
+                <div className="config-router-card-title">
+                  <span className="config-setting-icon config-setting-icon--accent" aria-hidden="true"><Cpu size={18} /></span>
+                  <div className="config-setting-label">
+                    <strong>RouterLLM</strong>
+                    <span>Ordem, disponibilidade e fallback.</span>
+                  </div>
+                </div>
+                <div className="config-router-card-meta">
+                  {!loading && !error && <strong>{overview.enabled} ativo{overview.enabled === 1 ? '' : 's'}</strong>}
+                  <span className={`config-router-health config-router-health--${routerSummary.tone}`}>
+                    <StatusDot tone={routerSummary.tone} />
+                    {routerSummary.label}
+                  </span>
+                  <button
+                    type="button"
+                    className="config-kebab"
+                    aria-label="Abrir configurações completas do RouterLLM"
+                    onClick={() => navigateToRouter()}
+                  >
+                    <MoreHorizontal size={18} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {error ? (
+                <div className="config-inline-error" role="alert">
+                  <ShieldAlert size={18} aria-hidden="true" />
+                  <div>
+                    <strong>Não foi possível carregar o RouterLLM.</strong>
+                    <span>{error}</span>
+                  </div>
+                  <button type="button" className="config-btn config-btn--secondary" onClick={() => fetchData()}>
+                    <RefreshCw size={15} aria-hidden="true" /> Tentar novamente
+                  </button>
+                </div>
+              ) : loading && providers.length === 0 ? (
+                <div className="config-router-mini-list" aria-label="Carregando providers">
+                  {[0, 1, 2].map((item) => <div className="config-skeleton config-skeleton--mini" key={item} />)}
+                </div>
+              ) : providers.length === 0 ? (
+                <div className="config-router-empty">
+                  <span>Nenhum provider cadastrado.</span>
+                  <button type="button" className="config-btn config-btn--secondary" onClick={() => navigateToRouter()}>
+                    Configurar Router
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="config-router-mini-list">
+                    {providers.slice(0, 3).map(renderMiniProvider)}
+                  </div>
+                  {providers.length > 3 && (
+                    <button type="button" className="config-router-more" onClick={() => navigateToRouter()}>
+                      +{providers.length - 3} outro{providers.length - 3 === 1 ? '' : 's'} provider{providers.length - 3 === 1 ? '' : 's'}
+                      <span>Gerenciar todos</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </section>
+        </div>
+      ) : (
+        <div className="config-router-view">
+          <button type="button" className="config-back" onClick={navigateToRoot}>
+            <ArrowLeft size={15} aria-hidden="true" /> Configurações
+          </button>
+
+          <header className="config-router-head">
+            <div>
+              <div className="config-eyebrow">Modelos e roteamento</div>
+              <h1 ref={routerTitleRef} tabIndex="-1">RouterLLM</h1>
+              <div className="config-router-sub">
+                <span className={`config-router-health config-router-health--${routerSummary.tone}`}>
+                  <StatusDot tone={routerSummary.tone} /> {routerSummary.label}
+                </span>
+                {!loading && !error && <strong>{overview.enabled} ativo{overview.enabled === 1 ? '' : 's'}</strong>}
+                <span>{routerSummary.detail}</span>
+                {refreshing && <span className="config-refreshing"><RefreshCw size={13} aria-hidden="true" /> Atualizando</span>}
+              </div>
+            </div>
+            <div className="config-router-actions">
+              <button
+                type="button"
+                className="config-btn config-btn--secondary"
+                onClick={handleTestRouter}
+                disabled={routerTest.status === 'loading' || Boolean(error)}
+              >
+                <Activity size={15} aria-hidden="true" />
+                {routerTest.status === 'loading' ? 'Testando…' : 'Testar Router'}
+              </button>
+              <button type="button" className="config-btn config-btn--primary" onClick={() => openForm()}>
+                <Plus size={15} aria-hidden="true" /> Adicionar
+              </button>
+            </div>
+          </header>
+
+          {renderLiveFeedback()}
+
+          {routerTest.status !== 'idle' && routerTest.status !== 'loading' && (
+            <div
+              className={`config-router-result config-router-result--${routerTest.status}`}
+              role={routerTest.status === 'error' ? 'alert' : 'status'}
+            >
+              {routerTest.status === 'success' ? <CheckCircle2 size={16} aria-hidden="true" /> : <XCircle size={16} aria-hidden="true" />}
+              <div>
+                <strong>{routerTest.status === 'success' ? 'Router OK' : 'Falha no Router'}</strong>
+                {routerTest.modelUsed && <span>{routerTest.modelUsed}</span>}
+                <p>{routerTest.message}</p>
+              </div>
+            </div>
+          )}
+
+          <section className="config-provider-section" aria-labelledby="config-provider-title">
+            <div className="config-provider-toolbar">
+              <div>
+                <h2 id="config-provider-title">Prioridade de fallback</h2>
+                <span>Arraste no desktop ou use as setas para alterar a ordem.</span>
+              </div>
+              {!loading && !error && <span>{providers.length} cadastrado{providers.length === 1 ? '' : 's'}</span>}
+            </div>
+
+            {error ? (
+              <div className="config-inline-error config-inline-error--standalone" role="alert">
+                <ShieldAlert size={18} aria-hidden="true" />
+                <div>
+                  <strong>Não foi possível carregar os providers.</strong>
+                  <span>{error}</span>
+                </div>
+                <button type="button" className="config-btn config-btn--secondary" onClick={() => fetchData()}>
+                  <RefreshCw size={15} aria-hidden="true" /> Tentar novamente
+                </button>
+              </div>
+            ) : loading && providers.length === 0 ? (
+              <div className="config-provider-list" aria-label="Carregando providers">
+                {[0, 1, 2].map((item) => <div className="config-skeleton config-skeleton--provider" key={item} />)}
+              </div>
+            ) : providers.length === 0 ? (
+              <div className="config-empty-state">
+                <Cpu size={26} aria-hidden="true" />
+                <strong>Nenhum provider cadastrado</strong>
+                <p>Adicione o primeiro provider para criar uma rota de LLM.</p>
+                <button type="button" className="config-btn config-btn--primary" onClick={() => openForm()}>
+                  <Plus size={15} aria-hidden="true" /> Adicionar provider
+                </button>
+              </div>
+            ) : (
+              <div className="config-provider-list">
+                {providers.map((provider, index) => {
+                  const status = statusById.get(provider.id);
+                  const health = getProviderHealth(provider, status);
+                  const usage = getUsage(status, period);
+                  const isExpanded = expandedProviderId === provider.id;
+                  const isBusy = pendingAction?.endsWith(`-${provider.id}`) || pendingAction === 'reorder';
+
+                  return (
+                    <article
+                      className={`config-provider ${!provider.enabled ? 'is-disabled' : ''} ${dragOverIndex === index && draggedIndex !== index ? 'is-drag-over' : ''}`}
+                      key={provider.id}
+                      onDragOver={(event) => {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = 'move';
+                        if (dragOverIndex !== index) setDragOverIndex(index);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverIndex === index) setDragOverIndex(null);
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        if (draggedIndex !== null && draggedIndex !== index) handleReorder(draggedIndex, index);
+                        setDraggedIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                    >
+                      <div className="config-provider-row">
+                        <div className="config-priority">
+                          <span className="config-priority-number">#{index + 1}</span>
+                          <div
+                            className="config-drag-handle"
+                            draggable
+                            aria-hidden="true"
+                            title="Arrastar para reordenar prioridade"
+                            onDragStart={(event) => {
+                              setDraggedIndex(index);
+                              event.dataTransfer.effectAllowed = 'move';
+                              event.dataTransfer.setData('text/plain', index.toString());
+                            }}
+                            onDragEnd={() => {
+                              setDraggedIndex(null);
+                              setDragOverIndex(null);
+                            }}
+                          >
+                            <GripVertical size={17} />
+                          </div>
+                          <div className="config-priority-buttons">
+                            <button
+                              type="button"
+                              aria-label={`Aumentar prioridade de ${provider.name}`}
+                              title="Aumentar prioridade"
+                              disabled={index === 0 || pendingAction === 'reorder'}
+                              onClick={() => handleMovePriority(index, 'up')}
+                            >
+                              <ArrowUp size={14} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Diminuir prioridade de ${provider.name}`}
+                              title="Diminuir prioridade"
+                              disabled={index === providers.length - 1 || pendingAction === 'reorder'}
+                              onClick={() => handleMovePriority(index, 'down')}
+                            >
+                              <ArrowDown size={14} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="config-provider-id">
+                          <div className="config-provider-name">
+                            <strong title={provider.name}>{provider.name}</strong>
+                            <span className={`config-state-tag config-state-tag--${health.tone}`}>{health.label}</span>
+                          </div>
+                          <div className="config-provider-model" title={provider.model}>{provider.model}</div>
+                        </div>
+
+                        <div className="config-provider-health" title={`${health.label} — ${health.detail}`}>
+                          <StatusDot tone={health.tone} />
+                          <div>
+                            <strong>{health.detail}</strong>
+                            <small>
+                              {status?.last_call?.latency != null
+                                ? `Última chamada ${status.last_call.latency}s`
+                                : formatTimestamp(status?.last_call?.timestamp)}
+                            </small>
+                          </div>
+                        </div>
+
+                        <ToggleSwitch
+                          checked={provider.enabled}
+                          disabled={isBusy}
+                          label={`${provider.enabled ? 'Desativar' : 'Ativar'} ${provider.name}`}
+                          onClick={() => handleToggle(provider)}
+                          className="config-switch--compact"
+                        />
+
+                        <button
+                          type="button"
+                          className="config-kebab"
+                          aria-label={`Mais configurações para ${provider.name}`}
+                          aria-expanded={isExpanded}
+                          aria-controls={`provider-details-${provider.id}`}
+                          onClick={() => setExpandedProviderId(isExpanded ? null : provider.id)}
+                        >
+                          <MoreHorizontal size={18} aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="config-provider-details" id={`provider-details-${provider.id}`}>
+                          <div className="config-detail-grid">
+                            <section className="config-detail-panel">
+                              <div className="config-detail-heading"><Layers size={14} aria-hidden="true" /> Telemetria</div>
+                              <dl>
+                                <div><dt>Tokens totais</dt><dd>{numberFormatter.format(usage.total_tokens)}</dd></div>
+                                <div><dt>Prompt</dt><dd>{numberFormatter.format(usage.prompt_tokens)}</dd></div>
+                                <div><dt>Completion</dt><dd>{numberFormatter.format(usage.completion_tokens)}</dd></div>
+                                <div><dt>Chamadas</dt><dd>{usage.call_count}</dd></div>
+                                <div><dt>Custo estimado</dt><dd>${usage.estimated_cost.toFixed(4)} USD</dd></div>
+                              </dl>
+                            </section>
+
+                            <section className="config-detail-panel">
+                              <div className="config-detail-heading"><Activity size={14} aria-hidden="true" /> Resiliência</div>
+                              <dl>
+                                <div><dt>Circuito</dt><dd>{status?.circuit_state || 'closed'}</dd></div>
+                                <div><dt>Falhas na janela</dt><dd>{status?.circuit_failure_count || 0}/3</dd></div>
+                                <div><dt>Cooldown</dt><dd>{status?.circuit_cooldown_remaining ? `${status.circuit_cooldown_remaining}s` : '—'}</dd></div>
+                                <div><dt>Rate limit</dt><dd>{status?.rate_limited ? status.rate_limit_reason || 'Ativo' : 'Não'}</dd></div>
+                                <div><dt>Última chamada</dt><dd>{formatTimestamp(status?.last_call?.timestamp)}</dd></div>
+                              </dl>
+                              {status?.last_call?.error && <div className="config-last-error">{status.last_call.error}</div>}
+                            </section>
+
+                            <section className="config-detail-panel">
+                              <div className="config-detail-heading"><Cpu size={14} aria-hidden="true" /> Roteamento</div>
+                              <label className="config-inline-field" htmlFor={`tier-${provider.id}`}>
+                                <span>Papel agêntico</span>
+                                <select
+                                  id={`tier-${provider.id}`}
+                                  value={provider.tier || 'any'}
+                                  disabled={pendingAction === `tier-${provider.id}`}
+                                  onChange={(event) => handleTierChange(provider, event.target.value)}
+                                >
+                                  <option value="any">Qualquer / fallback geral</option>
+                                  <option value="maestro">Maestro / orquestrador Pro</option>
+                                  <option value="worker">Worker / micro-skill Flash</option>
+                                </select>
+                              </label>
+                              <dl>
+                                <div><dt>Max retries</dt><dd>{provider.max_retries ?? 3}x</dd></div>
+                                <div><dt>Base backoff</dt><dd>{provider.base_backoff_seconds ?? 1}s</dd></div>
+                                <div><dt>Timeout</dt><dd>{provider.timeout ?? 30}s</dd></div>
+                              </dl>
+                            </section>
+                          </div>
+
+                          <div className="config-detail-actions">
+                            <div className="config-detail-actions-main">
+                              {status?.dashboard_url && (
+                                <a href={status.dashboard_url} target="_blank" rel="noopener noreferrer" className="config-btn config-btn--secondary">
+                                  <ExternalLink size={14} aria-hidden="true" /> Provider dashboard
+                                </a>
+                              )}
+                              <button type="button" className="config-btn config-btn--secondary" onClick={() => openForm(provider)}>
+                                <Edit2 size={14} aria-hidden="true" /> Editar configuração
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              className="config-btn config-btn--danger"
+                              disabled={pendingAction === `delete-${provider.id}`}
+                              onClick={() => handleDelete(provider)}
+                            >
+                              <Trash2 size={14} aria-hidden="true" />
+                              {pendingAction === `delete-${provider.id}` ? 'Excluindo…' : 'Excluir provider'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {!error && providers.length > 0 && (
+            <section className={`config-diagnostics ${showDiagnostics ? 'is-open' : ''}`}>
+              <button
+                type="button"
+                className="config-diagnostics-trigger"
+                aria-expanded={showDiagnostics}
+                aria-controls="config-diagnostics-content"
+                onClick={() => setShowDiagnostics(!showDiagnostics)}
+              >
+                <span>
+                  <strong>Diagnóstico e telemetria</strong>
+                  <small>Circuit breaker, última chamada, latência, custo e uso agregado.</small>
+                </span>
+                <span className="config-diagnostics-side">
+                  {showDiagnostics ? 'Fechar' : 'Abrir'} <ChevronDown size={15} aria-hidden="true" />
+                </span>
+              </button>
+
+              {showDiagnostics && (
+                <div className="config-diagnostics-content" id="config-diagnostics-content">
+                  <div className="config-period-control" aria-label="Período da telemetria">
+                    {PERIODS.map((item) => (
+                      <button
+                        type="button"
+                        key={item.value}
+                        className={period === item.value ? 'is-active' : ''}
+                        aria-pressed={period === item.value}
+                        onClick={() => setPeriod(item.value)}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="config-diagnostics-grid">
+                    <div><span>Uso</span><strong>{numberFormatter.format(overview.totals.tokens)} tokens</strong><small>{overview.totals.calls} chamadas</small></div>
+                    <div><span>Custo estimado</span><strong>${overview.totals.cost.toFixed(4)} USD</strong><small>{PERIODS.find((item) => item.value === period)?.label}</small></div>
+                    <div><span>Saúde</span><strong>{routerSummary.label}</strong><small>{routerSummary.detail}</small></div>
+                    <div><span>Última chamada</span><strong>{overview.latestProvider?.name || 'Sem atividade'}</strong><small>{formatTimestamp(overview.latestStatus?.last_call?.timestamp)}</small></div>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+
+      {showForm && (
+        <div
+          className="config-dialog-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setShowForm(false);
+          }}
+        >
+          <div ref={dialogRef} className="config-dialog" role="dialog" aria-modal="true" aria-labelledby="config-dialog-title">
+            <div className="config-dialog-header">
+              <div>
+                <div className="config-eyebrow">Configuração do provider</div>
+                <h2 id="config-dialog-title">{editingId ? 'Editar provider LLM' : 'Novo provider LLM'}</h2>
+              </div>
+              <button type="button" className="config-dialog-close" aria-label="Fechar edição" onClick={() => setShowForm(false)}>
+                <XCircle size={20} aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="config-form">
+              <section className="config-form-section">
+                <div className="config-form-section-heading">
+                  <strong>Identidade</strong>
+                  <span>Nome legível e identificador de modelo usado pelo LiteLLM.</span>
+                </div>
+                <div className="config-form-grid">
+                  <label className="config-field">
+                    <span>Nome do provider</span>
+                    <input
+                      ref={firstFieldRef}
+                      type="text"
+                      placeholder="Ex: Gemini 1.5 Flash"
+                      value={formData.name}
+                      onChange={(event) => setFormData({ ...formData, name: event.target.value })}
+                      required
+                    />
+                  </label>
+                  <label className="config-field">
+                    <span>Modelo (formato LiteLLM)</span>
+                    <input
+                      type="text"
+                      placeholder="Ex: openai/gpt-4o"
+                      value={formData.model}
+                      onChange={(event) => setFormData({ ...formData, model: event.target.value })}
+                      required
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <section className="config-form-section">
+                <div className="config-form-section-heading">
+                  <strong>Conexão</strong>
+                  <span>Credencial e endpoint opcional, preservando a configuração já existente.</span>
+                </div>
+                <div className="config-form-grid">
+                  <label className="config-field">
+                    <span>API Key</span>
+                    <input
+                      type="password"
+                      placeholder="sk-... / AIza..."
+                      value={formData.api_key}
+                      onChange={(event) => setFormData({ ...formData, api_key: event.target.value })}
+                    />
+                  </label>
+                  <label className="config-field">
+                    <span>API Base URL <small>(opcional)</small></span>
+                    <input
+                      type="text"
+                      placeholder="Ex: http://localhost:11434"
+                      value={formData.api_base}
+                      onChange={(event) => setFormData({ ...formData, api_base: event.target.value })}
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <section className="config-form-section">
+                <div className="config-form-section-heading">
+                  <strong>Resiliência e papel</strong>
+                  <span>Ajustes de retry/backoff e papel agêntico do provider.</span>
+                </div>
+                <div className="config-form-grid config-form-grid--three">
+                  <label className="config-field">
+                    <span>Max retries</span>
+                    <input
+                      type="number"
+                      value={formData.max_retries}
+                      onChange={(event) => setFormData({ ...formData, max_retries: parseInt(event.target.value, 10) || 3 })}
+                    />
+                  </label>
+                  <label className="config-field">
+                    <span>Base backoff (s)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={formData.base_backoff_seconds}
+                      onChange={(event) => setFormData({ ...formData, base_backoff_seconds: parseFloat(event.target.value) || 1.0 })}
+                    />
+                  </label>
+                  <label className="config-field">
+                    <span>Tier do provider</span>
+                    <select value={formData.tier} onChange={(event) => setFormData({ ...formData, tier: event.target.value })}>
+                      <option value="any">Qualquer / fallback geral</option>
+                      <option value="maestro">Maestro / orquestrador Pro</option>
+                      <option value="worker">Worker / micro-skill Flash</option>
+                    </select>
+                  </label>
+                </div>
+                <label className="config-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={formData.enabled}
+                    onChange={(event) => setFormData({ ...formData, enabled: event.target.checked })}
+                  />
+                  <span>
+                    <strong>Habilitar no Router</strong>
+                    <small>O provider participa da fila de roteamento quando esta opção está ativa.</small>
+                  </span>
+                </label>
+              </section>
+
+              {feedback?.type === 'error' && (
+                <div className="config-form-error" role="alert">
+                  <XCircle size={15} aria-hidden="true" /> {feedback.message}
+                </div>
+              )}
+
+              <div className="config-dialog-actions">
+                <button type="button" className="config-btn config-btn--secondary" onClick={() => setShowForm(false)} disabled={pendingAction === 'save-provider'}>
+                  Cancelar
+                </button>
+                <button type="submit" className="config-btn config-btn--primary" disabled={pendingAction === 'save-provider'}>
+                  {pendingAction === 'save-provider' ? 'Salvando…' : editingId ? 'Salvar alterações' : 'Cadastrar provider'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

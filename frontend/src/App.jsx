@@ -64,13 +64,14 @@ export default function App() {
 
         <LLMStatusBar />
 
-        <nav style={{ display: 'flex', gap: '6px' }}>
+        <nav className="codex-nav" style={{ display: 'flex', gap: '6px' }}>
           <button
             onClick={() => setActiveTab('home')}
             className={`codex-pill-btn ${activeTab === 'home' ? '' : 'codex-pill-btn-secondary'}`}
             style={{ padding: '4px 10px', fontSize: '12px' }}
+            aria-label="Início"
           >
-            <LayoutGrid size={13} /> Inicio
+            <LayoutGrid size={13} /> <span className="codex-nav-label">Início</span>
           </button>
 
           {currentWorkspace && (
@@ -78,8 +79,9 @@ export default function App() {
               onClick={() => setActiveTab('workspace')}
               className={`codex-pill-btn ${activeTab === 'workspace' ? '' : 'codex-pill-btn-secondary'}`}
               style={{ padding: '4px 10px', fontSize: '12px' }}
+              aria-label="Workspace Ativo"
             >
-              <FolderGit2 size={13} /> Workspace Ativo
+              <FolderGit2 size={13} /> <span className="codex-nav-label">Workspace Ativo</span>
             </button>
           )}
 
@@ -87,8 +89,9 @@ export default function App() {
             onClick={() => setActiveTab('config')}
             className={`codex-pill-btn ${activeTab === 'config' ? '' : 'codex-pill-btn-secondary'}`}
             style={{ padding: '4px 10px', fontSize: '12px' }}
+            aria-label="Configurações"
           >
-            <Settings size={13} /> Configurações
+            <Settings size={13} /> <span className="codex-nav-label">Configurações</span>
           </button>
         </nav>
       </header>

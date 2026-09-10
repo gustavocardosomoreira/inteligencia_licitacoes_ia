@@ -1,0 +1,1858 @@
+.config-page {
+  --config-line: #e2e8f0;
+  --config-line-strong: var(--color-border);
+  --config-success-text: #047857;
+  --config-warning-text: #b45309;
+  --config-danger-text: #b91c1c;
+  width: 100%;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 38px 24px 96px;
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  background: var(--color-surface-subtle);
+}
+
+.config-settings-root,
+.config-router-view {
+  width: min(980px, 100%);
+  margin: 0 auto;
+}
+
+.config-page button,
+.config-page a,
+.config-page input,
+.config-page select {
+  font: inherit;
+}
+
+.config-page button,
+.config-page a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.config-page button:focus-visible,
+.config-page a:focus-visible,
+.config-page input:focus-visible,
+.config-page select:focus-visible,
+.config-page [tabindex="-1"]:focus-visible {
+  outline: 3px solid rgba(2, 132, 199, 0.24);
+  outline-offset: 2px;
+}
+
+.config-page [tabindex="-1"]:focus {
+  outline: none;
+}
+
+.config-eyebrow {
+  margin-bottom: 10px;
+  color: var(--color-secondary);
+  font-size: 10.5px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.config-settings-head {
+  margin-bottom: 32px;
+}
+
+.config-settings-head h1,
+.config-router-head h1 {
+  margin: 0;
+  color: var(--color-text);
+  font-family: var(--font-display);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+}
+
+.config-settings-head h1 {
+  font-size: 28px;
+}
+
+.config-settings-head > p {
+  max-width: 620px;
+  margin: 9px 0 0;
+  color: var(--color-text-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.config-live-region:empty {
+  display: none;
+}
+
+.config-live-region {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.config-feedback {
+  min-height: 40px;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.config-feedback--success {
+  color: var(--config-success-text);
+  border-color: var(--color-success-border);
+  background: var(--color-success-bg);
+}
+
+.config-feedback--error {
+  color: var(--config-danger-text);
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-bg);
+}
+
+.config-feedback--warning {
+  color: var(--config-warning-text);
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-bg);
+}
+
+.config-settings-section {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 40px;
+  padding: 28px 0;
+  border-top: 1px solid var(--config-line);
+}
+
+.config-settings-section:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.config-section-copy h2,
+.config-provider-toolbar h2 {
+  margin: 0;
+  color: var(--color-text);
+  font-family: var(--font-display);
+  font-size: 14px;
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.config-section-copy p {
+  margin: 7px 0 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.config-settings-list,
+.config-router-card,
+.config-provider-list {
+  overflow: hidden;
+  border: 1px solid var(--config-line);
+  border-radius: 8px;
+  background: var(--color-surface);
+}
+
+.config-setting-row {
+  min-height: 76px;
+  padding: 15px 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 1px solid var(--config-line);
+}
+
+.config-setting-row:last-child {
+  border-bottom: 0;
+}
+
+.config-setting-main,
+.config-router-card-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+}
+
+.config-setting-icon {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+  color: var(--color-text-muted);
+}
+
+.config-setting-icon--accent {
+  color: var(--color-secondary);
+  background: var(--color-info-bg);
+}
+
+.config-setting-label {
+  min-width: 0;
+}
+
+.config-setting-label strong {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-setting-label span {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.config-setting-control,
+.config-router-card-meta,
+.config-router-actions,
+.config-detail-actions-main {
+  display: flex;
+  align-items: center;
+}
+
+.config-setting-control {
+  min-width: 0;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.config-value-text {
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.config-btn {
+  min-height: 38px;
+  min-width: max-content;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  flex-shrink: 0;
+  border: 1px solid var(--config-line-strong);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.config-btn:hover:not(:disabled) {
+  border-color: var(--color-border-hover);
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.config-btn:active:not(:disabled),
+.config-kebab:active:not(:disabled),
+.config-switch:active:not(:disabled),
+.config-priority-buttons button:active:not(:disabled) {
+  background-color: var(--color-surface-hover);
+}
+
+.config-btn:disabled,
+.config-kebab:disabled,
+.config-switch:disabled,
+.config-priority-buttons button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.config-btn--primary {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+}
+
+.config-btn--primary:hover:not(:disabled) {
+  border-color: var(--color-primary-hover);
+  background: var(--color-primary-hover);
+  color: var(--color-text-inverse);
+}
+
+.config-btn--secondary {
+  background: var(--color-surface);
+}
+
+.config-btn--danger {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-bg);
+  color: var(--config-danger-text);
+}
+
+.config-btn--danger:hover:not(:disabled) {
+  border-color: var(--color-danger);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.config-switch {
+  position: relative;
+  width: 46px;
+  height: 44px;
+  flex: 0 0 46px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  cursor: pointer;
+}
+
+.config-switch::before {
+  content: '';
+  position: absolute;
+  top: 8px;
+  left: 0;
+  width: 46px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  background: var(--color-border);
+  transition: background-color 140ms ease;
+}
+
+.config-switch::after {
+  content: '';
+  position: absolute;
+  top: 11px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--color-surface);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
+  transition: transform 140ms ease;
+}
+
+.config-switch.is-on::before {
+  background: var(--color-primary);
+}
+
+.config-switch.is-on::after {
+  transform: translateX(18px);
+}
+
+.config-switch--compact {
+  width: 44px;
+  flex-basis: 44px;
+  justify-self: center;
+}
+
+.config-switch--compact::before {
+  top: 10px;
+  left: 2px;
+  width: 40px;
+  height: 24px;
+}
+
+.config-switch--compact::after {
+  top: 13px;
+  left: 5px;
+  width: 18px;
+  height: 18px;
+}
+
+.config-switch--compact.is-on::after {
+  transform: translateX(16px);
+}
+
+.config-status-dot {
+  width: 8px;
+  height: 8px;
+  display: inline-block;
+  flex: 0 0 8px;
+  border-radius: 50%;
+  background: var(--color-border-hover);
+}
+
+.config-status-dot--success {
+  background: var(--color-success);
+  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.1);
+}
+
+.config-status-dot--warning {
+  background: var(--color-warning);
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.1);
+}
+
+.config-status-dot--danger {
+  background: var(--color-danger);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.1);
+}
+
+.config-router-card-head {
+  min-height: 64px;
+  padding: 12px 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  border-bottom: 1px solid var(--config-line);
+}
+
+.config-router-card-meta {
+  gap: 10px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.config-router-card-meta > strong {
+  color: var(--color-text-secondary);
+  font-weight: 700;
+}
+
+.config-router-health {
+  min-height: 30px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-subtle);
+  color: var(--color-text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.config-router-health--success {
+  color: var(--config-success-text);
+  border-color: var(--color-success-border);
+  background: var(--color-success-bg);
+}
+
+.config-router-health--warning {
+  color: var(--config-warning-text);
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-bg);
+}
+
+.config-router-health--danger {
+  color: var(--config-danger-text);
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-bg);
+}
+
+.config-kebab {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.config-kebab:hover:not(:disabled) {
+  border-color: var(--config-line);
+  background: var(--color-surface-subtle);
+  color: var(--color-text);
+}
+
+.config-router-mini-list {
+  display: grid;
+}
+
+.config-router-mini-row {
+  min-height: 56px;
+  padding: 8px 10px 8px 14px;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 122px 44px 44px;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--config-line);
+}
+
+.config-router-mini-row:last-child {
+  border-bottom: 0;
+}
+
+.config-router-mini-priority {
+  color: var(--color-text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.config-router-mini-id {
+  min-width: 0;
+}
+
+.config-router-mini-id strong,
+.config-router-mini-id span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-router-mini-id strong {
+  color: var(--color-text);
+  font-size: 12px;
+  line-height: 1.25;
+  font-weight: 700;
+}
+
+.config-router-mini-id span {
+  margin-top: 2px;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.config-router-mini-health {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.config-router-mini-health > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.config-router-more {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 0;
+  border-top: 1px solid var(--config-line);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.config-router-more:hover {
+  background: var(--color-surface-hover);
+}
+
+.config-router-more span {
+  color: var(--color-text-muted);
+  font-weight: 600;
+}
+
+.config-router-empty,
+.config-inline-error {
+  min-height: 72px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.config-router-empty {
+  justify-content: space-between;
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+}
+
+.config-inline-error {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  color: var(--config-danger-text);
+  background: var(--color-danger-bg);
+}
+
+.config-inline-error > div {
+  min-width: 0;
+}
+
+.config-inline-error strong,
+.config-inline-error span {
+  display: block;
+}
+
+.config-inline-error strong {
+  font-size: 11.5px;
+}
+
+.config-inline-error span {
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+  font-size: 10.5px;
+}
+
+.config-inline-error--standalone {
+  border: 1px solid var(--color-danger-border);
+  border-radius: 8px;
+}
+
+.config-back {
+  min-height: 44px;
+  margin: -10px 0 18px -10px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.config-back:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.config-router-head {
+  padding-bottom: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  border-bottom: 1px solid var(--config-line);
+}
+
+.config-router-head h1 {
+  font-size: 26px;
+}
+
+.config-router-sub {
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+}
+
+.config-router-sub strong {
+  color: var(--color-text-secondary);
+  font-weight: 700;
+}
+
+.config-router-actions {
+  gap: 8px;
+}
+
+.config-refreshing {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.config-refreshing svg {
+  animation: config-spin 1s linear infinite;
+}
+
+@keyframes config-spin {
+  to { transform: rotate(360deg); }
+}
+
+.config-router-result {
+  margin-top: 14px;
+  padding: 10px 12px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 9px;
+  border: 1px solid var(--config-line);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+}
+
+.config-router-result--success {
+  border-color: var(--color-success-border);
+  background: var(--color-success-bg);
+  color: var(--config-success-text);
+}
+
+.config-router-result--error {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-bg);
+  color: var(--config-danger-text);
+}
+
+.config-router-result > div {
+  min-width: 0;
+}
+
+.config-router-result strong,
+.config-router-result span,
+.config-router-result p {
+  font-size: 11px;
+}
+
+.config-router-result span {
+  margin-left: 8px;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+}
+
+.config-router-result p {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+
+.config-provider-section {
+  padding-top: 30px;
+}
+
+.config-provider-toolbar {
+  margin-bottom: 10px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.config-provider-toolbar h2 {
+  font-size: 13px;
+}
+
+.config-provider-toolbar span {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-text-muted);
+  font-size: 10.5px;
+}
+
+.config-provider-toolbar > span {
+  flex-shrink: 0;
+  margin-top: 0;
+}
+
+.config-provider {
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--config-line);
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.config-provider:last-child {
+  border-bottom: 0;
+}
+
+.config-provider.is-disabled {
+  background: var(--color-surface-subtle);
+}
+
+.config-provider.is-drag-over {
+  box-shadow: inset 0 2px 0 var(--color-secondary);
+}
+
+.config-provider-row {
+  min-height: 68px;
+  padding: 9px 10px;
+  display: grid;
+  grid-template-columns: 92px minmax(220px, 1fr) minmax(150px, 180px) 44px 44px;
+  align-items: center;
+  gap: 10px;
+}
+
+.config-priority {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.config-priority-number {
+  width: 24px;
+  flex: 0 0 24px;
+  color: var(--color-text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.config-drag-handle {
+  width: 22px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 22px;
+  border-radius: var(--radius-sm);
+  color: var(--color-border-hover);
+  cursor: grab;
+}
+
+.config-drag-handle:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text-muted);
+}
+
+.config-drag-handle:active {
+  cursor: grabbing;
+}
+
+.config-priority-buttons {
+  display: grid;
+  grid-template-columns: repeat(2, 28px);
+  gap: 2px;
+}
+
+.config-priority-buttons button {
+  width: 28px;
+  height: 32px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.config-priority-buttons button:hover:not(:disabled) {
+  border-color: var(--config-line);
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.config-provider-id {
+  min-width: 0;
+}
+
+.config-provider-name {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.config-provider-name > strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: 12.5px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-provider-model {
+  margin-top: 3px;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-state-tag {
+  min-height: 24px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-subtle);
+  color: var(--color-text-muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.config-state-tag--success {
+  color: var(--config-success-text);
+  border-color: var(--color-success-border);
+  background: var(--color-success-bg);
+}
+
+.config-state-tag--warning {
+  color: var(--config-warning-text);
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-bg);
+}
+
+.config-state-tag--danger {
+  color: var(--config-danger-text);
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-bg);
+}
+
+.config-provider-health {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-secondary);
+}
+
+.config-provider-health > div {
+  min-width: 0;
+}
+
+.config-provider-health strong,
+.config-provider-health small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-provider-health strong {
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.config-provider-health small {
+  margin-top: 2px;
+  color: var(--color-text-muted);
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+.config-provider-details {
+  padding: 14px;
+  border-top: 1px solid var(--config-line);
+  background: var(--color-surface-subtle);
+}
+
+.config-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.config-detail-panel {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.config-detail-heading {
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-secondary);
+  font-size: 10.5px;
+  font-weight: 750;
+}
+
+.config-detail-panel dl {
+  margin: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.config-detail-panel dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.config-detail-panel dt,
+.config-detail-panel dd {
+  margin: 0;
+  font-size: 9.5px;
+}
+
+.config-detail-panel dt {
+  color: var(--color-text-muted);
+}
+
+.config-detail-panel dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-weight: 600;
+  text-align: right;
+}
+
+.config-inline-field {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 9px;
+  color: var(--color-text-muted);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.config-inline-field select,
+.config-field input,
+.config-field select {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid var(--config-line-strong);
+  border-radius: var(--radius-card);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+
+.config-inline-field select,
+.config-field select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0 36px 0 10px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+}
+
+.config-last-error {
+  margin-top: 8px;
+  padding: 7px 8px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-bg);
+  color: var(--config-danger-text);
+  font-size: 9.5px;
+}
+
+.config-detail-actions {
+  margin-top: 12px;
+  padding-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--config-line);
+}
+
+.config-detail-actions-main {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.config-empty-state {
+  min-height: 210px;
+  padding: 28px 18px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 7px;
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.config-empty-state strong {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.config-empty-state p {
+  margin: 0 0 6px;
+  font-size: 10.5px;
+}
+
+.config-diagnostics {
+  margin-top: 18px;
+  border-top: 1px solid var(--config-line);
+}
+
+.config-diagnostics-trigger {
+  width: 100%;
+  min-height: 62px;
+  padding: 8px 2px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.config-diagnostics-trigger > span:first-child {
+  min-width: 0;
+}
+
+.config-diagnostics-trigger strong,
+.config-diagnostics-trigger small {
+  display: block;
+}
+
+.config-diagnostics-trigger strong {
+  font-size: 12.5px;
+}
+
+.config-diagnostics-trigger small {
+  margin-top: 3px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.config-diagnostics-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.config-diagnostics-side svg {
+  transition: transform 140ms ease;
+}
+
+.config-diagnostics.is-open .config-diagnostics-side svg {
+  transform: rotate(180deg);
+}
+
+.config-diagnostics-content {
+  padding: 12px;
+  border: 1px solid var(--config-line);
+  border-radius: 8px;
+  background: var(--color-surface);
+}
+
+.config-period-control {
+  width: fit-content;
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-subtle);
+}
+
+.config-period-control button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.config-period-control button.is-active {
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+}
+
+.config-diagnostics-grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+
+.config-diagnostics-grid > div {
+  min-width: 0;
+  padding: 10px;
+  border-right: 1px solid var(--config-line);
+}
+
+.config-diagnostics-grid > div:last-child {
+  border-right: 0;
+}
+
+.config-diagnostics-grid span,
+.config-diagnostics-grid strong,
+.config-diagnostics-grid small {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-diagnostics-grid span,
+.config-diagnostics-grid small {
+  color: var(--color-text-muted);
+  font-size: 9.5px;
+}
+
+.config-diagnostics-grid strong {
+  margin: 4px 0 2px;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
+.config-skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--color-surface-hover);
+}
+
+.config-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
+  animation: config-shimmer 1.4s infinite;
+}
+
+.config-skeleton--mini {
+  height: 56px;
+  border-bottom: 1px solid var(--config-line);
+}
+
+.config-skeleton--mini:last-child,
+.config-skeleton--provider:last-child {
+  border-bottom: 0;
+}
+
+.config-skeleton--provider {
+  height: 68px;
+  border-bottom: 1px solid var(--config-line);
+}
+
+@keyframes config-shimmer {
+  100% { transform: translateX(100%); }
+}
+
+.config-dialog-backdrop {
+  position: fixed;
+  inset: 40px 0 0;
+  z-index: 80;
+  padding: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-y: auto;
+  background: rgba(15, 23, 42, 0.46);
+}
+
+.config-dialog {
+  width: min(760px, 100%);
+  max-height: calc(100vh - 88px);
+  overflow-y: auto;
+  border: 1px solid var(--config-line-strong);
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.24);
+}
+
+.config-dialog-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  min-height: 68px;
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--config-line);
+  background: var(--color-surface);
+}
+
+.config-dialog-header h2 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.config-dialog-close {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  border: 1px solid var(--config-line-strong);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.config-dialog-close:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.config-form {
+  padding: 16px 18px 18px;
+  display: grid;
+  gap: 16px;
+}
+
+.config-form-section {
+  display: grid;
+  gap: 10px;
+}
+
+.config-form-section + .config-form-section {
+  padding-top: 16px;
+  border-top: 1px solid var(--config-line);
+}
+
+.config-form-section-heading strong,
+.config-form-section-heading span {
+  display: block;
+}
+
+.config-form-section-heading strong {
+  color: var(--color-text);
+  font-size: 12px;
+}
+
+.config-form-section-heading span {
+  margin-top: 2px;
+  color: var(--color-text-muted);
+  font-size: 10.5px;
+}
+
+.config-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.config-form-grid--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.config-field {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.config-field small {
+  color: var(--color-text-muted);
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+.config-field input {
+  padding: 0 10px;
+}
+
+.config-field input::placeholder {
+  color: var(--color-text-muted);
+  opacity: 1;
+}
+
+.config-checkbox {
+  min-height: 52px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-subtle);
+  cursor: pointer;
+}
+
+.config-checkbox input {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  accent-color: var(--color-primary);
+}
+
+.config-checkbox strong,
+.config-checkbox small {
+  display: block;
+}
+
+.config-checkbox strong {
+  color: var(--color-text);
+  font-size: 11px;
+}
+
+.config-checkbox small {
+  margin-top: 2px;
+  color: var(--color-text-muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.config-form-error {
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-card);
+  background: var(--color-danger-bg);
+  color: var(--config-danger-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.config-dialog-actions {
+  position: sticky;
+  bottom: -18px;
+  margin: 0 -18px -18px;
+  padding: 12px 18px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--config-line);
+  background: var(--color-surface);
+}
+
+@media (max-width: 900px) {
+  .config-settings-section {
+    grid-template-columns: 180px minmax(0, 1fr);
+    gap: 24px;
+  }
+
+  .config-provider-row {
+    grid-template-columns: 86px minmax(170px, 1fr) minmax(128px, 155px) 44px 44px;
+    gap: 8px;
+  }
+
+  .config-detail-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .config-detail-panel:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 760px) {
+  .config-page {
+    padding: 34px 14px 80px;
+  }
+
+  .config-settings-head {
+    margin-bottom: 30px;
+  }
+
+  .config-settings-head h1 {
+    font-size: 24px;
+  }
+
+  .config-settings-head > p {
+    font-size: 12px;
+  }
+
+  .config-settings-section {
+    grid-template-columns: 1fr;
+    gap: 12px;
+    padding: 24px 0;
+  }
+
+  .config-section-copy p {
+    margin-top: 4px;
+  }
+
+  .config-setting-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 14px;
+  }
+
+  .config-setting-main {
+    min-width: 0;
+    gap: 10px;
+  }
+
+  .config-setting-control {
+    gap: 8px;
+    white-space: nowrap;
+  }
+
+  .config-value-text {
+    max-width: 108px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .config-router-card-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .config-router-card-meta > strong {
+    display: none;
+  }
+
+  .config-router-health {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .config-router-mini-row {
+    min-height: 52px;
+    padding: 7px 8px 7px 12px;
+    grid-template-columns: 24px minmax(0, 1fr) auto 44px 44px;
+    gap: 6px;
+  }
+
+  .config-router-mini-id span {
+    display: none;
+  }
+
+  .config-router-mini-health {
+    max-width: 82px;
+    font-size: 9.5px;
+  }
+
+  .config-router-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .config-router-actions {
+    width: 100%;
+  }
+
+  .config-router-actions .config-btn {
+    flex: 1 1 0;
+  }
+
+  .config-provider-section {
+    padding-top: 24px;
+  }
+
+  .config-provider-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .config-provider-row {
+    min-height: 60px;
+    padding: 8px 8px;
+    grid-template-columns: 72px minmax(0, 1fr) auto 44px 44px;
+    gap: 6px;
+  }
+
+  .config-priority {
+    grid-column: 1;
+    grid-row: 1;
+    gap: 2px;
+  }
+
+  .config-priority-number {
+    width: 20px;
+    flex-basis: 20px;
+  }
+
+  .config-drag-handle {
+    display: none;
+  }
+
+  .config-priority-buttons {
+    grid-template-columns: repeat(2, 24px);
+  }
+
+  .config-priority-buttons button {
+    width: 24px;
+    height: 32px;
+  }
+
+  .config-provider-id {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .config-provider-name {
+    flex-wrap: nowrap;
+  }
+
+  .config-provider-name .config-state-tag,
+  .config-provider-model {
+    display: none;
+  }
+
+  .config-provider-health {
+    grid-column: 3;
+    grid-row: 1;
+    max-width: 96px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .config-provider-health > div {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .config-provider-health strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .config-provider-health small {
+    display: none;
+  }
+
+  .config-provider-row > .config-switch {
+    grid-column: 4;
+    grid-row: 1;
+  }
+
+  .config-provider-row > .config-kebab {
+    grid-column: 5;
+    grid-row: 1;
+  }
+
+  .config-detail-grid,
+  .config-form-grid,
+  .config-form-grid--three {
+    grid-template-columns: 1fr;
+  }
+
+  .config-detail-panel:last-child {
+    grid-column: auto;
+  }
+
+  .config-detail-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .config-detail-actions-main {
+    display: grid;
+  }
+
+  .config-detail-actions .config-btn {
+    width: 100%;
+  }
+
+  .config-diagnostics-trigger {
+    min-height: 72px;
+  }
+
+  .config-diagnostics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .config-diagnostics-grid > div:nth-child(2) {
+    border-right: 0;
+  }
+
+  .config-diagnostics-grid > div:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--config-line);
+  }
+
+  .config-dialog-backdrop {
+    padding: 12px;
+  }
+
+  .config-field input,
+  .config-field select,
+  .config-inline-field select {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 460px) {
+  .config-setting-label span {
+    display: none;
+  }
+
+  .config-setting-row {
+    min-height: 64px;
+    padding-inline: 10px;
+  }
+
+  .config-setting-icon {
+    width: 34px;
+    height: 34px;
+  }
+
+  .config-setting-label strong {
+    font-size: 12.5px;
+  }
+
+  .config-value-text {
+    max-width: 82px;
+    font-size: 10.5px;
+  }
+
+  .config-btn {
+    padding-inline: 10px;
+  }
+
+  .config-router-card-title {
+    gap: 9px;
+  }
+
+  .config-router-card-title .config-setting-label span {
+    display: none;
+  }
+
+  .config-router-health {
+    max-width: 92px;
+  }
+
+  .config-inline-error {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .config-inline-error .config-btn {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  .config-router-empty {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .config-router-empty .config-btn {
+    width: 100%;
+  }
+
+  .config-diagnostics-trigger small {
+    display: none;
+  }
+
+  .config-dialog-backdrop {
+    inset: 40px 0 0;
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .config-dialog {
+    width: 100%;
+    max-height: calc(100vh - 40px);
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+    border-radius: 0;
+  }
+}
+
+@media (max-width: 360px) {
+  .config-page {
+    padding-inline: 10px;
+  }
+
+  .config-value-text {
+    max-width: 68px;
+  }
+
+  .config-router-health {
+    width: 30px;
+    min-width: 30px;
+    padding: 0;
+    justify-content: center;
+    color: transparent;
+  }
+
+  .config-router-health .config-status-dot {
+    margin: 0;
+  }
+
+  .config-router-mini-row {
+    padding-inline: 8px;
+    grid-template-columns: 22px minmax(0, 1fr) 10px 44px 44px;
+    gap: 4px;
+  }
+
+  .config-router-mini-health {
+    width: 10px;
+  }
+
+  .config-router-mini-health > span:last-child {
+    display: none;
+  }
+
+  .config-provider-row {
+    padding-inline: 6px;
+    grid-template-columns: 68px minmax(0, 1fr) 10px 44px 44px;
+    gap: 4px;
+  }
+
+  .config-provider-health {
+    width: 10px;
+  }
+
+  .config-provider-health > div {
+    display: none;
+  }
+
+  .config-diagnostics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .config-diagnostics-grid > div,
+  .config-diagnostics-grid > div:nth-child(2) {
+    border-right: 0;
+    border-bottom: 1px solid var(--config-line);
+  }
+
+  .config-diagnostics-grid > div:last-child {
+    border-bottom: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .config-page *,
+  .config-page *::before,
+  .config-page *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
