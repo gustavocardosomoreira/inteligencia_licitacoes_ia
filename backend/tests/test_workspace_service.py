@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -131,10 +131,11 @@ def test_flag_candidate_and_active_learning(db_session, mock_ingestion):
     updated = service.flag_candidate(db_session, ws.id, first_cand.id, "applicable")
     assert updated.user_flag == "applicable"
 
-    # Verify candidates can be filtered by flag
-    flagged = service.get_candidates(db_session, ws.id, user_flag="applicable")
-    assert len(flagged) == 1
-    assert flagged[0].id == first_cand.id
+    # The directory remains complete; the recognized legacy flag only affects focus priority.
+    directory = service.get_candidates(db_session, ws.id, user_flag="applicable")
+    focus = service.decision_service.get_focus_queue(db_session, ws.id)
+    assert len(directory) == 2
+    assert focus[0].id == first_cand.id
 
 
 def test_candidate_directory_keeps_user_exclusion_visible_while_focus_queue_omits_it(
@@ -183,57 +184,24 @@ def test_update_criteria(db_session, mock_ingestion):
     assert updated_ws is not None
     assert "água potável 20L" in updated_ws.criterios_json
 
-def test_evaluate_batch(db_session, mock_ingestion):
-    mock_triage = MagicMock()
-    mock_eval = MagicMock()
-    mock_eval.resultado.value = "MATCH"
-    mock_eval.analysis = "Escopo compatível com fornecimento de água"
-    mock_triage.avaliar_candidato_single.return_value = mock_eval
+def test_legacy_flags_do_not_reactivate_inference(db_session, mock_ingestion):
+    service = WorkspaceService(ingestion_service=mock_ingestion)
 
-    service = WorkspaceService(ingestion_service=mock_ingestion, triage_service=mock_triage)
-    
-    ws = service.create_workspace(
-        db=db_session,
-        descricao_necessidade="Água mineral",
-        criterios={"objeto": "água mineral"},
-        max_pncp_results=10
-    )
+    with patch("app.llm.router.RouterLLM") as legacy_router:
+        ws = service.create_workspace(
+            db=db_session,
+            descricao_necessidade="Água mineral",
+            criterios={"objeto": "água mineral"},
+            max_pncp_results=10,
+        )
+        ws.auto_triage_enabled = True
+        ws.llm_batch_enabled = True
+        ws.llm_batch_size = 5
+        db_session.commit()
 
-    evaluated = service.evaluate_batch(db_session, ws.id, limit=2)
-    assert len(evaluated) == 2
-    assert evaluated[0].triagem_resultado == "MATCH"
+        candidates = service.get_candidates(db_session, ws.id)
 
-
-def test_evaluate_batch_with_llm_batching(db_session, mock_ingestion):
-    mock_triage = MagicMock()
-    mock_eval = MagicMock()
-    mock_eval.resultado.value = "MATCH"
-    mock_eval.analysis = "Escopo compatível em lote"
-
-    # Mock das respostas retornadas pelo método batch da triage_service
-    mock_triage.avaliar_candidatos_batch_llm.return_value = {
-        "1": mock_eval,
-        "2": mock_eval
-    }
-
-    service = WorkspaceService(ingestion_service=mock_ingestion, triage_service=mock_triage)
-    
-    ws = service.create_workspace(
-        db=db_session,
-        descricao_necessidade="Água mineral",
-        criterios={"objeto": "água mineral"},
-        max_pncp_results=10
-    )
-    ws.llm_batch_enabled = True
-    ws.llm_batch_size = 5
-    db_session.commit()
-
-    evaluated = service.evaluate_batch(db_session, ws.id, limit=2)
-    assert len(evaluated) == 2
-    assert evaluated[0].triagem_resultado == "MATCH"
-
-    # Garante que o serviço chamou o método de batching LLM e não o método single
-    mock_triage.avaliar_candidatos_batch_llm.assert_called_once()
-    mock_triage.avaliar_candidato_single.assert_not_called()
-    assert evaluated[0].triagem_justificativa == "Escopo compatível em lote"
+    legacy_router.assert_not_called()
+    assert len(candidates) == 2
+    assert all(candidate.triagem_resultado is None for candidate in candidates)
 

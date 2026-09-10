@@ -48,9 +48,7 @@ def client(db_session):
             uf="SP",
         )
     ]
-    triage = MagicMock()
-    triage.gerar_criterios_de_busca.return_value = None
-    service = WorkspaceService(ingestion_service=ingestion, triage_service=triage)
+    service = WorkspaceService(ingestion_service=ingestion)
 
     def override_get_db():
         yield db_session

@@ -121,6 +121,28 @@ def test_flag_candidate_endpoint(client):
     assert flag_res.status_code == 200
     assert flag_res.json()["user_flag"] == "applicable"
 
+
+def test_legacy_workspace_triage_controls_are_retired(client):
+    create_res = client.post("/api/workspace", json={
+        "descricao_necessidade": "Água mineral",
+        "criterios": {
+            "objeto": "água mineral",
+            "criterio_completo": "Fornecimento de água mineral",
+        },
+        "max_pncp_results": 10,
+    })
+    ws_id = create_res.json()["id"]
+
+    responses = [
+        client.patch(f"/api/workspace/{ws_id}/auto-triage", json={"enabled": True}),
+        client.patch(f"/api/workspace/{ws_id}/llm-batch", json={"enabled": True, "batch_size": 5}),
+        client.post(f"/api/workspace/{ws_id}/evaluate-batch", json={"limit": 10}),
+    ]
+
+    assert {response.status_code for response in responses} == {410}
+    assert all(response.json()["detail"] == "Triagem automática legada aposentada" for response in responses)
+
+
 def test_update_criteria_endpoint(client):
     payload = {
         "descricao_necessidade": "Água mineral",

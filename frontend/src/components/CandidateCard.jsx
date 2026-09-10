@@ -29,14 +29,21 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
   const candidateDecisionStates = useWorkspaceStore((state) => state.candidateDecisionStates || {});
   const decisionState = candidateDecisionStates[candidate.id];
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
-  const isBeingEvaluated = useWorkspaceStore((state) => (state.evaluatingCandidateIds || []).includes(candidate.id));
 
   const userDisposition = decisionState?.user_disposition || candidate.user_disposition || 'neutral';
   const semanticTriage = decisionState?.semantic_triage
     || candidate.semantic_triage
+    || 'Não avaliado';
+  const quickViability = decisionState?.quick_viability || candidate.quick_viability || 'unknown';
+  const quickViabilityLabel = {
+    viable: 'viável (advisória)',
+    discarded: 'atenção (advisória)',
+    unknown: 'não avaliada',
+  }[quickViability] || `${quickViability} (advisória)`;
+  const legacyTriage = candidate.legacy_triage_resultado
     || candidate.triagem_resultado
     || candidate.slm_tier
-    || 'PENDENTE';
+    || null;
   const workspaceRevisions = [...new Set(
     Object.values(candidateDecisionStates)
       .flatMap(state => [
@@ -151,7 +158,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
       style={{
         position: 'relative',
         marginBottom: '20px',
-        backgroundColor: isHighlighted ? 'rgba(16, 185, 129, 0.08)' : isBeingEvaluated ? '#f0f4f8' : '#ffffff',
+        backgroundColor: isHighlighted ? 'rgba(16, 185, 129, 0.08)' : '#ffffff',
         boxShadow: '0 4px 14px rgba(0, 0, 0, 0.06)',
         transition: 'all 0.2s ease',
         border: '1px solid #cbd5e1',
@@ -266,7 +273,11 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
               color: '#334155'
             }}
           >
-            <div><strong>Triagem IA:</strong> {semanticTriage}</div>
+            <div><strong>Avaliação semântica:</strong> {semanticTriage}</div>
+            <div><strong>Viabilidade rápida:</strong> {quickViabilityLabel}</div>
+            {legacyTriage && (
+              <div><strong>Triagem histórica:</strong> {legacyTriage} — não usada para decisão</div>
+            )}
             <div><strong>Decisão:</strong> {dispositionLabel}</div>
           </div>
 

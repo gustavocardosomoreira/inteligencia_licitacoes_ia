@@ -20,11 +20,9 @@ from app.db.workspace_models import (
 )
 from app.db.candidate_decision_models import CandidateDecisionState
 from app.db.price_evidence_models import PriceObservation
-from app.domain.models import ContratacaoPNCP, CriteriosBusca
+from app.domain.models import ContratacaoPNCP
 from app.services.ingestion import IngestionService
 from app.services.quick_discard import avaliar_descarte_rapido
-from app.services.triage import TriageService
-from app.llm.router import RouterLLM
 from app.domain.ranking import CandidateRankingEngine, RankingCandidateInput
 from app.services.embeddings import HelBERTAEmbeddingProvider
 from app.domain.procurement_repository import PNCPProcurementRepository
@@ -44,12 +42,10 @@ class WorkspaceService:
     def __init__(
         self,
         ingestion_service: Optional[IngestionService] = None,
-        triage_service: Optional[TriageService] = None,
         decision_service: Optional[CandidateDecisionService] = None,
         context_assembler: Optional[WorkspaceContextAssembler] = None,
     ):
         self._ingestion_service = ingestion_service
-        self._triage_service = triage_service
         self._decision_service = decision_service or CandidateDecisionService()
         self._price_evidence_service = PriceEvidenceService()
         self._archive_inspector = ArchiveManifestInspector()
@@ -73,72 +69,9 @@ class WorkspaceService:
     def choose_autonomous_candidate_id(
         self, db: Session, workspace_id: str
     ) -> Optional[int]:
-        """Choose one queue candidate without hydrating document JSON.
-
-        Autonomous focus follows the same priority contract as the transient
-        focus queue: user priority, semantic triage, then natural PNCP rank.
-        Explicitly excluded candidates (including the legacy flag) are not
-        selected, while remaining candidates stay visible in the directory.
-        """
-        candidates = (
-            db.query(WorkspaceCandidate)
-            .options(
-                load_only(
-                    WorkspaceCandidate.id,
-                    WorkspaceCandidate.workspace_id,
-                    WorkspaceCandidate.es_rank,
-                    WorkspaceCandidate.triagem_resultado,
-                    WorkspaceCandidate.user_flag,
-                )
-            )
-            .filter_by(workspace_id=workspace_id)
-            .all()
-        )
-        states = {
-            state.candidate_id: state
-            for state in self._decision_service.list_states(db, workspace_id)
-        }
-        triage_order = {
-            "MATCH": 0,
-            "COMPLETO": 0,
-            "PARTIAL": 1,
-            "PARCIAL": 1,
-            "UNKNOWN": 2,
-            "PENDENTE": 2,
-            "DISCARD": 3,
-        }
-
-        eligible = [
-            candidate
-            for candidate in candidates
-            if self._effective_user_disposition(candidate, states.get(candidate.id))
-            != "excluded"
-        ]
-
-        def priority_key(candidate: WorkspaceCandidate) -> tuple[int, int, int, int]:
-            state = states.get(candidate.id)
-            disposition = self._effective_user_disposition(candidate, state)
-            disposition_rank = (
-                0 if disposition == "prioritized" else 1
-            )
-            triage = (
-                state.semantic_triage
-                if state and state.semantic_triage != "unknown"
-                else candidate.triagem_resultado or "PENDENTE"
-            )
-            natural_rank = (
-                candidate.es_rank
-                if candidate.es_rank is not None
-                else 2**31 - 1
-            )
-            return (
-                disposition_rank,
-                triage_order.get(str(triage).upper(), 2),
-                natural_rank,
-                candidate.id,
-            )
-
-        return min(eligible, key=priority_key).id if eligible else None
+        """Choose from the canonical transient focus queue without hydration."""
+        queue = self._decision_service.get_focus_queue(db, workspace_id)
+        return queue[0].id if queue else None
 
     def _load_archive_manifests(
         self, _candidate_id: str, loaded: Dict[str, Any]
@@ -553,27 +486,7 @@ class WorkspaceService:
         candidate: WorkspaceCandidate,
         state: Optional[CandidateDecisionState],
     ) -> str:
-        """Keep legacy flags visible until an additive disposition is explicit."""
-        legacy_disposition = {
-            "applicable": "prioritized",
-            "prioritized": "prioritized",
-            "unapplicable": "excluded",
-            "excluded": "excluded",
-        }.get((candidate.user_flag or "").strip().lower(), "neutral")
-        if state is None:
-            return legacy_disposition
-        explicitly_decided = any(
-            getattr(state, field, None) is not None
-            for field in (
-                "disposition_reason",
-                "disposition_actor",
-                "disposition_at",
-                "disposition_referential_revision",
-            )
-        )
-        if state.user_disposition in (None, "neutral") and not explicitly_decided:
-            return legacy_disposition
-        return state.user_disposition or legacy_disposition
+        return CandidateDecisionService.effective_user_disposition(candidate, state)
 
     @staticmethod
     def _directory_record(
@@ -607,7 +520,7 @@ class WorkspaceService:
             "quick_viability": state.quick_viability if state else "unknown",
             "triagem_resultado": (
                 state.semantic_triage if state and state.semantic_triage != "unknown"
-                else candidate.triagem_resultado or "PENDENTE"
+                else "PENDENTE"
             ),
             "evidence_status": state.evidence_eligibility if state else "unknown",
             "user_disposition": WorkspaceService._effective_user_disposition(
@@ -1235,13 +1148,6 @@ class WorkspaceService:
             return self._ingestion_service
         return IngestionService(db_session=db)
 
-    @property
-    def triage_service(self) -> TriageService:
-        if self._triage_service is None:
-            llm = RouterLLM()
-            self._triage_service = TriageService(llm=llm)
-        return self._triage_service
-
     def create_workspace(
         self,
         db: Session,
@@ -1253,18 +1159,13 @@ class WorkspaceService:
         estimated_value_max: Optional[float] = None
     ) -> Workspace:
         """
-        Creates a new Workspace, calls LLM to generate structured criteria,
-        fetches candidates from PNCP across primary query and synonyms, deduplicates them,
-        computes embeddings, calculates initial blended ranks, and persists candidates.
+        Creates a new Workspace from caller-supplied criteria, fetches candidates from
+        PNCP across the primary query and synonyms, deduplicates them, and persists the
+        natural PNCP search order.
         """
-        # Call LLM to generate criteria if not provided or incomplete
-        if not criterios or list(criterios.keys()) == ["objeto"] or "criterio_completo" not in criterios:
-            try:
-                criterios_obj = self.triage_service.gerar_criterios_de_busca(descricao_necessidade)
-                if criterios_obj:
-                    criterios = criterios_obj.model_dump()
-            except Exception as e:
-                logger.warning(f"Could not generate criteria via LLM, using fallback: {e}")
+        criterios = dict(criterios or {})
+        if not criterios.get("objeto"):
+            criterios["objeto"] = descricao_necessidade
 
         criterios_str = json.dumps(criterios, ensure_ascii=False) if isinstance(criterios, dict) else str(criterios)
         
@@ -1392,7 +1293,7 @@ class WorkspaceService:
             )
             db.add(db_cand)
 
-        # Quick Discard — apply deterministic heuristics before commit
+        # Quick Viability — record deterministic, advisory heuristics before commit.
         all_candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace.id).all()
         discarded_count = 0
         for cand in all_candidates:
@@ -1424,7 +1325,11 @@ class WorkspaceService:
                 )
 
         if discarded_count > 0:
-            logger.info(f"Quick Discard: {discarded_count}/{total_candidates} candidatos descartados deterministicamente")
+            logger.info(
+                "Quick Viability: %s/%s candidatos receberam sinal consultivo de atenção",
+                discarded_count,
+                total_candidates,
+            )
 
         workspace.total_candidates = total_candidates
         workspace.status = "ready"
@@ -1838,36 +1743,43 @@ class WorkspaceService:
         return True
 
     def get_workspace_stats(self, db: Session, workspace_id: str) -> Dict[str, Any]:
-        """
-        Computes aggregate statistics and summary metrics for a workspace.
-        """
+        """Compute current decision metrics without trusting legacy machine triage."""
         ws = self.get_workspace(db, workspace_id)
         if not ws:
             return {}
 
         candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).all()
         total_candidates = len(candidates)
-
-        triagem_counts = {"MATCH": 0, "COMPLETO": 0, "PARCIAL": 0, "DISCARD": 0, "PENDENTE": 0}
-        user_flag_counts = {"applicable": 0, "unapplicable": 0, "sem_flag": 0}
-        
+        states = {
+            state.candidate_id: state
+            for state in self._decision_service.list_states(db, workspace_id)
+        }
+        semantic_triage_counts = {"MATCH": 0, "PARTIAL": 0, "DISCARD": 0, "UNKNOWN": 0}
+        user_disposition_counts = {"prioritized": 0, "excluded": 0, "neutral": 0}
+        quick_viability_counts = {"viable": 0, "discarded": 0, "unknown": 0}
         valor_total_matches = 0.0
         match_candidates_summary = []
 
         for cand in candidates:
-            res = cand.triagem_resultado
-            if res in triagem_counts:
-                triagem_counts[res] += 1
-            else:
-                triagem_counts["PENDENTE"] += 1
+            state = states.get(cand.id)
+            semantic = str(state.semantic_triage if state else "UNKNOWN").upper()
+            if semantic in ("COMPLETO",):
+                semantic = "MATCH"
+            elif semantic in ("PARCIAL",):
+                semantic = "PARTIAL"
+            if semantic not in semantic_triage_counts:
+                semantic = "UNKNOWN"
+            semantic_triage_counts[semantic] += 1
 
-            flag = cand.user_flag
-            if flag in user_flag_counts:
-                user_flag_counts[flag] += 1
-            else:
-                user_flag_counts["sem_flag"] += 1
+            disposition = self._effective_user_disposition(cand, state)
+            user_disposition_counts[disposition] = user_disposition_counts.get(disposition, 0) + 1
 
-            if res in ("MATCH", "COMPLETO", "PARCIAL"):
+            quick = state.quick_viability if state else "unknown"
+            if quick not in quick_viability_counts:
+                quick = "unknown"
+            quick_viability_counts[quick] += 1
+
+            if semantic in ("MATCH", "PARTIAL"):
                 if cand.valor_estimado:
                     valor_total_matches += cand.valor_estimado
                 match_candidates_summary.append({
@@ -1875,24 +1787,25 @@ class WorkspaceService:
                     "numero_pncp": cand.numero_controle_pncp,
                     "title": cand.title,
                     "valor_estimado": cand.valor_estimado,
-                    "triagem_resultado": cand.triagem_resultado,
-                    "user_flag": cand.user_flag,
-                    "orgao_nome": cand.orgao_nome
+                    "semantic_triage": semantic,
+                    "user_disposition": disposition,
+                    "orgao_nome": cand.orgao_nome,
                 })
 
-        total_matches = triagem_counts["MATCH"] + triagem_counts["COMPLETO"] + triagem_counts["PARCIAL"]
-        total_avaliados = total_candidates - triagem_counts["PENDENTE"]
+        total_matches = semantic_triage_counts["MATCH"] + semantic_triage_counts["PARTIAL"]
+        total_avaliados = total_candidates - semantic_triage_counts["UNKNOWN"]
 
         return {
             "workspace_id": workspace_id,
             "total_candidates": total_candidates,
             "total_avaliados": total_avaliados,
-            "total_pendentes": triagem_counts["PENDENTE"],
+            "total_pendentes": semantic_triage_counts["UNKNOWN"],
             "total_matches": total_matches,
-            "triagem_counts": triagem_counts,
-            "user_flag_counts": user_flag_counts,
+            "semantic_triage_counts": semantic_triage_counts,
+            "user_disposition_counts": user_disposition_counts,
+            "quick_viability_counts": quick_viability_counts,
             "valor_total_matches": valor_total_matches,
-            "match_candidates": match_candidates_summary
+            "match_candidates": match_candidates_summary,
         }
 
 
@@ -1907,82 +1820,23 @@ class WorkspaceService:
         user_flag: Optional[str] = None,
         exclude_discarded: bool = False
     ) -> List[WorkspaceCandidate]:
-        """
-        Retrieves workspace candidates in the decision-aware queue when the
-        additive projection has state, retaining the legacy blended-rank
-        query for workspaces that have not opted into a decision projection.
-        """
-        query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
-        effective_filter = triagem_resultado or slm_tier
+        """Return the complete candidate directory in canonical PNCP order.
 
-        decision_states = self._decision_service.list_states(db, workspace_id)
-        if decision_states:
-            state_by_candidate = {
-                state.candidate_id: state for state in decision_states
-            }
-            ordered_candidates = self._decision_service.schedule_candidates(
-                db, workspace_id
+        Legacy triage/filter parameters remain accepted by the transitional
+        facade but are intentionally non-authoritative. Focus, priority and
+        exclusion belong to CandidateDecisionService projections.
+        """
+        return (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id)
+            .order_by(
+                WorkspaceCandidate.es_rank.asc().nullslast(),
+                WorkspaceCandidate.id.asc(),
             )
-            # The workspace candidates endpoint is the complete directory, not
-            # the transient automatic focus queue. User-excluded candidates
-            # therefore remain visible (and reversible) even though the
-            # scheduler intentionally omits them from automatic work.
-            scheduled_ids = {candidate.id for candidate in ordered_candidates}
-            excluded_candidates = [
-                candidate
-                for candidate in query.all()
-                if candidate.id not in scheduled_ids
-            ]
-            excluded_candidates.sort(
-                key=lambda candidate: (
-                    candidate.es_rank if candidate.es_rank is not None else 2**31 - 1,
-                    candidate.id,
-                )
-            )
-            ordered_candidates.extend(excluded_candidates)
-            if effective_filter:
-                requested_triage = effective_filter.upper()
-                ordered_candidates = [
-                    candidate
-                    for candidate in ordered_candidates
-                    if (
-                        (
-                            state_by_candidate.get(candidate.id).semantic_triage
-                            if state_by_candidate.get(candidate.id)
-                            and state_by_candidate.get(candidate.id).semantic_triage != "unknown"
-                            else candidate.triagem_resultado
-                        )
-                        or ""
-                    ).upper()
-                    == requested_triage
-                ]
-            elif exclude_discarded:
-                # This is the legacy quick-discard filter; semantic triage is
-                # recall-first and must not become an irreversible queue gate.
-                ordered_candidates = [
-                    candidate
-                    for candidate in ordered_candidates
-                    if candidate.triagem_resultado != "DISCARD"
-                ]
-            if user_flag:
-                ordered_candidates = [
-                    candidate
-                    for candidate in ordered_candidates
-                    if candidate.user_flag == user_flag
-                ]
-            return ordered_candidates[offset : offset + limit]
-
-        if effective_filter:
-            query = query.filter_by(triagem_resultado=effective_filter)
-        elif exclude_discarded:
-            query = query.filter(
-                (WorkspaceCandidate.triagem_resultado != "DISCARD") |
-                (WorkspaceCandidate.triagem_resultado.is_(None))
-            )
-        if user_flag:
-            query = query.filter_by(user_flag=user_flag)
-            
-        return query.order_by(WorkspaceCandidate.blended_rank.asc()).offset(offset).limit(limit).all()
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
 
     def update_criteria(
         self,
@@ -1991,7 +1845,7 @@ class WorkspaceService:
         new_criterios: Dict[str, Any]
     ) -> Optional[Workspace]:
         """
-        Updates criteria for an existing workspace and re-computes similarity scores.
+        Updates criteria for an existing workspace while preserving natural PNCP order.
         """
         ws = self.get_workspace(db, workspace_id)
         if not ws:
@@ -2000,7 +1854,6 @@ class WorkspaceService:
         ws.criterios_json = json.dumps(new_criterios, ensure_ascii=False)
         ws.updated_at = datetime.utcnow()
 
-        # Re-compute query vector and blended ranks via CandidateRankingEngine & HelBERTAEmbeddingProvider
         self.rerank_workspace(db, workspace_id)
         db.refresh(ws)
         return ws
@@ -2033,7 +1886,15 @@ class WorkspaceService:
         Returns workspace candidates ordered by natural PNCP search relevance order.
         Primary query term candidates first, followed by technical synonym candidates.
         """
-        candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).order_by(WorkspaceCandidate.blended_rank.asc(), WorkspaceCandidate.id.asc()).all()
+        candidates = (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id)
+            .order_by(
+                WorkspaceCandidate.es_rank.asc().nullslast(),
+                WorkspaceCandidate.id.asc(),
+            )
+            .all()
+        )
         if not candidates:
             return []
 
@@ -2041,11 +1902,17 @@ class WorkspaceService:
             seq_rank = idx + 1
             if cand.es_rank is None:
                 cand.es_rank = seq_rank
-            if cand.blended_rank is None or cand.blended_rank != float(seq_rank):
-                cand.blended_rank = float(seq_rank)
 
         db.commit()
-        return db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).order_by(WorkspaceCandidate.blended_rank.asc()).all()
+        return (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id)
+            .order_by(
+                WorkspaceCandidate.es_rank.asc().nullslast(),
+                WorkspaceCandidate.id.asc(),
+            )
+            .all()
+        )
 
     def get_candidate_detail(
         self,
@@ -2265,119 +2132,6 @@ class WorkspaceService:
         zip_buffer.seek(0)
         filename = f"contratacao_{safe_pncp}_arquivos.zip"
         return zip_buffer.getvalue(), filename
-
-    def evaluate_batch(
-        self,
-        db: Session,
-        workspace_id: str,
-        candidate_ids: Optional[List[int]] = None,
-        limit: int = 50
-    ) -> List[WorkspaceCandidate]:
-        """
-        Runs SLM batch evaluation on candidates in the workspace.
-        If candidate_ids is provided, evaluates those specific candidates.
-        Otherwise, evaluates top `limit` un-evaluated candidates ordered by blended_rank.
-        """
-        ws = self.get_workspace(db, workspace_id)
-        if not ws:
-            return []
-
-        # Parse criteria
-        if isinstance(ws.criterios_json, dict):
-            criterios_dict = ws.criterios_json
-        else:
-            try:
-                criterios_dict = json.loads(ws.criterios_json) if ws.criterios_json else {}
-            except Exception:
-                criterios_dict = {}
-        criterios_obj = CriteriosBusca(**criterios_dict) if isinstance(criterios_dict, dict) and criterios_dict else CriteriosBusca(objeto=ws.descricao_necessidade)
-
-        query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
-        if candidate_ids:
-            candidates = query.filter(WorkspaceCandidate.id.in_(candidate_ids)).all()
-        else:
-            candidates = query.filter(WorkspaceCandidate.triagem_resultado.is_(None)).order_by(WorkspaceCandidate.blended_rank.asc()).limit(limit).all()
-
-        evaluated_candidates = []
-        
-        # Verifica se o agrupamento por lote LLM está ativado na workspace ou passado explicitamente
-        use_llm_batch = getattr(ws, "llm_batch_enabled", False)
-        batch_size = getattr(ws, "llm_batch_size", 10) or 10
-
-        if use_llm_batch:
-            logger.info(f"[workspace_service] Triando {len(candidates)} candidatos via Lote LLM (batch_size={batch_size})")
-            candidates_data = []
-            for cand in candidates:
-                detail = self.get_candidate_detail(db, workspace_id, cand.id)
-                meta_dict = detail.get("metadata") if detail else None
-                candidates_data.append({
-                    "id": cand.id,
-                    "title": cand.title,
-                    "description": cand.description,
-                    "valor": cand.valor_estimado,
-                    "metadata_dict": meta_dict
-                })
-
-            resultados_map = self.triage_service.avaliar_candidatos_batch_llm(
-                criterios=criterios_obj,
-                candidates_data=candidates_data,
-                llm_batch_size=batch_size
-            )
-
-            for cand in candidates:
-                cand_id_str = str(cand.id)
-                if cand_id_str in resultados_map:
-                    triagem = resultados_map[cand_id_str]
-                    cand.triagem_resultado = triagem.resultado.value
-                    cand.triagem_justificativa = triagem.analysis
-                    cand.triagem_avaliado_em = datetime.utcnow()
-
-                    from app.services.embedding_service import compute_blended_score
-                    score = compute_blended_score(
-                        es_rank=cand.es_rank or 999,
-                        total_count=max(ws.total_candidates or 100, 1),
-                        semantic_similarity=cand.semantic_similarity,
-                        user_flag=cand.user_flag,
-                        triagem_resultado=cand.triagem_resultado
-                    )
-                    cand.blended_rank = 1000.0 - score * 100.0 + ((cand.es_rank or 999) * 0.1)
-                    evaluated_candidates.append(cand)
-        else:
-            for cand in candidates:
-                # Lazy fetch metadata detail first to enrich prompt
-                detail = self.get_candidate_detail(db, workspace_id, cand.id)
-                meta_dict = detail.get("metadata") if detail else None
-
-                try:
-                    triagem = self.triage_service.avaliar_candidato_single(
-                        criterios=criterios_obj,
-                        candidate_title=cand.title,
-                        candidate_description=cand.description,
-                        candidate_valor=cand.valor_estimado,
-                        metadata_dict=meta_dict
-                    )
-                    
-                    cand.triagem_resultado = triagem.resultado.value
-                    cand.triagem_justificativa = triagem.analysis
-                    cand.triagem_avaliado_em = datetime.utcnow()
-
-                    # Re-calculate blended rank score with triagem_resultado modifier (DISCARD candidates pushed to bottom)
-                    from app.services.embedding_service import compute_blended_score
-                    score = compute_blended_score(
-                        es_rank=cand.es_rank or 999,
-                        total_count=max(ws.total_candidates or 100, 1),
-                        semantic_similarity=cand.semantic_similarity,
-                        user_flag=cand.user_flag,
-                        triagem_resultado=cand.triagem_resultado
-                    )
-                    cand.blended_rank = 1000.0 - score * 100.0 + ((cand.es_rank or 999) * 0.1)
-
-                    evaluated_candidates.append(cand)
-                except Exception as e:
-                    logger.error(f"Error evaluating candidate {cand.id} with triage service: {e}")
-
-        db.commit()
-        return evaluated_candidates
 
     def get_workspace_chat_history(
         self,

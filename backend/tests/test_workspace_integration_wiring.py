@@ -126,6 +126,7 @@ def test_workspace_directory_normalizes_legacy_decision_fields():
             workspace_id=workspace.id,
             numero_controle_pncp="pncp-9",
             user_flag="unapplicable",
+            triagem_resultado="MATCH",
             analise_profunda_status="pending",
         )
     )
@@ -136,9 +137,12 @@ def test_workspace_directory_normalizes_legacy_decision_fields():
     card = context.directory.candidates[0].to_dict()
     assert card["user_disposition"] == "excluded"
     assert card["analysis_status"] == "not_started"
+    assert card["triage_result"] == "PENDENTE"
+    assert context.directory.statistics["triage_counts"]["PENDENTE"] == 1
+    assert context.directory.statistics["triage_counts"].get("MATCH", 0) == 0
 
 
-def test_workspace_candidate_queue_uses_independent_decision_priority():
+def test_workspace_directory_keeps_natural_order_while_focus_queue_uses_decision_priority():
     db = _database()
     workspace = Workspace(
         id="workspace-priority-queue",
@@ -176,7 +180,38 @@ def test_workspace_candidate_queue_uses_independent_decision_priority():
         "rev-1",
     )
 
-    assert [candidate.id for candidate in service.get_candidates(db, workspace.id)] == [22, 21]
+    assert [candidate.id for candidate in service.get_candidates(db, workspace.id)] == [21, 22]
+    assert [
+        candidate.id
+        for candidate in service.decision_service.get_focus_queue(db, workspace.id)
+    ] == [22, 21]
+
+
+def test_autonomous_chooser_ignores_legacy_machine_triage():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-autonomous-legacy-machine-triage",
+        descricao_necessidade="Monitores",
+        criterios_json="{}",
+    )
+    natural = WorkspaceCandidate(
+        id=51,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-51",
+        triagem_resultado="DISCARD",
+        es_rank=1,
+    )
+    legacy_match = WorkspaceCandidate(
+        id=52,
+        workspace_id=workspace.id,
+        numero_controle_pncp="pncp-52",
+        triagem_resultado="MATCH",
+        es_rank=2,
+    )
+    db.add_all([workspace, natural, legacy_match])
+    db.commit()
+
+    assert WorkspaceService().choose_autonomous_candidate_id(db, workspace.id) == natural.id
 
 
 def test_autonomous_chooser_honors_explicit_reintroduction_of_legacy_exclusion():

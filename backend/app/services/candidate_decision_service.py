@@ -551,6 +551,39 @@ class CandidateDecisionService:
     # ------------------------------------------------------------------
     # Scheduling (never a destructive filter)
     # ------------------------------------------------------------------
+    @staticmethod
+    def effective_user_disposition(
+        candidate: WorkspaceCandidate,
+        state: Optional[CandidateDecisionState],
+    ) -> str:
+        """Project documented legacy user actions without trusting machine fields.
+
+        Compatibility is read-only and idempotent: ``applicable`` and
+        ``prioritized`` project to ``prioritized``; ``unapplicable`` and
+        ``excluded`` project to ``excluded``; every other legacy value is
+        neutral. Any explicit canonical disposition takes precedence.
+        """
+        legacy_disposition = {
+            "applicable": "prioritized",
+            "prioritized": "prioritized",
+            "unapplicable": "excluded",
+            "excluded": "excluded",
+        }.get((candidate.user_flag or "").strip().lower(), "neutral")
+        if state is None:
+            return legacy_disposition
+        explicitly_decided = any(
+            getattr(state, field, None) is not None
+            for field in (
+                "disposition_reason",
+                "disposition_actor",
+                "disposition_at",
+                "disposition_referential_revision",
+            )
+        )
+        if state.user_disposition in (None, "neutral") and not explicitly_decided:
+            return legacy_disposition
+        return state.user_disposition or legacy_disposition
+
     def schedule_candidates(
         self,
         db: Session,
@@ -584,7 +617,8 @@ class CandidateDecisionService:
 
         def priority_key(candidate: WorkspaceCandidate) -> tuple[int, int, int, int]:
             state = states.get(candidate.id)
-            disposition_rank = 0 if state and state.user_disposition == "prioritized" else 1
+            disposition = self.effective_user_disposition(candidate, state)
+            disposition_rank = 0 if disposition == "prioritized" else 1
             triage = (state.semantic_triage if state else "UNKNOWN").upper()
             triage_rank = _TRIAGE_ORDER.get(triage, _TRIAGE_ORDER["UNKNOWN"])
             natural_rank = candidate.es_rank if candidate.es_rank is not None else 2**31 - 1
@@ -594,10 +628,7 @@ class CandidateDecisionService:
             candidate
             for candidate in candidates
             if candidate.id not in seen_intent
-            and not (
-                states.get(candidate.id)
-                and states[candidate.id].user_disposition == "excluded"
-            )
+            and self.effective_user_disposition(candidate, states.get(candidate.id)) != "excluded"
         ]
         remainder.sort(key=priority_key)
         return [by_id[candidate_id] for candidate_id in intent_ids] + remainder

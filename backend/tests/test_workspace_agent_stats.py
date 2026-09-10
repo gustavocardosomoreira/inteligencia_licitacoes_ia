@@ -25,67 +25,73 @@ def test_get_workspace_stats_calculation(db_session):
     )
     db_session.add(ws)
 
-    # Add 29 MATCH candidates, 5 DISCARD candidates, 10 PENDENTE candidates
-    for i in range(29):
+    for i in range(4):
         cand = WorkspaceCandidate(
             workspace_id="ws-test-123",
-            numero_controle_pncp=f"pncp-match-{i}",
-            title=f"Item Match {i}",
-            triagem_resultado="MATCH",
+            numero_controle_pncp=f"pncp-{i}",
+            title=f"Item {i}",
+            triagem_resultado="DISCARD" if i == 0 else "MATCH",
             valor_estimado=1000.0,
-            user_flag="applicable" if i < 5 else None
+            es_rank=i + 1,
         )
         db_session.add(cand)
-
-    for i in range(5):
-        cand = WorkspaceCandidate(
-            workspace_id="ws-test-123",
-            numero_controle_pncp=f"pncp-discard-{i}",
-            title=f"Item Discard {i}",
-            triagem_resultado="DISCARD",
-            valor_estimado=500.0
-        )
-        db_session.add(cand)
-
-    for i in range(10):
-        cand = WorkspaceCandidate(
-            workspace_id="ws-test-123",
-            numero_controle_pncp=f"pncp-pending-{i}",
-            title=f"Item Pending {i}",
-            triagem_resultado=None
-        )
-        db_session.add(cand)
-
     db_session.commit()
 
     service = WorkspaceService()
+    candidates = service.get_candidates(db_session, ws.id)
+    service.decision_service.record_semantic_triage(
+        db_session, ws.id, candidates[0].id, "MATCH", "Atual", "rev-1"
+    )
+    service.decision_service.set_user_disposition(
+        db_session, ws.id, candidates[0].id, "prioritized", "Usuário priorizou", "user", "rev-1"
+    )
+    service.decision_service.record_semantic_triage(
+        db_session, ws.id, candidates[2].id, "PARTIAL", "Atual", "rev-1"
+    )
+    service.decision_service.record_semantic_triage(
+        db_session, ws.id, candidates[3].id, "DISCARD", "Atual", "rev-1"
+    )
+    service.decision_service.record_quick_viability(
+        db_session, ws.id, candidates[1].id, "discarded", "Sinal rápido"
+    )
     stats = service.get_workspace_stats(db_session, "ws-test-123")
 
-    assert stats["total_candidates"] == 44
-    assert stats["total_avaliados"] == 34
-    assert stats["total_pendentes"] == 10
-    assert stats["total_matches"] == 29
-    assert stats["triagem_counts"]["MATCH"] == 29
-    assert stats["triagem_counts"]["DISCARD"] == 5
-    assert stats["triagem_counts"]["PENDENTE"] == 10
-    assert stats["user_flag_counts"]["applicable"] == 5
-    assert stats["valor_total_matches"] == 29000.0
+    assert stats["total_candidates"] == 4
+    assert stats["total_avaliados"] == 3
+    assert stats["total_pendentes"] == 1
+    assert stats["total_matches"] == 2
+    assert stats["semantic_triage_counts"] == {
+        "MATCH": 1,
+        "PARTIAL": 1,
+        "DISCARD": 1,
+        "UNKNOWN": 1,
+    }
+    assert stats["user_disposition_counts"] == {
+        "prioritized": 1,
+        "excluded": 0,
+        "neutral": 3,
+    }
+    assert stats["quick_viability_counts"]["discarded"] == 1
+    assert stats["valor_total_matches"] == 2000.0
+    assert "triagem_counts" not in stats
+    assert "user_flag_counts" not in stats
 
 def test_workspace_agent_prompt_includes_correct_stats(db_session):
     ws = Workspace(
         id="ws-test-456",
         descricao_necessidade="Materiais CAIMO",
         criterios_json="{}",
-        total_candidates=29
+        total_candidates=3
     )
     db_session.add(ws)
 
-    for i in range(29):
+    for i in range(3):
         cand = WorkspaceCandidate(
             workspace_id="ws-test-456",
             numero_controle_pncp=f"pncp-{i}",
             title=f"Item {i}",
-            triagem_resultado="MATCH"
+            triagem_resultado="MATCH",
+            es_rank=i + 1,
         )
         db_session.add(cand)
 
@@ -97,6 +103,11 @@ def test_workspace_agent_prompt_includes_correct_stats(db_session):
     mock_llm.invoke.return_value = mock_response
 
     service = WorkspaceService()
+    candidates = service.get_candidates(db_session, ws.id)
+    for candidate in candidates[:2]:
+        service.decision_service.record_semantic_triage(
+            db_session, ws.id, candidate.id, "MATCH", "Avaliação atual", "rev-1"
+        )
     agent = WorkspaceAgent(workspace_service=service, llm=mock_llm)
 
     events = list(agent.run_task(db_session, "ws-test-456", "Quantas contratações deram match?"))
@@ -105,9 +116,11 @@ def test_workspace_agent_prompt_includes_correct_stats(db_session):
     assert len(completed_event) == 1
     assert "29" in completed_event[0]["result"]
 
-    # Verify prompt sent to LLM contains the global stats JSON with total_matches = 29
+    # Historical candidate.triagem_resultado does not count as current assessment.
     assert mock_llm.invoke.called
     called_messages = mock_llm.invoke.call_args[0][0]
     human_msg = called_messages[1].content
-    assert '"total_matches": 29' in human_msg
-    assert '"MATCH": 29' in human_msg
+    assert '"total_matches": 2' in human_msg
+    assert '"MATCH": 2' in human_msg
+    assert '"triagem_counts"' not in human_msg
+    assert '"user_flag_counts"' not in human_msg

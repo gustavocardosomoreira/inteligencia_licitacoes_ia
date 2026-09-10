@@ -2,8 +2,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 from langchain_core.messages import HumanMessage, AIMessage
 from app.llm.router import RouterLLM
-from app.workflows.hitl import workflow_app
-from app.domain.models import CriteriosBusca, ContratacaoPNCP, TipoClassificacao
+from app.domain.models import ContratacaoPNCP
 from litellm.exceptions import APIError
 
 class MockModelResponse(dict):
@@ -202,61 +201,6 @@ async def test_router_does_not_mix_provider_output_after_a_visible_delta(mock_ac
 
 
 # ----------------- HITL WORKFLOW INTEGRATION TESTS -----------------
-
-def test_real_workflow_rejection_loop():
-    config = {"configurable": {"thread_id": "test-rejection-loop"}}
-    initial_state = {
-        "descricao_necessidade": "Serviços de cloud computing AWS",
-        "data_inicial": "2026-07-01",
-        "criterios": None,
-        "criterios_aprovados": False,
-        "candidatos": [],
-        "resultados_triagem": [],
-        "resultados_aprovados": False,
-        "mensagem_erro": None
-    }
-    
-    mock_criterios_1 = CriteriosBusca(
-        objeto="Hospedagem em nuvem",
-        sinonimos_tecnicos=["cloud", "aws"],
-        tipo_classificacao=TipoClassificacao.SIMPLES,
-        criterio_completo="AWS Cloud",
-        criterio_parcial="Cloud"
-    )
-    
-    with patch("app.workflows.hitl.obter_llm") as mock_obter_llm, \
-         patch("app.workflows.hitl.TriageService") as mock_triage_class:
-         
-        mock_triage_instance = MagicMock()
-        mock_triage_class.return_value = mock_triage_instance
-        # Return same criteria on first and second calls
-        mock_triage_instance.gerar_criterios_de_busca.return_value = mock_criterios_1
-        
-        # 1. Run criteria generation first time
-        events = list(workflow_app.stream(initial_state, config))
-        
-        # Verify it paused and returned criteria
-        state = workflow_app.get_state(config)
-        assert state.values["criterios"] == mock_criterios_1
-        assert state.values["criterios_aprovados"] is False
-        assert state.next == ("node_gerar_criterios",)
-        
-        # 2. Simulate rejection: user updates criteria_aprovados to False (or it was False) 
-        # and wants to resume or regenerate.
-        # Note: in real workflow, if criteria_aprovados is False, it conditional-edges back to node_gerar_criterios.
-        # Let's resume the stream.
-        events2 = list(workflow_app.stream(None, config))
-        
-        # Let's see if it called gerar_criterios_de_busca again
-        assert mock_triage_instance.gerar_criterios_de_busca.call_count == 2
-        
-        # Let's check state after resumption
-        state2 = workflow_app.get_state(config)
-        assert state2.values["criterios"] == mock_criterios_1
-        assert state2.values["criterios_aprovados"] is False
-        assert state2.next == ("node_gerar_criterios",)
-        # It's back to the exact same state and node. This is a rejection loop!
-
 
 # ----------------- DATABASE INTEGRATION TESTS FOR ROUTER V2 -----------------
 

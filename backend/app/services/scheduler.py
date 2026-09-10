@@ -154,25 +154,27 @@ class MetadataScheduler:
             candidates = (
                 db.query(WorkspaceCandidate)
                 .filter(WorkspaceCandidate.workspace_id == active_id, *base_filter)
-                .order_by(WorkspaceCandidate.blended_rank.asc().nullslast())
+                .order_by(
+                    WorkspaceCandidate.es_rank.asc().nullslast(),
+                    WorkspaceCandidate.id.asc(),
+                )
                 .all()
             )
             if candidates:
                 return candidates
 
         # Fallback: all workspaces by updated_at DESC
-        ws_subq = (
-            db.query(Workspace.id)
-            .order_by(Workspace.updated_at.desc())
-            .subquery()
-        )
         candidates = (
             db.query(WorkspaceCandidate)
+            .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
             .filter(
-                WorkspaceCandidate.workspace_id.in_(ws_subq),
                 *base_filter,
             )
-            .order_by(WorkspaceCandidate.blended_rank.asc().nullslast())
+            .order_by(
+                Workspace.updated_at.desc(),
+                WorkspaceCandidate.es_rank.asc().nullslast(),
+                WorkspaceCandidate.id.asc(),
+            )
             .all()
         )
         return candidates

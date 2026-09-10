@@ -163,9 +163,6 @@ class ReportService:
             query = query.filter(WorkspaceCandidate.id.in_(candidate_ids))
             candidatos = query.all()
         else:
-            # The additive decision projection owns new user dispositions.  A
-            # candidate with no projection still follows the legacy defaults,
-            # including a pending (NULL) triage result.
             all_candidates = query.all()
             states = {
                 state.candidate_id: state
@@ -176,15 +173,10 @@ class ReportService:
             candidatos = []
             for candidate in all_candidates:
                 state = states.get(candidate.id)
-                if state is not None:
-                    if state.user_disposition != "excluded":
-                        candidatos.append(candidate)
-                    continue
-                legacy_default = candidate.user_flag == "applicable" or (
-                    candidate.user_flag is None
-                    and candidate.triagem_resultado != "DISCARD"
+                disposition = self.decision_service.effective_user_disposition(
+                    candidate, state
                 )
-                if legacy_default:
+                if disposition != "excluded":
                     candidatos.append(candidate)
         if frozen_report is not None:
             # Build the report entirely from immutable entry snapshots. This

@@ -161,6 +161,54 @@ def test_scheduler_orders_intent_priority_triage_then_natural_pncp_order(
     ] == [1, 3, 2]
 
 
+def test_scheduler_ignores_legacy_machine_triage_for_order_and_exclusion(
+    db_session, workspace
+):
+    service = CandidateDecisionService()
+    candidate_one = db_session.query(WorkspaceCandidate).filter_by(id=1).one()
+    candidate_two = db_session.query(WorkspaceCandidate).filter_by(id=2).one()
+    candidate_three = db_session.query(WorkspaceCandidate).filter_by(id=3).one()
+    candidate_one.triagem_resultado = "MATCH"
+    candidate_two.triagem_resultado = "DISCARD"
+    candidate_three.triagem_resultado = "COMPLETO"
+    db_session.commit()
+
+    assert [c.id for c in service.schedule_candidates(db_session, workspace.id)] == [2, 1, 3]
+
+
+def test_scheduler_maps_only_explicit_legacy_user_flags_until_canonical_decision_exists(
+    db_session, workspace
+):
+    service = CandidateDecisionService()
+    candidate_one = db_session.query(WorkspaceCandidate).filter_by(id=1).one()
+    candidate_two = db_session.query(WorkspaceCandidate).filter_by(id=2).one()
+    candidate_three = db_session.query(WorkspaceCandidate).filter_by(id=3).one()
+    candidate_one.user_flag = "applicable"
+    candidate_two.user_flag = "unapplicable"
+    candidate_three.user_flag = "machine_guess"
+    db_session.commit()
+
+    # Documented legacy user actions map idempotently; ambiguous values remain neutral.
+    assert [c.id for c in service.schedule_candidates(db_session, workspace.id)] == [1, 3]
+
+    # Re-reading the projection does not create or mutate canonical state.
+    assert [c.id for c in service.schedule_candidates(db_session, workspace.id)] == [1, 3]
+    assert service.get_state(db_session, workspace.id, 1) is None
+    assert service.get_state(db_session, workspace.id, 2) is None
+    assert service.get_state(db_session, workspace.id, 3) is None
+
+    service.set_user_disposition(
+        db_session,
+        workspace.id,
+        2,
+        "prioritized",
+        "User explicitly reintroduced the candidate.",
+        "user-7",
+        "rev-1",
+    )
+    assert [c.id for c in service.schedule_candidates(db_session, workspace.id)] == [2, 1, 3]
+
+
 def test_cohort_is_independent_from_eligibility_and_can_download_files(
     db_session, workspace
 ):

@@ -85,6 +85,18 @@ Remove the abandoned pre-triage behavior end to end. Preserve deterministic quic
 - Remove first-party UI state/actions, automatic triggers, routes and runtime callers for legacy light-LLM triage, evaluate-batch, blended-score reranking and the superseded LangGraph research workflow. Remove dormant pre-triage-only implementations when no valid consumers remain. Preserve unrelated provider configuration and supported AGY routes mounted in the same routers.
 - Removed legacy commands must return an explicit unsupported/retired outcome if a transitional route remains; they must never report success or execute the old behavior. Other supported response contracts remain compatible.
 - Preserve stored legacy columns and historical classifications as non-authoritative data through this refactor. Do not drop columns or rewrite old machine outcomes into current user decisions. Explicit stored user actions may be translated by a documented, idempotent compatibility mapping; newer canonical decisions take precedence and ambiguous records remain visible without automatic exclusion.
+
+### Legacy user-action compatibility mapping
+
+The compatibility projection for persisted `WorkspaceCandidate.user_flag` is read-only and idempotent. It does not write a `CandidateDecisionState` merely because an old record is read:
+
+| Persisted legacy `user_flag` | Effective disposition while no explicit canonical disposition exists |
+| --- | --- |
+| `applicable`, `prioritized` | `prioritized` |
+| `unapplicable`, `excluded` | `excluded` |
+| null, blank, or any other/ambiguous value | `neutral` |
+
+Once a canonical disposition has been explicitly recorded, it takes precedence over this projection, including when it reintroduces a historically excluded candidate. Legacy machine fields such as `triagem_resultado`, triage scores and `blended_rank` never participate in this mapping and remain historical evidence only.
 - Quick viability stays deterministic, advisory and non-terminal. It is not a report-eligibility predicate and does not restore blended ranking. Semantic assessment can remain an explicit revisioned research result; it is no longer a mandatory automatic pre-triage stage. Legacy triage flags and scores do not feed current queue selection, counts or statistics.
 - Preserve lightweight grounded extraction workers, document retrieval/RAG strategies and current supported inference. The removal concerns the abandoned pipeline, not model size as a general capability.
 

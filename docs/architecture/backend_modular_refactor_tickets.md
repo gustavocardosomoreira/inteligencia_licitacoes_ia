@@ -119,4 +119,6 @@ GitHub: #122 — https://github.com/gustavocardosomoreira/inteligencia_licitacoe
 - [ ] Commit verified functional milestones on the refactor branch and provide branch/commit, issue, test and review evidence.
 - [ ] Produce a refactor handoff describing the acquisition and scope interfaces available to the later Candidate Dossier spec. Do not write that spec or update the final Wave handoff.
 
-## Published graph`r`n`r`nThe user approved the seven-slice granularity and dependency graph. #116 and #117 are the initial independent frontier; all later edges are registered both in issue text and through native GitHub issue dependencies.`r`n
+## Published graph
+
+The user approved the seven-slice granularity and dependency graph. #116 and #117 are the initial independent frontier; all later edges are registered both in issue text and through native GitHub issue dependencies.

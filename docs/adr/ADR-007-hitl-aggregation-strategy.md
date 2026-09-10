@@ -15,7 +15,7 @@ The Maestro evaluates candidates autonomously in batches, aggregating its findin
 2. **Hit-Rate Tracking & Denominator Rules**:
    - The system tracks `hit_rate = (usable_candidates / total_evaluated)`.
    - **Critical Rule**: Technical failures (e.g. PNCP timeouts, unparseable corrupt PDFs) are explicitly **excluded from the denominator** so they do not falsely skew hit-rate statistics.
-   - PNCP Quick Discards (metadata-based rejections) *are* included in the denominator as valid market signals.
+   - PNCP Quick Viability results are deterministic advisory market signals. They may be included in diagnostic denominators when that metric explicitly calls for them, but they are not rejections: they do not remove candidates, create user exclusions, or decide report eligibility.
 
 3. **Pattern-Based Insights & Actionable Options**:
    - The HITL prompt synthesizes common failure patterns across the batch (e.g. *"Item 'garantia 36 meses' not found in 12 of 15 candidates"*).

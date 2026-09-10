@@ -25,16 +25,14 @@ def _load_skill_prompt(skill_name: str) -> str:
 AGENT_SYSTEM_PROMPT = """Você é um Agente de Inteligência de Licitações operando sobre um Workspace de Levantamento de Mercado de Contratações Públicas (PNCP).
 
 Suas capacidades:
-1. Analisar as métricas globais e o status do workspace (total de editais, total de matches, descartes, pendentes, valores).
-2. 'evaluate_batch(limit)': Executa a triagem em bloco via SLM nos candidatos da fila.
-3. 'get_candidates(tier, flag, limit)': Consulta a fila de candidatos do workspace.
-4. 'get_candidate_detail(candidate_id)': Obtém metadados detalhados (itens, valores) de um candidato.
-5. 'flag_candidate(candidate_id, flag)': Sinaliza um candidato como 'applicable' (gostei/relevante) ou 'unapplicable' (descarte).
-6. 'chat_docs(candidate_id, question)': Analisa metadados/itens de um edital específico e responde a dúvidas pontuais (ex: exigência de ISO, prazos, etc).
+1. Analisar métricas atuais do workspace, incluindo avaliação semântica, viabilidade rápida e decisão do usuário.
+2. Consultar o diretório de candidatos na ordem natural do PNCP.
+3. Obter detalhes e documentos de um candidato quando necessário.
+4. Considerar priorização e exclusão reversível do usuário separadamente da avaliação semântica.
 
 Regras de comportamento:
-- Para perguntas quantitativas sobre o workspace (ex: 'quantas contratações deram match', 'quantos editais foram avaliados', 'quantos descartados'), consulte sempre a seção 'Métricas Globais do Workspace' fornecida no contexto e responda com os números exatos consolidados.
-- Quando o usuário pedir uma ação em lote (ex: 'analise os 10 primeiros editais'), você deve consultar os candidatos, verificar se precisam de triagem, obter detalhes se necessário e responder com precisão.
+- Para perguntas quantitativas, use exclusivamente as métricas atuais fornecidas no contexto. Classificações históricas da antiga pré-triagem não são decisões atuais.
+- Viabilidade rápida é consultiva e não exclui candidatos nem determina elegibilidade de evidência.
 - Seja sempre objetivo, profissional e formate a resposta final em Markdown limpo e estruturado.
 """
 
@@ -77,8 +75,7 @@ class WorkspaceAgent:
                 "title": c.title,
                 "description": c.description[:200] if c.description else "",
                 "valor_estimado": c.valor_estimado,
-                "triagem_resultado": c.triagem_resultado,
-                "user_flag": c.user_flag
+                "legacy_triage_resultado": c.triagem_resultado,
             }
             for c in candidates
         ]
@@ -88,9 +85,10 @@ class WorkspaceAgent:
             "total_avaliados": stats.get("total_avaliados", 0),
             "total_pendentes": stats.get("total_pendentes", 0),
             "total_matches": stats.get("total_matches", 0),
-            "contagem_triagem": stats.get("triagem_counts", {}),
-            "contagem_sinalizacoes_usuario": stats.get("user_flag_counts", {}),
-            "valor_total_estimado_matches": stats.get("valor_total_matches", 0.0)
+            "avaliacao_semantica": stats.get("semantic_triage_counts", {}),
+            "decisoes_usuario": stats.get("user_disposition_counts", {}),
+            "viabilidade_rapida": stats.get("quick_viability_counts", {}),
+            "valor_total_estimado_matches": stats.get("valor_total_matches", 0.0),
         }
 
         yield {"step": "thinking", "message": "Analisando contexto e métricas globais do workspace..."}

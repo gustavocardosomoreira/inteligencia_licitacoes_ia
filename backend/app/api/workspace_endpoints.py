@@ -184,41 +184,23 @@ def create_workspace(
     )
     return ws
 
-@router.patch("/{workspace_id}/auto-triage", summary="Alternar auto-triagem contínua via SLM")
+@router.patch("/{workspace_id}/auto-triage", summary="Endpoint legado de auto-triagem aposentado")
 def toggle_auto_triage(
     workspace_id: str,
     req: ToggleAutoTriageRequest,
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
-    ws = service.get_workspace(db, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    ws.auto_triage_enabled = req.enabled
-    db.commit()
-    db.refresh(ws)
-    return {"workspace_id": workspace_id, "auto_triage_enabled": ws.auto_triage_enabled}
+    raise HTTPException(status_code=410, detail="Triagem automática legada aposentada")
 
-@router.patch("/{workspace_id}/llm-batch", summary="Alternar agrupamento de chamadas LLM por lote na triagem")
+@router.patch("/{workspace_id}/llm-batch", summary="Endpoint legado de triagem LLM em lote aposentado")
 def toggle_llm_batch(
     workspace_id: str,
     req: ToggleLlmBatchRequest,
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
-    ws = service.get_workspace(db, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    ws.llm_batch_enabled = req.enabled
-    if req.batch_size is not None:
-        ws.llm_batch_size = req.batch_size
-    db.commit()
-    db.refresh(ws)
-    return {
-        "workspace_id": workspace_id,
-        "llm_batch_enabled": ws.llm_batch_enabled,
-        "llm_batch_size": ws.llm_batch_size
-    }
+    raise HTTPException(status_code=410, detail="Triagem automática legada aposentada")
 
 
 @router.get("s", summary="Listar todos os Workspaces")
@@ -738,24 +720,14 @@ def update_criteria(
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
     return ws
 
-@router.post("/{workspace_id}/evaluate-batch", summary="Executar triagem IA em bloco")
+@router.post("/{workspace_id}/evaluate-batch", summary="Endpoint legado de avaliação em lote aposentado")
 def evaluate_batch(
     workspace_id: str,
     req: EvaluateBatchRequest,
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service)
 ):
-    ws = service.get_workspace(db, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-
-    evaluated = service.evaluate_batch(
-        db=db,
-        workspace_id=workspace_id,
-        candidate_ids=req.candidate_ids,
-        limit=req.limit
-    )
-    return evaluated
+    raise HTTPException(status_code=410, detail="Triagem automática legada aposentada")
 
 @router.post("/{workspace_id}/flag", summary="Sinalizar candidato (👍 / 👎)")
 def flag_candidate(

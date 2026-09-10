@@ -2,14 +2,13 @@ import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CandidateCard } from './CandidateCard';
 import { PrototypeSwitcher } from './PrototypeSwitcher';
-import { Layers, CheckCircle2, AlertTriangle, ThumbsUp, Archive, Loader2 } from 'lucide-react';
+import { Layers, Archive, Loader2 } from 'lucide-react';
 
 export function CandidateQueue() {
   const candidates = useWorkspaceStore((state) => state.candidates);
   const isLoadingCandidates = useWorkspaceStore((state) => state.isLoadingCandidates);
   const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
   const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
-  const [activeFilter, setActiveFilter] = useState('all');
   const [textSearch, setTextSearch] = useState('');
   const [highlightedCandidateId, setHighlightedCandidateId] = useState(null);
   const [prototypeVariant, setPrototypeVariant] = useState('A');
@@ -18,25 +17,11 @@ export function CandidateQueue() {
   const savedScrollTopRef = useRef(0);
   const highlightTimerRef = useRef(null);
 
-  const handleFilterChange = (newFilter) => {
-    savedScrollTopRef.current = 0;
-    if (listContainerRef.current) {
-      listContainerRef.current.scrollTop = 0;
-    }
-    setActiveFilter(newFilter);
-  };
-
   const handleScroll = (e) => {
     savedScrollTopRef.current = e.currentTarget.scrollTop;
   };
 
   const filteredCandidates = candidates.filter((c) => {
-    const tier = c.triagem_resultado || c.slm_tier;
-    if (activeFilter === 'match' && tier !== 'MATCH' && tier !== 'COMPLETO') return false;
-    if (activeFilter === 'parcial' && tier !== 'PARCIAL') return false;
-    if (activeFilter === 'prioritized' && c.user_disposition !== 'prioritized') return false;
-    if (activeFilter === 'excluded' && c.user_disposition !== 'excluded') return false;
-
     if (textSearch.trim()) {
       const q = textSearch.trim().toLowerCase();
       const matchTitle = (c.title || c.objeto || '').toLowerCase().includes(q);
@@ -151,16 +136,6 @@ export function CandidateQueue() {
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     };
   }, []);
-
-
-
-  const countMatch = candidates.filter((c) => {
-    const tier = c.triagem_resultado || c.slm_tier;
-    return tier === 'MATCH' || tier === 'COMPLETO';
-  }).length;
-  const countParcial = candidates.filter((c) => (c.triagem_resultado || c.slm_tier) === 'PARCIAL').length;
-  const countPrioritized = candidates.filter((c) => c.user_disposition === 'prioritized').length;
-
   const prototypeVariants = [
     { key: 'A', name: 'Authentic PNCP 5-Line Stack + Right-Side Button Column (Raleway font, bold labels, NO emojis)' },
     { key: 'B', name: 'Authentic PNCP 5-Line Stack + Right-Side Card Panel (Valor Estimado box + Stacked buttons)' }

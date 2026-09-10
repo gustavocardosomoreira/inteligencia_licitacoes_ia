@@ -1,17 +1,18 @@
 """
-PNCP Quick Discard — deterministic heuristics for candidate filtering.
+PNCP Quick Viability — deterministic advisory heuristics for candidates.
 
-Evaluates candidates against fast, LLM-free rules before they enter the
-expensive triage or deep analysis pipeline.  Each rule returns a
-DiscardEvaluation indicating whether the candidate should be discarded
-and, if so, why.
+Evaluates candidates with fast, LLM-free rules and records an advisory
+signal before deeper analysis. The result never removes a candidate from the
+directory, never creates a user exclusion, and never decides report
+eligibility. ``DiscardEvaluation.discard`` is retained as a compatibility
+field name for the historical API; ``True`` means "attention advised".
 
 Rules (in evaluation order):
-  1. Status check — CANCELADA, ANULADA, REVOGADA, SUSPENSA → discard
-  2. Date window — publication older than max_age_days → discard
-  3. Closed proposal window — data_encerramento_proposta in the past → discard
+  1. Status check — CANCELADA, ANULADA, REVOGADA, SUSPENSA → attention
+  2. Date window — publication older than max_age_days → attention
+  3. Closed proposal window — data_encerramento_proposta in the past → attention
   4. Object keyword mismatch — title/description share zero keywords
-     with the user’s search query → discard
+     with the user’s search query → attention
 """
 
 import logging
@@ -64,7 +65,7 @@ class DiscardReason(str, Enum):
 
 @dataclass
 class DiscardEvaluation:
-    """Result of a quick discard evaluation."""
+    """Compatibility result for an advisory quick-viability evaluation."""
     discard: bool
     reason: Optional[DiscardReason] = None
     justification: Optional[str] = None
