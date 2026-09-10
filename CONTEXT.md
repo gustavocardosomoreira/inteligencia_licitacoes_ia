@@ -159,12 +159,19 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:candidateDossier`** — Canonical focused record of one candidate, combining
 > its useful PNCP facts, items, file and archive awareness, evidence, analyses, decisions,
-> freshness, and relevant workspace knowledge.
-> _Avoid_: independently assembled tool detail, duplicated candidate hydration.
+> freshness, and relevant confirmed workspace knowledge. It is assembled as a read-only
+> snapshot for each use; it does not own those records or have an independent write store.
+> _Avoid_: independently assembled tool detail, duplicated candidate hydration, persisted
+> dossier aggregate, unconfirmed learning proposal.
 
 > **`domain:focusPacket`** — Bounded, decision-useful projection of a Candidate Dossier
 > supplied to Maestro for a referenced, prioritized, or autonomously selected candidate.
 > _Avoid_: permanent prompt expansion, raw-document replay.
+
+> **`domain:candidateDetailProjection`** — Bounded tool/UI-oriented projection of the same
+> Candidate Dossier used by focused candidate-detail callers. Its shape may differ from a
+> Focus Packet, but its facts, freshness, file identity and failure state may not disagree.
+> _Avoid_: second candidate record, parallel hydration path, raw persistence dump.
 
 ---
 

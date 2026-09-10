@@ -2,35 +2,35 @@
 
 Tracker context: backend modular refactor #115, integration slice #122.
 
-This handoff describes interfaces made available by the modular refactor for the later dedicated Candidate Dossier work. It does not define the Dossier product/spec, expand `obter_detalhes_candidato`, add a dossier assembler/store, or update the final Waves handoff.
+This handoff describes interfaces made available by the modular refactor for the dedicated Candidate Dossier work. The product and implementation contract is now defined in [`candidate_dossier_spec.md`](candidate_dossier_spec.md) and tracked by [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127). This historical handoff does not itself expand `obter_detalhes_candidato`, add a dossier assembler/store, or update the final Waves handoff.
 
 ## Scope and identity available to the future Dossier
 
 `ExecutionContext` carries origin, workspace scope and principal/audit identity. Workspace-owned operations should enter through the scoped Workspace cases and keep membership checks there rather than querying Workspace ORM models from a Dossier adapter. `WorkspaceCoreService`, `WorkspaceLifecycleCases`, `ConversationCases`, `CandidateDecisionCases`, `ResearchCohortCases` and `FrozenReportCases` expose the durable workspace/referential/candidate/decision boundaries established by #119-#121.
 
-`WorkspaceContextService` provides the existing workspace context/focus projection used by current runtime paths. It is a reusable projection seam, not the future canonical Dossier representation. The later Dossier work may consume it where its current response contract is appropriate, but should not silently equate Focus Packet, tool detail output and Dossier.
+`WorkspaceContextService` provides the existing workspace context/focus projection used by current runtime paths. It is a reusable projection seam, not the canonical Dossier representation. The Dossier migration may consume it where its current response contract is appropriate, but should not silently equate Focus Packet, tool detail output and Dossier.
 
 ## Acquisition and document interfaces
 
 `ProcurementDiscovery` owns shared PNCP candidate/source discovery through the Procurement boundary. `ProcurementAcquisition` owns cache-aware hydration and external acquisition policy. `ProcurementFileService` owns file identity and retrieval, while `ProcurementDocumentService` owns document materialization/extraction-facing access. `CandidateDetailService` composes current candidate metadata/file detail from those supported interfaces. `WorkspaceDocumentDownloadService` demonstrates ZIP packaging without bypassing Procurement ownership.
 
-The future Dossier should reuse these interfaces for source acquisition and document identity instead of creating a second PNCP client/cache path. Procurement source facts remain mode-neutral; Dossier composition must not mutate Referential lifecycle or reinterpret Price Research evidence eligibility.
+The Dossier must reuse these interfaces for source acquisition and document identity instead of creating a second PNCP client/cache path. Procurement source facts remain mode-neutral; Dossier composition must not mutate Referential lifecycle or reinterpret Price Research evidence eligibility.
 
 ## Research interfaces
 
 `ReferentialRevisionService` and Workspace lifecycle cases expose the active confirmed revision. A Dossier result that depends on the research need should record or carry the revision it was derived from and must not treat a capability switch as a new revision.
 
-`PriceResearchCases` owns Price Observation, comparability, normalization/derived evidence, frozen samples and report projection. A later Dossier may project supported Price Research facts, but must not write around these cases or convert price evidence into Benchmarking findings. Benchmarking remains unimplemented and no generic `ResearchEngine` or shared speculative storage layer was introduced.
+`PriceResearchCases` owns Price Observation, comparability, normalization/derived evidence, frozen samples and report projection. The Dossier may project supported Price Research facts, but must not write around these cases or convert price evidence into Benchmarking findings. Benchmarking remains unimplemented and no generic `ResearchEngine` or shared speculative storage layer was introduced.
 
 ADR-015 separates capability-owned Research Findings, Workspace-owned Learning Proposals, and confirmed Experiential Memory. Candidate Dossier may project relevant supported findings and confirmed memory as read-only knowledge, preserving capability and Referential Revision. It must not promote memory, expose pending proposals as trusted context, or own the Workspace learning projection. Research Decision Requests remain part of the live runtime/HITL state rather than Dossier knowledge.
 
 ## Agent-runtime consumption
 
-Agent Runtime continues to receive scoped callables plus `ScopedAgentRuntimeBinding`; it does not become the owner of Dossier persistence. If a future Dossier tool is added, its tool adapter should authorize through `ExecutionContext`, use short-lived persistence around remote/model waits, and call the Dossier/application owner rather than importing a central dispatcher.
+Agent Runtime continues to receive scoped callables plus `ScopedAgentRuntimeBinding`; it does not become the owner of Dossier persistence. Dossier tool adapters authorize through `ExecutionContext`, use short-lived persistence around remote/model waits, and call the Dossier/application owner rather than importing a central dispatcher.
 
 ## Explicitly deferred
 
-The following remain for the later Candidate Dossier conversation/spec: canonical Dossier schema, assembler/composition rules, bounded projections, expansion of `obter_detalhes_candidato`, reconciliation with Focus Packet/tool response shapes, and final Waves handoff updates. The Dossier has no dedicated knowledge write store: it composes the supported source, research, decision, and Workspace-knowledge interfaces. None of those Dossier features are implemented by #115/#122.
+The following were deferred by #115/#122 and are now specified for #127: canonical Dossier schema, assembler/composition rules, bounded projections, expansion of `obter_detalhes_candidato`, reconciliation with Focus Packet/tool response shapes, and the focused archive-manifest query. The Dossier has no dedicated knowledge write store: it composes the supported source, research, decision, and Workspace-knowledge interfaces. Final Waves handoff updates remain with the original conversation.
 
 ## Refactor completion evidence
 
