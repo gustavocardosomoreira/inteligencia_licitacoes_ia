@@ -27,17 +27,18 @@ Migrated through scoped Price Research application cases:
 
 Price Research keeps homologated-first acquisition planning and the existing target-five/minimum-three completion policy. Shared Procurement acquisition remains mode-neutral. Switching `modo_operacao` does not transform or delete Price Research evidence, samples or reports. Benchmarking remains disabled and receives no placeholder engine, storage or generic completion abstraction in this slice.
 
-## Deferred to #121
+## #121 Agent runtime and scheduler execution seam
 
-The following runtime paths intentionally remain outside the #119/#120 migration:
+Migrated through explicit execution contexts and short-lived persistence adapters:
 
-- agent/chat/SSE turn orchestration;
-- conversation leases and long-running turn lifecycle;
-- child tool invocation adapters and the runtime wiring that supplies scoped callables;
-- scheduler/background execution adapters, including deny-policy coverage for the background origin;
-- runtime activity, checkpoint, cancellation and trajectory plumbing.
+- agent/chat/SSE turn entry authorizes Workspace and Conversation scope before leases, activity or runtime effects; generic turn input/cancel and activity reads use the same authorization seam;
+- conversation leases renew and release through scoped Conversation cases, while runtime activity remains a safe application projection persisted in short sessions;
+- Agent Runtime receives normal injected tool callables plus a narrow `ScopedAgentRuntimeBinding` for conversation identity and checkpoints, rather than retaining the request ORM session;
+- child tool invocation uses `AGENT_TOOL` origin and opens an invocation-local session only after authorization; PNCP/document acquisition stays behind Procurement interfaces;
+- scheduler selection and hydration use `SCHEDULER` origin, scoped Workspace cases and per-candidate sessions while preserving the existing pacing/execution classes;
+- request/local transactions are released before AGY/model/network waits, streamed turns and live checkpoint waits; persisted writes re-enter through short scoped operations.
 
-These paths must move to scoped application callables under explicit execution origins in #121 while preserving the existing Agent Runtime behavior.
+The established AgentProtocol, AGY lifecycle, RouterLLM retry/provider behavior, cancellation, trajectory attribution and deterministic Wave behavior remain unchanged at the runtime boundary. Remaining compatibility-facade removal and retired pre-triage schema cleanup belong to #122.
 
 ## Exit in #122
 

@@ -2,6 +2,7 @@ import asyncio
 import json
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -15,6 +16,13 @@ from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease, WorkspaceTurn
 from app.services.turn_activity import TurnActivityService
 from app.services.turn_control import turn_execution_registry
+from app.workspace_core import (
+    ConversationCases,
+    ExecutionContext,
+    PermitAllAuthorizationPolicy,
+    ReferentialRevisionService,
+    WorkspaceLifecycleCases,
+)
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.pool import StaticPool
@@ -506,7 +514,7 @@ def test_workspace_chat_collects_agy_message_events(client):
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "Encontrei "})
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "opções."})
         yield AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"})
@@ -530,7 +538,7 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
         json={"title": "Conversa SSE"},
     ).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(
             AgentEventType.MESSAGE,
             {"text": "Encontrei opções.", "delta": False},
@@ -639,7 +647,7 @@ def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(
             AgentEventType.MESSAGE,
             {
@@ -677,7 +685,7 @@ def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(
             AgentEventType.MESSAGE,
             {"text": "unknown", "trajectory_id": "sdk-unknown"},
@@ -709,9 +717,27 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
     db_session.add_all([workspace, conversation])
     db_session.commit()
     service = WorkspaceService(ingestion_service=MagicMock())
+    policy = PermitAllAuthorizationPolicy()
+    execution_context = ExecutionContext.http(workspace.id)
+    workspace_cases = WorkspaceLifecycleCases(
+        service.workspace_core,
+        policy,
+        ReferentialRevisionService(service.decision_service),
+    )
+    conversation_cases = ConversationCases(service.workspace_core, policy)
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": f"/api/workspace/{workspace.id}/chat/stream",
+            "headers": [],
+            "query_string": b"",
+            "path_params": {"workspace_id": workspace.id},
+        }
+    )
     never = asyncio.Event()
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro evento"})
         await never.wait()
 
@@ -723,8 +749,13 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
                 message="Pesquise",
                 conversation_id=conversation.id,
             ),
+            request=request,
             db=db_session,
             service=service,
+            workspace_cases=workspace_cases,
+            conversation_cases=conversation_cases,
+            execution_context=execution_context,
+            authorization_policy=policy,
         )
         iterator = response.body_iterator
         first = await anext(iterator)
@@ -744,7 +775,7 @@ def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.THOUGHT, {"text": "segredo interno"})
         yield AgentEvent(
             AgentEventType.TOOL_CALL,
@@ -778,7 +809,7 @@ def test_workspace_chat_stream_exposes_bounded_provider_reasoning_only_when_requ
     ).json()["id"]
     provider_reasoning = "Comparando critérios visíveis do provedor."
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.THOUGHT, {"text": provider_reasoning})
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta final", "delta": True})
         yield AgentEvent(
@@ -891,7 +922,7 @@ def test_workspace_chat_allows_a_different_conversation_while_first_is_active(cl
         workspace_id, conversation_id=first.id
     )
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "B concluída"})
 
     try:
@@ -931,7 +962,7 @@ def test_workspace_chat_releases_its_lease_after_completion(client, db_session):
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "ok"})
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
@@ -958,7 +989,7 @@ def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db
         json={"sdk_conversation_id": "f" * 32, "messages": []},
     )
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.ERROR, {"mensagem": "Sessão AGY não encontrada."})
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:

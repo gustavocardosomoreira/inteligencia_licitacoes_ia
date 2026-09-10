@@ -11,8 +11,8 @@ import tempfile
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Awaitable, Callable
-from sqlalchemy.orm import Session
+from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Awaitable, Callable, Protocol
+from sqlalchemy.orm import Session, sessionmaker
 
 from google.antigravity import Agent, LocalOpenAIAgentConfig, CapabilitiesConfig
 from google.antigravity import types as agy_types
@@ -20,7 +20,7 @@ from google.antigravity import types as agy_types
 from app.db.workspace_models import Workspace, WorkspaceCandidate, WorkspaceConversation
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext, AgentProtocol
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
-from app.domain.tools import create_domain_tools
+from app.domain.tools import create_domain_tools, create_scoped_domain_tools
 from app.llm.router import RouterLLM
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
@@ -29,6 +29,15 @@ from app.services.workspace_trajectory import (
     normalize_trajectory_kind,
 )
 from app.services.turn_control import TurnControl, turn_execution_registry
+from app.services.agent_runtime_binding import ScopedAgentRuntimeBinding
+from app.workspace_core import (
+    AgentTurnCases,
+    AuthorizationPolicy,
+    ExecutionContext,
+    ExecutionOrigin,
+    PermitAllAuthorizationPolicy,
+    WorkspaceCoreService,
+)
 
 from google.antigravity.hooks import hooks as agy_hooks
 
@@ -740,21 +749,11 @@ class WorkspaceAgentRuntime:
                 add(AgentEvent(AgentEventType.MESSAGE, {"text": text}))
         return events
 
-    async def stream_run(self, context: AgentInputContext, db: Optional[Session] = None,
+    async def stream_run(self, context: AgentInputContext,
                          conversation_id: Optional[str] = None,
-                         conversation_record_id: Optional[str] = None,
+                         persistence: Optional[Any] = None,
                          turn_control: Optional[TurnControl] = None) -> AsyncGenerator[AgentEvent, None]:
         tools = context.tools
-        if not tools and db is not None:
-            tools = create_domain_tools(
-                db=db,
-                workspace_id=context.workspace_id,
-                router_llm=self.llm,
-                referential_revision=(
-                    context.metadata.get("active_referential_revision")
-                    or context.metadata.get("referential_revision")
-                ),
-            )
         # Reuse completed extraction results within this turn. Rejecting a
         # duplicate in AGY's decision hook emits a technical denial as assistant
         # text and leaves the model without the result it is trying to recover.
@@ -795,37 +794,14 @@ class WorkspaceAgentRuntime:
         pending_local_tool_results: dict[str, AgentEvent] = {}
         local_tool_start_payloads: dict[str, dict[str, Any]] = {}
         emitted_local_tool_results: set[str] = set()
-        db_ws = None
-        db_conversation = None
         storage_path = None
-        if db is not None:
-            db_ws = db.query(Workspace).filter_by(id=context.workspace_id).first()
-            if db_ws is not None:
-                if conversation_record_id:
-                    db_conversation = db.query(WorkspaceConversation).filter_by(
-                        id=conversation_record_id, workspace_id=context.workspace_id
-                    ).first()
-                    if db_conversation is None:
-                        raise ValueError("Conversa não encontrada.")
-                    if conversation_id is None and context.session_id is None:
-                        conversation_id = db_conversation.sdk_conversation_id
-                    storage_path = db_conversation.sdk_storage_path
-                    if not storage_path:
-                        storage_path = str(
-                            Path(default_sdk_storage_path(context.workspace_id))
-                            / db_conversation.id
-                        )
-                        db_conversation.sdk_storage_path = storage_path
-                        db.commit()
-                else:
-                    if conversation_id is None and context.session_id is None:
-                        conversation_id = db_ws.sdk_conversation_id
-                    storage_path = db_ws.sdk_storage_path or default_sdk_storage_path(
-                        context.workspace_id
-                    )
-                    if db_ws.sdk_storage_path != storage_path:
-                        db_ws.sdk_storage_path = storage_path
-                        db.commit()
+        if persistence is not None:
+            binding = persistence.load()
+            if binding is None:
+                raise ValueError("Workspace ou conversa não encontrada.")
+            if conversation_id is None and context.session_id is None:
+                conversation_id = binding.sdk_conversation_id
+            storage_path = binding.sdk_storage_path
         saved_id = conversation_id if conversation_id is not None else context.session_id
         validate_saved_agent_conversation_id(saved_id)
         if turn_control is None:
@@ -1357,17 +1333,8 @@ class WorkspaceAgentRuntime:
                         active_id = getattr(agent, "conversation_id", None)
                         if not active_id:
                             return
-                        if db_conversation is not None:
-                            db_conversation.sdk_conversation_id = active_id
-                            db.commit()
-                            # Keep legacy workspace fields synchronized for the
-                            # migrated default conversation only.
-                            if db_ws and db_ws.sdk_storage_path == db_conversation.sdk_storage_path:
-                                db_ws.sdk_conversation_id = active_id
-                                db.commit()
-                        elif db_ws and db_ws.sdk_conversation_id != active_id:
-                            db_ws.sdk_conversation_id = active_id
-                            db.commit()
+                        if persistence is not None:
+                            persistence.persist_identity(active_id)
 
                     # Persist an identity as soon as AGY exposes it. Some SDK
                     # versions allocate it when entering the context, while
@@ -1810,9 +1777,40 @@ class MaestroAgentService:
     Implementa o contrato AgentProtocol.
     """
 
-    def __init__(self, llm: Optional[RouterLLM] = None):
+    def __init__(
+        self,
+        llm: Optional[RouterLLM] = None,
+        *,
+        session_factory: Optional[Callable[[], Session]] = None,
+        authorization_policy: Optional[AuthorizationPolicy] = None,
+        runtime: Optional[WorkspaceAgentRuntime] = None,
+    ):
         self.llm = llm or get_router_for_tier("maestro")
-        self.runtime = WorkspaceAgentRuntime(self.llm)
+        self.runtime = runtime or WorkspaceAgentRuntime(self.llm)
+        self._session_factory = session_factory
+        self._authorization_policy = (
+            authorization_policy or PermitAllAuthorizationPolicy()
+        )
+        self._workspace_core = WorkspaceCoreService(
+            default_storage_path_provider=default_sdk_storage_path
+        )
+        self._agent_turn_cases = AgentTurnCases(
+            self._workspace_core, self._authorization_policy
+        )
+
+    def _scoped_session_factory(
+        self, db: Optional[Session] = None
+    ) -> Callable[[], Session]:
+        """Derive short sessions without retaining the caller's transaction."""
+        if db is not None:
+            if db.in_transaction():
+                db.rollback()
+            return sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+        if self._session_factory is not None:
+            return self._session_factory
+        from app.db.session import SessionLocal
+
+        return SessionLocal
 
     def get_sdk_conversation_id(self, db: Session, workspace_id: str) -> Optional[str]:
         ws = db.query(Workspace).filter_by(id=workspace_id).first()
@@ -1900,70 +1898,44 @@ class MaestroAgentService:
 
         return "\n".join(system_parts)
 
-    def _create_isolated_domain_tools(self, session_factory, context: AgentInputContext) -> List[Any]:
-        """Bind each domain-tool invocation to its own SQLAlchemy session."""
+    def _create_isolated_domain_tools(
+        self,
+        session_factory,
+        context: AgentInputContext,
+        execution_context: ExecutionContext,
+    ) -> List[Any]:
+        """Build scoped application callables; runtime never receives an ORM session."""
         referential_revision = (
             context.metadata.get("active_referential_revision")
             or context.metadata.get("referential_revision")
         )
-
-        prototype_session = session_factory()
-        try:
-            prototypes = create_domain_tools(
-                db=prototype_session,
-                workspace_id=context.workspace_id,
-                router_llm=self.llm,
-                referential_revision=referential_revision,
-            )
-        finally:
-            prototype_session.close()
-
-        isolated_tools = []
-        for prototype in prototypes:
-            tool_name = getattr(prototype, "__name__", None)
-            if not tool_name:
-                continue
-
-            @functools.wraps(prototype)
-            def isolated_tool(*args, __tool_name=tool_name, **kwargs):
-                tool_session = session_factory()
-                try:
-                    tools = create_domain_tools(
-                        db=tool_session,
-                        workspace_id=context.workspace_id,
-                        router_llm=self.llm,
-                        referential_revision=referential_revision,
-                    )
-                    target = next(
-                        (
-                            tool
-                            for tool in tools
-                            if getattr(tool, "__name__", None) == __tool_name
-                        ),
-                        None,
-                    )
-                    if target is None:
-                        raise RuntimeError(f"Ferramenta indisponível: {__tool_name}")
-                    return target(*args, **kwargs)
-                finally:
-                    tool_session.close()
-
-            isolated_tools.append(isolated_tool)
-
-        return isolated_tools
+        # A tool is a different execution origin, not a different principal.
+        # Preserve the caller identity so future authorization policies cannot
+        # gain privileges merely by crossing the Agent Runtime boundary.
+        tool_context = ExecutionContext(
+            origin=ExecutionOrigin.AGENT_TOOL,
+            principal=execution_context.principal,
+            workspace_id=context.workspace_id,
+        )
+        return create_scoped_domain_tools(
+            session_factory,
+            context.workspace_id,
+            router_llm=self.llm,
+            referential_revision=referential_revision,
+            execution_context=tool_context,
+            authorization_policy=self._authorization_policy,
+        )
 
     async def stream_run(
         self,
         context: AgentInputContext,
-        db: Optional[Session] = None
+        db: Optional[Session] = None,
+        execution_context: Optional[ExecutionContext] = None,
     ) -> AsyncGenerator[AgentEvent, None]:
         """
         Executa o loop agêntico do SDK Antigravity emitindo eventos contínuos de AgentEvent.
         Suporta o protocolo de Stateless Suspension em caso de HITL Checkpoint.
         """
-        from app.db.session import SessionLocal
-        session = db or SessionLocal()
-
         try:
             if (
                 not settings.DEEP_ANALYSIS_ENABLED
@@ -1982,7 +1954,24 @@ class MaestroAgentService:
             # AGY may execute independent tool calls concurrently. Each
             # invocation therefore owns a fresh SQLAlchemy Session instead of
             # sharing the request/activity session or another tool's session.
-            domain_tools = self._create_isolated_domain_tools(SessionLocal, context)
+            session_factory = self._scoped_session_factory(db)
+            turn_context = execution_context or ExecutionContext.system(
+                context.workspace_id,
+                subject="maestro-agent",
+                origin=ExecutionOrigin.SYSTEM,
+            )
+            domain_tools = self._create_isolated_domain_tools(
+                session_factory,
+                context,
+                turn_context,
+            )
+            persistence = ScopedAgentRuntimeBinding(
+                session_factory,
+                self._agent_turn_cases,
+                turn_context,
+                context.workspace_id,
+                context.metadata.get("conversation_id"),
+            )
             system_prompt = self.build_system_prompt(context)
 
             history = context.chat_history or []
@@ -1997,13 +1986,7 @@ class MaestroAgentService:
                 runtime_context.tools = domain_tools
                 async for event in self.runtime.stream_run(
                     runtime_context,
-                    db=session,
-                    conversation_id=(
-                        None
-                        if context.metadata.get("conversation_id")
-                        else self.get_sdk_conversation_id(session, context.workspace_id)
-                    ),
-                    conversation_record_id=context.metadata.get("conversation_id"),
+                    persistence=persistence,
                 ):
                     yield event
 
@@ -2016,10 +1999,7 @@ class MaestroAgentService:
                     conversation_history=history,
                     pending_tool_call_id=hitl.pending_tool_call_id
                 )
-                ws = session.query(Workspace).filter_by(id=context.workspace_id).first()
-                if ws:
-                    ws.hitl_state_json = hitl_state.model_dump_json()
-                    session.commit()
+                persistence.save_checkpoint(hitl_state.model_dump_json())
 
                 yield AgentEvent(
                     event_type=AgentEventType.CHECKPOINT,
@@ -2037,23 +2017,36 @@ class MaestroAgentService:
                 payload={"mensagem": str(e)}
             )
         finally:
-            if not db:
-                session.close()
+            if db is not None and db.in_transaction():
+                db.rollback()
 
     def build_resume_history(
         self,
         db: Session,
         workspace_id: str,
-        user_answer: str
+        user_answer: str,
+        execution_context: Optional[ExecutionContext] = None,
     ) -> List[Dict[str, Any]]:
         """
         Carrega o HitlState salvo no banco e injeta a resposta do usuário como retorno de ferramenta (Tool Return).
         """
-        ws = db.query(Workspace).filter_by(id=workspace_id).first()
-        if not ws or not ws.hitl_state_json:
+        session_factory = self._scoped_session_factory(db)
+        context = execution_context or ExecutionContext.system(
+            workspace_id,
+            subject="maestro-agent",
+            origin=ExecutionOrigin.SYSTEM,
+        )
+        persistence = ScopedAgentRuntimeBinding(
+            session_factory,
+            self._agent_turn_cases,
+            context,
+            workspace_id,
+        )
+        checkpoint_json = persistence.consume_checkpoint()
+        if not checkpoint_json:
             raise ValueError(f"Nenhum estado de HITL pendente encontrado para o workspace {workspace_id}")
 
-        hitl_state = HitlState.model_validate_json(ws.hitl_state_json)
+        hitl_state = HitlState.model_validate_json(checkpoint_json)
         history = list(hitl_state.conversation_history)
 
         # Injeta a mensagem de retorno da ferramenta
@@ -2062,10 +2055,6 @@ class MaestroAgentService:
             "tool_call_id": hitl_state.pending_tool_call_id,
             "content": json.dumps({"resposta_usuario": user_answer}, ensure_ascii=False)
         })
-
-        # Limpa o estado HITL pendente do banco após a retomada
-        ws.hitl_state_json = None
-        db.commit()
 
         return history
 
@@ -2086,24 +2075,17 @@ class MaestroAgentService:
         if len(candidate_ids) > 15:
             return {"erro": "Máximo de 15 candidatos por avaliação", "status": "erro"}
 
-        # Get workspace criteria
-        if not criterios:
-            ws = db.query(Workspace).filter_by(id=workspace_id).first()
-            if ws and ws.criterios_json:
-                try:
-                    import json
-                    criterios = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json
-                except (json.JSONDecodeError, TypeError):
-                    criterios = {}
-            else:
-                criterios = {}
-
-        # Create tools once (outside the loop)
-        from app.domain.tools import create_domain_tools
-        tools = create_domain_tools(
-            db=db,
-            workspace_id=workspace_id,
+        session_factory = self._scoped_session_factory(db)
+        tools = create_scoped_domain_tools(
+            session_factory,
+            workspace_id,
             router_llm=self.llm,
+            execution_context=ExecutionContext.system(
+                workspace_id,
+                subject="maestro-evaluation",
+                origin=ExecutionOrigin.AGENT_TOOL,
+            ),
+            authorization_policy=self._authorization_policy,
         )
         tool_dict = {fn.__name__: fn for fn in tools}
         comparar_fn = tool_dict.get("comparar_candidato")
@@ -2113,7 +2095,10 @@ class MaestroAgentService:
         for cid in candidate_ids:
             try:
                 if comparar_fn:
-                    result = comparar_fn(candidate_id=cid, criterios=criterios)
+                    result = comparar_fn(
+                        candidate_id=cid,
+                        criterios_atuais=criterios,
+                    )
                     if result.get("status") != "erro":
                         avaliacoes.append({
                             "candidate_id": cid,

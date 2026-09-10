@@ -11,19 +11,26 @@ import logging
 import random
 import threading
 import time
+from types import SimpleNamespace
 from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
-from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.procurement import (
     ExecutionClass,
     ProcurementAcquisition,
     ResourceKind,
     get_procurement_acquisition,
 )
-from app.services.candidate_detail import apply_procurement_hydration
+from app.workspace_core import (
+    AuthorizationPolicy,
+    BackgroundCases,
+    ExecutionContext,
+    ExecutionOrigin,
+    PermitAllAuthorizationPolicy,
+    WorkspaceCoreService,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +46,8 @@ class MetadataScheduler:
         procurement_acquisition: Optional[ProcurementAcquisition] = None,
         *,
         sleep_fn=None,
+        session_factory=SessionLocal,
+        authorization_policy: Optional[AuthorizationPolicy] = None,
     ):
         self._active_workspace_id: Optional[str] = None
         self._running = False
@@ -46,6 +55,13 @@ class MetadataScheduler:
         self._lock = threading.Lock()
         self._procurement = procurement_acquisition or get_procurement_acquisition()
         self._sleep = sleep_fn or time.sleep
+        self._session_factory = session_factory
+        self._authorization_policy = (
+            authorization_policy or PermitAllAuthorizationPolicy()
+        )
+        self._background_cases = BackgroundCases(
+            WorkspaceCoreService(), self._authorization_policy
+        )
 
         # Rate limiting constants (3-stage delays)
         self.DELAY_STAGE1 = 0.3   # 300ms for top 5
@@ -99,23 +115,27 @@ class MetadataScheduler:
 
     def _poll_once(self):
         """Single poll iteration: find candidates, enrich one, sleep, repeat."""
-        db = SessionLocal()
+        db = self._session_factory()
         try:
             candidates = self._get_candidates_needing_enrichment(db)
-            if not candidates:
-                return
-
-            for idx, cand in enumerate(candidates):
-                if not self._running:
-                    break
-
-                fetch_type = self._determine_fetch_type(random.random())
-                self._enrich_one_candidate(db, cand, fetch_type)
-
-                delay = self._get_delay(idx)
-                self._sleep(delay)
         finally:
             db.close()
+        if not candidates:
+            return
+
+        for idx, cand in enumerate(candidates):
+            if not self._running:
+                break
+
+            fetch_type = self._determine_fetch_type(random.random())
+            candidate_db = self._session_factory()
+            try:
+                self._enrich_one_candidate(candidate_db, cand, fetch_type)
+            finally:
+                candidate_db.close()
+
+            delay = self._get_delay(idx)
+            self._sleep(delay)
 
     def _get_delay(self, index: int) -> float:
         """Return the delay for a given candidate index (3-stage)."""
@@ -137,7 +157,7 @@ class MetadataScheduler:
 
     def _get_candidates_needing_enrichment(
         self, db: Session, workspace_id: Optional[str] = None
-    ) -> List[WorkspaceCandidate]:
+    ) -> List[SimpleNamespace]:
         """
         Query candidates eligible for background enrichment.
 
@@ -147,42 +167,29 @@ class MetadataScheduler:
         columns never exclude a candidate from acquisition.
         """
         active_id = workspace_id if workspace_id is not None else self.get_active_workspace_id()
-
-        base_filter = [
-            WorkspaceCandidate.tem_resultado == True,  # noqa: E712
-        ]
-
-        if active_id:
-            candidates = (
-                db.query(WorkspaceCandidate)
-                .filter(WorkspaceCandidate.workspace_id == active_id, *base_filter)
-                .order_by(
-                    WorkspaceCandidate.es_rank.asc().nullslast(),
-                    WorkspaceCandidate.id.asc(),
-                )
-                .all()
+        if active_id is not None:
+            context = ExecutionContext.system(
+                active_id,
+                subject="metadata-scheduler",
+                origin=ExecutionOrigin.SCHEDULER,
             )
-            if candidates:
-                return candidates
+            rows = self._background_cases.list_candidates(db, context, active_id)
+            if rows or workspace_id is not None:
+                return [SimpleNamespace(**row) for row in rows]
 
-        # Fallback: all workspaces by updated_at DESC
-        candidates = (
-            db.query(WorkspaceCandidate)
-            .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
-            .filter(
-                *base_filter,
-            )
-            .order_by(
-                Workspace.updated_at.desc(),
-                WorkspaceCandidate.es_rank.asc().nullslast(),
-                WorkspaceCandidate.id.asc(),
-            )
-            .all()
+        # `_poll_once()` may fall back from an empty active workspace to the
+        # global queue, but that is a distinct cross-workspace read and must
+        # receive its own authorization before any global query is executed.
+        global_context = ExecutionContext.system(
+            None,
+            subject="metadata-scheduler",
+            origin=ExecutionOrigin.SCHEDULER,
         )
-        return candidates
+        rows = self._background_cases.list_candidates(db, global_context, None)
+        return [SimpleNamespace(**row) for row in rows]
 
     def _enrich_one_candidate(
-        self, db: Session, candidate: WorkspaceCandidate, fetch_type: str
+        self, db: Session, candidate: SimpleNamespace, fetch_type: str
     ):
         """Hydrate one candidate through the shared Procurement interface."""
         try:
@@ -201,7 +208,17 @@ class MetadataScheduler:
 
             candidate_id = candidate.id
             workspace_id = candidate.workspace_id
-            numero_controle_pncp = candidate.numero_controle_pncp
+            context = ExecutionContext.system(
+                workspace_id,
+                subject="metadata-scheduler",
+                origin=ExecutionOrigin.SCHEDULER,
+            )
+            scoped_candidate = self._background_cases.candidate(
+                db, context, workspace_id, candidate_id
+            )
+            if scoped_candidate is None:
+                return
+            numero_controle_pncp = scoped_candidate["numero_controle_pncp"]
             execution_class = (
                 ExecutionClass.ACTIVE_BACKGROUND
                 if workspace_id == self.get_active_workspace_id()
@@ -217,14 +234,13 @@ class MetadataScheduler:
                 resources,
                 execution_class=execution_class,
             )
-            candidate = db.query(WorkspaceCandidate).filter_by(
-                id=candidate_id,
-                workspace_id=workspace_id,
-            ).first()
-            if candidate is None:
-                return
-            apply_procurement_hydration(candidate, hydration)
-            db.commit()
+            self._background_cases.apply_hydration(
+                db,
+                context,
+                workspace_id,
+                candidate_id,
+                hydration,
+            )
         except Exception as e:
             logger.error(
                 f"Error enriching {candidate.numero_controle_pncp} ({fetch_type}): {e}"

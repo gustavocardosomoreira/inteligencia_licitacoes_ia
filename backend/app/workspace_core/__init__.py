@@ -16,6 +16,8 @@ from .execution import (
 from .referential import ReferentialRevisionService
 from .service import WorkspaceCoreService
 from .cases import (
+    AgentTurnCases,
+    BackgroundCases,
     CandidateDecisionCases,
     ConversationCases,
     FrozenReportCases,
@@ -24,6 +26,8 @@ from .cases import (
 )
 
 __all__ = [
+    "AgentTurnCases",
+    "BackgroundCases",
     "AuthorizationDenied",
     "AuthorizationPolicy",
     "CandidateDecisionCases",

@@ -82,11 +82,14 @@ def test_maestro_injects_its_model_into_domain_tools(monkeypatch):
     model = object()
     captured = {}
 
-    def fake_create_domain_tools(**kwargs):
+    def fake_create_scoped_domain_tools(*_args, **kwargs):
         captured.update(kwargs)
         return []
 
-    monkeypatch.setattr("app.services.maestro_agent.create_domain_tools", fake_create_domain_tools)
+    monkeypatch.setattr(
+        "app.services.maestro_agent.create_scoped_domain_tools",
+        fake_create_scoped_domain_tools,
+    )
     service = MaestroAgentService(llm=model)
 
     async def fake_runtime_stream(_context, **_kwargs):

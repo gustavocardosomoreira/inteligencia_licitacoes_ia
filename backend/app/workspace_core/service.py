@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from app.db.workspace_models import (
     Workspace,
@@ -17,6 +18,7 @@ from app.db.workspace_models import (
     WorkspaceChat,
     WorkspaceConversation,
     WorkspaceConversationLease,
+    WorkspaceTurn,
 )
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
@@ -201,6 +203,116 @@ class WorkspaceCoreService:
             "data_publicacao": candidate.data_publicacao,
         }
 
+    def get_candidate(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> Optional[WorkspaceCandidate]:
+        """Return a workspace-owned candidate after enforcing membership in the query."""
+        return (
+            db.query(WorkspaceCandidate)
+            .filter_by(id=candidate_id, workspace_id=workspace_id)
+            .first()
+        )
+
+    def append_experiential_memory(
+        self,
+        db: Session,
+        workspace_id: str,
+        *,
+        category: str,
+        insight: str,
+        max_entries: int = 32,
+    ) -> Optional[int]:
+        """Append one bounded workspace-memory entry and return the durable count."""
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace is None:
+            return None
+        payload = workspace.experiential_memory_json
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+        entries = payload.get("entries", []) if isinstance(payload, dict) else []
+        if not isinstance(entries, list):
+            entries = []
+        entries = [entry for entry in entries if isinstance(entry, dict)][-(max_entries - 1) :]
+        entries.append(
+            {
+                "category": category,
+                "insight": insight,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        workspace.experiential_memory_json = json.dumps(
+            {"schema_version": 1, "entries": entries},
+            ensure_ascii=False,
+        )
+        db.commit()
+        return len(entries)
+
+    def save_candidate_analysis(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+        *,
+        analysis: Dict[str, Any],
+        comparison_reasoning: Optional[Dict[str, Any]] = None,
+        pending_questions: Optional[str] = None,
+        status: str = "analyzed",
+    ) -> bool:
+        """Persist the supported focused-analysis projection for one scoped candidate."""
+        candidate = self.get_candidate(db, workspace_id, candidate_id)
+        if candidate is None:
+            return False
+        candidate.analise_profunda_json = json.dumps(analysis, ensure_ascii=False)
+        if comparison_reasoning is not None:
+            candidate.raciocinio_comparacao = json.dumps(
+                comparison_reasoning, ensure_ascii=False
+            )
+        if pending_questions is not None:
+            candidate.duvidas_pendentes = pending_questions
+        candidate.analise_profunda_status = status
+        db.commit()
+        return True
+
+    def candidate_comparison_snapshot(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> Optional[Dict[str, Any]]:
+        """Return the local inputs required for model-backed candidate comparison."""
+        workspace = self.get_workspace(db, workspace_id)
+        candidate = self.get_candidate(db, workspace_id, candidate_id)
+        if workspace is None or candidate is None:
+            return None
+        return {
+            "candidate_id": candidate.id,
+            "candidate_title": candidate.title,
+            "extractions_json": candidate.extracoes_json,
+            "criteria_json": workspace.criterios_json,
+        }
+
+    def save_candidate_comparison(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+        analysis: Dict[str, Any],
+    ) -> bool:
+        """Persist a model comparison only after the caller revalidates scoped membership."""
+        candidate = self.get_candidate(db, workspace_id, candidate_id)
+        if candidate is None:
+            return False
+        candidate.analise_profunda_json = json.dumps(analysis, ensure_ascii=False)
+        candidate.analise_profunda_status = "analyzed"
+        db.commit()
+        return True
+
     def upsert_candidate_discoveries(
         self,
         db: Session,
@@ -324,6 +436,65 @@ class WorkspaceCoreService:
             ]
 
         return candidates[offset : offset + limit]
+
+    def background_candidates(
+        self,
+        db: Session,
+        active_workspace_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return immutable scheduler candidates in the established queue order."""
+        base = db.query(WorkspaceCandidate).filter(
+            WorkspaceCandidate.tem_resultado == True  # noqa: E712
+        )
+        if active_workspace_id:
+            active = (
+                base.filter(WorkspaceCandidate.workspace_id == active_workspace_id)
+                .order_by(
+                    WorkspaceCandidate.es_rank.asc().nullslast(),
+                    WorkspaceCandidate.id.asc(),
+                )
+                .all()
+            )
+            # A workspace-scoped read must never silently widen into a global
+            # query. The scheduler may request a separately authorized global
+            # fallback when the active workspace has no eligible candidates.
+            return [self._background_candidate_payload(row) for row in active]
+        rows = (
+            db.query(WorkspaceCandidate)
+            .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
+            .filter(WorkspaceCandidate.tem_resultado == True)  # noqa: E712
+            .order_by(
+                Workspace.updated_at.desc(),
+                WorkspaceCandidate.es_rank.asc().nullslast(),
+                WorkspaceCandidate.id.asc(),
+            )
+            .all()
+        )
+        return [self._background_candidate_payload(row) for row in rows]
+
+    @staticmethod
+    def _background_candidate_payload(candidate: WorkspaceCandidate) -> Dict[str, Any]:
+        return {
+            "id": candidate.id,
+            "workspace_id": candidate.workspace_id,
+            "numero_controle_pncp": candidate.numero_controle_pncp,
+        }
+
+    def apply_background_hydration(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+        hydration: Any,
+    ) -> bool:
+        candidate = self.get_candidate(db, workspace_id, candidate_id)
+        if candidate is None:
+            return False
+        from app.services.candidate_detail import apply_procurement_hydration
+
+        apply_procurement_hydration(candidate, hydration)
+        db.commit()
+        return True
 
     def update_criteria(
         self, db: Session, workspace_id: str, new_criterios: Dict[str, Any]
@@ -477,6 +648,216 @@ class WorkspaceCoreService:
             .filter_by(workspace_id=workspace_id, id=conversation_id)
             .first()
         )
+
+    def agent_runtime_binding(
+        self,
+        db: Session,
+        workspace_id: str,
+        conversation_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Return and durably initialize the small AGY conversation binding."""
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace is None:
+            return None
+        if conversation_id is not None:
+            conversation = self.get_conversation(
+                db, workspace_id, conversation_id, create_default=False
+            )
+            if conversation is None:
+                return None
+            storage_path = conversation.sdk_storage_path
+            if not storage_path:
+                storage_path = self._conversation_storage_path(
+                    workspace_id, conversation.id
+                )
+                conversation.sdk_storage_path = storage_path
+                db.commit()
+            return {
+                "conversation_record_id": conversation.id,
+                "sdk_conversation_id": conversation.sdk_conversation_id,
+                "sdk_storage_path": storage_path,
+            }
+
+        storage_path = workspace.sdk_storage_path or self._default_conversation_storage_path(
+            workspace_id
+        )
+        if workspace.sdk_storage_path != storage_path:
+            workspace.sdk_storage_path = storage_path
+            db.commit()
+        return {
+            "conversation_record_id": None,
+            "sdk_conversation_id": workspace.sdk_conversation_id,
+            "sdk_storage_path": storage_path,
+        }
+
+    def save_agent_runtime_identity(
+        self,
+        db: Session,
+        workspace_id: str,
+        sdk_conversation_id: str,
+        conversation_id: Optional[str] = None,
+    ) -> bool:
+        """Persist an AGY identity to the scoped conversation/workspace binding."""
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace is None:
+            return False
+        if conversation_id is not None:
+            conversation = self.get_conversation(
+                db, workspace_id, conversation_id, create_default=False
+            )
+            if conversation is None:
+                return False
+            conversation.sdk_conversation_id = sdk_conversation_id
+            default = self.get_conversation(
+                db, workspace_id, create_default=False
+            )
+            if default is not None and default.id == conversation.id:
+                workspace.sdk_conversation_id = sdk_conversation_id
+                workspace.sdk_storage_path = conversation.sdk_storage_path
+        else:
+            workspace.sdk_conversation_id = sdk_conversation_id
+        db.commit()
+        return True
+
+    def save_agent_checkpoint(
+        self,
+        db: Session,
+        workspace_id: str,
+        checkpoint_json: str,
+    ) -> bool:
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace is None:
+            return False
+        workspace.hitl_state_json = checkpoint_json
+        db.commit()
+        return True
+
+    def consume_agent_checkpoint(
+        self,
+        db: Session,
+        workspace_id: str,
+    ) -> Optional[str]:
+        workspace = self.get_workspace(db, workspace_id)
+        if workspace is None or not workspace.hitl_state_json:
+            return None
+        payload = workspace.hitl_state_json
+        workspace.hitl_state_json = None
+        db.commit()
+        return payload
+
+    def agent_turn_snapshot(
+        self,
+        db: Session,
+        workspace_id: str,
+        turn_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Return the small workspace-owned projection needed by live turn control."""
+        turn = (
+            db.query(WorkspaceTurn)
+            .filter_by(id=turn_id, workspace_id=workspace_id)
+            .one_or_none()
+        )
+        if turn is None:
+            return None
+        return {
+            "id": turn.id,
+            "conversation_id": turn.conversation_id,
+            "outcome_status": turn.outcome_status,
+        }
+
+    def acquire_conversation_lease(
+        self,
+        db: Session,
+        workspace_id: str,
+        lease_token: str,
+        conversation_id: Optional[str] = None,
+        ttl_seconds: int = 300,
+    ) -> bool:
+        """Atomically reserve one scoped conversation for an active turn."""
+        if conversation_id is None:
+            conversation = self.ensure_default_conversation(db, workspace_id)
+        else:
+            conversation = self.get_conversation(
+                db, workspace_id, conversation_id, create_default=False
+            )
+        if conversation is None:
+            db.rollback()
+            return False
+        conversation_id = conversation.id
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(seconds=ttl_seconds)
+        lease = (
+            db.query(WorkspaceConversationLease)
+            .filter_by(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if lease is not None:
+            existing_expiry = lease.expires_at
+            if existing_expiry.tzinfo is None:
+                existing_expiry = existing_expiry.replace(tzinfo=timezone.utc)
+            if existing_expiry > now and lease.lease_token != lease_token:
+                db.rollback()
+                return False
+            lease.lease_token = lease_token
+            lease.acquired_at = now
+            lease.expires_at = expires_at
+        else:
+            db.add(
+                WorkspaceConversationLease(
+                    workspace_id=workspace_id,
+                    conversation_id=conversation_id,
+                    lease_token=lease_token,
+                    acquired_at=now,
+                    expires_at=expires_at,
+                )
+            )
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return False
+        return True
+
+    def release_conversation_lease(
+        self,
+        db: Session,
+        workspace_id: str,
+        lease_token: str,
+        conversation_id: Optional[str] = None,
+    ) -> None:
+        query = db.query(WorkspaceConversationLease).filter_by(
+            workspace_id=workspace_id,
+            lease_token=lease_token,
+        )
+        if conversation_id is not None:
+            query = query.filter_by(conversation_id=conversation_id)
+        query.delete(synchronize_session=False)
+        db.commit()
+
+    def renew_conversation_lease(
+        self,
+        db: Session,
+        workspace_id: str,
+        lease_token: str,
+        ttl_seconds: int = 300,
+        conversation_id: Optional[str] = None,
+    ) -> bool:
+        query = db.query(WorkspaceConversationLease).filter_by(
+            workspace_id=workspace_id,
+            lease_token=lease_token,
+        )
+        if conversation_id is not None:
+            query = query.filter_by(conversation_id=conversation_id)
+        lease = query.first()
+        if lease is None:
+            return False
+        lease.expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+        db.commit()
+        return True
 
     def create_conversation(
         self, db: Session, workspace_id: str, title: Optional[str] = None

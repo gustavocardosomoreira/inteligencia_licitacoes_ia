@@ -1,9 +1,11 @@
 import os
+import functools
 import json
 import logging
 import re
 from datetime import date, datetime, timezone
-from typing import List, Dict, Any, Optional, Union
+from types import SimpleNamespace
+from typing import List, Dict, Any, Optional, Union, Callable
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
@@ -141,21 +143,15 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
-from app.db.candidate_decision_models import CandidateDecisionState
-from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.models import DocumentoLicitatorio
 from app.services.ingestion import IngestionService
 from app.services.pdf_extraction import extrair_texto_pdf
 from app.domain.pncp_enums import get_tipo_documento_nome
-from app.integrations.pncp import PNCPClient
 from app.procurement import (
-    PNCPDocumentTransport,
-    ProcurementAcquisition,
     ProcurementDiscovery,
     ProcurementDocumentService,
     ProcurementFileService,
 )
-from app.procurement.transport import PNCPMetadataTransport
 from app.services.file_enrichment import FileEnrichmentService
 from app.price_research import PriceResearchCases
 from app.services.price_evidence_service import PriceEvidenceService
@@ -166,6 +162,8 @@ from app.workspace_core import (
     ExecutionOrigin,
     PermitAllAuthorizationPolicy,
     ReferentialRevisionService,
+    WorkspaceLifecycleCases,
+    CandidateDecisionCases,
     WorkspaceCoreService,
 )
 
@@ -190,13 +188,9 @@ def create_domain_tools(
     # model-backed extraction/comparison receive a clear result when no model
     # is provided.
     llm = router_llm
-    pncp_client = PNCPClient()
-    ingestion_svc = IngestionService(db_session=db, pncp_client=pncp_client)
-    procurement_acquisition = ProcurementAcquisition(PNCPMetadataTransport(pncp_client))
-    procurement_files = ProcurementFileService(procurement_acquisition)
-    procurement_documents = ProcurementDocumentService(
-        transport=PNCPDocumentTransport(pncp_client)
-    )
+    ingestion_svc = IngestionService(db_session=db)
+    procurement_files = ProcurementFileService()
+    procurement_documents = ProcurementDocumentService()
     file_enrichment_svc = FileEnrichmentService(
         procurement_files=procurement_files,
         db=db,
@@ -207,6 +201,19 @@ def create_domain_tools(
         ingestion_service=ingestion_svc,
         decision_service=decision_svc,
     )
+    policy = authorization_policy or PermitAllAuthorizationPolicy()
+    referentials = ReferentialRevisionService(decision_svc)
+    workspace_cases = WorkspaceLifecycleCases(
+        workspace_core_svc,
+        policy,
+        referentials,
+    )
+    decision_cases = CandidateDecisionCases(
+        decision_svc,
+        policy,
+        referentials,
+    )
+    procurement_discovery = ProcurementDiscovery(ingestion_svc)
     default_referential_revision = referential_revision
     tool_context = execution_context or ExecutionContext.system(
         workspace_id,
@@ -215,9 +222,9 @@ def create_domain_tools(
     )
     price_research_cases = PriceResearchCases(
         price_evidence_svc,
-        authorization_policy or PermitAllAuthorizationPolicy(),
-        ReferentialRevisionService(decision_svc),
-        discovery=ProcurementDiscovery(ingestion_svc),
+        policy,
+        referentials,
+        discovery=procurement_discovery,
         workspace_core=workspace_core_svc,
     )
     document_extraction_cache: Dict[tuple[int, str, str], Dict[str, Any]] = {}
@@ -229,6 +236,28 @@ def create_domain_tools(
         "geral",
     }
 
+    def _candidate_file_snapshot(candidate: Any) -> SimpleNamespace:
+        """Detach the fields needed by Procurement before any remote wait."""
+        return SimpleNamespace(
+            id=candidate.id,
+            workspace_id=candidate.workspace_id,
+            numero_controle_pncp=candidate.numero_controle_pncp,
+            title=candidate.title,
+            description=candidate.description,
+            orgao_nome=candidate.orgao_nome,
+            uf=candidate.uf,
+            valor_estimado=candidate.valor_estimado,
+            valor_homologado=candidate.valor_homologado,
+            arquivos_json=candidate.arquivos_json,
+            atas_json=candidate.atas_json,
+            contratos_json=candidate.contratos_json,
+            tem_resultado=candidate.tem_resultado,
+            arquivos_fetched_at=candidate.arquivos_fetched_at,
+            atas_fetched_at=candidate.atas_fetched_at,
+            contratos_fetched_at=candidate.contratos_fetched_at,
+            analise_profunda_json=candidate.analise_profunda_json,
+        )
+
     def _resolve_referential_revision(
         candidate_id: Optional[int] = None,
         requested: Optional[str] = None,
@@ -238,13 +267,11 @@ def create_domain_tools(
         if explicit:
             return explicit
         if candidate_id is not None:
-            state = (
-                db.query(CandidateDecisionState)
-                .filter_by(workspace_id=workspace_id, candidate_id=candidate_id)
-                .order_by(CandidateDecisionState.updated_at.desc())
-                .first()
+            decision = decision_cases.get(
+                db, tool_context, workspace_id, candidate_id
             )
-            state_revision = getattr(state, "current_referential_revision", None)
+            state = decision.get("state") or {}
+            state_revision = state.get("current_referential_revision")
             if isinstance(state_revision, str) and state_revision.strip():
                 return state_revision.strip()
         observations = price_research_cases.list_observations(
@@ -275,36 +302,20 @@ def create_domain_tools(
                 "erro": "categoria inválida",
                 "categorias": sorted(memory_categories),
             }
-        workspace = db.query(Workspace).filter_by(id=workspace_id).first()
-        if workspace is None:
+        count = workspace_cases.append_experiential_memory(
+            db,
+            tool_context,
+            workspace_id,
+            category=category,
+            insight=text[:2000],
+        )
+        if count is None:
             return {"status": "erro", "erro": "Workspace não encontrado"}
-        payload = workspace.experiential_memory_json
-        if isinstance(payload, str):
-            try:
-                payload = json.loads(payload)
-            except (TypeError, json.JSONDecodeError):
-                payload = None
-        entries = payload.get("entries", []) if isinstance(payload, dict) else []
-        if not isinstance(entries, list):
-            entries = []
-        entries = [entry for entry in entries if isinstance(entry, dict)][-31:]
-        entries.append(
-            {
-                "category": category,
-                "insight": text[:2000],
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            }
-        )
-        workspace.experiential_memory_json = json.dumps(
-            {"schema_version": 1, "entries": entries},
-            ensure_ascii=False,
-        )
-        db.commit()
         return {
             "status": "sucesso",
             "workspace_id": workspace_id,
             "categoria": category,
-            "entries": len(entries),
+            "entries": count,
         }
 
     def listar_candidatos(
@@ -320,17 +331,32 @@ def create_domain_tools(
         but it never hides a candidate. If callers explicitly request an
         exclusion, only the reversible user disposition is filtered.
         """
-        query = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id)
+        candidates = workspace_cases.list_candidates(
+            db,
+            tool_context,
+            workspace_id,
+            limit=100_000,
+            offset=0,
+        )
         if potencial:
-            query = query.filter_by(potencial_aprofundamento=potencial)
+            candidates = [
+                candidate
+                for candidate in candidates
+                if candidate.potencial_aprofundamento == potencial
+            ]
         if status:
-            query = query.filter_by(analise_profunda_status=status)
+            candidates = [
+                candidate
+                for candidate in candidates
+                if candidate.analise_profunda_status == status
+            ]
         if situacao:
-            query = query.filter_by(situacao=situacao)
-        candidates = query.all()
+            candidates = [
+                candidate for candidate in candidates if candidate.situacao == situacao
+            ]
         states = {
-            state.candidate_id: _json_safe(decision_svc.state_payload(state))
-            for state in decision_svc.list_states(db, workspace_id)
+            state["candidate_id"]: _json_safe(state)
+            for state in decision_cases.list(db, tool_context, workspace_id)
         }
         result = []
         for candidate in candidates:
@@ -423,28 +449,38 @@ def create_domain_tools(
         collisions across PNCP source types. Pass these composite IDs to
         ``ler_documento(arquivo=...)`` for deterministic routing.
         """
-        cand = db.query(WorkspaceCandidate).filter_by(id=candidate_id, workspace_id=workspace_id).first()
-        if not cand:
+        persisted = workspace_cases.get_candidate(
+            db, tool_context, workspace_id, candidate_id
+        )
+        if persisted is None:
             return {"erro": f"Candidato {candidate_id} não encontrado neste workspace."}
+        cand = _candidate_file_snapshot(persisted)
+        if db.in_transaction():
+            db.rollback()
 
         # Delegate enrichment to FileEnrichmentService
         file_result = file_enrichment_svc.enrich_candidate_files_result(cand)
+        refreshed = workspace_cases.get_candidate(
+            db, tool_context, workspace_id, candidate_id
+        )
+        if refreshed is None:
+            return {"erro": f"Candidato {candidate_id} não encontrado neste workspace."}
 
         return {
-            "id": cand.id,
-            "numero_controle_pncp": cand.numero_controle_pncp,
-            "title": cand.title,
-            "description": cand.description,
-            "orgao_nome": cand.orgao_nome,
-            "uf": cand.uf,
-            "valor_estimado": cand.valor_estimado,
-            "valor_homologado": cand.valor_homologado,
+            "id": refreshed.id,
+            "numero_controle_pncp": refreshed.numero_controle_pncp,
+            "title": refreshed.title,
+            "description": refreshed.description,
+            "orgao_nome": refreshed.orgao_nome,
+            "uf": refreshed.uf,
+            "valor_estimado": refreshed.valor_estimado,
+            "valor_homologado": refreshed.valor_homologado,
             "arquivos": file_result.public_files(),
             "freshness": _json_safe({
-                "files": cand.arquivos_fetched_at,
+                "files": refreshed.arquivos_fetched_at or cand.arquivos_fetched_at,
                 "file_acquisition": file_result.status(),
             }),
-            "analise_profunda_json": cand.analise_profunda_json
+            "analise_profunda_json": refreshed.analise_profunda_json
         }
 
 
@@ -491,9 +527,14 @@ def create_domain_tools(
 
         # ── Phase 1: Get (shared) ────────────────────────────────────────
         cand_id = candidate_id[0] if isinstance(candidate_id, list) else int(candidate_id)
-        cand = db.query(WorkspaceCandidate).filter_by(id=cand_id, workspace_id=workspace_id).first()
-        if not cand:
+        persisted = workspace_cases.get_candidate(
+            db, tool_context, workspace_id, cand_id
+        )
+        if persisted is None:
             return {"status": "erro", "erro": f"Candidato {cand_id} não encontrado."}
+        cand = _candidate_file_snapshot(persisted)
+        if db.in_transaction():
+            db.rollback()
 
         file_result = file_enrichment_svc.enrich_candidate_files_result(cand)
         files = file_result.files if isinstance(file_result.files, list) else []
@@ -518,6 +559,15 @@ def create_domain_tools(
 
         source_type = document_ref.source_type
         file_id = document_ref.document_id
+
+        # The first external acquisition may have taken time. Re-check the
+        # scoped child before another remote wait, then release that read tx.
+        if workspace_cases.get_candidate(
+            db, tool_context, workspace_id, cand_id
+        ) is None:
+            return {"status": "erro", "erro": f"Candidato {cand_id} não encontrado."}
+        if db.in_transaction():
+            db.rollback()
 
         # Download through the Procurement document interface. The actual PNCP
         # entity identity is retained for ata/contrato attachments.
@@ -704,18 +754,19 @@ def create_domain_tools(
         """
         Persiste a análise detalhada do candidato no banco de dados SQLite.
         """
-        cand = db.query(WorkspaceCandidate).filter_by(id=candidate_id, workspace_id=workspace_id).first()
-        if not cand:
-            return {"erro": f"Candidato {candidate_id} não encontrado."}
-
         payload = analise_dict or {"compatibilidade": "ALTA"}
-        cand.analise_profunda_json = json.dumps(payload, ensure_ascii=False)
-        if raciocinio_comparacao:
-            cand.raciocinio_comparacao = json.dumps(raciocinio_comparacao, ensure_ascii=False)
-        if duvidas_pendentes:
-            cand.duvidas_pendentes = duvidas_pendentes
-        cand.analise_profunda_status = status
-        db.commit()
+        saved = workspace_cases.save_candidate_analysis(
+            db,
+            tool_context,
+            workspace_id,
+            candidate_id,
+            analysis=payload,
+            comparison_reasoning=raciocinio_comparacao,
+            pending_questions=duvidas_pendentes,
+            status=status,
+        )
+        if not saved:
+            return {"erro": f"Candidato {candidate_id} não encontrado."}
         return {"status": "sucesso", "candidate_id": candidate_id}
 
     def destacar_candidato(candidate_id: int) -> Dict[str, Any]:
@@ -743,9 +794,13 @@ def create_domain_tools(
             workspace_id,
             action="price_research.tool.report",
         )
-        candidates = db.query(WorkspaceCandidate).filter_by(
-            workspace_id=workspace_id
-        ).all()
+        candidates = workspace_cases.list_candidates(
+            db,
+            tool_context,
+            workspace_id,
+            limit=100_000,
+            offset=0,
+        )
         revision = referential_revision or price_research_cases.latest_referential_revision(
             db, tool_context, workspace_id
         )
@@ -795,150 +850,30 @@ def create_domain_tools(
             "legacy_candidate_values_excluded": True,
         }
 
-    def _search_value(result: Any, *names: str) -> Optional[float]:
-        """Read a source value without treating it as report evidence."""
-        for name in names:
-            value = getattr(result, name, None)
-            if value is None and isinstance(result, dict):
-                value = result.get(name)
-            if value in (None, ""):
-                continue
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                continue
-            if number > 0:
-                return number
-        return None
-
-    def _search_identity(result: Any) -> Optional[str]:
-        identity = getattr(result, "numero_controle_pncp", None)
-        if identity is None and isinstance(result, dict):
-            identity = result.get("numero_controle_pncp") or result.get("numeroControlePNCP")
-        identity = str(identity or "").strip()
-        return identity or None
-
-    def _search_result_basis(result: Any) -> Optional[str]:
-        """Classify only explicit source values; never classify model output."""
-        if _search_value(result, "valorTotalHomologado", "valor_homologado") is not None:
-            return "homologated"
-        if _search_value(result, "valorTotalEstimado", "valor_estimado") is not None:
-            return "estimated"
-        return None
-
-    def _persist_search_results(
-        results: List[Any],
-        *,
-        basis: Optional[str] = None,
-        include_unpriced: bool = False,
-    ) -> tuple[List[Dict[str, Any]], bool]:
-        """Ingest source candidates and annotate their evidence-search basis.
-
-        Search discovery is deliberately not observation creation.  A returned
-        candidate still needs document/PNCP grounding and a revisioned
-        comparability assessment before it can enter a report sample.
-        """
-        existing = {
-            row.numero_controle_pncp: row
-            for row in db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id)
-            .all()
-        }
-        payloads: List[Dict[str, Any]] = []
-        new_rows: List[WorkspaceCandidate] = []
-        for result in results or []:
-            identity = _search_identity(result)
-            result_basis = basis or _search_result_basis(result)
-            if not identity or (
-                result_basis not in {"homologated", "estimated"}
-                and not (include_unpriced and result_basis is None)
-            ):
-                continue
-
-            def _value(*names: str) -> Any:
-                value = getattr(result, names[0], None)
-                if value is None and isinstance(result, dict):
-                    value = result.get(names[0])
-                return value
-
-            title = _value("title") or _value("numero_ata") or identity
-            description = _value("description") or _value("objeto")
-            estimated = _search_value(result, "valorTotalEstimado", "valor_estimado")
-            homologated = _search_value(result, "valorTotalHomologado", "valor_homologado")
-            row = existing.get(identity)
-            is_new = row is None
-            if row is None:
-                row = WorkspaceCandidate(
-                    workspace_id=workspace_id,
-                    numero_controle_pncp=identity,
-                    title=title,
-                    description=description,
-                    valor_estimado=estimated,
-                    valor_homologado=homologated,
-                    sigiloso=bool(_value("sigiloso") or False),
-                    orgao_nome=_value("orgao_nome"),
-                    uf=_value("uf"),
-                    data_publicacao=_value("data_publicacao_pncp"),
-                    tipo_documento=_value("tipo_documento") or "edital",
-                    permite_adesao=_value("permite_adesao"),
-                    data_encerramento_proposta=_value("data_encerramento_proposta"),
-                    tem_resultado=bool(_value("tem_resultado") or _value("existe_resultado") or False),
-                )
-                db.add(row)
-                existing[identity] = row
-                new_rows.append(row)
-
-            source_value = (
-                homologated
-                if result_basis == "homologated"
-                else estimated
-                if result_basis == "estimated"
-                else None
-            )
-            payloads.append({
-                "candidate_id": row.id,
-                "numero_controle_pncp": identity,
-                "title": row.title,
-                "orgao": row.orgao_nome,
-                "uf": row.uf,
-                "valor_estimado": row.valor_estimado,
-                "valor_homologado": row.valor_homologado,
-                "price_basis": result_basis,
-                "price_value": source_value,
-                "price_origin": "source_document" if result_basis else None,
-                "source_identity": f"pncp:{identity}",
-                "evidence_status": "candidate_only",
-                "requires_document_verification": True,
-                "new_candidate": is_new,
-            })
-
-        if new_rows:
-            db.commit()
-            for row in new_rows:
-                db.refresh(row)
-            # Rows were transient while payloads were assembled; expose their
-            # durable IDs after the commit without changing any source fact.
-            by_identity = {row.numero_controle_pncp: row for row in new_rows}
-            for payload in payloads:
-                row = by_identity.get(payload["numero_controle_pncp"])
-                if row is not None:
-                    payload["candidate_id"] = row.id
-        return payloads, bool(new_rows)
-
     def buscar_pncp(query: str) -> Dict[str, Any]:
         """
         Realiza uma busca expandida no PNCP para encontrar novos editais ou atas de registro de preços.
         Deduplica contra candidatos existentes no workspace por numero_controle_pncp.
         Ingere novos candidatos no workspace.
         """
+        if workspace_cases.get(db, tool_context, workspace_id) is None:
+            return {"erro": "Workspace não encontrado", "total_novos": 0, "novos_candidatos": []}
+        if db.in_transaction():
+            db.rollback()
         try:
-            contratacoes = ingestion_svc.buscar_lista_contratacoes(
-                termo_busca=query,
-                max_resultados=None,
+            contratacoes = procurement_discovery.search_contracts(
+                term=query,
+                max_results=None,
             )
         except Exception as e:
             return {"erro": f"Erro ao buscar no PNCP: {e}", "total_novos": 0, "novos_candidatos": []}
-        candidates, _ = _persist_search_results(contratacoes, include_unpriced=True)
+        db.expire_all()
+        candidates = workspace_cases.upsert_candidate_discoveries(
+            db,
+            tool_context,
+            workspace_id,
+            contratacoes,
+        )
         novos = [candidate for candidate in candidates if candidate["new_candidate"]]
         return {
             "total_novos": len(novos),
@@ -946,7 +881,7 @@ def create_domain_tools(
                 {
                     "id": candidate["candidate_id"],
                     "title": candidate["title"],
-                    "orgao": candidate["orgao"],
+                    "orgao": candidate["orgao_nome"],
                     "uf": candidate["uf"],
                     "valor_estimado": candidate["valor_estimado"],
                 }
@@ -1195,17 +1130,18 @@ def create_domain_tools(
         """
         import json
         
-        # 1. Read from cache first (extracoes_json)
-        candidate = db.query(WorkspaceCandidate).filter_by(
-            id=candidate_id, workspace_id=workspace_id
-        ).first()
-        if not candidate:
+        # 1. Snapshot local comparison inputs through the scoped Workspace case.
+        snapshot = workspace_cases.candidate_comparison_snapshot(
+            db, tool_context, workspace_id, candidate_id
+        )
+        if snapshot is None:
             return {"erro": f"Candidato {candidate_id} não encontrado", "status": "erro"}
 
         dados_extraidos = ""
-        if candidate.extracoes_json:
+        raw_extractions = snapshot.get("extractions_json")
+        if raw_extractions:
             try:
-                extracoes = json.loads(candidate.extracoes_json) if isinstance(candidate.extracoes_json, str) else candidate.extracoes_json
+                extracoes = json.loads(raw_extractions) if isinstance(raw_extractions, str) else raw_extractions
                 if isinstance(extracoes, list):
                     dados_extraidos = "\n".join(str(item) for item in extracoes)
                 elif isinstance(extracoes, dict):
@@ -1225,10 +1161,10 @@ def create_domain_tools(
         # 3. Get workspace criteria if not provided
         criterios = criterios_atuais
         if not criterios:
-            ws = db.query(Workspace).filter_by(id=workspace_id).first()
-            if ws and ws.criterios_json:
+            raw_criteria = snapshot.get("criteria_json")
+            if raw_criteria:
                 try:
-                    criterios = json.loads(ws.criterios_json) if isinstance(ws.criterios_json, str) else ws.criterios_json
+                    criterios = json.loads(raw_criteria) if isinstance(raw_criteria, str) else raw_criteria
                 except (json.JSONDecodeError, TypeError):
                     criterios = {}
             else:
@@ -1280,6 +1216,11 @@ def create_domain_tools(
                 "candidate_id": candidate_id,
             }
 
+        # The local snapshot is complete. Do not retain a transaction while
+        # waiting for model inference; writes revalidate the scoped child below.
+        if db.in_transaction():
+            db.rollback()
+
         parsed = None
         for attempt in range(2):
             try:
@@ -1307,16 +1248,20 @@ def create_domain_tools(
         # 5. Save to analisar_profunda_json (ONLY if not a transient cross-examination)
         if not is_transient:
             try:
-                candidate.analise_profunda_json = json.dumps(parsed, ensure_ascii=False)
-                candidate.analise_profunda_status = "analyzed"
-                db.commit()
+                workspace_cases.save_candidate_comparison(
+                    db,
+                    tool_context,
+                    workspace_id,
+                    candidate_id,
+                    parsed,
+                )
             except Exception:
                 pass
 
         return {
             "status": "sucesso",
             "candidate_id": candidate_id,
-            "candidate_title": candidate.title,
+            "candidate_title": snapshot.get("candidate_title"),
             "score": score,
             "auto_approval_candidate": score >= 80,
             "usable_item_filter": parsed.get("usable_item_filter", []),
@@ -1337,3 +1282,88 @@ def create_domain_tools(
         extrair_tabela_de_precos,
         comparar_candidato,
     ]
+
+
+def create_scoped_domain_tools(
+    session_factory: Callable[[], Session],
+    workspace_id: str,
+    *,
+    router_llm: Optional[Any] = None,
+    referential_revision: Optional[str] = None,
+    execution_context: Optional[ExecutionContext] = None,
+    authorization_policy: Optional[AuthorizationPolicy] = None,
+) -> List[Any]:
+    """Return AGY callables whose every invocation owns one short ORM session.
+
+    The runtime receives only normal Python callables.  Database lifetime,
+    execution scope and authorization stay inside this application adapter.
+    """
+    context = execution_context or ExecutionContext.system(
+        workspace_id,
+        subject="domain-tools",
+        origin=ExecutionOrigin.AGENT_TOOL,
+    )
+    if context.workspace_id not in (None, workspace_id):
+        raise ValueError("ExecutionContext não corresponde ao workspace solicitado")
+    policy = authorization_policy or PermitAllAuthorizationPolicy()
+
+    prototype_session = session_factory()
+    try:
+        prototypes = create_domain_tools(
+            db=prototype_session,
+            workspace_id=workspace_id,
+            router_llm=router_llm,
+            referential_revision=referential_revision,
+            execution_context=context,
+            authorization_policy=policy,
+        )
+        tool_names = [
+            name
+            for tool in prototypes
+            if (name := getattr(tool, "__name__", None))
+        ]
+    finally:
+        prototype_session.close()
+
+    scoped_tools: List[Any] = []
+    for tool_name in tool_names:
+        prototype = next(
+            tool for tool in prototypes if getattr(tool, "__name__", None) == tool_name
+        )
+
+        @functools.wraps(prototype)
+        def scoped_tool(*args, __tool_name=tool_name, **kwargs):
+            policy.authorize(
+                context,
+                action="agent_tool.invoke",
+                workspace_id=workspace_id,
+                resource_kind="tool",
+                resource_id=__tool_name,
+            )
+            db = session_factory()
+            try:
+                bound_tools = create_domain_tools(
+                    db=db,
+                    workspace_id=workspace_id,
+                    router_llm=router_llm,
+                    referential_revision=referential_revision,
+                    execution_context=context,
+                    authorization_policy=policy,
+                )
+                target = next(
+                    (
+                        tool
+                        for tool in bound_tools
+                        if getattr(tool, "__name__", None) == __tool_name
+                    ),
+                    None,
+                )
+                if target is None:
+                    raise RuntimeError(f"Ferramenta indisponível: {__tool_name}")
+                return target(*args, **kwargs)
+            finally:
+                db.close()
+
+        scoped_tools.append(scoped_tool)
+
+    return scoped_tools

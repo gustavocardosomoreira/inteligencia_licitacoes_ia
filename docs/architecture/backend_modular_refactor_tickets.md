@@ -96,12 +96,12 @@ GitHub: #121 — https://github.com/gustavocardosomoreira/inteligencia_licitacoe
 
 **What it delivers:** A researcher chats, requests documents, receives checkpoints and resumes analysis through scoped cases, while background jobs use the same application interfaces under a system context.
 
-- [ ] Tool factories receive scoped application callables rather than a turn-long ORM session; no direct ORM/PNCP bypass remains in migrated tools.
-- [ ] HTTP/SSE turn entry, child tools and scheduler jobs use explicit execution origin and scope. An injected denying policy rejects each relevant entry before scoped effects.
-- [ ] Agent Runtime depends on AgentProtocol and injected tool interfaces; no cyclic import of the application dispatcher is introduced.
-- [ ] Preserve durable conversation lifecycle, leases, safe activity/events, checkpoints, cancellation, trajectory attribution and existing RouterLLM retry/provider behavior.
-- [ ] No ORM transaction spans a network wait, entire streamed turn or checkpoint suspension; short commits revalidate relevant scope/revision.
-- [ ] Existing deterministic AGY/Wave and scheduler regression suites pass. No inference broker, provider configuration or new deep-analysis mode is added.
+- [x] Tool factories receive scoped application callables rather than a turn-long ORM session; no direct ORM/PNCP bypass remains in migrated tools.
+- [x] HTTP/SSE turn entry, child tools and scheduler jobs use explicit execution origin and scope. An injected denying policy rejects each relevant entry before scoped effects.
+- [x] Agent Runtime depends on AgentProtocol and injected tool interfaces; no cyclic import of the application dispatcher is introduced.
+- [x] Preserve durable conversation lifecycle, leases, safe activity/events, checkpoints, cancellation, trajectory attribution and existing RouterLLM retry/provider behavior.
+- [x] No ORM transaction spans a network wait, entire streamed turn or checkpoint suspension; short commits revalidate relevant scope/revision.
+- [x] Existing deterministic AGY/Wave and scheduler regression suites pass. No inference broker, provider configuration or new deep-analysis mode is added.
 
 ## 7. Remove the compatibility facade and verify the complete refactor
 

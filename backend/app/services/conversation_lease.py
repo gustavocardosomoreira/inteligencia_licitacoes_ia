@@ -2,10 +2,12 @@
 
 import asyncio
 import contextlib
-from typing import AsyncIterator, TypeVar
+from typing import AsyncIterator, Callable, TypeVar
 import uuid
 
-from app.services.workspace_service import WorkspaceService
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.workspace_core import ConversationCases, ExecutionContext
 
 
 T = TypeVar("T")
@@ -18,30 +20,45 @@ class ConversationLeaseBusyError(ValueError):
 class ConversationLease:
     """Owns one workspace lease and renews it while an event stream is active."""
 
-    def __init__(self, service: WorkspaceService, db, workspace_id: str, conversation_id=None):
-        self.service = service
-        self.db = db
+    def __init__(
+        self,
+        cases: ConversationCases,
+        session_factory: Callable[[], Session],
+        context: ExecutionContext,
+        workspace_id: str,
+        conversation_id=None,
+    ):
+        self.cases = cases
+        self.session_factory = session_factory
+        self.context = context
         self.workspace_id = workspace_id
         self.conversation_id = conversation_id
         self.token = uuid.uuid4().hex
         self._renewal_task = None
 
     def acquire(self) -> bool:
-        return self.service.acquire_conversation_lease(
-            self.db, self.workspace_id, self.token, self.conversation_id
-        )
+        with self.session_factory() as db:
+            return self.cases.acquire_lease(
+                db,
+                self.context,
+                self.workspace_id,
+                self.token,
+                self.conversation_id,
+            )
 
     async def start(self, interval_seconds: int = 60) -> None:
         async def renew_forever():
             while True:
                 await asyncio.sleep(interval_seconds)
-                if not self.service.renew_conversation_lease(
-                    self.db,
-                    self.workspace_id,
-                    self.token,
-                    conversation_id=self.conversation_id,
-                ):
-                    return
+                with self.session_factory() as db:
+                    if not self.cases.renew_lease(
+                        db,
+                        self.context,
+                        self.workspace_id,
+                        self.token,
+                        conversation_id=self.conversation_id,
+                    ):
+                        return
 
         self._renewal_task = asyncio.create_task(renew_forever())
 
@@ -51,17 +68,34 @@ class ConversationLease:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._renewal_task
             self._renewal_task = None
-        self.service.release_conversation_lease(
-            self.db,
-            self.workspace_id,
-            self.token,
-            conversation_id=self.conversation_id,
-        )
+        with self.session_factory() as db:
+            self.cases.release_lease(
+                db,
+                self.context,
+                self.workspace_id,
+                self.token,
+                conversation_id=self.conversation_id,
+            )
 
 
-def acquire_workspace_lease(service: WorkspaceService, db, workspace_id: str, conversation_id=None):
+def acquire_workspace_lease(
+    cases: ConversationCases,
+    context: ExecutionContext,
+    db: Session,
+    workspace_id: str,
+    conversation_id=None,
+):
     """Create and acquire the lease for one endpoint conversation."""
-    lease = ConversationLease(service, db, workspace_id, conversation_id)
+    if db.in_transaction():
+        db.rollback()
+    scoped_sessions = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    lease = ConversationLease(
+        cases,
+        scoped_sessions,
+        context,
+        workspace_id,
+        conversation_id,
+    )
     if not lease.acquire():
         raise ConversationLeaseBusyError("Já existe um turno ativo nesta conversa.")
     return lease

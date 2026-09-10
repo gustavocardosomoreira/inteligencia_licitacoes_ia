@@ -21,6 +21,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
+from app.db.workspace_models import Workspace
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.llm.router_bridge import RouterLLMBridge
 from app.services import maestro_agent as maestro_agent_module
@@ -2786,6 +2787,14 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
     request_session = Session()
+    request_session.add(
+        Workspace(
+            id="harness-parent-child-session-overlap",
+            descricao_necessidade="objeto",
+            criterios_json="{}",
+        )
+    )
+    request_session.commit()
     request_session.execute(text("SELECT 1"))
     request_session.commit()
     created_sessions = []
@@ -2807,8 +2816,10 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
             commit_started.set()
             release_commit.wait(timeout=2)
 
-    def fake_create_domain_tools(db, **_kwargs):
+    def fake_create_scoped_domain_tools(session_factory, *_args, **_kwargs):
         def salvar_analise():
+            db = session_factory()
+            created_sessions.append(db)
             db.execute(text("SELECT 1"))
             commit_enabled.set()
             db.commit()
@@ -2817,7 +2828,8 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
         return [salvar_analise]
 
     monkeypatch.setattr(
-        "app.services.maestro_agent.create_domain_tools", fake_create_domain_tools
+        "app.services.maestro_agent.create_scoped_domain_tools",
+        fake_create_scoped_domain_tools,
     )
     router = _ParentChildSessionOverlapRouter(commit_started)
     context = AgentInputContext(
@@ -3280,7 +3292,8 @@ def test_active_api_paths_use_workspace_runtime_only():
     assert "deep_analysis/scan" not in source
     assert "deep_analysis/sample" not in source
     assert "NotebookLMService" not in source
-    assert "MaestroAgentService().stream_run" in source
+    assert "MaestroAgentService(" in source
+    assert ".stream_run(" in source
 
     tools = (Path(__file__).parents[1] / "app" / "domain" / "tools.py").read_text(
         encoding="utf-8"

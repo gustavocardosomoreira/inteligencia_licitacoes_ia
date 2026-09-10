@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, HTTPException
 from sse_starlette.sse import EventSourceResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.session import get_db
 from app.db.workspace_models import Workspace
@@ -17,12 +17,22 @@ from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputCont
 from app.services.maestro_agent import MaestroAgentService
 from app.services.workspace_service import WorkspaceService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
+from app.api.execution_dependencies import get_authorization_policy, get_execution_context
 from app.api.workspace_endpoints import (
     _candidate_reference_from_message,
+    get_conversation_cases,
+    get_workspace_cases,
     get_workspace_service,
 )
 from app.services.turn_activity import TurnActivityService, public_agent_event_payload
 from app.services.turn_control import turn_execution_registry
+from app.workspace_core import (
+    AuthorizationDenied,
+    AuthorizationPolicy,
+    ConversationCases,
+    ExecutionContext,
+    WorkspaceLifecycleCases,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +110,8 @@ async def _analysis_event_generator(
     turn_id: Optional[str] = None,
     workspace_context: Optional[object] = None,
     conversation_id: Optional[str] = None,
+    execution_context: Optional[ExecutionContext] = None,
+    authorization_policy: Optional[AuthorizationPolicy] = None,
 ) -> AsyncGenerator[dict, None]:
     """
     Generator async que consome stream_run() do MaestroAgentService e formata eventos para SSE.
@@ -128,57 +140,59 @@ async def _analysis_event_generator(
         metadata={**metadata, **({"turn_id": turn_id} if turn_id else {})},
     )
 
-    agent_service = MaestroAgentService()
+    if db.in_transaction():
+        db.rollback()
+    activity_sessions = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    agent_service = MaestroAgentService(
+        session_factory=activity_sessions,
+        authorization_policy=authorization_policy,
+    )
 
-    activity = TurnActivityService(db) if turn_id else None
     turn_status = "completed"
     try:
-        async for agent_event in agent_service.stream_run(context, db=db):
+        stream_kwargs = {"db": None}
+        if execution_context is not None:
+            stream_kwargs["execution_context"] = execution_context
+        async for agent_event in agent_service.stream_run(context, **stream_kwargs):
             activity_row = None
-            if activity is not None:
-                activity_row = activity.record_event(workspace_id, turn_id, agent_event)
-            parent_event = activity_row is None or activity_row.turn_id == turn_id
-            if parent_event and agent_event.event_type.value == "checkpoint":
-                turn_status = "awaiting_input"
-                if activity is not None:
-                    activity.mark_awaiting_input(
-                        workspace_id,
-                        turn_id,
-                    )
-            elif parent_event and agent_event.event_type.value == "error":
-                turn_status = "failed"
-            elif parent_event and (
-                agent_event.event_type.value == "pipeline_step"
-                and agent_event.payload.get("status") in {"cancelled", "stopped"}
-            ):
-                turn_status = "stopped"
-            elif parent_event and (
-                agent_event.event_type.value == "pipeline_step"
-                and agent_event.payload.get("step") == "agent_run"
-                and agent_event.payload.get("status") == "completed"
-            ):
-                turn_status = "completed"
             payload = public_agent_event_payload(agent_event)
             if turn_id:
-                if activity_row is not None:
+                with activity_sessions() as activity_db:
+                    activity = TurnActivityService(activity_db)
+                    activity_row = activity.record_event(workspace_id, turn_id, agent_event)
+                    parent_event = activity_row.turn_id == turn_id
+                    if parent_event and agent_event.event_type.value == "checkpoint":
+                        turn_status = "awaiting_input"
+                        activity.mark_awaiting_input(workspace_id, turn_id)
+                    elif parent_event and agent_event.event_type.value == "error":
+                        turn_status = "failed"
+                    elif parent_event and (
+                        agent_event.event_type.value == "pipeline_step"
+                        and agent_event.payload.get("status") in {"cancelled", "stopped"}
+                    ):
+                        turn_status = "stopped"
+                    elif parent_event and (
+                        agent_event.event_type.value == "pipeline_step"
+                        and agent_event.payload.get("step") == "agent_run"
+                        and agent_event.payload.get("status") == "completed"
+                    ):
+                        turn_status = "completed"
                     target_turn = activity_row.turn
                     payload.update({
                         "trajectory_id": target_turn.trajectory_id,
                         "parent_turn_id": target_turn.parent_turn_id,
                         "trajectory_kind": target_turn.trajectory_kind,
                         "trajectory_label": target_turn.trajectory_label,
+                        "turn_id": activity_row.turn_id,
+                        "activity_id": activity_row.id,
+                        "step_id": activity_row.step_id,
+                        "sequence": activity_row.sequence,
+                        "created_at": (
+                            activity_row.created_at.isoformat()
+                            if activity_row.created_at
+                            else None
+                        ),
                     })
-                payload.update({
-                    "turn_id": activity_row.turn_id if activity_row is not None else turn_id,
-                    "activity_id": activity_row.id if activity_row is not None else None,
-                    "step_id": activity_row.step_id if activity_row is not None else None,
-                    "sequence": activity_row.sequence if activity_row is not None else None,
-                    "created_at": (
-                        activity_row.created_at.isoformat()
-                        if activity_row is not None and activity_row.created_at
-                        else None
-                    ),
-                })
             yield {
                 "event": agent_event.event_type.value,
                 "data": json.dumps(payload, ensure_ascii=False)
@@ -195,11 +209,14 @@ async def _analysis_event_generator(
             "data": json.dumps({"mensagem": "A execução encontrou um erro."}, ensure_ascii=False)
         }
     finally:
-        if activity is not None:
+        if turn_id:
             control = turn_execution_registry.get(turn_id)
             if control is not None and control.cancel_requested:
                 turn_status = "stopped"
-            activity.finish_turn(workspace_id, turn_id, status=turn_status)
+            with activity_sessions() as activity_db:
+                TurnActivityService(activity_db).finish_turn(
+                    workspace_id, turn_id, status=turn_status
+                )
         turn_execution_registry.unregister(turn_id)
 
 # ─────────────────────────────────────────────
@@ -216,15 +233,33 @@ async def deep_analysis_stream(
     conversation_id: Optional[str] = None,
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    conversation_cases: ConversationCases = Depends(get_conversation_cases),
+    execution_context: ExecutionContext = Depends(get_execution_context),
+    authorization_policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
-    ws = service.get_workspace(db, workspace_id)
+    try:
+        ws = workspace_cases.get(db, execution_context, workspace_id)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    conversation = service.get_conversation(db, workspace_id, conversation_id)
+    try:
+        conversation = conversation_cases.get(
+            db, execution_context, workspace_id, conversation_id
+        )
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     try:
-        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
+        lease = acquire_workspace_lease(
+            conversation_cases,
+            execution_context,
+            db,
+            workspace_id,
+            conversation.id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     activity = TurnActivityService(db)
@@ -245,6 +280,8 @@ async def deep_analysis_stream(
                     user_prompt=prompt,
                 ),
                 conversation_id=conversation.id,
+                execution_context=execution_context,
+                authorization_policy=authorization_policy,
             ),
         ),
         media_type="text/event-stream"
@@ -283,12 +320,26 @@ async def resume_analise(
     req: ResumeCheckpointRequest,
     db: Session = Depends(get_db),
     service: WorkspaceService = Depends(get_workspace_service),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    conversation_cases: ConversationCases = Depends(get_conversation_cases),
+    execution_context: ExecutionContext = Depends(get_execution_context),
+    authorization_policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
-    agent_service = MaestroAgentService()
-    ws = service.get_workspace(db, workspace_id)
+    agent_service = MaestroAgentService(
+        authorization_policy=authorization_policy
+    )
+    try:
+        ws = workspace_cases.get(db, execution_context, workspace_id)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    conversation = service.get_conversation(db, workspace_id, req.conversation_id)
+    try:
+        conversation = conversation_cases.get(
+            db, execution_context, workspace_id, req.conversation_id
+        )
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
 
@@ -298,6 +349,8 @@ async def resume_analise(
         workspace_id, req.checkpoint_id
     )
     if live_control is not None:
+        if db.in_transaction():
+            db.rollback()
         accepted = await live_control.answer(req.checkpoint_id, req.resposta)
         if not accepted:
             raise HTTPException(
@@ -332,14 +385,21 @@ async def resume_analise(
         )
 
     try:
-        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
+        lease = acquire_workspace_lease(
+            conversation_cases,
+            execution_context,
+            db,
+            workspace_id,
+            conversation.id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     try:
         history = agent_service.build_resume_history(
             db=db,
             workspace_id=workspace_id,
-            user_answer=req.resposta
+            user_answer=req.resposta,
+            execution_context=execution_context,
         )
     except ValueError as e:
         await lease.close()
@@ -366,6 +426,8 @@ async def resume_analise(
                     resume_history=history,
                 ),
                 conversation_id=conversation.id,
+                execution_context=execution_context,
+                authorization_policy=authorization_policy,
             ),
         ),
         media_type="text/event-stream"

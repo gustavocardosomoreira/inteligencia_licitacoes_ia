@@ -18,6 +18,11 @@ from app.db.session import Base, get_db
 from app.domain.models import ContratacaoPNCP
 from app.services.conversation_lease import acquire_workspace_lease
 from app.services.workspace_service import WorkspaceService
+from app.workspace_core import (
+    ConversationCases,
+    ExecutionContext,
+    PermitAllAuthorizationPolicy,
+)
 
 
 @pytest.fixture
@@ -417,8 +422,10 @@ def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
     db_session.commit()
 
     service = WorkspaceService()
+    cases = ConversationCases(service.workspace_core, PermitAllAuthorizationPolicy())
+    context = ExecutionContext.http(workspace.id)
     lease = acquire_workspace_lease(
-        service, db_session, workspace.id, conversation.id
+        cases, context, db_session, workspace.id, conversation.id
     )
     try:
         with pytest.raises(ValueError, match="turno ativo"):

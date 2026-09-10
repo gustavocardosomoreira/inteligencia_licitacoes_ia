@@ -135,6 +135,113 @@ class WorkspaceLifecycleCases(_ScopedCases):
             raise ValueError(f"Workspace {workspace_id} não encontrado")
         return self._service.get_candidates(db, workspace_id, **kwargs)
 
+    def get_candidate(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+    ):
+        self._authorize(
+            context,
+            action="workspace.candidate.read",
+            workspace_id=workspace_id,
+            resource_kind="candidate",
+            resource_id=str(candidate_id),
+        )
+        return self._service.get_candidate(db, workspace_id, candidate_id)
+
+    def upsert_candidate_discoveries(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        records: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="workspace.candidates.discover",
+            workspace_id=workspace_id,
+        )
+        return self._service.upsert_candidate_discoveries(db, workspace_id, records)
+
+    def append_experiential_memory(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        category: str,
+        insight: str,
+    ) -> Optional[int]:
+        self._authorize(
+            context,
+            action="workspace.memory.append",
+            workspace_id=workspace_id,
+        )
+        return self._service.append_experiential_memory(
+            db,
+            workspace_id,
+            category=category,
+            insight=insight,
+        )
+
+    def save_candidate_analysis(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+        **kwargs: Any,
+    ) -> bool:
+        self._authorize(
+            context,
+            action="workspace.candidate.analysis.write",
+            workspace_id=workspace_id,
+            resource_kind="candidate",
+            resource_id=str(candidate_id),
+        )
+        return self._service.save_candidate_analysis(
+            db, workspace_id, candidate_id, **kwargs
+        )
+
+    def candidate_comparison_snapshot(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> Optional[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="workspace.candidate.comparison.read",
+            workspace_id=workspace_id,
+            resource_kind="candidate",
+            resource_id=str(candidate_id),
+        )
+        return self._service.candidate_comparison_snapshot(
+            db, workspace_id, candidate_id
+        )
+
+    def save_candidate_comparison(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+        analysis: dict[str, Any],
+    ) -> bool:
+        self._authorize(
+            context,
+            action="workspace.candidate.comparison.write",
+            workspace_id=workspace_id,
+            resource_kind="candidate",
+            resource_id=str(candidate_id),
+        )
+        return self._service.save_candidate_comparison(
+            db, workspace_id, candidate_id, analysis
+        )
+
     def update_criteria(
         self,
         db: Session,
@@ -308,6 +415,228 @@ class ConversationCases(_ScopedCases):
             messages,
             sdk_conversation_id=sdk_conversation_id,
             conversation_id=conversation_id,
+        )
+
+    def acquire_lease(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        lease_token: str,
+        conversation_id: Optional[str] = None,
+        ttl_seconds: int = 300,
+    ) -> bool:
+        self._authorize(
+            context,
+            action="conversation.lease.acquire",
+            workspace_id=workspace_id,
+            resource_kind="conversation",
+            resource_id=conversation_id,
+        )
+        return self._service.acquire_conversation_lease(
+            db,
+            workspace_id,
+            lease_token,
+            conversation_id,
+            ttl_seconds,
+        )
+
+    def renew_lease(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        lease_token: str,
+        conversation_id: Optional[str] = None,
+        ttl_seconds: int = 300,
+    ) -> bool:
+        self._authorize(
+            context,
+            action="conversation.lease.renew",
+            workspace_id=workspace_id,
+            resource_kind="conversation",
+            resource_id=conversation_id,
+        )
+        return self._service.renew_conversation_lease(
+            db,
+            workspace_id,
+            lease_token,
+            ttl_seconds,
+            conversation_id,
+        )
+
+    def release_lease(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        lease_token: str,
+        conversation_id: Optional[str] = None,
+    ) -> None:
+        self._authorize(
+            context,
+            action="conversation.lease.release",
+            workspace_id=workspace_id,
+            resource_kind="conversation",
+            resource_id=conversation_id,
+        )
+        self._service.release_conversation_lease(
+            db,
+            workspace_id,
+            lease_token,
+            conversation_id,
+        )
+
+
+class AgentTurnCases(_ScopedCases):
+    """Scoped application seam for long-running agent turn persistence."""
+
+    def __init__(self, service: WorkspaceCoreService, policy: AuthorizationPolicy) -> None:
+        super().__init__(policy)
+        self._service = service
+
+    def runtime_binding(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        conversation_id: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="agent_turn.begin",
+            workspace_id=workspace_id,
+            resource_kind="conversation",
+            resource_id=conversation_id,
+        )
+        return self._service.agent_runtime_binding(
+            db, workspace_id, conversation_id
+        )
+
+    def save_runtime_identity(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        sdk_conversation_id: str,
+        conversation_id: Optional[str] = None,
+    ) -> bool:
+        self._authorize(
+            context,
+            action="agent_turn.identity.update",
+            workspace_id=workspace_id,
+            resource_kind="conversation",
+            resource_id=conversation_id,
+        )
+        return self._service.save_agent_runtime_identity(
+            db,
+            workspace_id,
+            sdk_conversation_id,
+            conversation_id,
+        )
+
+    def save_checkpoint(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        checkpoint_json: str,
+    ) -> bool:
+        self._authorize(
+            context,
+            action="agent_turn.checkpoint.write",
+            workspace_id=workspace_id,
+        )
+        return self._service.save_agent_checkpoint(
+            db, workspace_id, checkpoint_json
+        )
+
+    def consume_checkpoint(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+    ) -> Optional[str]:
+        self._authorize(
+            context,
+            action="agent_turn.checkpoint.consume",
+            workspace_id=workspace_id,
+        )
+        return self._service.consume_agent_checkpoint(db, workspace_id)
+
+    def turn_snapshot(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        turn_id: str,
+    ) -> Optional[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="agent_turn.control.read",
+            workspace_id=workspace_id,
+            resource_kind="turn",
+            resource_id=turn_id,
+        )
+        return self._service.agent_turn_snapshot(db, workspace_id, turn_id)
+
+
+class BackgroundCases(_ScopedCases):
+    """Scheduler-facing scoped reads and writes; pacing remains in scheduler."""
+
+    def __init__(self, service: WorkspaceCoreService, policy: AuthorizationPolicy) -> None:
+        super().__init__(policy)
+        self._service = service
+
+    def list_candidates(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        active_workspace_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="background.candidates.read",
+            workspace_id=active_workspace_id,
+        )
+        return self._service.background_candidates(db, active_workspace_id)
+
+    def candidate(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> Optional[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="background.candidate.read",
+            workspace_id=workspace_id,
+            resource_kind="candidate",
+            resource_id=str(candidate_id),
+        )
+        candidate = self._service.get_candidate(db, workspace_id, candidate_id)
+        if candidate is None:
+            return None
+        return self._service._background_candidate_payload(candidate)
+
+    def apply_hydration(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+        hydration: Any,
+    ) -> bool:
+        self._authorize(
+            context,
+            action="background.candidate.hydrate",
+            workspace_id=workspace_id,
+            resource_kind="candidate",
+            resource_id=str(candidate_id),
+        )
+        return self._service.apply_background_hydration(
+            db, workspace_id, candidate_id, hydration
         )
 
 

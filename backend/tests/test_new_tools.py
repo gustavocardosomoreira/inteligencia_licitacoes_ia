@@ -15,7 +15,6 @@ def mock_db():
 @pytest.fixture
 def tools(mock_db):
     with patch('app.domain.tools.IngestionService') as mock_ingestion, \
-         patch('app.domain.tools.PNCPClient') as mock_pncp, \
          patch('app.domain.tools.FileEnrichmentService') as mock_file_enrichment:
         
         mock_llm = MagicMock()

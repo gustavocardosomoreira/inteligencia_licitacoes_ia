@@ -2,6 +2,7 @@ import importlib.util
 import os
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -41,7 +42,8 @@ def test_migrate_local_database_upgrades_legacy_schema(tmp_path):
     database_path = (tmp_path / "data" / "local.db").resolve()
     database_path.parent.mkdir(parents=True)
     environment = {"DATABASE_URL": f"sqlite:///{database_path.as_posix()}"}
-    venv_python = str(project_root / "backend" / "venv" / "Scripts" / "python.exe")
+    configured_python = project_root / "backend" / "venv" / "Scripts" / "python.exe"
+    venv_python = str(configured_python if configured_python.exists() else Path(sys.executable))
 
     subprocess.run(
         [venv_python, "-m", "alembic", "-c", "alembic.ini", "upgrade", "16deba2d2515"],
@@ -57,6 +59,18 @@ def test_migrate_local_database_upgrades_legacy_schema(tmp_path):
 
     run_local.migrate_local_database(project_root, environment, venv_python)
 
+    head_result = subprocess.run(
+        [venv_python, "-m", "alembic", "-c", "alembic.ini", "heads"],
+        cwd=project_root / "backend",
+        env={**os.environ, **environment},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    head_lines = [line.strip() for line in head_result.stdout.splitlines() if line.strip()]
+    assert len(head_lines) == 1
+    expected_head = head_lines[0].split()[0]
+
     with sqlite3.connect(database_path) as connection:
         workspace_columns = {row[1] for row in connection.execute("PRAGMA table_info(workspaces)")}
         chat_columns = {row[1] for row in connection.execute("PRAGMA table_info(workspace_chats)")}
@@ -68,4 +82,4 @@ def test_migrate_local_database_upgrades_legacy_schema(tmp_path):
     assert "sdk_storage_path" in workspace_columns
     assert "reasoning" in chat_columns
     assert lease_tables
-    assert revision == "b7d4e6f8a9c1"
+    assert revision == expected_head
