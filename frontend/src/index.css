@@ -113,6 +113,15 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.llm-status-bar {
+  min-width: 0;
+}
+
+.codex-nav {
+  flex-shrink: 0;
 }
 
 /* Modern Compact Pill Buttons */
@@ -154,6 +163,51 @@ body {
   background-color: var(--color-surface-hover);
   color: var(--color-text);
   border-color: var(--color-border-hover);
+}
+
+@media (max-width: 760px) {
+  .codex-header {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+
+  .llm-status-bar {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-inline: 0 !important;
+    overflow: hidden;
+  }
+
+  .llm-status-label {
+    display: none !important;
+  }
+
+  .llm-status-provider {
+    flex: 0 0 auto;
+  }
+}
+
+@media (max-width: 560px) {
+  .llm-status-bar {
+    display: none !important;
+  }
+}
+
+@media (max-width: 420px) {
+  .codex-nav-label {
+    display: none;
+  }
+
+  .codex-nav .codex-pill-btn {
+    min-width: 36px;
+    min-height: 32px;
+    justify-content: center;
+    padding-inline: 8px !important;
+  }
+
+  .codex-brand > span:nth-child(3) {
+    display: none;
+  }
 }
 
 /* Card Foundations */

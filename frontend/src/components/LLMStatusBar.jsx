@@ -80,8 +80,8 @@ export function LLMStatusBar() {
   };
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginLeft: '16px', marginRight: 'auto' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--color-text-muted)', fontWeight: '600', marginRight: '4px' }}>
+    <div className="llm-status-bar" style={{ display: 'flex', alignItems: 'center', gap: '8px', marginLeft: '16px', marginRight: 'auto' }}>
+      <div className="llm-status-label" style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--color-text-muted)', fontWeight: '600', marginRight: '4px' }}>
         <Activity size={13} color="var(--color-primary)" />
         <span>ROUTER LLM:</span>
       </div>
@@ -93,6 +93,7 @@ export function LLMStatusBar() {
         return (
           <div
             key={p.id}
+            className="llm-status-provider"
             onClick={(e) => handleToggle(p.id, p.enabled, e)}
             title={`Provedor: ${p.name}\nModelo: ${p.model}\nStatus: ${statusText}\nLatência: ${p.last_call?.latency ? p.last_call.latency + 's' : 'N/A'}\nTokens Hoje: ${p.usage?.today?.total_tokens || 0}\nClique para ${p.enabled ? 'desativar' : 'ativar'}`}
             style={{
