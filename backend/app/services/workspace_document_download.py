@@ -17,7 +17,6 @@ from app.procurement import (
     ProcurementFileService,
     get_procurement_acquisition,
 )
-from app.services.candidate_detail import CandidateDetailService
 from app.workspace_core.service import WorkspaceCoreService
 
 
@@ -31,15 +30,23 @@ class WorkspaceDocumentDownloadService:
         procurement_acquisition: ProcurementAcquisition | None = None,
         procurement_files: ProcurementFileService | None = None,
         procurement_documents: ProcurementDocumentService | None = None,
-        candidate_detail: CandidateDetailService | None = None,
     ) -> None:
         acquisition = procurement_acquisition or get_procurement_acquisition()
         self._workspace_core = workspace_core
-        self._candidate_detail = candidate_detail or CandidateDetailService(
-            procurement=acquisition
-        )
         self._procurement_files = procurement_files or ProcurementFileService(acquisition)
         self._procurement_documents = procurement_documents or ProcurementDocumentService()
+
+    def _candidate_files(self, db: Session, candidate) -> list[dict]:
+        numero_controle_pncp = candidate.numero_controle_pncp
+        include_related = bool(candidate.tem_resultado)
+        if db.in_transaction():
+            db.rollback()
+        result = self._procurement_files.list_files(
+            db,
+            numero_controle_pncp,
+            include_related=include_related,
+        )
+        return result.public_files()
 
     @staticmethod
     def _safe_name(value: object, *, fallback: str) -> str:
@@ -73,6 +80,8 @@ class WorkspaceDocumentDownloadService:
                 )
             except ValueError:
                 continue
+            if db.in_transaction():
+                db.rollback()
             file_path = self._procurement_documents.materialize(db, ref)
             elapsed = time.time() - started_at
             if file_path and os.path.exists(file_path):
@@ -105,19 +114,17 @@ class WorkspaceDocumentDownloadService:
         downloaded = 0
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             for index, candidate in enumerate(candidates, start=1):
-                detail = self._candidate_detail.get_candidate_detail(
-                    db, workspace_id, candidate.id, fetch_files=True
-                )
-                arquivos = detail.get("arquivos", []) if detail else []
+                candidate_ncp = candidate.numero_controle_pncp
+                arquivos = self._candidate_files(db, candidate)
                 if not arquivos:
                     continue
                 safe_pncp = self._safe_name(
-                    candidate.numero_controle_pncp, fallback=str(candidate.id)
+                    candidate_ncp, fallback=str(candidate.id)
                 )
                 downloaded += self._add_files(
                     db,
                     archive,
-                    numero_controle_pncp=candidate.numero_controle_pncp,
+                    numero_controle_pncp=candidate_ncp,
                     arquivos=arquivos,
                     folder=f"cand_{index}_{safe_pncp}",
                 )
@@ -132,16 +139,13 @@ class WorkspaceDocumentDownloadService:
         workspace_id: str,
         candidate_id: int,
     ) -> Optional[tuple[bytes, str]]:
-        detail = self._candidate_detail.get_candidate_detail(
-            db, workspace_id, candidate_id, fetch_files=True
-        )
-        if not detail or not detail.get("candidate"):
+        candidate = self._workspace_core.get_candidate(db, workspace_id, candidate_id)
+        if candidate is None:
             return None
-        candidate = detail["candidate"]
-        arquivos = detail.get("arquivos", [])
+        numero_controle_pncp = candidate.numero_controle_pncp
+        arquivos = self._candidate_files(db, candidate)
         if not arquivos:
             return None
-        numero_controle_pncp = candidate["numero_controle_pncp"]
         safe_pncp = self._safe_name(numero_controle_pncp, fallback=str(candidate_id))
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:

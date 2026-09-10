@@ -6,11 +6,11 @@ from dataclasses import dataclass
 import json
 from typing import Any, Iterable, Mapping, Optional
 
+from app.candidate_dossier import FocusPacket
 from app.domain.workspace_directory import (
     WorkspaceDirectory,
     WorkspaceDirectoryBuilder,
 )
-from app.services.focus_packet import DetailLoader, FocusPacket, FocusPacketService
 
 
 @dataclass(frozen=True)
@@ -46,10 +46,8 @@ class WorkspaceContextAssembler:
     def __init__(
         self,
         directory_builder: Optional[WorkspaceDirectoryBuilder] = None,
-        focus_service: Optional[FocusPacketService] = None,
     ) -> None:
         self.directory_builder = directory_builder or WorkspaceDirectoryBuilder()
-        self.focus_service = focus_service or FocusPacketService()
 
     def build_directory(
         self,
@@ -57,31 +55,3 @@ class WorkspaceContextAssembler:
         statistics: Optional[Mapping[str, Any]] = None,
     ) -> WorkspaceDirectory:
         return self.directory_builder.build(candidates, statistics)
-
-    def build_turn_context(
-        self,
-        candidates: Iterable[Any],
-        statistics: Optional[Mapping[str, Any]] = None,
-        *,
-        detail_loader: Optional[DetailLoader] = None,
-        at_reference: Optional[str] = None,
-        selected_candidate_id: Optional[str] = None,
-        autonomous_candidate_id: Optional[str] = None,
-    ) -> WorkspaceTurnContext:
-        directory = self.build_directory(candidates, statistics)
-        has_focus_request = any(
-            value is not None
-            for value in (at_reference, selected_candidate_id, autonomous_candidate_id)
-        )
-        if not has_focus_request:
-            return WorkspaceTurnContext(directory=directory)
-        if detail_loader is None:
-            raise ValueError("a detail_loader is required when focus is requested")
-        focus_packet = self.focus_service.resolve(
-            directory,
-            detail_loader,
-            at_reference=at_reference,
-            selected_candidate_id=selected_candidate_id,
-            autonomous_candidate_id=autonomous_candidate_id,
-        )
-        return WorkspaceTurnContext(directory=directory, focus_packet=focus_packet)

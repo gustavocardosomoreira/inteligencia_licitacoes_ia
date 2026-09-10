@@ -25,6 +25,7 @@ class ResourceKind(str, Enum):
     CONTRATO_ENTITIES = "contrato_entities"
     ATA_FILES = "ata_files"
     CONTRATO_FILES = "contrato_files"
+    ARCHIVE_MANIFEST = "archive_manifest"
 
 
 class ResourceState(str, Enum):

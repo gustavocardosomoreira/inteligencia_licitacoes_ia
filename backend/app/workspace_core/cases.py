@@ -151,6 +151,70 @@ class WorkspaceLifecycleCases(_ScopedCases):
         )
         return self._service.get_candidate(db, workspace_id, candidate_id)
 
+    def candidate_read_snapshot(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> Optional[dict[str, Any]]:
+        """Return the detached Workspace-owned facts used by focused candidate reads."""
+        self._authorize(
+            context,
+            action="workspace.candidate.read",
+            workspace_id=workspace_id,
+            resource_kind="candidate",
+            resource_id=str(candidate_id),
+        )
+        workspace = self._service.get_workspace(db, workspace_id)
+        candidate = self._service.get_candidate(db, workspace_id, candidate_id)
+        if workspace is None or candidate is None:
+            return None
+
+        revision_id = self._referentials.active_revision_id(db, workspace_id)
+        revision = (
+            self._referentials.get_revision(db, workspace_id, revision_id)
+            if revision_id is not None
+            else None
+        )
+        return {
+            "workspace_id": workspace_id,
+            "candidate_id": candidate.id,
+            "numero_controle_pncp": candidate.numero_controle_pncp,
+            "title": candidate.title,
+            "description": candidate.description,
+            "orgao_nome": candidate.orgao_nome,
+            "uf": candidate.uf,
+            "data_publicacao": candidate.data_publicacao,
+            "data_encerramento_proposta": candidate.data_encerramento_proposta,
+            "tipo_documento": candidate.tipo_documento,
+            "situacao": candidate.situacao,
+            "valor_estimado": candidate.valor_estimado,
+            "valor_homologado": candidate.valor_homologado,
+            "sigiloso": candidate.sigiloso,
+            "tem_resultado": candidate.tem_resultado,
+            "metadata_json": candidate.metadata_json,
+            "arquivos_json": candidate.arquivos_json,
+            "atas_json": candidate.atas_json,
+            "contratos_json": candidate.contratos_json,
+            "extracoes_json": getattr(candidate, "extracoes_json", None),
+            "analise_profunda_json": candidate.analise_profunda_json,
+            "active_capability": str(workspace.modo_operacao or "pesquisa_precos"),
+            "active_referential_revision": (
+                str(revision_id) if revision_id is not None else None
+            ),
+            "referential": (
+                {
+                    "revision_id": revision.revision_id,
+                    "descricao_necessidade": revision.descricao_necessidade,
+                    "criterios_json": revision.criterios_json,
+                }
+                if revision is not None
+                else None
+            ),
+            "experiential_memory_json": workspace.experiential_memory_json,
+        }
+
     def upsert_candidate_discoveries(
         self,
         db: Session,

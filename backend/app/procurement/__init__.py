@@ -1,5 +1,6 @@
 """Shared PNCP procurement acquisition and cache coordination."""
 
+from app.integrations.pncp_enums import PNCPFileSource
 from app.procurement.acquisition import (
     ExecutionClass,
     HydrationResult,
@@ -19,9 +20,11 @@ from app.procurement.documents import (
 from app.procurement.discovery import ProcurementDiscovery
 from app.procurement.identity import DocumentRef
 from app.procurement.files import FileAcquisitionResult, ProcurementFileService
+from app.procurement.archive_manifests import ArchiveIndexPolicy, ProcurementArchiveManifestService
 
 __all__ = [
     "ExecutionClass",
+    "PNCPFileSource",
     "HydrationResult",
     "ProcurementAcquisition",
     "ResourceKind",
@@ -37,4 +40,6 @@ __all__ = [
     "ProcurementDocumentStore",
     "FileAcquisitionResult",
     "ProcurementFileService",
+    "ArchiveIndexPolicy",
+    "ProcurementArchiveManifestService",
 ]
