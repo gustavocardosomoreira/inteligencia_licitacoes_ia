@@ -18,7 +18,7 @@ O objetivo do software é expandir e potencializar a atuação do comprador púb
 1. **Pesquisa de Mercado (Art. 23 da Lei 14.133/2021)**:
    - Ingestão via upload de PDF de Termo de Referência (TR) ou texto descritivo.
    - Derivação automática de 3 queries abrangentes (sinônimos e correlatos) para varredura no PNCP e em Atas de Registro de Preços.
-   - Pré-filtragem via SLM para reordenação e ranking dos resultados (MATCH / PARTIAL / DISCARD).
+   - Descoberta com ordem natural PNCP e quick viability determinística e consultiva. A remoção dos caminhos legados de pré-triagem SLM está especificada na [ADR-014](docs/adr/ADR-014-modular-backend-and-incremental-extraction.md).
    - Análise profunda sequencial com extração de especificações e cálculo estatístico (média, mediana, P25, P75, desvio padrão).
    - Exportação do relatório consolidado em Excel (3 abas), PDF e JSON.
 

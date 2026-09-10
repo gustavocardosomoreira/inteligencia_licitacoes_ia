@@ -15,11 +15,11 @@ and UI-intent rules are canonicalized in
 
 ```mermaid
 flowchart TB
-    subgraph Ingestion ["Phase 1: Ingestão & Pré-filtragem"]
+    subgraph Ingestion ["Phase 1: Descoberta & Ingestão"]
         A["User Search Query / TR Input"] --> B["Quad-Query Expansion Engine"]
         B --> C["PNCP API & Atas RP Ingestion"]
         C --> D["Candidate Pool Ingestion"]
-        D --> G["Recall-first semantic triage<br/>advises ordering; does not irreversibly discard"]
+        D --> G["Deterministic quick viability<br/>advisory metadata; never excludes candidates"]
     end
 
     subgraph SDKAgent ["Phase 2: Agentic Deep Analysis (google.antigravity SDK)"]
