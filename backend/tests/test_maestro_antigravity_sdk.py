@@ -885,8 +885,13 @@ async def test_workspace_runtime_persists_identity_before_yielding_new_sdk_chunk
 
 
 @pytest.mark.asyncio
-async def test_workspace_runtime_reuses_persisted_sdk_identity_after_restart(db_session, monkeypatch):
-    monkeypatch.setattr("app.services.maestro_agent.settings.AGY_STORAGE_DIR", "E:/agy-test-storage")
+async def test_workspace_runtime_reuses_persisted_sdk_identity_after_restart(
+    db_session, monkeypatch, tmp_path
+):
+    storage_root = (tmp_path / "agy-test-storage").resolve()
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(storage_root)
+    )
     ws = Workspace(id="runtime-storage", descricao_necessidade="objeto", criterios_json="{}")
     db_session.add(ws)
     db_session.commit()
