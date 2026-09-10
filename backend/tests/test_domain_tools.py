@@ -1,6 +1,6 @@
 import json
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -195,13 +195,21 @@ def test_obter_detalhes_candidato(db_session):
 
     with patch("app.domain.tools.FileEnrichmentService") as MockEnrichment:
         mock_instance = MockEnrichment.return_value
-        mock_instance.enrich_candidate_files.return_value = arquivos_mock
+        acquisition = MagicMock()
+        acquisition.public_files.return_value = arquivos_mock
+        acquisition.status.return_value = {
+            "state": "stale",
+            "resources": {"contratacao_files": "stale"},
+            "legacy_sources": [],
+            "errors": {"contratacao_files": "refresh unavailable"},
+        }
+        mock_instance.enrich_candidate_files_result.return_value = acquisition
         tools = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-1")}
         details = tools["obter_detalhes_candidato"](candidate_id=cand.id)
 
         # Verify service was called with the candidate
-        mock_instance.enrich_candidate_files.assert_called_once()
-        call_args = mock_instance.enrich_candidate_files.call_args[0][0]
+        mock_instance.enrich_candidate_files_result.assert_called_once()
+        call_args = mock_instance.enrich_candidate_files_result.call_args[0][0]
         assert call_args.id == cand.id
 
     assert "arquivos" in details
@@ -217,6 +225,10 @@ def test_obter_detalhes_candidato(db_session):
     # source field should be present
     assert "source" in doc_4
     assert "source" in doc_16
+    assert details["freshness"]["file_acquisition"]["state"] == "stale"
+    assert details["freshness"]["file_acquisition"]["errors"] == {
+        "contratacao_files": "refresh unavailable"
+    }
 
 
 def test_ler_documento_with_strategy(db_session):

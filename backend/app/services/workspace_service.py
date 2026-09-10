@@ -32,7 +32,13 @@ from app.services.focus_packet import FocusPacketService
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.workspace_context import WorkspaceContextAssembler, WorkspaceTurnContext
 from app.services.candidate_detail import CandidateDetailService
-from app.procurement import ProcurementAcquisition
+from app.services.file_enrichment import FileEnrichmentService
+from app.procurement import (
+    ProcurementAcquisition,
+    ProcurementDocumentService,
+    ProcurementFileService,
+    get_procurement_acquisition,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +53,8 @@ class WorkspaceService:
         decision_service: Optional[CandidateDecisionService] = None,
         context_assembler: Optional[WorkspaceContextAssembler] = None,
         procurement_acquisition: Optional[ProcurementAcquisition] = None,
+        procurement_files: Optional[ProcurementFileService] = None,
+        procurement_documents: Optional[ProcurementDocumentService] = None,
         candidate_detail_service: Optional[CandidateDetailService] = None,
     ):
         self._ingestion_service = ingestion_service
@@ -58,9 +66,12 @@ class WorkspaceService:
                 archive_manifest_loader=self._load_archive_manifests
             )
         )
+        acquisition = procurement_acquisition or get_procurement_acquisition()
         self._candidate_detail_service = candidate_detail_service or CandidateDetailService(
-            procurement=procurement_acquisition
+            procurement=acquisition
         )
+        self._procurement_files = procurement_files or ProcurementFileService(acquisition)
+        self._procurement_documents = procurement_documents or ProcurementDocumentService()
         self._embedding_provider = None
         self._ranking_engine = None
 
@@ -201,7 +212,6 @@ class WorkspaceService:
         """
         if candidate is None:
             return []
-        ingestion = self.get_ingestion_service(db)
         manifests: list[Dict[str, Any]] = []
         for index, raw_item in enumerate(files):
             if not isinstance(raw_item, Mapping):
@@ -224,11 +234,12 @@ class WorkspaceService:
                 or "archive"
             )
             document_id = (
-                item.get("id")
+                item.get("pncp_document_id")
                 or item.get("sequencial_documento")
                 or item.get("sequencialDocumento")
                 or item.get("document_id")
                 or item.get("idDocumento")
+                or item.get("id")
             )
             if document_id is None:
                 item["cache_state"] = "deferred"
@@ -244,12 +255,14 @@ class WorkspaceService:
             source_type = self._canonical_source_type(item.get("source_type"))
             item["source_type"] = source_type
             try:
-                local_path = ingestion.download_e_armazenar_arquivo(
-                    numero_controle_pncp=candidate.numero_controle_pncp,
-                    id_documento=int(document_id),
-                    nome_arquivo=str(source_name),
-                    url_direta=url,
-                    source_type=source_type,
+                ref_item = dict(item)
+                ref_item.setdefault("name", str(source_name))
+                ref_item["url"] = url
+                local_path = self._procurement_documents.materialize(
+                    db,
+                    self._procurement_files.document_ref(
+                        candidate.numero_controle_pncp, ref_item
+                    ),
                 )
             except Exception as exc:
                 logger.warning(
@@ -378,7 +391,7 @@ class WorkspaceService:
             # File/archive manifests are focused detail. Fetch their metadata
             # only here, never while assembling the all-candidate directory.
             detail = self.get_candidate_detail(
-                db, workspace_id, numeric_id, fetch_files=True
+                db, workspace_id, numeric_id, fetch_files=False
             )
             if detail is None:
                 raise KeyError(f"candidate reference not found: {candidate_id}")
@@ -390,43 +403,13 @@ class WorkspaceService:
             metadata = detail.get("metadata")
             metadata = metadata if isinstance(metadata, dict) else {}
             items = metadata.get("itens", metadata.get("items", []))
-            files = detail.get("arquivos", detail.get("files", []))
-            if not isinstance(files, list):
-                files = []
-            if not files and candidate is not None:
-                files = self._cached_records(
-                    getattr(candidate, "arquivos_json", None),
-                    ("files", "arquivos", "documents"),
-                ) or []
-            for source_name, source_type in (
-                ("atas_json", "ata"),
-                ("contratos_json", "contrato"),
-            ):
-                files.extend(
-                    [
-                        {**record, "source_type": source_type}
-                        if isinstance(record, Mapping)
-                        else record
-                        for record in (
-                            self._cached_records(
-                                getattr(candidate, source_name, None),
-                                ("files", "arquivos", "documents"),
-                            )
-                            or []
-                        )
-                    ]
-                )
-            files = [
-                {
-                    **record,
-                    "source_type": self._canonical_source_type(
-                        record.get("source_type", "contratacao")
-                    ),
-                }
-                if isinstance(record, Mapping)
-                else record
-                for record in files
-            ]
+            if candidate is None:
+                raise KeyError(f"candidate reference not found: {candidate_id}")
+            file_result = FileEnrichmentService(
+                procurement_files=self._procurement_files,
+                db=db,
+            ).enrich_candidate_files_result(candidate)
+            files = file_result.files
             extractions = self._cached_extractions(candidate, detail, metadata)
             loaded: Dict[str, Any] = {
                 "candidate": detail.get("candidate", {}),
@@ -437,6 +420,7 @@ class WorkspaceService:
                 "freshness": {
                     "metadata": candidate.metadata_fetched_at if candidate else None,
                     "files": candidate.arquivos_fetched_at if candidate else None,
+                    "file_acquisition": file_result.status(),
                 },
             }
             state = states.get(numeric_id)
@@ -466,6 +450,7 @@ class WorkspaceService:
             remote_archives = self._materialize_remote_archive_manifests(
                 db, candidate, files
             )
+            loaded["files"] = file_result.focus_files()
             loaded["archive_manifest"] = self._combine_archive_manifests(
                 local_archives, remote_archives
             )
@@ -1955,7 +1940,6 @@ class WorkspaceService:
         if not candidates:
             return None
 
-        ingestion_svc = self.get_ingestion_service(db)
         zip_buffer = io.BytesIO()
 
         downloaded_count = 0
@@ -1975,15 +1959,14 @@ class WorkspaceService:
                         continue
                     nome_raw = arq.get("titulo") or arq.get("tipo_documento_nome") or f"doc_{doc_id}.pdf"
                     safe_filename = re.sub(r'[^a-zA-Z0-9_.-]', '_', str(nome_raw))
-                    url_direta = arq.get("url")
-
                     start_dl = time.time()
-                    file_path = ingestion_svc.download_e_armazenar_arquivo(
-                        numero_controle_pncp=cand.numero_controle_pncp,
-                        id_documento=doc_id,
-                        nome_arquivo=safe_filename,
-                        url_direta=url_direta
-                    )
+                    try:
+                        ref = self._procurement_files.resolve_document_ref(
+                            cand.numero_controle_pncp, arquivos, doc_id
+                        )
+                    except ValueError:
+                        continue
+                    file_path = self._procurement_documents.materialize(db, ref)
                     dl_elapsed = time.time() - start_dl
 
                     if file_path and os.path.exists(file_path):
@@ -2023,7 +2006,6 @@ class WorkspaceService:
         if not arquivos:
             return None
 
-        ingestion_svc = self.get_ingestion_service(db)
         zip_buffer = io.BytesIO()
 
         safe_pncp = re.sub(r'[^a-zA-Z0-9_-]', '_', cand["numero_controle_pncp"])
@@ -2036,15 +2018,14 @@ class WorkspaceService:
                     continue
                 nome_raw = arq.get("titulo") or arq.get("tipo_documento_nome") or f"doc_{doc_id}.pdf"
                 safe_filename = re.sub(r'[^a-zA-Z0-9_.-]', '_', str(nome_raw))
-                url_direta = arq.get("url")
-
                 start_dl = time.time()
-                file_path = ingestion_svc.download_e_armazenar_arquivo(
-                    numero_controle_pncp=cand["numero_controle_pncp"],
-                    id_documento=doc_id,
-                    nome_arquivo=safe_filename,
-                    url_direta=url_direta
-                )
+                try:
+                    ref = self._procurement_files.resolve_document_ref(
+                        cand["numero_controle_pncp"], arquivos, doc_id
+                    )
+                except ValueError:
+                    continue
+                file_path = self._procurement_documents.materialize(db, ref)
                 dl_elapsed = time.time() - start_dl
 
                 if file_path and os.path.exists(file_path):

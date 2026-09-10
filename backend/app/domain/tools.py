@@ -148,7 +148,13 @@ from app.services.ingestion import IngestionService
 from app.services.pdf_extraction import extrair_texto_pdf
 from app.domain.pncp_enums import get_tipo_documento_nome
 from app.integrations.pncp import PNCPClient
-from app.integrations.pncp_enums import CompositeFileId
+from app.procurement import (
+    PNCPDocumentTransport,
+    ProcurementAcquisition,
+    ProcurementDocumentService,
+    ProcurementFileService,
+)
+from app.procurement.transport import PNCPMetadataTransport
 from app.services.file_enrichment import FileEnrichmentService
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.candidate_decision_service import CandidateDecisionService
@@ -174,10 +180,18 @@ def create_domain_tools(
     llm = router_llm
     pncp_client = PNCPClient()
     ingestion_svc = IngestionService(db_session=db, pncp_client=pncp_client)
-    file_enrichment_svc = FileEnrichmentService(pncp_client=pncp_client, db=db)
+    procurement_acquisition = ProcurementAcquisition(PNCPMetadataTransport(pncp_client))
+    procurement_files = ProcurementFileService(procurement_acquisition)
+    procurement_documents = ProcurementDocumentService(
+        transport=PNCPDocumentTransport(pncp_client)
+    )
+    file_enrichment_svc = FileEnrichmentService(
+        procurement_files=procurement_files,
+        db=db,
+    )
     price_evidence_svc = PriceEvidenceService()
     decision_svc = CandidateDecisionService()
-    document_extraction_cache: Dict[tuple[int, str, int, str], Dict[str, Any]] = {}
+    document_extraction_cache: Dict[tuple[int, str, str], Dict[str, Any]] = {}
 
     memory_categories = {
         "especificacao",
@@ -385,7 +399,7 @@ def create_domain_tools(
             return {"erro": f"Candidato {candidate_id} não encontrado neste workspace."}
 
         # Delegate enrichment to FileEnrichmentService
-        arquivos_decorados = file_enrichment_svc.enrich_candidate_files(cand)
+        file_result = file_enrichment_svc.enrich_candidate_files_result(cand)
 
         return {
             "id": cand.id,
@@ -396,36 +410,14 @@ def create_domain_tools(
             "uf": cand.uf,
             "valor_estimado": cand.valor_estimado,
             "valor_homologado": cand.valor_homologado,
-            "arquivos": arquivos_decorados,
+            "arquivos": file_result.public_files(),
+            "freshness": _json_safe({
+                "files": cand.arquivos_fetched_at,
+                "file_acquisition": file_result.status(),
+            }),
             "analise_profunda_json": cand.analise_profunda_json
         }
 
-
-    # CompositeFileId from pncp_enums handles prefix→source_type mapping
-
-    def _parse_composite_file_id(arquivo: Union[str, int]) -> tuple[Optional[str], Optional[int]]:
-        """Parse a composite file ID string like 'ata__101' into (source_type, pncp_id).
-
-        Uses CompositeFileId.from_str for deterministic parsing.
-
-        Returns (None, arquivo_int) for plain integer IDs (legacy compat).
-        Raises ValueError for malformed composite IDs.
-        """
-        if isinstance(arquivo, int):
-            return None, arquivo
-
-        try:
-            cfid = CompositeFileId.from_str(arquivo)
-            return cfid.source.value, cfid.pncp_id
-        except ValueError:
-            # Not a composite string — try legacy plain integer string
-            try:
-                return None, int(str(arquivo))
-            except (ValueError, TypeError):
-                raise ValueError(
-                    f"Invalid arquivo format: '{arquivo}'. "
-                    "Expected 'source__id' (e.g., 'ata__101') or integer."
-                )
 
     def ler_documento(
         candidate_id: Union[int, List[int]],
@@ -453,6 +445,9 @@ def create_domain_tools(
             candidate_id: int
             numero_controle_pncp: str
             source_type: str
+            source_identity: str
+            source_entity_id: Optional[str]
+            source_document_name: Optional[str]
             file_id: int
             texto: str
             paginas_processadas: int
@@ -471,78 +466,36 @@ def create_domain_tools(
         if not cand:
             return {"status": "erro", "erro": f"Candidato {cand_id} não encontrado."}
 
-        # Parse composite file ID
-        source_type = "contratacao"
-        file_id: Optional[int] = None
+        file_result = file_enrichment_svc.enrich_candidate_files_result(cand)
+        files = file_result.files if isinstance(file_result.files, list) else []
+        document_ref = None
         if arquivo is not None:
             try:
-                source_type, file_id = _parse_composite_file_id(arquivo)
+                document_ref = procurement_files.resolve_document_ref(
+                    cand.numero_controle_pncp, files, arquivo
+                )
             except ValueError as e:
                 return {"status": "erro", "erro": str(e)}
-            if file_id is None:
-                return {"status": "erro", "erro": f"Arquivo '{arquivo}' não encontrado ou formato inválido."}
-            if source_type is None:
-                source_type = "contratacao"
-        else:
-            # Default: first available file from enrichment cache
-            cache_col = {
-                "contratacao": "arquivos_json",
-                "ata": "atas_json",
-                "contrato": "contratos_json",
-            }
-            # Try contratacao first
-            raw_cache = getattr(cand, "arquivos_json", None)
-            if not raw_cache:
-                try:
-                    arquivos = pncp_client.listar_arquivos(cand.numero_controle_pncp, source_type="contratacao")
-                    if arquivos:
-                        cand.arquivos_json = json.dumps(arquivos, ensure_ascii=False)
-                        db.commit()
-                        raw_cache = cand.arquivos_json
-                except Exception as e:
-                    logger.warning(f"Lazy enrichment falhou para fallback contratacao: {e}")
-            if raw_cache:
-                try:
-                    files = json.loads(raw_cache) if isinstance(raw_cache, str) else raw_cache
-                    if files and isinstance(files, list) and len(files) > 0:
-                        file_id = files[0].get("id") or files[0].get("id_documento")
-                        source_type = "contratacao"
-                except (json.JSONDecodeError, TypeError):
-                    pass
-
-            if file_id is None:
-                return {"status": "erro", "erro": f"Nenhum arquivo disponível para candidato {cand_id}. Use obter_detalhes_candidato para listar arquivos."}
-
-        # Lazy enrichment: fetch cache if empty
-        cache_attr = {
-            "contratacao": "arquivos_json",
-            "ata": "atas_json",
-            "contrato": "contratos_json",
-        }.get(source_type, "arquivos_json")
-
-        raw_cache = getattr(cand, cache_attr, None)
-        if not raw_cache:
+        elif files:
             try:
-                if source_type == "contratacao":
-                    arquivos = pncp_client.listar_arquivos(cand.numero_controle_pncp, source_type="contratacao")
-                elif source_type == "ata":
-                    arquivos = pncp_client.listar_arquivos(cand.numero_controle_pncp, source_type="ata")
-                elif source_type == "contrato":
-                    arquivos = pncp_client.listar_arquivos(cand.numero_controle_pncp, source_type="contrato")
-                else:
-                    arquivos = []
+                document_ref = procurement_files.document_ref(
+                    cand.numero_controle_pncp, files[0]
+                )
+            except ValueError:
+                document_ref = None
 
-                if arquivos:
-                    setattr(cand, cache_attr, json.dumps(arquivos, ensure_ascii=False))
-                    db.commit()
-            except Exception as e:
-                logger.warning(f"Lazy enrichment falhou para {source_type}: {e}")
+        if document_ref is None:
+            return {"status": "erro", "erro": f"Nenhum arquivo disponível para candidato {cand_id}. Use obter_detalhes_candidato para listar arquivos."}
 
-        # Download PDF via ingestion service
+        source_type = document_ref.source_type
+        file_id = document_ref.document_id
+
+        # Download through the Procurement document interface. The actual PNCP
+        # entity identity is retained for ata/contrato attachments.
         try:
-            file_path = ingestion_svc.download_e_armazenar_arquivo(
-                cand.numero_controle_pncp, file_id,
-                source_type=source_type
+            file_path = procurement_documents.materialize(
+                db,
+                document_ref,
             )
         except Exception as e:
             return {"status": "erro", "erro": f"Erro ao baixar arquivo {file_id} ({source_type}): {e}"}
@@ -555,7 +508,7 @@ def create_domain_tools(
         # for one turn, so repeated reads of the exact local document can reuse
         # the extraction work without introducing persistent cross-turn state.
         from app.services.pdf_extraction import extrair_de_arquivo
-        extraction_key = (cand_id, source_type, file_id, file_path)
+        extraction_key = (cand_id, document_ref.source_identity, file_path)
         extraction = document_extraction_cache.get(extraction_key)
         if extraction is None:
             extraction = extrair_de_arquivo(file_path)
@@ -571,13 +524,16 @@ def create_domain_tools(
         # Persist raw text
         raw_path = None
         if verificacao["ok"]:
-            raw_path = _persist_raw_text(cand.numero_controle_pncp, file_id, texto)
+            raw_path = _persist_raw_text(document_ref, texto)
 
         # Build DocumentBundle
         bundle = DocumentBundle(
             candidate_id=cand_id,
             numero_controle_pncp=cand.numero_controle_pncp,
             source_type=source_type,
+            source_identity=document_ref.source_identity,
+            source_entity_id=document_ref.source_entity_id,
+            source_document_name=document_ref.name,
             file_id=file_id,
             texto=texto,
             paginas_processadas=paginas,
@@ -609,15 +565,26 @@ def create_domain_tools(
             pass
         return {"ok": True, "reason": None}
 
-    def _persist_raw_text(numero_controle_pncp: str, file_id: int, texto: str) -> Optional[str]:
-        """Persiste texto extraído em storage/downloads/{ncp}/extracted/{file_id}.txt"""
-        safe_pncp = __import__('re').sub(r'[^a-zA-Z0-9_-]', '_', numero_controle_pncp)
+    def _persist_raw_text(document_ref, texto: str) -> Optional[str]:
+        """Persist extracted text without colliding related attachment IDs."""
+        import hashlib
+
+        safe_pncp = __import__('re').sub(
+            r'[^a-zA-Z0-9_-]', '_', document_ref.numero_controle_pncp
+        )
+        parent_token = hashlib.sha1(
+            document_ref.materialization_ncp.encode("utf-8")
+        ).hexdigest()[:10]
+        filename = (
+            f"{document_ref.source.name}_{parent_token}_"
+            f"{document_ref.document_id}.txt"
+        )
         extracted_dir = os.path.join(
             os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
             "storage", "downloads", safe_pncp, "extracted"
         )
         os.makedirs(extracted_dir, exist_ok=True)
-        txt_path = os.path.join(extracted_dir, f"{file_id}.txt")
+        txt_path = os.path.join(extracted_dir, filename)
         try:
             with open(txt_path, "w", encoding="utf-8") as f:
                 f.write(texto)
@@ -689,6 +656,9 @@ def create_domain_tools(
             "metodo_extracao": bundle.metodo_extracao,
             "arquivo_id": bundle.file_id,
             "source_type": bundle.source_type,
+            "source_identity": bundle.source_identity,
+            "source_entity_id": bundle.source_entity_id,
+            "source_document_name": bundle.source_document_name,
             "file_path": bundle.raw_text_path,
             "raw_text_path": bundle.raw_text_path,
             "pdf_path": bundle.pdf_path,
@@ -1141,41 +1111,6 @@ def create_domain_tools(
             "next_action": "extract_and_assess_source_documents",
             "errors": errors,
         }
-    def _source_document_metadata(
-        candidate: WorkspaceCandidate,
-        source_type: Optional[str],
-        file_id: Optional[Any],
-    ) -> tuple[str, Optional[str]]:
-        """Return a stable evidence identity and cached document name."""
-        normalized_source = str(source_type or "contratacao").strip().lower()
-        normalized_file_id = str(file_id).strip() if file_id is not None else "candidate"
-        source_identity = (
-            f"pncp:{candidate.numero_controle_pncp}:"
-            f"{normalized_source}:{normalized_file_id}"
-        )
-        cache_attr = {
-            "contratacao": "arquivos_json",
-            "ata": "atas_json",
-            "contrato": "contratos_json",
-        }.get(normalized_source, "arquivos_json")
-        raw_cache = getattr(candidate, cache_attr, None)
-        if not raw_cache:
-            return source_identity, None
-        try:
-            documents = json.loads(raw_cache) if isinstance(raw_cache, str) else raw_cache
-        except (TypeError, json.JSONDecodeError):
-            return source_identity, None
-        if not isinstance(documents, list):
-            return source_identity, None
-        for document in documents:
-            if not isinstance(document, dict):
-                continue
-            document_id = document.get("id", document.get("id_documento"))
-            if str(document_id) == normalized_file_id:
-                name = document.get("titulo") or document.get("nome") or document.get("title")
-                return source_identity, str(name) if name else None
-        return source_identity, None
-
     def _persist_extracted_observations(
         candidate: WorkspaceCandidate,
         leitura: Dict[str, Any],
@@ -1190,9 +1125,12 @@ def create_domain_tools(
             return [], ["price_basis explícito é obrigatório para persistir observações."]
         if not referential_revision:
             return [], ["referential_revision confirmado é obrigatório para persistir observações."]
-        source_identity, source_name = _source_document_metadata(
-            candidate, leitura.get("source_type"), leitura.get("arquivo_id")
-        )
+        source_identity = leitura.get("source_identity")
+        if not source_identity:
+            return [], [
+                "Identidade canônica do documento ausente; observações não persistidas."
+            ]
+        source_name = leitura.get("source_document_name")
         observations: List[Dict[str, Any]] = []
         for index, item in enumerate(itens):
             if not item.get("verificado"):
@@ -1268,8 +1206,9 @@ def create_domain_tools(
             return resultado_leitura
             
         extraction_key = (
-            candidate_id, resultado_leitura.get("source_type"),
-            resultado_leitura.get("arquivo_id"), resultado_leitura.get("pdf_path"),
+            candidate_id,
+            resultado_leitura.get("source_identity"),
+            resultado_leitura.get("pdf_path"),
         )
         extraction = document_extraction_cache.get(extraction_key, resultado_leitura)
         texto_pdf = extraction.get("texto", "")

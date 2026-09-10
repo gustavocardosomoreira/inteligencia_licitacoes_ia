@@ -1,16 +1,30 @@
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from app.integrations.pncp import PNCPClient, parse_numero_controle_pncp
 from app.procurement.acquisition import ResourceKind, ResourceRef
 
 
+_default_pncp_client: PNCPClient | None = None
+_default_client_lock = threading.Lock()
+
+
+def get_procurement_pncp_client() -> PNCPClient:
+    """Shared default PNCP client so every Procurement remote call honors one cooldown."""
+    global _default_pncp_client
+    with _default_client_lock:
+        if _default_pncp_client is None:
+            _default_pncp_client = PNCPClient()
+        return _default_pncp_client
+
+
 class PNCPMetadataTransport:
     """Remote-only Procurement adapter. It never reads or writes local cache state."""
 
     def __init__(self, client: PNCPClient | None = None):
-        self._client = client or PNCPClient()
+        self._client = client or get_procurement_pncp_client()
 
     def fetch(self, numero_controle_pncp: str, ref: ResourceRef) -> Any:
         if ref.kind == ResourceKind.METADATA:

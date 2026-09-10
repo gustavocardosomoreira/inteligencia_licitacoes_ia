@@ -10,6 +10,13 @@ from app.procurement.acquisition import (
     ResourceState,
     get_procurement_acquisition,
 )
+from app.procurement.documents import (
+    PNCPDocumentTransport,
+    ProcurementDocumentService,
+    ProcurementDocumentStore,
+)
+from app.procurement.identity import DocumentRef
+from app.procurement.files import FileAcquisitionResult, ProcurementFileService
 
 __all__ = [
     "ExecutionClass",
@@ -20,4 +27,10 @@ __all__ = [
     "ResourceResult",
     "ResourceState",
     "get_procurement_acquisition",
+    "DocumentRef",
+    "PNCPDocumentTransport",
+    "ProcurementDocumentService",
+    "ProcurementDocumentStore",
+    "FileAcquisitionResult",
+    "ProcurementFileService",
 ]

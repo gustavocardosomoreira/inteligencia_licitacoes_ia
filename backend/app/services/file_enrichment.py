@@ -1,14 +1,4 @@
-"""
-FileEnrichmentService — deep module for unified file enrichment.
-
-Single responsibility: given a WorkspaceCandidate, return a merged,
-deduplicated list of all files (edital, atas, contratos) annotated with
-tipo_documento_nome.
-
-Design decisions:
-- ADR-001: Returns raw data with tipo_documento_nome — no agent-specific flags.
-- ADR-002: Uses pncp_enums.get_tipo_documento_nome() for enum resolution.
-"""
+"""Compatibility facade for Procurement-owned candidate file acquisition."""
 
 from __future__ import annotations
 
@@ -18,160 +8,156 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
-from app.integrations.pncp import PNCPClient, parse_numero_controle_pncp
-from app.integrations.pncp_enums import PNCPFileSource, get_tipo_documento_nome
+from app.integrations.pncp_enums import PNCPFileSource
+from app.procurement import (
+    ExecutionClass,
+    FileAcquisitionResult,
+    ProcurementAcquisition,
+    ProcurementFileService,
+    ResourceKind,
+)
+from app.procurement.transport import PNCPMetadataTransport
 
 
 class FileEnrichmentService:
-    """Unified file enrichment for workspace candidates.
+    """Legacy response projection over the deep Procurement file interface."""
 
-    Hides cache check, PNCP fallback, merge, and tipo_documento_nome
-    derivation behind a single public method.
-    """
-
-    def __init__(self, pncp_client: PNCPClient, db: Session) -> None:
-        self._pncp = pncp_client
+    def __init__(
+        self,
+        procurement_files: ProcurementFileService | None = None,
+        db: Session | None = None,
+        *,
+        pncp_client=None,
+    ) -> None:
+        if db is None:
+            raise ValueError("FileEnrichmentService requer uma sessão de banco")
+        if procurement_files is None and pncp_client is not None:
+            acquisition = ProcurementAcquisition(PNCPMetadataTransport(pncp_client))
+            procurement_files = ProcurementFileService(acquisition)
+        self._procurement_files = procurement_files or ProcurementFileService()
         self._db = db
 
     def enrich_candidate_files(self, candidate) -> List[Dict[str, Any]]:
-        """Return unified file list for *candidate*, enriched with tipo_documento_nome.
+        """Preserve the historical list response while Procurement owns acquisition."""
+        return self.enrich_candidate_files_result(candidate).public_files()
 
-        1. Reads arquivos_json (edital/TR files)
-        2. Reads atas_json (ata files) — fetches from PNCP if cache empty
-        3. Reads contratos_json (contrato files) — fetches from PNCP if cache empty
-        4. Merges all files into unified list, deduplicates by ``id``
-        5. Annotates each file with ``tipo_documento_nome``
-        """
-        arquivos = self._read_cache(candidate.arquivos_json)
-        atas = self._read_cache(candidate.atas_json)
-        contratos = self._read_cache(candidate.contratos_json)
-
-        # PNCP fallback: fetch atas/contratos when cache is empty
-        if candidate.tem_resultado:
-            atas = self._fetch_and_cache_type(
-                candidate, atas, "atas", source_type="ata"
-            )
-            contratos = self._fetch_and_cache_type(
-                candidate, contratos, "contratos", source_type="contrato"
-            )
-
-        # Merge all three lists with source annotation
-        # Strip agent-internal tags per ADR-001 before merging
-        # Generate composite IDs to prevent collisions across sources
-        all_files = []
-        all_files.extend(self._tag_and_prefix(arquivos, PNCPFileSource.compra))
-        all_files.extend(self._tag_and_prefix(atas, PNCPFileSource.ata))
-        all_files.extend(self._tag_and_prefix(contratos, PNCPFileSource.contrato))
-
-        # Deduplicate by composite id (first occurrence wins)
-        seen_ids: set = set()
-        deduplicated: List[Dict[str, Any]] = []
-        for f in all_files:
-            fid = f.get("id")
-            if fid not in seen_ids:
-                seen_ids.add(fid)
-                deduplicated.append(f)
-
-        # Enrich with tipo_documento_nome
-        for f in deduplicated:
-            f["tipo_documento_nome"] = get_tipo_documento_nome(
-                f.get("tipo_documento_id")
-                if f.get("tipo_documento_id") is not None
-                else f.get("tipoDocumentoId")
-            )
-
-        return deduplicated
-
-    # ------------------------------------------------------------------
-    # Private helpers
-    # ------------------------------------------------------------------
+    def enrich_candidate_files_result(self, candidate) -> FileAcquisitionResult:
+        legacy = self._legacy_files(candidate)
+        result = self._procurement_files.list_files(
+            self._db,
+            candidate.numero_controle_pncp,
+            include_related=bool(candidate.tem_resultado),
+            execution_class=ExecutionClass.FOREGROUND,
+            legacy_files=legacy,
+        )
+        self._project_complete_sources(candidate, result, legacy)
+        return result
 
     @staticmethod
     def _read_cache(raw_json: Optional[str]) -> List[Dict[str, Any]]:
-        """Deserialize a JSON cache column, returning [] on None/empty."""
         if not raw_json:
             return []
         try:
             data = json.loads(raw_json)
-            return data if isinstance(data, list) else []
         except (json.JSONDecodeError, TypeError):
             return []
+        return data if isinstance(data, list) else []
 
-    def _fetch_and_cache_type(
-        self,
-        candidate,
-        cached_files: List[Dict[str, Any]],
-        field_prefix: str,
-        source_type: str,
-    ) -> List[Dict[str, Any]]:
-        """Fetch files from PNCP if cache is empty, write back to DB.
-
-        Args:
-            candidate: The WorkspaceCandidate to fetch for.
-            cached_files: Currently cached file list (may be empty).
-            field_prefix: 'atas' or 'contratos' — maps to *_json and *_fetched_at columns.
-            source_type: PNCP source_type parameter ('ata' or 'contrato').
-        """
-        # Check if cache has data (not None means it was populated, even if empty)
-        json_attr = f"{field_prefix}_json"
-        if getattr(candidate, json_attr) is not None:
-            return cached_files
-
-        cnpj, ano, sequencial = parse_numero_controle_pncp(
-            candidate.numero_controle_pncp
-        )
-        if not all([cnpj, ano, sequencial]):
-            return []
-
-        # Discover parent items (atas or contratos)
-        if source_type == "ata":
-            items_ncp = self._pncp.buscar_atas_por_compra(cnpj, ano, sequencial)
-        else:
-            items_ncp = self._pncp.buscar_contratos_por_compra(
-                cnpj, ano, sequencial
-            )
-        if not items_ncp:
-            # Cache empty result to avoid repeated calls
-            setattr(candidate, json_attr, "[]")
-            setattr(candidate, f"{field_prefix}_fetched_at", datetime.now(timezone.utc))
-            self._db.commit()
-            return []
-
-        # Collect files from all items
-        all_files: List[Dict[str, Any]] = []
-        for item in items_ncp:
-            ncp = item.get("numeroControlePNCP")
-            if ncp:
-                files = self._pncp.listar_arquivos(ncp, source_type=source_type)
-                all_files.extend(files)
-
-        # Always cache (even if empty) to avoid repeated calls
-        setattr(candidate, json_attr, json.dumps(all_files))
-        setattr(candidate, f"{field_prefix}_fetched_at", datetime.now(timezone.utc))
-        self._db.commit()
-
-        return all_files
+    def _legacy_files(self, candidate) -> dict[PNCPFileSource, list[dict[str, Any]]]:
+        legacy: dict[PNCPFileSource, list[dict[str, Any]]] = {}
+        for attr, source in (
+            ("arquivos_json", PNCPFileSource.compra),
+            ("atas_json", PNCPFileSource.ata),
+            ("contratos_json", PNCPFileSource.contrato),
+        ):
+            raw = getattr(candidate, attr, None)
+            if raw is not None:
+                parsed = self._read_cache(raw)
+                if self._procurement_files.is_verified_legacy_projection(
+                    source, parsed
+                ):
+                    legacy[source] = parsed
+        return legacy
 
     @staticmethod
-    def _tag_and_prefix(
-        files: List[Dict[str, Any]], source: PNCPFileSource
-    ) -> List[Dict[str, Any]]:
-        """Annotate a file list with source type and composite IDs.
+    def _source_complete(result: FileAcquisitionResult, source: PNCPFileSource) -> bool:
+        if source == PNCPFileSource.compra:
+            resource = result.resources.get(ResourceKind.CONTRATACAO_FILES.value)
+            return bool(resource and resource.usable)
 
-        Strips agent-internal 'tag' field per ADR-001 before merging.
-        """
-        result = []
-        for f in files:
-            f.pop("tag", None)
-            f["source"] = source.name
-            document_id = f.get("id")
-            if document_id is None:
-                document_id = (
-                    f.get("sequencial_documento")
-                    or f.get("sequencialDocumento")
-                    or f.get("document_id")
-                    or f.get("idDocumento")
+        entity_kind = (
+            ResourceKind.ATA_ENTITIES
+            if source == PNCPFileSource.ata
+            else ResourceKind.CONTRATO_ENTITIES
+        )
+        file_kind = (
+            ResourceKind.ATA_FILES
+            if source == PNCPFileSource.ata
+            else ResourceKind.CONTRATO_FILES
+        )
+        entity_result = result.resources.get(entity_kind.value)
+        if not entity_result or not entity_result.usable:
+            return False
+        file_results = [
+            resource
+            for resource in result.resources.values()
+            if resource.ref.kind == file_kind
+        ]
+        if entity_result.data in (None, []):
+            return True
+        return bool(file_results) and all(resource.usable for resource in file_results)
+
+    @staticmethod
+    def _legacy_projection(
+        result: FileAcquisitionResult, source: PNCPFileSource
+    ) -> list[dict[str, Any]]:
+        projected = []
+        for item in result.files:
+            if item.get("source") != source.name:
+                continue
+            raw = dict(item)
+            document_id = raw.pop("pncp_document_id", None)
+            raw.pop("source", None)
+            raw.pop("source_type", None)
+            if source == PNCPFileSource.compra:
+                raw.pop("source_entity_id", None)
+            raw.pop("tipo_documento_nome", None)
+            raw["id"] = document_id
+            projected.append(raw)
+        return projected
+
+    def _project_complete_sources(
+        self,
+        candidate,
+        result: FileAcquisitionResult,
+        legacy: dict[PNCPFileSource, list[dict[str, Any]]],
+    ) -> None:
+        changed = False
+        for source, attr, fetched_attr in (
+            (PNCPFileSource.compra, "arquivos_json", "arquivos_fetched_at"),
+            (PNCPFileSource.ata, "atas_json", "atas_fetched_at"),
+            (PNCPFileSource.contrato, "contratos_json", "contratos_fetched_at"),
+        ):
+            raw_cache = getattr(candidate, attr, None)
+            has_existing_payload = bool(
+                raw_cache
+                and (
+                    not isinstance(raw_cache, str)
+                    or raw_cache.strip() not in {"", "[]"}
                 )
-            f["id"] = f"{source.name}__{document_id}"
-            result.append(f)
-        return result
+            )
+            if (
+                source in legacy
+                or has_existing_payload
+                or not self._source_complete(result, source)
+            ):
+                continue
+            setattr(
+                candidate,
+                attr,
+                json.dumps(self._legacy_projection(result, source), ensure_ascii=False),
+            )
+            setattr(candidate, fetched_attr, datetime.now(timezone.utc))
+            changed = True
+        if changed:
+            self._db.commit()

@@ -68,10 +68,11 @@ def document_tools(tmp_path, monkeypatch):
     # The public reader persists extracted text beneath its application storage.
     # Remove only this fixture's unique file and now-empty directories.
     output = Path(__file__).parents[1] / "storage" / "downloads" / pncp_id
-    text_file = output / "extracted" / "1.txt"
-    if text_file.exists():
-        text_file.unlink()
-        text_file.parent.rmdir()
+    extracted = output / "extracted"
+    if extracted.exists():
+        for text_file in extracted.glob("*.txt"):
+            text_file.unlink()
+        extracted.rmdir()
         output.rmdir()
 
 
@@ -90,11 +91,20 @@ def test_extraction_uses_the_runtime_router_and_verifies_source_prices(document_
         })}}])
 
     monkeypatch.setattr(litellm, "completion", completion)
-    result = tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
+    result = tools["extrair_tabela_de_precos"](
+        candidate_id=candidate_id,
+        arquivo="compra__1",
+        price_basis="homologated",
+        referential_revision="rev-wave2",
+    )
 
     assert result["status"] == "sucesso"
     assert result["todos_verificados"] is True
     assert result["itens"][0]["valor_unitario"] == 20
+    assert result["observations_created"] == 1
+    assert result["observations"][0]["source_identity"].endswith(":compra:" + result["observations"][0]["source_reference"] + ":1")
+    assert result["observations"][0]["source_document_id"] == "1"
+    assert result["observations"][0]["source_document_name"] == "ata.pdf"
     assert len(provider_calls) == 1
 
 

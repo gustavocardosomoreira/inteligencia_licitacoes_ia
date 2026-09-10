@@ -472,14 +472,16 @@ def test_focus_packet_materializes_remote_archive_and_exposes_deferred_state(tmp
                 }
             ]
 
-        def download_e_armazenar_arquivo(self, **kwargs):
-            assert kwargs["url_direta"] == "https://example.test/anexos.zip"
+    class StubDocuments:
+        def materialize(self, _db, ref):
+            assert ref.url == "https://example.test/anexos.zip"
             return str(archive_path)
 
     ingestion = StubIngestion()
     packet = WorkspaceService(
         ingestion_service=ingestion,
         procurement_acquisition=_ProcurementFromIngestion(ingestion),
+        procurement_documents=StubDocuments(),
     ).build_workspace_turn_context(
         db, workspace.id, selected_candidate_id=candidate.id
     ).focus_packet
@@ -510,6 +512,7 @@ def test_focus_packet_routes_cached_ata_archive_with_source_type_ata(tmp_path):
                     "name": "ata.zip",
                     "url": "https://example.test/ata.zip",
                     "type": "application/zip",
+                    "source_entity_id": "pncp-focus-ata-archive-parent",
                 }
             ]
         ),
@@ -520,6 +523,7 @@ def test_focus_packet_routes_cached_ata_archive_with_source_type_ata(tmp_path):
                     "name": "contrato.zip",
                     "url": "https://example.test/contrato.zip",
                     "type": "application/zip",
+                    "source_entity_id": "pncp-focus-contrato-archive-parent",
                 }
             ]
         ),
@@ -536,20 +540,22 @@ def test_focus_packet_routes_cached_ata_archive_with_source_type_ata(tmp_path):
         def buscar_arquivos_com_cache(self, _pncp):
             return []
 
-        def download_e_armazenar_arquivo(self, **kwargs):
-            calls.append(kwargs)
+    class StubDocuments:
+        def materialize(self, _db, ref):
+            calls.append(ref)
             return str(archive_path)
 
     ingestion = StubIngestion()
     packet = WorkspaceService(
         ingestion_service=ingestion,
         procurement_acquisition=_ProcurementFromIngestion(ingestion),
+        procurement_documents=StubDocuments(),
     ).build_workspace_turn_context(
         db, workspace.id, selected_candidate_id=candidate.id
     ).focus_packet
 
     assert packet is not None
-    assert {call["source_type"] for call in calls} == {"ata", "contrato"}
+    assert {call.source_type for call in calls} == {"ata", "contrato"}
     assert {
         manifest["source_name"] for manifest in packet.archive_manifest["archives"]
     } == {"ata.zip", "contrato.zip"}
@@ -590,20 +596,22 @@ def test_focus_packet_normalizes_unknown_cached_source_type_before_download(tmp_
         def buscar_arquivos_com_cache(self, _pncp):
             return []
 
-        def download_e_armazenar_arquivo(self, **kwargs):
-            calls.append(kwargs)
+    class StubDocuments:
+        def materialize(self, _db, ref):
+            calls.append(ref)
             return str(archive_path)
 
     ingestion = StubIngestion()
     packet = WorkspaceService(
         ingestion_service=ingestion,
         procurement_acquisition=_ProcurementFromIngestion(ingestion),
+        procurement_documents=StubDocuments(),
     ).build_workspace_turn_context(
         db, workspace.id, selected_candidate_id=candidate.id
     ).focus_packet
 
     assert packet is not None
-    assert calls[0]["source_type"] == "contratacao"
+    assert calls[0].source_type == "contratacao"
     assert packet.files[0]["source_type"] == "contratacao"
 
 
