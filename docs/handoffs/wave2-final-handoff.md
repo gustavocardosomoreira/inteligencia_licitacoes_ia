@@ -1,0 +1,141 @@
+# Wave 2 — final post-merge handoff
+
+`updated`: 2026-09-10
+
+This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
+
+## Current repository state
+
+- `main` and `origin/main`: `01c15c5ccf26407e8da1062e28a1e5b121bcb11c` (merge of PR #125).
+- PR #114 integrated Wave 2 into `main`.
+- PR #124 integrated the modular backend refactor (#115-#122).
+- PR #125 fixed the remaining cross-platform CI blocker from #108; #108 is closed.
+- New work should start from current `main`; the Candidate Dossier follow-up is being prepared on `codex/candidate-dossier`.
+
+Wave 2 is already contained in `main`. There is no pending Wave 2 merge.
+
+## Final Wave 2 status
+
+The Wave 2 behavior release gate is complete. The user manually reran the complete in-scope Railway DEV matrix against the final audited product and reported every in-scope case green:
+
+- cases 1–10: green;
+- cases 13–19: green;
+- cases 11–12: deliberately deferred Deep Analysis scope.
+
+The final isolated Chromium validator run for cases 16–19 was GitHub Actions run `34078545038`; all four passed against Railway DEV.
+
+Issues already closed after stabilization include #84, #87, #88, #95, and #110.
+
+## Recommended next order
+
+The post-refactor decision supersedes the earlier sequencing recorded in this handoff:
+
+1. **Candidate Dossier first**, defining and implementing the canonical focused candidate record and the bounded projections consumed by `Focus Packet` and `obter_detalhes_candidato`.
+2. **Choose the next Wave/Deep Analysis step only after Candidate Dossier is complete.** Do not treat the older `#94 -> #97 -> Dossier` ordering as current guidance.
+
+#108 is complete and closed after PR #125.
+
+Future/planned reasoning work remains separate: #109 (synthetic provider compatibility probe), #111 (provider-aware reasoning effort), and #112 (multiple interleaved reasoning spans preserved across tools/reload).
+
+## Settled behavior contract
+
+1. HITL resumes the same live turn. The agent may answer a checkpoint, reason, call a real tool, ask a distinct checkpoint, and continue to one terminal response.
+2. Replaying the exact same HITL question/options in that turn reuses the accepted answer and does not open another modal. A genuinely different question creates a new checkpoint.
+3. Required HITL paths include simple question -> final answer, question A -> real tool -> distinct question B -> final answer, and exact replay of question A without another modal.
+4. Two real calls to the same tool execute twice and create two distinct, ordered, canonical activity entries.
+5. Public activity exposes canonical names and safe child identity only; it must not leak raw provider/tool payloads, secrets, private trajectory IDs, conversation IDs, parent-turn internals, checkpoint internals, or hidden chain-of-thought.
+6. Same-conversation overlap produces a local conflict while the first stream continues; other conversations/workspaces remain independent.
+7. Cancellation persists as `Stopped`, freezes text and elapsed time, survives reload, and creates no empty assistant bubble.
+8. Reload preserves selected conversation, message/activity attribution, terminal state, timer state, and retry behavior.
+9. Loops, `error in input stream`, empty completed turns, durable duplicate answers, shared-session DB errors, stale timers, and cross-conversation/workspace contamination are regressions.
+
+The fixed welcome message is not a durable assistant answer and must be excluded from duplication oracles.
+
+## Validation evidence retained
+
+Final Wave-focused validation before integration:
+
+- backend Wave-focused suite: `137 passed, 5 skipped`;
+- frontend unit suite: `140 passed` across 18 files;
+- frontend production build: passed;
+- frontend lint: zero errors;
+- `git diff --check`: clean;
+- user manual Railway DEV matrix: cases 1–10 and 13–19 green.
+
+The Vitest configuration was tightened so plain `npm test` no longer discovers Playwright E2E files under `frontend/e2e/`.
+
+Integration CI was compared against the old `main` baseline rather than pretending pre-existing failures were introduced by Wave 2:
+
+- old `main` backend CI: `15 failed, 608 passed, 6 skipped`;
+- PR #114 backend CI after the two test-only fixes: `13 failed, 703 passed, 6 skipped`;
+- frontend CI and Docker image build passed;
+- post-merge `main` frontend passed; backend still failed on the same baseline cross-platform/test-environment categories, so the deploy job was skipped.
+
+Those baseline CI failures were tracked by #108. The final remaining `AGY_STORAGE_DIR` portability failure was fixed by PR #125, and #108 is closed.
+
+## Railway evidence and constraints
+
+Historical Wave 2 Railway DEV project/environment:
+
+- project `supportive-delight`: `7c3d5110-4b24-46f5-b80f-dcefd175b915`;
+- environment `dev`: `f2d6e1e7-fc8a-46a8-b0a2-4ab6b316a369`;
+- backend service: `a0583175-4721-4642-b1b8-c3b0213e602b`;
+- frontend service: `fa18b42a-addf-4e80-a680-7fded595f652`;
+- public DEV frontend: `https://frontend-dev-5151.up.railway.app/`.
+
+The original final gate checkpoint had backend deployment `9c1f7c34-cac6-4b1a-8927-f30f8e13f67f` in `SUCCESS` on `e7a2dcc`, with frontend deployment `a4b29b64-4e6e-45a5-b375-9f3a67dcbc00` also `SUCCESS`.
+
+Wave 2 deploys were produced by normal GitHub branch pushes and Railway automatic redeploys. No `railway up`, `railway redeploy`, or `railway restart` was used for the stabilization corrections.
+
+## Consolidated engineering history worth retaining
+
+### Case 10 — checkpoint replay/hydration regression
+
+The backend had already completed the HITL turn, but the frontend adapter reapplied a historical checkpoint when later SSE text arrived. That changed local status back to `checkpoint`, reopened a generic modal, and reload could restore an already-answered checkpoint.
+
+The fix resolved only the accepted checkpoint activity, resumed the local turn, and restored checkpoints on hydration only when their durable turn still had `waiting_for_input`. The resulting Railway case 10 passed, including modal closure after reload.
+
+### Cases 11–12 — document tools and Deep Analysis lessons
+
+Historical document-tool defects found while probing Deep Analysis included:
+
+- RouterLLM fallbacks calling nonexistent `.chat()` instead of `.invoke()` / `AIMessage.content`;
+- `ItensList` fallback validation omitting required `resumo_contextual`;
+- missing `CandidateDecisionState` import in referential revision resolution;
+- `ler_documento(estrategia="auto")` selecting an unimplemented RAG path for PDFs over 20 pages instead of the existing bounded full-context path.
+
+The focused document-tool correction had `59 passed` at its checkpoint and was later incorporated into the Wave development history.
+
+Deep Analysis testing also established several architectural constraints that remain relevant for #94:
+
+- AGY remains owner of orchestration; do not recreate a second top-level deep-analysis orchestrator.
+- Parent/child attribution must use public hooks/trajectory identity rather than private SDK transcripts.
+- `start_subagent` can be accepted by a public hook even when the launch is absent from the normal received-step stream; child attribution therefore cannot depend only on that stream event.
+- Frontend activity identity must include trajectory/child attribution so parent and child updates sharing a step name do not overwrite each other.
+- A green UI/termination test does not prove document-analysis quality. One historical case 11 run completed with a visible child and persisted output while the model's candidate/file claims were still not independently validated. #94 must test attribution and behavior separately from substantive analysis quality.
+- Model rejection via a hook does not remove a tool from the model's available menu. For direct Deep Analysis commands, the parent tool surface was narrowed so document work belongs to the child while the same AGY/RouterLLM loop remains in control.
+
+Cases 11–12 were intentionally removed from the Wave 2 release gate and are the historical basis for #94 rather than unfinished Wave 2 blockers.
+
+### PNCP items/cache regression diagnosis
+
+A historical regression analysis found two backend failure modes worth keeping as regression knowledge:
+
+1. PNCP metadata may return `itens` as a HATEOAS URL/object rather than `List[dict]`. Treating that link as item data caused Pydantic validation failure, prevented `metadata_json` from being cached, and made reopening candidate details look like repeated slow refetching.
+2. Estimated-value calculation treated `meta_obj.itens` elements as objects although they are dictionaries, causing attribute access errors.
+
+When this area is changed again, tests should cover HATEOAS `itens`, actual item enrichment, persisted metadata cache, and dictionary-based estimated-value calculation. Do not blindly reapply the old proposed patch without checking the current code first.
+
+### File-format/runtime caution
+
+`frontend/entrypoint.sh` must remain LF-only. CRLF previously produced `BACKEND_PORT: bad variable name` in Railway.
+
+## Current future queue
+
+- Candidate Dossier — next dedicated feature; canonical focused record plus bounded projections.
+- #94 / #97 — sequencing to be reconsidered after Candidate Dossier is complete.
+- #109 — synthetic RouterLLM/AGY provider compatibility probe.
+- #111 — provider-aware reasoning effort / thinking level.
+- #112 — preserve independently expandable reasoning spans interleaved with tool calls and reload.
+
+Wave 2 itself is complete and merged. Future work should start from current `main`, not from the historical Wave 2 worktrees or deleted case handoffs.
