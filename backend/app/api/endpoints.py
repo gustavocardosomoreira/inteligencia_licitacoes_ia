@@ -13,11 +13,21 @@ from app.db.models import (
     LLMProvider,
     LLMCallLog,
 )
-from app.domain.models import LLMProviderSchema, LLMProviderOrderSchema, LLMToggleSchema
+from app.domain.models import (
+    AGYProviderProbeRequest,
+    LLMProviderSchema,
+    LLMProviderOrderSchema,
+    LLMToggleSchema,
+)
 from app.llm.factory import obter_llm
 from app.llm.circuit_breaker import circuit_breaker
 from app.llm.router import check_model_rate_limit
 from app.services.backup import BackupService
+from app.services.agy_provider_probe import (
+    AGYProviderProbeService,
+    get_agy_provider_probe_service,
+    sanitize_probe_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +106,32 @@ async def testar_router_llm():
         raise HTTPException(
             status_code=502,
             detail=f"Falha no teste do RouterLLM: {exc}",
+        ) from exc
+
+
+@router.post("/config/llm/{provider_id}/agy-probe")
+async def testar_compatibilidade_agy(
+    provider_id: int,
+    payload: AGYProviderProbeRequest,
+    db: Session = Depends(get_db),
+    probe_service: AGYProviderProbeService = Depends(get_agy_provider_probe_service),
+):
+    """Executa um probe AGY efêmero usando exclusivamente o provider selecionado."""
+    provider = db.query(LLMProvider).filter(LLMProvider.id == provider_id).first()
+    if provider is None:
+        raise HTTPException(status_code=404, detail="Provedor de LLM não encontrado")
+
+    try:
+        return await probe_service.run(provider, payload.rounds)
+    except Exception as exc:
+        logger.error(
+            "Falha interna ao executar probe AGY para provider %s (%s)",
+            provider_id,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail=f"Falha ao executar probe AGY: {sanitize_probe_error(exc)}",
         ) from exc
 
 @router.post("/config/llm", response_model=LLMProviderSchema)
