@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
+import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -26,6 +28,9 @@ from app.services.quick_discard import avaliar_descarte_rapido
 
 
 logger = logging.getLogger(__name__)
+_RMTREE_AVOIDS_SYMLINK_ATTACKS = getattr(
+    shutil.rmtree, "avoids_symlink_attacks", False
+)
 
 
 class WorkspaceCoreService:
@@ -72,7 +77,6 @@ class WorkspaceCoreService:
             estimated_value_max=estimated_value_max,
             status="fetching",
             tipo_busca=tipo_busca,
-            auto_triage_enabled=False,
         )
         db.add(workspace)
         db.commit()
@@ -129,7 +133,6 @@ class WorkspaceCoreService:
                     situacao=payload.get("situacao"),
                     es_rank=rank,
                     semantic_similarity=None,
-                    blended_rank=float(rank),
                     embedding_json=None,
                 )
             )
@@ -504,11 +507,11 @@ class WorkspaceCoreService:
             return None
         workspace.criterios_json = json.dumps(new_criterios, ensure_ascii=False)
         workspace.updated_at = datetime.now(timezone.utc)
-        self.rerank_workspace(db, workspace_id)
+        self._ensure_natural_candidate_order(db, workspace_id)
         db.refresh(workspace)
         return workspace
 
-    def rerank_workspace(
+    def _ensure_natural_candidate_order(
         self, db: Session, workspace_id: str
     ) -> List[WorkspaceCandidate]:
         candidates = (
@@ -628,6 +631,8 @@ class WorkspaceCoreService:
         *,
         create_default: bool = True,
     ) -> Optional[WorkspaceConversation]:
+        if conversation_id == "default":
+            conversation_id = None
         if conversation_id is None:
             if create_default:
                 conversation = self.ensure_default_conversation(db, workspace_id)
@@ -918,39 +923,153 @@ class WorkspaceCoreService:
                 return True
         return False
 
+    @staticmethod
+    def _can_pin_directory_fd() -> bool:
+        return all(
+            (
+                hasattr(os, "O_DIRECTORY"),
+                hasattr(os, "O_NOFOLLOW"),
+                os.open in os.supports_dir_fd,
+                os.stat in os.supports_dir_fd,
+                os.unlink in os.supports_dir_fd,
+                _RMTREE_AVOIDS_SYMLINK_ATTACKS,
+            )
+        )
+
+    @staticmethod
+    def _rmtree_onerror(func, path, exc_info) -> None:
+        """Retry read-only removals without allowing cleanup failures to break deletion."""
+        try:
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
+        except Exception as exc:
+            logger.warning(
+                "Failed to remove %s during pinned storage cleanup: %s", path, exc
+            )
+
+    def _remove_pinned_descendant(self, workspace_root: Path, target: Path) -> None:
+        """Remove a contained target relative to a pinned, no-follow workspace fd."""
+        relative_target = target.relative_to(workspace_root)
+        if not relative_target.parts:
+            raise RuntimeError("workspace root must not be removed as a conversation target")
+
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        root_fd = os.open(workspace_root, directory_flags)
+        parent_fd = root_fd
+        try:
+            for component in relative_target.parts[:-1]:
+                before_open = os.stat(
+                    component, dir_fd=parent_fd, follow_symlinks=False
+                )
+                if not stat.S_ISDIR(before_open.st_mode):
+                    raise RuntimeError(f"unsafe non-directory ancestor: {component}")
+                child_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+                if not os.path.samestat(before_open, os.fstat(child_fd)):
+                    os.close(child_fd)
+                    raise RuntimeError(f"ancestor changed while opening: {component}")
+                if parent_fd != root_fd:
+                    os.close(parent_fd)
+                parent_fd = child_fd
+
+            name = relative_target.name
+            target_info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if stat.S_ISLNK(target_info.st_mode) or not stat.S_ISDIR(
+                target_info.st_mode
+            ):
+                os.unlink(name, dir_fd=parent_fd)
+                return
+
+            shutil.rmtree(name, dir_fd=parent_fd, onerror=self._rmtree_onerror)
+        finally:
+            if parent_fd != root_fd:
+                os.close(parent_fd)
+            os.close(root_fd)
+
+    @staticmethod
+    def _remove_revalidated_descendant(workspace_root: Path, target: Path) -> None:
+        """Fail closed when secure descriptor-pinned cleanup is unavailable."""
+        logger.warning(
+            "Skipping AGY storage cleanup for %s under %s: secure directory handles "
+            "with O_NOFOLLOW are unavailable; leaving the target intact to avoid a "
+            "pathname TOCTOU deletion race.",
+            target,
+            workspace_root,
+        )
+
+    def _remove_contained_path(self, workspace_root: Path, target: Path) -> None:
+        if self._can_pin_directory_fd():
+            self._remove_pinned_descendant(workspace_root, target)
+            return
+        self._remove_revalidated_descendant(workspace_root, target)
+
     def _remove_conversation_storage(
         self,
         workspace_id: str,
         conversation_id: str,
         storage_path: Optional[str],
-        *,
-        allow_workspace_root: bool = False,
     ) -> None:
-        target = Path(
+        raw_target = Path(
             storage_path or self._conversation_storage_path(workspace_id, conversation_id)
-        ).resolve()
-        workspace_root = Path(
-            self._default_conversation_storage_path(workspace_id)
-        ).resolve()
-        if target == workspace_root and not allow_workspace_root:
-            logger.info(
-                "Preserving legacy workspace AGY root while other conversations remain: %s",
-                target,
-            )
-            return
-        if target != workspace_root and workspace_root not in target.parents:
+        )
+        try:
+            workspace_root = Path(
+                self._default_conversation_storage_path(workspace_id)
+            ).resolve()
+
+            if raw_target.is_symlink():
+                symlink_parent = raw_target.parent.resolve()
+                if (
+                    symlink_parent != workspace_root
+                    and workspace_root not in symlink_parent.parents
+                ):
+                    logger.warning(
+                        "Skipping unsafe AGY storage cleanup for conversation %s: foreign symlink %s",
+                        conversation_id,
+                        raw_target,
+                    )
+                    return
+                self._remove_contained_path(
+                    workspace_root, symlink_parent / raw_target.name
+                )
+                return
+
+            if not raw_target.exists():
+                return
+
+            target = raw_target.resolve()
+            if target != workspace_root and workspace_root not in target.parents:
+                logger.warning(
+                    "Skipping unsafe AGY storage cleanup for conversation %s: %s",
+                    conversation_id,
+                    target,
+                )
+                return
+
+            if target == workspace_root:
+                logger.info(
+                    "Preserving workspace AGY root while cleaning conversation-owned state: %s",
+                    target,
+                )
+                if target.is_dir():
+                    for asset in (
+                        ".system_generated",
+                        ".scratch",
+                        "trajectory.json",
+                        "trajectory.jsonl",
+                        "checkpoint.sqlite3",
+                    ):
+                        asset_path = target / asset
+                        if asset_path.exists() or asset_path.is_symlink():
+                            self._remove_contained_path(workspace_root, asset_path)
+                return
+
+            self._remove_contained_path(workspace_root, target)
+        except (OSError, RuntimeError) as exc:
             logger.warning(
-                "Skipping unsafe AGY storage cleanup for conversation %s: %s",
+                "Skipping AGY storage cleanup for conversation %s after filesystem race: %s",
                 conversation_id,
-                target,
+                exc,
             )
-            return
-        if not target.exists():
-            return
-        if target.is_dir():
-            shutil.rmtree(target)
-        else:
-            target.unlink()
 
     def delete_conversation(
         self, db: Session, workspace_id: str, conversation_id: str
@@ -972,7 +1091,6 @@ class WorkspaceCoreService:
             )
             .all()
         )
-        was_only = len(conversations) == 1
         was_default = conversations[0].id == conversation.id
         replacement = next(
             (item for item in conversations if item.id != conversation.id), None
@@ -997,7 +1115,6 @@ class WorkspaceCoreService:
             workspace_id,
             deleted_id,
             deleted_storage_path,
-            allow_workspace_root=was_only,
         )
         db.refresh(replacement)
         return {

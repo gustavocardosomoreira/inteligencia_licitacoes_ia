@@ -2,7 +2,7 @@ import requests
 import time
 import re
 import threading
-from typing import List, Dict, Any, Literal, Optional, Tuple, Union
+from typing import Iterator, List, Dict, Any, Literal, Optional, Tuple, Union
 import urllib.parse
 
 PNCP_STATUS_VALUES = frozenset({"todos", "encerradas", "propostas_encerradas", "recebendo_proposta"})
@@ -637,6 +637,57 @@ class PNCPClient:
                 print(f"Erro ao baixar documento {id_documento} de {numero_controle_pncp}: {e}")
 
         return None
+
+    def iterar_arquivo(
+        self,
+        numero_controle_pncp: str,
+        id_documento: Union[str, int],
+        source_type: SourceType = "contratacao",
+        url_direta: Optional[str] = None,
+        chunk_size: int = 64 * 1024,
+    ) -> Iterator[bytes]:
+        """Stream a document response without buffering the full body in memory."""
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be positive")
+
+        targets: List[str] = []
+        if url_direta:
+            targets.append(url_direta)
+
+        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        if cnpj and ano and sequencial:
+            targets.append(
+                self._build_file_url(cnpj, ano, sequencial, source_type, id_documento)
+            )
+
+        if source_type == "contratacao":
+            targets.append(
+                f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}/documentos/"
+                f"{id_documento}/download"
+            )
+
+        seen = set()
+        for url in targets:
+            if url in seen:
+                continue
+            seen.add(url)
+            try:
+                resp = self._request_with_retry(
+                    self.pncp_session, "GET", url, stream=True
+                )
+            except Exception as exc:
+                print(f"Aviso ao abrir download de documento ({url}): {exc}")
+                continue
+            if resp.status_code != 200:
+                resp.close()
+                continue
+            try:
+                for chunk in resp.iter_content(chunk_size=chunk_size):
+                    if chunk:
+                        yield chunk
+            finally:
+                resp.close()
+            return
 
     def buscar_atas_por_compra(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
         """

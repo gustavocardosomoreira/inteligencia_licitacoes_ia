@@ -40,8 +40,8 @@ describe('workspace candidate metadata hydration', () => {
   it('hydrates independent candidate decision dimensions without replacing card data', async () => {
     useWorkspaceStore.setState({
       candidates: [
-        { id: 1, title: 'Mantido', triagem_resultado: 'MATCH' },
-        { id: 2, title: 'Sem projeção', triagem_resultado: null },
+        { id: 1, title: 'Mantido', semantic_triage: 'MATCH' },
+        { id: 2, title: 'Sem projeção', semantic_triage: null },
       ],
     });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
@@ -174,7 +174,6 @@ describe('workspace candidate metadata hydration', () => {
     useWorkspaceStore.setState({
       currentWorkspace: {
         id: 'workspace-1',
-        auto_triage_enabled: true,
         llm_batch_enabled: true,
         llm_batch_size: 10,
       },

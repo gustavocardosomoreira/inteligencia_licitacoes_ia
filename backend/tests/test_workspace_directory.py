@@ -19,10 +19,9 @@ def _candidate(candidate_id: int, **overrides):
         "data_encerramento_proposta": "2026-02-01",
         "valor_estimado": 1000.0,
         "valor_homologado": 900.0,
-        "triagem_resultado": "MATCH",
-        "triagem_justificativa": "Objeto compatível",
-        "user_flag": None,
-        "analise_profunda_status": "completed",
+        "semantic_triage": "MATCH",
+        "user_disposition": None,
+        "analysis_status": "completed",
         "evidence_status": "eligible",
         "es_rank": candidate_id,
         "evidence_count": 2,
@@ -70,7 +69,7 @@ def test_directory_contains_decision_useful_card_fields_without_eager_payloads()
 
 
 def test_directory_preserves_natural_rank_and_aggregates_only_compact_statistics():
-    candidates = [_candidate(2, es_rank=2), _candidate(1, es_rank=1, triagem_resultado=None)]
+    candidates = [_candidate(2, es_rank=2), _candidate(1, es_rank=1, semantic_triage=None)]
 
     directory = WorkspaceDirectoryBuilder().build(candidates)
 

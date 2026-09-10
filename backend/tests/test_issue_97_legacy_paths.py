@@ -21,10 +21,10 @@ def test_domain_tools_do_not_construct_a_legacy_router():
 
     assert "RouterLLM" not in source
 
-    compatibility_source = (
+    compatibility_path = (
         Path(__file__).parents[1] / "app" / "services" / "workspace_agent.py"
-    ).read_text(encoding="utf-8")
-    assert "RouterLLM" not in compatibility_source
+    )
+    assert not compatibility_path.exists()
 
     analysis_source = (
         Path(__file__).parents[1] / "app" / "api" / "analysis_stream.py"

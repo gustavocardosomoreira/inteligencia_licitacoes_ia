@@ -120,6 +120,7 @@ def test_retired_research_workflow_routes_return_gone_without_running_legacy_gra
         client.post("/api/workflow/legacy-thread/feedback", json={"feedback": "mais amplo"}),
         client.post("/api/workflow/legacy-thread/stop"),
         client.post("/api/workflow/legacy-thread/resume"),
+        client.post("/api/workflow/pre-search-counts", json={"objeto": "AWS"}),
     ]
 
     assert {response.status_code for response in responses} == {410}
@@ -138,54 +139,3 @@ def test_retired_pesquisa_inteligente_returns_gone_without_triage(client_with_db
 
     assert response.status_code == 410
     assert response.json()["detail"] == "Pesquisa inteligente legada aposentada"
-
-
-def test_pre_search_counts_com_status(client_with_db):
-    """Garante que POST /workflow/pre-search-counts repassa o campo 'status' ao PNCPClient."""
-    client, _ = client_with_db
-
-    with patch("app.api.endpoints.PNCPClient") as mock_pncp_class:
-        mock_pncp_instance = MagicMock()
-        mock_pncp_instance.buscar_contagem_por_texto.return_value = 10
-        mock_pncp_class.return_value = mock_pncp_instance
-
-        payload = {
-            "objeto": "cimento",
-            "sinonimos": ["argamassa"],
-            "data_inicial": "2026-07-01",
-            "status": "encerradas"
-        }
-        response = client.post("/api/workflow/pre-search-counts", json=payload)
-
-        assert response.status_code == 200
-        data = response.json()
-        assert "counts" in data
-        # Both "cimento" and "argamassa" should be counted
-        assert data["counts"].get("cimento") == 10
-        assert data["counts"].get("argamassa") == 10
-
-        # Verify status was forwarded on every call
-        for call_args in mock_pncp_instance.buscar_contagem_por_texto.call_args_list:
-            assert call_args.kwargs.get("status") == "encerradas"
-
-
-def test_pre_search_counts_default_status(client_with_db):
-    """Garante que status='todos' é usado quando o campo não é enviado."""
-    client, _ = client_with_db
-
-    with patch("app.api.endpoints.PNCPClient") as mock_pncp_class:
-        mock_pncp_instance = MagicMock()
-        mock_pncp_instance.buscar_contagem_por_texto.return_value = 5
-        mock_pncp_class.return_value = mock_pncp_instance
-
-        payload = {
-            "objeto": "papel",
-            "sinonimos": [],
-            "data_inicial": "2026-07-01"
-            # status omitted — should default to 'todos'
-        }
-        response = client.post("/api/workflow/pre-search-counts", json=payload)
-
-        assert response.status_code == 200
-        for call_args in mock_pncp_instance.buscar_contagem_por_texto.call_args_list:
-            assert call_args.kwargs.get("status") == "todos"

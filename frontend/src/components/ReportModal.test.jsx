@@ -14,9 +14,9 @@ describe('ReportModal candidate decision semantics', () => {
       currentWorkspace: { id: 'workspace-1' },
       isReportModalOpen: true,
       candidates: [
-        { id: 1, title: 'Priorizado', user_disposition: 'prioritized', triagem_resultado: 'MATCH' },
-        { id: 2, title: 'Excluído', user_disposition: 'excluded', triagem_resultado: 'MATCH' },
-        { id: 3, title: 'Revisão automática', user_disposition: 'neutral', triagem_resultado: 'DISCARD' },
+        { id: 1, title: 'Priorizado', user_disposition: 'prioritized', semantic_triage: 'MATCH' },
+        { id: 2, title: 'Excluído', user_disposition: 'excluded', semantic_triage: 'MATCH' },
+        { id: 3, title: 'Revisão automática', user_disposition: 'neutral', semantic_triage: 'DISCARD' },
       ],
       fetchReportPreview,
       reportPreviewData: null,

@@ -111,13 +111,15 @@ GitHub: #122 — https://github.com/gustavocardosomoreira/inteligencia_licitacoe
 
 **What it delivers:** The supported app runs solely on the new module interfaces, with no executable legacy pipeline or permanent double architecture.
 
-- [ ] All first-party facade callers have migrated; remove WorkspaceService compatibility implementation and unused pre-triage factories/imports after verifying no remaining caller needs them.
-- [ ] Check every supported endpoint, agent tool and scheduler operation against an explicit migration inventory. Administrative/configuration routes retain their own explicit scope and supported contracts.
-- [ ] Narrow architecture checks reject direct transport/ORM bypasses in application adapters and forbidden dependency cycles; behavioral tests remain the primary acceptance evidence.
-- [ ] Verify no obsolete triage score influences queueing, counts, report samples or UI defaults. Preserve historical data and supported document/RAG workers.
-- [ ] Run applicable full local backend/frontend suites, frontend lint/build and standards/spec review; distinguish pre-existing failures from regressions and fix material review findings.
-- [ ] Commit verified functional milestones on the refactor branch and provide branch/commit, issue, test and review evidence.
-- [ ] Produce a refactor handoff describing the acquisition and scope interfaces available to the later Candidate Dossier spec. Do not write that spec or update the final Wave handoff.
+- [x] All first-party facade callers have migrated; remove WorkspaceService compatibility implementation and unused pre-triage factories/imports after verifying no remaining caller needs them.
+- [x] Check every supported endpoint, agent tool and scheduler operation against an explicit migration inventory. Administrative/configuration routes retain their own explicit scope and supported contracts.
+- [x] Narrow architecture checks reject direct transport/ORM bypasses in application adapters and forbidden dependency cycles; behavioral tests remain the primary acceptance evidence.
+- [x] Verify no obsolete triage score influences queueing, counts, report samples or UI defaults. Preserve historical data and supported document/RAG workers.
+- [x] Run applicable full local backend/frontend suites, frontend lint/build and standards/spec review; distinguish pre-existing failures from regressions and fix material review findings.
+- [x] Commit verified functional milestones on the refactor branch and provide branch/commit, issue, test and review evidence.
+- [x] Produce a refactor handoff describing the acquisition and scope interfaces available to the later Candidate Dossier spec. Do not write that spec or update the final Wave handoff.
+
+Completion evidence: the final backend suite passed with 733 tests and 10 skips; the focused post-review matrix passed with 72 tests. Frontend Vitest passed 140 tests and frontend lint/build completed successfully before the backend-only final review corrections. Alembic has the single head `d2e3f4a5b620`, and `git diff --check` passes. The single #122 Spec/Standards subagent review round was completed and all material findings were corrected; the final #115 integration review was performed directly without additional subagents. Integration commits are `9cc0aac` and `8f4cf75` plus the final evidence/documentation commit.
 
 ## Published graph
 

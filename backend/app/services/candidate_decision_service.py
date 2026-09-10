@@ -556,33 +556,9 @@ class CandidateDecisionService:
         candidate: WorkspaceCandidate,
         state: Optional[CandidateDecisionState],
     ) -> str:
-        """Project documented legacy user actions without trusting machine fields.
-
-        Compatibility is read-only and idempotent: ``applicable`` and
-        ``prioritized`` project to ``prioritized``; ``unapplicable`` and
-        ``excluded`` project to ``excluded``; every other legacy value is
-        neutral. Any explicit canonical disposition takes precedence.
-        """
-        legacy_disposition = {
-            "applicable": "prioritized",
-            "prioritized": "prioritized",
-            "unapplicable": "excluded",
-            "excluded": "excluded",
-        }.get((candidate.user_flag or "").strip().lower(), "neutral")
-        if state is None:
-            return legacy_disposition
-        explicitly_decided = any(
-            getattr(state, field, None) is not None
-            for field in (
-                "disposition_reason",
-                "disposition_actor",
-                "disposition_at",
-                "disposition_referential_revision",
-            )
-        )
-        if state.user_disposition in (None, "neutral") and not explicitly_decided:
-            return legacy_disposition
-        return state.user_disposition or legacy_disposition
+        """Project only the canonical user disposition state."""
+        del candidate
+        return state.user_disposition if state and state.user_disposition else "neutral"
 
     def schedule_candidates(
         self,
@@ -911,8 +887,6 @@ class CandidateDecisionService:
             "valor_estimado": candidate.valor_estimado,
             "valor_homologado": candidate.valor_homologado,
             "semantic_similarity": candidate.semantic_similarity,
-            "triagem_resultado": candidate.triagem_resultado,
-            "triagem_justificativa": candidate.triagem_justificativa,
             "analysis": analysis,
             "es_rank": candidate.es_rank,
         }

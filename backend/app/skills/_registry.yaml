@@ -40,8 +40,3 @@ skills:
     file: notebooklm_analyst.md
     description: Prompt de análise profunda em lote para processamento via Google NotebookLM.
     tier: worker
-
-  - name: workspace_agent
-    file: workspace_agent.md
-    description: Skill de interação natural e Q&A sobre métricas e candidatos do workspace.
-    tier: orchestrator

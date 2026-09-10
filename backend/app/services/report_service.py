@@ -202,6 +202,13 @@ class ReportService:
                 if candidate_id in by_id
             ]
 
+        decision_states = {
+            state.candidate_id: state
+            for state in db.query(CandidateDecisionState)
+            .filter_by(workspace_id=workspace_id)
+            .all()
+        }
+
         # A price observation is the only source eligible for report
         # statistics.  Candidate-level estimates remain visible as explicitly
         # legacy/unverified rows when no observation ledger exists, but are
@@ -386,7 +393,9 @@ class ReportService:
                 "quantidade": qtd,
                 "unidade": unid,
                 "semantic_similarity": cand.semantic_similarity or 0.0,
-                "triagem_resultado": cand.triagem_resultado or "N/A",
+                "semantic_triage": getattr(
+                    decision_states.get(cand.id), "semantic_triage", "unknown"
+                ),
                 "compatibilidade_referencia": analise_data.get("compatibilidade_referencia", "N/A"),
                 "evidence_status": "legacy_unverified",
                 "is_legacy_candidate_value": True,
@@ -401,7 +410,13 @@ class ReportService:
 
             spec_str = "; ".join(specs[:3]) if specs else ""
             citacao_txt = escopo or cand.description or "Sem escopo detalhado"
-            justificativa = (cand.triagem_justificativa or obs or spec_str or "Alinhado ao objeto licitado")
+            state = decision_states.get(cand.id)
+            justificativa = (
+                getattr(state, "semantic_triage_rationale", None)
+                or obs
+                or spec_str
+                or "Alinhado ao objeto licitado"
+            )
 
             evidencia = {
                 "candidate_id": cand.id,
@@ -470,7 +485,7 @@ class ReportService:
                 "quantidade": observation.get("quantity"),
                 "unidade": observation.get("unit"),
                 "semantic_similarity": None,
-                "triagem_resultado": "evidence",
+                "semantic_triage": "evidence",
                 "compatibilidade_referencia": assessment.get("comparability_status", "unassessed"),
                 "price_basis": observation.get("price_basis"),
                 "price_origin": observation.get("price_origin"),
@@ -895,7 +910,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         headers_aba2 = [
             "Nº PNCP / Ata", "Objeto / Título", "Órgão / Ente", "UF",
             "Data Publicação", "Tipo", "Valor Estimado Total", "Preço Unitário",
-            "Qtd", "Unid", "Similaridade (%)", "Status Triagem", "Compatibilidade"
+            "Qtd", "Unid", "Similaridade (%)", "Avaliação Semântica", "Compatibilidade"
         ]
 
         for col_idx, h in enumerate(headers_aba2, 1):
@@ -927,7 +942,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             
             sim_pct = round((item.get("semantic_similarity") or 0.5) * 100, 1)
             ws2.cell(row=row_idx, column=11, value=f"{sim_pct}%").alignment = align_center
-            ws2.cell(row=row_idx, column=12, value=item.get("triagem_resultado")).alignment = align_center
+            ws2.cell(row=row_idx, column=12, value=item.get("semantic_triage")).alignment = align_center
             ws2.cell(row=row_idx, column=13, value=item.get("compatibilidade_referencia")).alignment = align_center
 
             for c in range(1, 14):

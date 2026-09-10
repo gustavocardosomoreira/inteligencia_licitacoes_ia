@@ -16,9 +16,8 @@ from app.procurement import (
     ResourceState,
 )
 from app.procurement.transport import PNCPMetadataTransport
-from app.services.candidate_detail import apply_procurement_hydration
+from app.services.candidate_detail import CandidateDetailService, apply_procurement_hydration
 from app.services.scheduler import MetadataScheduler
-from app.services.workspace_service import WorkspaceService
 
 
 NCP = "00000000000191-1-000001/2026"
@@ -54,7 +53,7 @@ def test_foreground_candidate_detail_uses_metadata_only_procurement_resources():
             ResourceKind.ITEMS.value: _result(ResourceKind.ITEMS, []),
         },
     )
-    service = WorkspaceService(procurement_acquisition=procurement)
+    service = CandidateDetailService(procurement=procurement)
 
     detail = service.get_candidate_detail(db, "ws", candidate.id, fetch_files=False)
 
@@ -141,7 +140,7 @@ def test_verified_empty_deep_cache_does_not_delete_nonempty_legacy_candidate_pro
             ResourceKind.CONTRATACAO_FILES.value: _result(ResourceKind.CONTRATACAO_FILES, []),
         },
     )
-    detail = WorkspaceService(procurement_acquisition=procurement).get_candidate_detail(
+    detail = CandidateDetailService(procurement=procurement).get_candidate_detail(
         db,
         workspace.id,
         candidate.id,

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
-from app.services.workspace_service import WorkspaceService
+from app.services.candidate_detail import CandidateDetailService
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def test_candidate_detail_fetches_files_through_shared_cache_and_records_freshne
             )
         },
     )
-    service = WorkspaceService(ingestion_service=ingestion, procurement_acquisition=procurement)
+    service = CandidateDetailService(procurement=procurement)
 
     detail = service.get_candidate_detail(
         db_session, workspace.id, candidate.id, fetch_files=True
@@ -98,7 +98,7 @@ def test_candidate_detail_projects_homologated_value_from_serialized_metadata(
         },
     )
     ingestion = MagicMock()
-    service = WorkspaceService(ingestion_service=ingestion, procurement_acquisition=procurement)
+    service = CandidateDetailService(procurement=procurement)
 
     detail = service.get_candidate_detail(db_session, workspace.id, candidate.id)
 
@@ -131,7 +131,7 @@ def test_candidate_detail_backfills_projection_from_existing_metadata_cache(
         numero_controle_pncp=candidate.numero_controle_pncp,
         resources={},
     )
-    service = WorkspaceService(ingestion_service=ingestion, procurement_acquisition=procurement)
+    service = CandidateDetailService(procurement=procurement)
 
     detail = service.get_candidate_detail(db_session, workspace.id, candidate.id)
 

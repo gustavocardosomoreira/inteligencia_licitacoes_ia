@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from app.db.workspace_models import WorkspaceCandidate
 from app.integrations.pncp_enums import PNCPFileSource
 from app.procurement import (
     ExecutionClass,
@@ -42,15 +43,27 @@ class FileEnrichmentService:
         return self.enrich_candidate_files_result(candidate).public_files()
 
     def enrich_candidate_files_result(self, candidate) -> FileAcquisitionResult:
+        candidate_id = candidate.id
+        workspace_id = candidate.workspace_id
+        numero_controle_pncp = candidate.numero_controle_pncp
+        include_related = bool(candidate.tem_resultado)
         legacy = self._legacy_files(candidate)
+        # Candidate projection reads may have opened a request transaction.
+        # Procurement can perform remote acquisition without retaining it.
+        if self._db.in_transaction():
+            self._db.rollback()
         result = self._procurement_files.list_files(
             self._db,
-            candidate.numero_controle_pncp,
-            include_related=bool(candidate.tem_resultado),
+            numero_controle_pncp,
+            include_related=include_related,
             execution_class=ExecutionClass.FOREGROUND,
             legacy_files=legacy,
         )
-        self._project_complete_sources(candidate, result, legacy)
+        persisted_candidate = self._db.get(WorkspaceCandidate, candidate_id)
+        if persisted_candidate is not None and persisted_candidate.workspace_id != workspace_id:
+            persisted_candidate = None
+        if persisted_candidate is not None:
+            self._project_complete_sources(persisted_candidate, result, legacy)
         return result
 
     @staticmethod

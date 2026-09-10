@@ -2859,7 +2859,9 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
                     finally:
                         release_commit.set()
 
-        await asyncio.wait_for(consume_turn(), timeout=8)
+        # The real AGY harness may need several seconds to start under the full
+        # backend suite. This test asserts session isolation, not turn latency.
+        await asyncio.wait_for(consume_turn(), timeout=20)
     finally:
         release_commit.set()
         for session in created_sessions:

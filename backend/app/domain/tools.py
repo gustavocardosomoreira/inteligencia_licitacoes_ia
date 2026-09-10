@@ -327,9 +327,8 @@ def create_domain_tools(
         """
         Lista candidatos com as cinco dimensões de decisão independentes.
 
-        ``triagem_resultado`` is retained as a legacy field for compatibility,
-        but it never hides a candidate. If callers explicitly request an
-        exclusion, only the reversible user disposition is filtered.
+        If callers explicitly request an exclusion, only the reversible
+        canonical user disposition is filtered.
         """
         candidates = workspace_cases.list_candidates(
             db,
@@ -361,24 +360,7 @@ def create_domain_tools(
         result = []
         for candidate in candidates:
             state = states.get(candidate.id, {})
-            legacy_disposition = {
-                "applicable": "prioritized",
-                "prioritized": "prioritized",
-                "unapplicable": "excluded",
-                "excluded": "excluded",
-            }.get((candidate.user_flag or "").strip().lower(), "neutral")
-            explicit_disposition = any(
-                state.get(field) is not None
-                for field in (
-                    "disposition_reason",
-                    "disposition_actor",
-                    "disposition_at",
-                    "disposition_referential_revision",
-                )
-            )
-            effective_disposition = state.get("user_disposition")
-            if effective_disposition in (None, "neutral") and not explicit_disposition:
-                effective_disposition = legacy_disposition
+            effective_disposition = state.get("user_disposition") or "neutral"
             if exclude_descartados and effective_disposition == "excluded":
                 continue
             result.append(
@@ -389,9 +371,6 @@ def create_domain_tools(
                     "uf": candidate.uf,
                     "valor_estimado": candidate.valor_estimado,
                     "potencial_aprofundamento": candidate.potencial_aprofundamento,
-                    # Legacy value remains visible for callers migrating to
-                    # the independent dimensions below.
-                    "triagem_resultado": candidate.triagem_resultado,
                     "analise_profunda_status": candidate.analise_profunda_status,
                     "situacao": candidate.situacao,
                     "quick_viability": state.get("quick_viability", "unknown"),
@@ -406,11 +385,7 @@ def create_domain_tools(
                     "user_disposition": effective_disposition,
                     "disposition_reason": state.get("disposition_reason"),
                     "disposition_actor": state.get("disposition_actor"),
-                    "disposition_at": state.get("disposition_at") or (
-                        candidate.user_flag_at.isoformat()
-                        if candidate.user_flag_at is not None and not state
-                        else None
-                    ),
+                    "disposition_at": state.get("disposition_at"),
                     "disposition_referential_revision": state.get(
                         "disposition_referential_revision"
                     ),

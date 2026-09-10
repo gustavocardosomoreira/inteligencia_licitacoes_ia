@@ -98,7 +98,7 @@ def test_excel_generation_three_tabs():
                 "quantidade": 1,
                 "unidade": "un",
                 "semantic_similarity": 0.92,
-                "triagem_resultado": "MATCH",
+                "semantic_triage": "MATCH",
                 "compatibilidade_referencia": "ALTA"
             }
         ],
@@ -190,14 +190,13 @@ def test_default_report_omits_new_user_exclusions_but_explicit_sample_can_includ
                 WorkspaceCandidate(
                     workspace_id=ws.id,
                     numero_controle_pncp="sample-3",
-                    title="Triagem histórica descartada",
-                    triagem_resultado="DISCARD",
+                    title="Outro candidato",
                     valor_estimado=300.0,
                 ),
             ]
         )
         db.commit()
-        kept, excluded, historical_discard = (
+        kept, excluded, other_candidate = (
             db.query(WorkspaceCandidate)
             .filter(WorkspaceCandidate.workspace_id == ws.id)
             .order_by(WorkspaceCandidate.id.asc())
@@ -217,7 +216,7 @@ def test_default_report_omits_new_user_exclusions_but_explicit_sample_can_includ
         default_sample = report_service.compilar_dados_candidatos(db, ws.id)
         assert [candidate.id for candidate in default_sample["candidatos"]] == [
             kept.id,
-            historical_discard.id,
+            other_candidate.id,
         ]
 
         explicit_sample = report_service.compilar_dados_candidatos(
@@ -268,8 +267,6 @@ def test_report_endpoints(mock_sintese_fn):
             uf="SP",
             valor_estimado=15000.0,
             semantic_similarity=0.88,
-            triagem_resultado="MATCH",
-            user_flag="applicable",
             analise_profunda_json=json.dumps({
                 "escopo_contratado": "Solução antivírus endpoint por 12 meses",
                 "valor_global_estimado": 15000.0,

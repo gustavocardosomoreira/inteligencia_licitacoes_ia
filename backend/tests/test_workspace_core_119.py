@@ -16,7 +16,6 @@ from app.db.workspace_models import (
     WorkspaceCandidate,
 )
 from app.services.candidate_decision_service import CandidateDecisionService
-from app.services.workspace_service import WorkspaceService
 from app.workspace_core import (
     AuthorizationDenied,
     CandidateDecisionCases,
@@ -27,6 +26,7 @@ from app.workspace_core import (
     ReferentialRevisionService,
     ResearchCohortCases,
     WorkspaceLifecycleCases,
+    WorkspaceCoreService,
 )
 
 
@@ -69,14 +69,14 @@ def _candidate(db, workspace_id: str, candidate_id: int) -> WorkspaceCandidate:
 
 def _cases():
     decisions = CandidateDecisionService()
-    service = WorkspaceService(decision_service=decisions)
+    service = WorkspaceCoreService(decision_service=decisions)
     policy = PermitAllAuthorizationPolicy()
     referentials = ReferentialRevisionService(decisions)
     return (
         service,
-        WorkspaceLifecycleCases(service.workspace_core, policy, referentials),
+        WorkspaceLifecycleCases(service, policy, referentials),
         CandidateDecisionCases(decisions, policy, referentials),
-        ConversationCases(service.workspace_core, policy),
+        ConversationCases(service, policy),
         ResearchCohortCases(decisions, policy),
         FrozenReportCases(decisions, policy, referentials),
         referentials,
@@ -197,7 +197,7 @@ def test_successor_confirmation_requires_a_changed_referential_snapshot(db_sessi
 
 def test_workspace_creation_releases_transaction_before_procurement_discovery(db_session):
     decisions = CandidateDecisionService()
-    service = WorkspaceService(decision_service=decisions)
+    service = WorkspaceCoreService(decision_service=decisions)
     referentials = ReferentialRevisionService(decisions)
     observed = {}
 
@@ -208,7 +208,7 @@ def test_workspace_creation_releases_transaction_before_procurement_discovery(db
             return []
 
     cases = WorkspaceLifecycleCases(
-        service.workspace_core,
+        service,
         PermitAllAuthorizationPolicy(),
         referentials,
         discovery=FakeDiscovery(),
@@ -339,10 +339,10 @@ class _DenyAllPolicy:
 
 def test_denying_policy_rejects_before_scoped_effect(db_session):
     decisions = CandidateDecisionService()
-    service = WorkspaceService(decision_service=decisions)
+    service = WorkspaceCoreService(decision_service=decisions)
     referentials = ReferentialRevisionService(decisions)
     cases = WorkspaceLifecycleCases(
-        service.workspace_core, _DenyAllPolicy(), referentials
+        service, _DenyAllPolicy(), referentials
     )
     workspace = _workspace(db_session, "ws-deny")
     context = ExecutionContext.http(workspace.id)

@@ -15,10 +15,11 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.db.price_evidence_models import PriceComparabilityAssessment, PriceObservation
 from app.services.price_evidence_service import PriceEvidenceService
-from app.services.workspace_service import WorkspaceService
+from app.services.workspace_context_service import WorkspaceContextService
+from app.services.candidate_decision_service import CandidateDecisionService
 from app.domain.agent_contract import AgentInputContext
 from app.services.maestro_agent import MaestroAgentService
-from app.api.workspace_endpoints import _workspace_agent_context
+from app.api.workspace_endpoints import _workspace_turn_context
 from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
 
 
@@ -99,40 +100,40 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
     )
     db.commit()
 
-    context = WorkspaceService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(db, workspace.id)
+    context = WorkspaceContextService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(db, workspace.id)
     assert [card.candidate_id for card in context.directory.candidates] == ["2", "1"]
     assert context.focus_packet is None
     assert "raw" not in context.to_prompt()
 
-    focused = WorkspaceService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(
+    focused = WorkspaceContextService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(
         db, workspace.id, selected_candidate_id=1
     )
     assert focused.focus_packet is not None
     assert focused.focus_packet.candidate["candidate_id"] == "1"
     assert focused.focus_packet.items == [{"descricao": "raw"}]
 
-    agent_context = _workspace_agent_context(
+    agent_context = _workspace_turn_context(
         workspace,
         "@candidate-1 confira os itens",
         db=db,
-        service=WorkspaceService(procurement_acquisition=_NoopProcurement()),
+        context_service=WorkspaceContextService(procurement_acquisition=_NoopProcurement()),
     )
     assert agent_context.metadata["workspace_context"].focus_packet.candidate["candidate_id"] == "1"
 
-    ordinary = _workspace_agent_context(
+    ordinary = _workspace_turn_context(
         workspace,
         "continue a pesquisa",
         db=db,
-        service=WorkspaceService(procurement_acquisition=_NoopProcurement()),
+        context_service=WorkspaceContextService(procurement_acquisition=_NoopProcurement()),
     )
     ordinary_packet = ordinary.metadata["workspace_context"].focus_packet
     assert ordinary_packet is None
 
-    autonomous = _workspace_agent_context(
+    autonomous = _workspace_turn_context(
         workspace,
         "execute the selected autonomous focus",
         db=db,
-        service=WorkspaceService(procurement_acquisition=_NoopProcurement()),
+        context_service=WorkspaceContextService(procurement_acquisition=_NoopProcurement()),
         autonomous_candidate_id=2,
     )
     autonomous_packet = autonomous.metadata["workspace_context"].focus_packet
@@ -140,7 +141,7 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
     assert autonomous_packet.candidate["candidate_id"] == "2"
 
 
-def test_workspace_directory_normalizes_legacy_decision_fields():
+def test_workspace_directory_defaults_to_neutral_without_decision_state():
     db = _database()
     workspace = Workspace(
         id="workspace-legacy-state",
@@ -152,21 +153,19 @@ def test_workspace_directory_normalizes_legacy_decision_fields():
             id=9,
             workspace_id=workspace.id,
             numero_controle_pncp="pncp-9",
-            user_flag="unapplicable",
-            triagem_resultado="MATCH",
             analise_profunda_status="pending",
         )
     )
     db.add(workspace)
     db.commit()
 
-    context = WorkspaceService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(db, workspace.id)
+    context = WorkspaceContextService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(db, workspace.id)
     card = context.directory.candidates[0].to_dict()
-    assert card["user_disposition"] == "excluded"
+    assert card["user_disposition"] == "neutral"
     assert card["analysis_status"] == "not_started"
-    assert card["triage_result"] == "PENDENTE"
+    assert card["semantic_triage"] == "PENDENTE"
     assert context.directory.statistics["triage_counts"]["PENDENTE"] == 1
-    assert context.directory.statistics["triage_counts"].get("MATCH", 0) == 0
+    assert context.directory.statistics["user_disposition_counts"]["neutral"] == 1
 
 
 def test_workspace_directory_keeps_natural_order_while_focus_queue_uses_decision_priority():
@@ -184,20 +183,21 @@ def test_workspace_directory_keeps_natural_order_while_focus_queue_uses_decision
                 workspace_id=workspace.id,
                 numero_controle_pncp="pncp-21",
                 es_rank=1,
-                blended_rank=1,
             ),
             WorkspaceCandidate(
                 id=22,
                 workspace_id=workspace.id,
                 numero_controle_pncp="pncp-22",
                 es_rank=2,
-                blended_rank=2,
             ),
         ]
     )
     db.commit()
-    service = WorkspaceService(procurement_acquisition=_NoopProcurement())
-    service.decision_service.set_user_disposition(
+    decisions = CandidateDecisionService()
+    service = WorkspaceContextService(
+        procurement_acquisition=_NoopProcurement(), decision_service=decisions
+    )
+    decisions.set_user_disposition(
         db,
         workspace.id,
         22,
@@ -207,41 +207,15 @@ def test_workspace_directory_keeps_natural_order_while_focus_queue_uses_decision
         "rev-1",
     )
 
-    assert [candidate.id for candidate in service.get_candidates(db, workspace.id)] == [21, 22]
+    directory = service.build_workspace_turn_context(db, workspace.id).directory
+    assert [candidate.candidate_id for candidate in directory.candidates] == ["21", "22"]
     assert [
         candidate.id
-        for candidate in service.decision_service.get_focus_queue(db, workspace.id)
+        for candidate in decisions.get_focus_queue(db, workspace.id)
     ] == [22, 21]
 
 
-def test_autonomous_chooser_ignores_legacy_machine_triage():
-    db = _database()
-    workspace = Workspace(
-        id="workspace-autonomous-legacy-machine-triage",
-        descricao_necessidade="Monitores",
-        criterios_json="{}",
-    )
-    natural = WorkspaceCandidate(
-        id=51,
-        workspace_id=workspace.id,
-        numero_controle_pncp="pncp-51",
-        triagem_resultado="DISCARD",
-        es_rank=1,
-    )
-    legacy_match = WorkspaceCandidate(
-        id=52,
-        workspace_id=workspace.id,
-        numero_controle_pncp="pncp-52",
-        triagem_resultado="MATCH",
-        es_rank=2,
-    )
-    db.add_all([workspace, natural, legacy_match])
-    db.commit()
-
-    assert WorkspaceService(procurement_acquisition=_NoopProcurement()).choose_autonomous_candidate_id(db, workspace.id) == natural.id
-
-
-def test_autonomous_chooser_honors_explicit_reintroduction_of_legacy_exclusion():
+def test_autonomous_chooser_honors_canonical_exclusion_and_reintroduction():
     db = _database()
     workspace = Workspace(
         id="workspace-autonomous-reintroduced",
@@ -252,7 +226,6 @@ def test_autonomous_chooser_honors_explicit_reintroduction_of_legacy_exclusion()
         id=31,
         workspace_id=workspace.id,
         numero_controle_pncp="pncp-31",
-        user_flag="unapplicable",
         es_rank=1,
     )
     fallback = WorkspaceCandidate(
@@ -263,14 +236,26 @@ def test_autonomous_chooser_honors_explicit_reintroduction_of_legacy_exclusion()
     )
     db.add_all([workspace, reintroduced, fallback])
     db.commit()
-    service = WorkspaceService(procurement_acquisition=_NoopProcurement())
-    service.decision_service.record_quick_viability(
+    decisions = CandidateDecisionService()
+    service = WorkspaceContextService(
+        procurement_acquisition=_NoopProcurement(), decision_service=decisions
+    )
+    decisions.set_user_disposition(
+        db,
+        workspace.id,
+        reintroduced.id,
+        "excluded",
+        "Fora do escopo",
+        "user-1",
+        "rev-1",
+    )
+    decisions.record_quick_viability(
         db, workspace.id, reintroduced.id, "viable", "Revisão solicitada"
     )
-    service.decision_service.record_quick_viability(
+    decisions.record_quick_viability(
         db, workspace.id, fallback.id, "viable", "Revisão solicitada"
     )
-    service.decision_service.reintroduce_candidate(
+    decisions.reintroduce_candidate(
         db,
         workspace.id,
         reintroduced.id,
@@ -282,10 +267,10 @@ def test_autonomous_chooser_honors_explicit_reintroduction_of_legacy_exclusion()
     assert service.choose_autonomous_candidate_id(db, workspace.id) == reintroduced.id
 
 
-def test_autonomous_chooser_maps_legacy_applicable_to_priority_with_state():
+def test_autonomous_chooser_honors_canonical_priority():
     db = _database()
     workspace = Workspace(
-        id="workspace-autonomous-legacy-priority",
+        id="workspace-autonomous-priority",
         descricao_necessidade="Monitores",
         criterios_json="{}",
     )
@@ -293,7 +278,6 @@ def test_autonomous_chooser_maps_legacy_applicable_to_priority_with_state():
         id=41,
         workspace_id=workspace.id,
         numero_controle_pncp="pncp-41",
-        user_flag="applicable",
         es_rank=2,
     )
     natural = WorkspaceCandidate(
@@ -304,11 +288,23 @@ def test_autonomous_chooser_maps_legacy_applicable_to_priority_with_state():
     )
     db.add_all([workspace, prioritized, natural])
     db.commit()
-    service = WorkspaceService(procurement_acquisition=_NoopProcurement())
+    decisions = CandidateDecisionService()
+    service = WorkspaceContextService(
+        procurement_acquisition=_NoopProcurement(), decision_service=decisions
+    )
     for candidate in (prioritized, natural):
-        service.decision_service.record_quick_viability(
+        decisions.record_quick_viability(
             db, workspace.id, candidate.id, "viable", "Metadados disponíveis"
         )
+    decisions.set_user_disposition(
+        db,
+        workspace.id,
+        prioritized.id,
+        "prioritized",
+        "Usuário solicitou prioridade",
+        "user-1",
+        "rev-1",
+    )
 
     assert service.choose_autonomous_candidate_id(db, workspace.id) == prioritized.id
 
@@ -350,8 +346,11 @@ def test_workspace_context_projects_real_cached_counts_evidence_and_relevant_mem
     db.add_all([workspace, candidate])
     db.commit()
 
-    service = WorkspaceService(procurement_acquisition=_NoopProcurement())
-    service.decision_service.record_quick_viability(
+    decisions = CandidateDecisionService()
+    service = WorkspaceContextService(
+        procurement_acquisition=_NoopProcurement(), decision_service=decisions
+    )
+    decisions.record_quick_viability(
         db, workspace.id, candidate.id, "viable", "Metadados suficientes"
     )
     evidence = PriceEvidenceService().create_observation(
@@ -425,8 +424,7 @@ def test_focus_packet_hydrates_cached_extractions_and_uncached_files():
             }
         ]
     )
-    service = WorkspaceService(
-        ingestion_service=ingestion,
+    service = WorkspaceContextService(
         procurement_acquisition=_ProcurementFromIngestion(ingestion),
     )
     context = service.build_workspace_turn_context(
@@ -473,13 +471,17 @@ def test_focus_packet_materializes_remote_archive_and_exposes_deferred_state(tmp
             ]
 
     class StubDocuments:
-        def materialize(self, _db, ref):
+        def cached_path(self, _db, _ref):
+            return None
+
+        def materialize_bounded(self, _db, ref, *, max_bytes):
+            assert not _db.in_transaction()
             assert ref.url == "https://example.test/anexos.zip"
+            assert max_bytes > 0
             return str(archive_path)
 
     ingestion = StubIngestion()
-    packet = WorkspaceService(
-        ingestion_service=ingestion,
+    packet = WorkspaceContextService(
         procurement_acquisition=_ProcurementFromIngestion(ingestion),
         procurement_documents=StubDocuments(),
     ).build_workspace_turn_context(
@@ -541,13 +543,16 @@ def test_focus_packet_routes_cached_ata_archive_with_source_type_ata(tmp_path):
             return []
 
     class StubDocuments:
-        def materialize(self, _db, ref):
+        def cached_path(self, _db, _ref):
+            return None
+
+        def materialize_bounded(self, _db, ref, *, max_bytes):
+            assert max_bytes > 0
             calls.append(ref)
             return str(archive_path)
 
     ingestion = StubIngestion()
-    packet = WorkspaceService(
-        ingestion_service=ingestion,
+    packet = WorkspaceContextService(
         procurement_acquisition=_ProcurementFromIngestion(ingestion),
         procurement_documents=StubDocuments(),
     ).build_workspace_turn_context(
@@ -597,13 +602,16 @@ def test_focus_packet_normalizes_unknown_cached_source_type_before_download(tmp_
             return []
 
     class StubDocuments:
-        def materialize(self, _db, ref):
+        def cached_path(self, _db, _ref):
+            return None
+
+        def materialize_bounded(self, _db, ref, *, max_bytes):
+            assert max_bytes > 0
             calls.append(ref)
             return str(archive_path)
 
     ingestion = StubIngestion()
-    packet = WorkspaceService(
-        ingestion_service=ingestion,
+    packet = WorkspaceContextService(
         procurement_acquisition=_ProcurementFromIngestion(ingestion),
         procurement_documents=StubDocuments(),
     ).build_workspace_turn_context(
@@ -646,7 +654,7 @@ def test_focus_packet_memory_allows_only_bounded_experiential_fields():
     db.add_all([workspace, candidate])
     db.commit()
 
-    packet = WorkspaceService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(
+    packet = WorkspaceContextService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(
         db, workspace.id, selected_candidate_id=candidate.id
     ).focus_packet
 
@@ -691,7 +699,7 @@ def test_focus_packet_projects_persisted_child_findings_with_citations():
     db.add_all([workspace, candidate])
     db.commit()
 
-    packet = WorkspaceService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(
+    packet = WorkspaceContextService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(
         db, workspace.id, selected_candidate_id=candidate.id
     ).focus_packet
 
@@ -748,7 +756,7 @@ def test_focus_packet_uses_evidence_revision_without_decision_state():
     db.add_all([workspace, candidate, observation, assessment])
     db.commit()
 
-    packet = WorkspaceService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(
+    packet = WorkspaceContextService(procurement_acquisition=_NoopProcurement()).build_workspace_turn_context(
         db, workspace.id, selected_candidate_id=candidate.id
     ).focus_packet
 
@@ -787,8 +795,7 @@ def test_focus_packet_marks_unavailable_remote_archive_deferred():
             return None
 
     ingestion = StubIngestion()
-    packet = WorkspaceService(
-        ingestion_service=ingestion,
+    packet = WorkspaceContextService(
         procurement_acquisition=_ProcurementFromIngestion(ingestion),
     ).build_workspace_turn_context(
         db, workspace.id, selected_candidate_id=candidate.id
@@ -802,7 +809,7 @@ def test_focus_packet_marks_unavailable_remote_archive_deferred():
     assert packet.archive_manifest["source_url"] == "https://example.test/anexos.7z"
 
 
-def test_workspace_agent_context_hydrates_only_explicit_autonomous_candidate():
+def test_workspace_turn_context_hydrates_only_explicit_autonomous_candidate():
     db = _database()
     workspace = Workspace(
         id="workspace-explicit-autonomous",
@@ -820,21 +827,21 @@ def test_workspace_agent_context_hydrates_only_explicit_autonomous_candidate():
         ]
     )
     db.commit()
-    service = WorkspaceService(procurement_acquisition=_NoopProcurement())
+    service = WorkspaceContextService(procurement_acquisition=_NoopProcurement())
 
-    ordinary = _workspace_agent_context(
+    ordinary = _workspace_turn_context(
         workspace,
         "mostre o panorama",
         db=db,
-        service=service,
+        context_service=service,
     )
     assert ordinary.metadata["workspace_context"].focus_packet is None
 
-    autonomous = _workspace_agent_context(
+    autonomous = _workspace_turn_context(
         workspace,
         "continue pelo candidato escolhido",
         db=db,
-        service=service,
+        context_service=service,
         autonomous_candidate_id=1,
     )
     assert autonomous.metadata["workspace_context"].focus_packet is not None

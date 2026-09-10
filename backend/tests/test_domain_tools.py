@@ -10,7 +10,7 @@ from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.tools import create_domain_tools
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import PriceEvidenceService
-from app.services.workspace_service import WorkspaceService
+from app.services.workspace_context_service import WorkspaceContextService
 
 @pytest.fixture
 def db_session():
@@ -51,14 +51,12 @@ def test_listar_candidatos_scopes_by_workspace(db_session):
     assert cands_ws1[0]["numero_controle_pncp"] == "111"
 
 
-def test_listar_candidatos_exposes_separate_decisions_without_legacy_discard_hiding(db_session):
+def test_listar_candidatos_exposes_separate_canonical_decisions(db_session):
     ws = Workspace(id="ws-decisions", descricao_necessidade="WS", criterios_json="{}")
     discarded = WorkspaceCandidate(
         id=1,
         workspace_id=ws.id,
-        numero_controle_pncp="discarded-legacy",
-        triagem_resultado="DISCARD",
-        user_flag="unapplicable",
+        numero_controle_pncp="quick-discarded",
     )
     reviewed = WorkspaceCandidate(
         id=2,
@@ -69,6 +67,18 @@ def test_listar_candidatos_exposes_separate_decisions_without_legacy_discard_hid
     db_session.commit()
 
     decisions = CandidateDecisionService()
+    decisions.record_quick_viability(
+        db_session, ws.id, discarded.id, "discarded", "Situação terminal", actor="system"
+    )
+    decisions.set_user_disposition(
+        db_session,
+        ws.id,
+        discarded.id,
+        "excluded",
+        "Fora do escopo confirmado",
+        "user-1",
+        "rev-1",
+    )
     decisions.record_quick_viability(
         db_session, ws.id, reviewed.id, "viable", "Viável", actor="system"
     )
@@ -114,8 +124,7 @@ def test_listar_candidatos_exposes_separate_decisions_without_legacy_discard_hid
     listed = {candidate["id"]: candidate for candidate in tools["listar_candidatos"]()}
 
     assert set(listed) == {discarded.id, reviewed.id}
-    assert listed[discarded.id]["triagem_resultado"] == "DISCARD"
-    assert listed[discarded.id]["quick_viability"] == "unknown"
+    assert listed[discarded.id]["quick_viability"] == "discarded"
     assert listed[discarded.id]["user_disposition"] == "excluded"
     assert listed[reviewed.id]["quick_viability"] == "viable"
     assert listed[reviewed.id]["semantic_triage"] == "PARTIAL"
@@ -128,19 +137,28 @@ def test_listar_candidatos_exposes_separate_decisions_without_legacy_discard_hid
     json.dumps(listed, ensure_ascii=False)
 
 
-def test_legacy_user_exclusion_survives_quick_viability_state_in_tool_and_directory(db_session):
-    ws = Workspace(id="ws-mixed-legacy", descricao_necessidade="WS", criterios_json="{}")
+def test_canonical_user_exclusion_survives_quick_viability_state_in_tool_and_directory(db_session):
+    ws = Workspace(id="ws-mixed-decisions", descricao_necessidade="WS", criterios_json="{}")
     candidate = WorkspaceCandidate(
         id=1,
         workspace_id=ws.id,
-        numero_controle_pncp="mixed-legacy",
-        user_flag="unapplicable",
+        numero_controle_pncp="mixed-decisions",
     )
     db_session.add_all([ws, candidate])
     db_session.commit()
 
-    CandidateDecisionService().record_quick_viability(
+    decisions = CandidateDecisionService()
+    decisions.record_quick_viability(
         db_session, ws.id, candidate.id, "discarded", "Situação terminal"
+    )
+    decisions.set_user_disposition(
+        db_session,
+        ws.id,
+        candidate.id,
+        "excluded",
+        "Fora do escopo confirmado",
+        "user-1",
+        "rev-1",
     )
 
     tools = {
@@ -152,7 +170,7 @@ def test_legacy_user_exclusion_survives_quick_viability_state_in_tool_and_direct
     assert listed[0]["user_disposition"] == "excluded"
     assert tools["listar_candidatos"](exclude_descartados=True) == []
 
-    context = WorkspaceService().build_workspace_turn_context(db_session, ws.id)
+    context = WorkspaceContextService().build_workspace_turn_context(db_session, ws.id)
     assert context.directory.candidates[0].to_dict()["user_disposition"] == "excluded"
 
 

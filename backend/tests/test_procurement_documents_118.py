@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.procurement import (
+    DocumentSizeLimitExceeded,
     DocumentRef,
     PNCPDocumentTransport,
     ProcurementAcquisition,
@@ -234,6 +235,74 @@ def test_document_materialization_uses_local_cache_without_second_remote_downloa
     assert len(transport.calls) == 1
     assert transport.calls[0].materialization_ncp == ATA_A
     assert transport.calls[0].source == PNCPFileSource.ata
+
+
+def test_bounded_document_materialization_streams_to_disk_and_stops_at_limit(tmp_path):
+    sessions = _sessions(tmp_path)
+
+    class Transport:
+        def __init__(self):
+            self.yielded = 0
+
+        def stream(self, _ref):
+            for chunk in (b"PK\x03\x04", b"1234", b"overflow"):
+                self.yielded += 1
+                yield chunk
+
+    transport = Transport()
+    store = ProcurementDocumentStore(tmp_path / "downloads")
+    service = ProcurementDocumentService(transport=transport, store=store)
+    ref = DocumentRef(
+        numero_controle_pncp=ROOT_NCP,
+        source_entity_id=ATA_A,
+        document_id=17,
+        source=PNCPFileSource.ata,
+        name="ata.zip",
+        url="https://example.test/ata.zip",
+    )
+
+    with sessions() as db:
+        with pytest.raises(DocumentSizeLimitExceeded):
+            service.materialize_bounded(db, ref, max_bytes=8)
+        assert service.cached_path(db, ref) is None
+
+    assert transport.yielded == 3
+    assert not list((tmp_path / "downloads").rglob(".download-*"))
+
+
+def test_bounded_document_materialization_reuses_cache_without_streaming(tmp_path):
+    sessions = _sessions(tmp_path)
+
+    class Transport:
+        def __init__(self):
+            self.calls = 0
+
+        def stream(self, _ref):
+            self.calls += 1
+            yield b"PK\x03\x04cached"
+
+    transport = Transport()
+    service = ProcurementDocumentService(
+        transport=transport,
+        store=ProcurementDocumentStore(tmp_path / "downloads"),
+    )
+    ref = DocumentRef(
+        numero_controle_pncp=ROOT_NCP,
+        source_entity_id=ATA_A,
+        document_id=18,
+        source=PNCPFileSource.ata,
+        name="ata.zip",
+        url="https://example.test/ata.zip",
+    )
+
+    with sessions() as db:
+        first = service.materialize_bounded(db, ref, max_bytes=64)
+        second = service.materialize_bounded(db, ref, max_bytes=64)
+        with pytest.raises(DocumentSizeLimitExceeded):
+            service.materialize_bounded(db, ref, max_bytes=1)
+
+    assert first == second
+    assert transport.calls == 1
 
 
 def test_file_service_owns_normalized_file_to_document_identity():

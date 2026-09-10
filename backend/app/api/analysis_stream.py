@@ -12,17 +12,16 @@ from sse_starlette.sse import EventSourceResponse
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.session import get_db
-from app.db.workspace_models import Workspace
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.services.maestro_agent import MaestroAgentService
-from app.services.workspace_service import WorkspaceService
+from app.services.workspace_context_service import WorkspaceContextService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.api.execution_dependencies import get_authorization_policy, get_execution_context
 from app.api.workspace_endpoints import (
     _candidate_reference_from_message,
     get_conversation_cases,
+    get_workspace_context_service,
     get_workspace_cases,
-    get_workspace_service,
 )
 from app.services.turn_activity import TurnActivityService, public_agent_event_payload
 from app.services.turn_control import turn_execution_registry
@@ -60,7 +59,7 @@ class IniciarAnaliseRequest(BaseModel):
 
 
 def _build_deep_analysis_workspace_context(
-    service: WorkspaceService,
+    context_service: WorkspaceContextService,
     db: Session,
     workspace_id: str,
     *,
@@ -92,9 +91,9 @@ def _build_deep_analysis_workspace_context(
     autonomous_candidate_id = (
         None
         if at_reference is not None
-        else service.choose_autonomous_candidate_id(db, workspace_id)
+        else context_service.choose_autonomous_candidate_id(db, workspace_id)
     )
-    return service.build_workspace_turn_context(
+    return context_service.build_workspace_turn_context(
         db,
         workspace_id,
         at_reference=at_reference,
@@ -102,44 +101,47 @@ def _build_deep_analysis_workspace_context(
     )
 
 
-async def _analysis_event_generator(
-    workspace_id: str,
-    db: Session,
+def _build_agent_input_context(
+    ws,
+    *,
     user_prompt: Optional[str] = None,
     resume_history: Optional[list] = None,
     turn_id: Optional[str] = None,
     workspace_context: Optional[object] = None,
     conversation_id: Optional[str] = None,
+) -> AgentInputContext:
+    criterios = json.loads(ws.criterios_json) if ws.criterios_json else {}
+    metadata = {}
+    if conversation_id:
+        metadata["conversation_id"] = conversation_id
+    if workspace_context is not None:
+        metadata["workspace_context"] = workspace_context
+    if turn_id:
+        metadata["turn_id"] = turn_id
+    return AgentInputContext(
+        workspace_id=ws.id,
+        workspace_type=ws.modo_operacao or "pesquisa_precos",
+        descricao_necessidade=ws.descricao_necessidade,
+        criterios=criterios,
+        maestro_instructions=ws.maestro_instructions or "",
+        user_message=user_prompt
+        or "Iniciar Pesquisa Completa de Preços conforme Art. 23.",
+        chat_history=resume_history or [],
+        metadata=metadata,
+    )
+
+
+async def _analysis_event_generator(
+    workspace_id: str,
+    db: Session,
+    agent_context: AgentInputContext,
+    turn_id: Optional[str] = None,
     execution_context: Optional[ExecutionContext] = None,
     authorization_policy: Optional[AuthorizationPolicy] = None,
 ) -> AsyncGenerator[dict, None]:
     """
     Generator async que consome stream_run() do MaestroAgentService e formata eventos para SSE.
     """
-    ws = db.query(Workspace).filter_by(id=workspace_id).first()
-    if not ws:
-        yield {"event": "error", "data": json.dumps({"mensagem": f"Workspace {workspace_id} não encontrado."})}
-        return
-
-    criterios = json.loads(ws.criterios_json) if ws.criterios_json else {}
-    
-    metadata = {}
-    if conversation_id:
-        metadata["conversation_id"] = conversation_id
-    if workspace_context is not None:
-        metadata["workspace_context"] = workspace_context
-
-    context = AgentInputContext(
-        workspace_id=ws.id,
-        workspace_type=ws.modo_operacao or "pesquisa_precos",
-        descricao_necessidade=ws.descricao_necessidade,
-        criterios=criterios,
-        maestro_instructions=ws.maestro_instructions or "",
-        user_message=user_prompt or "Iniciar Pesquisa Completa de Preços conforme Art. 23.",
-        chat_history=resume_history or [],
-        metadata={**metadata, **({"turn_id": turn_id} if turn_id else {})},
-    )
-
     if db.in_transaction():
         db.rollback()
     activity_sessions = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
@@ -153,7 +155,7 @@ async def _analysis_event_generator(
         stream_kwargs = {"db": None}
         if execution_context is not None:
             stream_kwargs["execution_context"] = execution_context
-        async for agent_event in agent_service.stream_run(context, **stream_kwargs):
+        async for agent_event in agent_service.stream_run(agent_context, **stream_kwargs):
             activity_row = None
             payload = public_agent_event_payload(agent_event)
             if turn_id:
@@ -232,7 +234,7 @@ async def deep_analysis_stream(
     prompt: Optional[str] = None,
     conversation_id: Optional[str] = None,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context_service: WorkspaceContextService = Depends(get_workspace_context_service),
     workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
     conversation_cases: ConversationCases = Depends(get_conversation_cases),
     execution_context: ExecutionContext = Depends(get_execution_context),
@@ -265,21 +267,27 @@ async def deep_analysis_stream(
     activity = TurnActivityService(db)
     turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
     turn_execution_registry.register(workspace_id, turn_id)
+    workspace_context = _build_deep_analysis_workspace_context(
+        context_service,
+        db,
+        workspace_id,
+        user_prompt=prompt,
+    )
+    agent_context = _build_agent_input_context(
+        ws,
+        user_prompt=prompt,
+        turn_id=turn_id,
+        workspace_context=workspace_context,
+        conversation_id=conversation.id,
+    )
     return EventSourceResponse(
         leased_event_stream(
             lease,
             _analysis_event_generator(
                 workspace_id,
                 db,
-                user_prompt=prompt,
+                agent_context,
                 turn_id=turn_id,
-                workspace_context=_build_deep_analysis_workspace_context(
-                    service,
-                    db,
-                    workspace_id,
-                    user_prompt=prompt,
-                ),
-                conversation_id=conversation.id,
                 execution_context=execution_context,
                 authorization_policy=authorization_policy,
             ),
@@ -294,15 +302,33 @@ async def deep_analysis_stream(
 async def iniciar_analise(
     workspace_id: str,
     req: IniciarAnaliseRequest,
+    db: Session = Depends(get_db),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    conversation_cases: ConversationCases = Depends(get_conversation_cases),
+    execution_context: ExecutionContext = Depends(get_execution_context),
 ):
+    try:
+        ws = workspace_cases.get(db, execution_context, workspace_id)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    try:
+        conversation = conversation_cases.get(
+            db, execution_context, workspace_id, req.conversation_id
+        )
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+
     stream_url = f"/api/workspace/{workspace_id}/deep_analysis/stream"
     if req.prompt_adicional:
         from urllib.parse import quote
         stream_url += f"?prompt={quote(req.prompt_adicional)}"
-    if req.conversation_id:
-        from urllib.parse import quote
-        separator = "&" if "?" in stream_url else "?"
-        stream_url += f"{separator}conversation_id={quote(req.conversation_id)}"
+    from urllib.parse import quote
+    separator = "&" if "?" in stream_url else "?"
+    stream_url += f"{separator}conversation_id={quote(conversation.id)}"
 
     return {
         "workspace_id": workspace_id,
@@ -319,7 +345,7 @@ async def resume_analise(
     workspace_id: str,
     req: ResumeCheckpointRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context_service: WorkspaceContextService = Depends(get_workspace_context_service),
     workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
     conversation_cases: ConversationCases = Depends(get_conversation_cases),
     execution_context: ExecutionContext = Depends(get_execution_context),
@@ -411,21 +437,27 @@ async def resume_analise(
     activity = TurnActivityService(db)
     turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
     turn_execution_registry.register(workspace_id, turn_id)
+    workspace_context = _build_deep_analysis_workspace_context(
+        context_service,
+        db,
+        workspace_id,
+        resume_history=history,
+    )
+    agent_context = _build_agent_input_context(
+        ws,
+        resume_history=history,
+        turn_id=turn_id,
+        workspace_context=workspace_context,
+        conversation_id=conversation.id,
+    )
     return EventSourceResponse(
         leased_event_stream(
             lease,
             _analysis_event_generator(
                 workspace_id,
                 db,
-                resume_history=history,
+                agent_context,
                 turn_id=turn_id,
-                workspace_context=_build_deep_analysis_workspace_context(
-                    service,
-                    db,
-                    workspace_id,
-                    resume_history=history,
-                ),
-                conversation_id=conversation.id,
                 execution_context=execution_context,
                 authorization_policy=authorization_policy,
             ),

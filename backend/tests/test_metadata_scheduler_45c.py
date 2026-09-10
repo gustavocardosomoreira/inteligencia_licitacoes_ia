@@ -158,8 +158,8 @@ class TestGetCandidatesNeedingEnrichment:
         assert len(result) == 0
 
     def test_orders_by_natural_pncp_rank(self, scheduler, db_session):
-        self._make_candidate(db_session, "ws-1", "ncp-2", es_rank=2, blended_rank=1.0)
-        self._make_candidate(db_session, "ws-1", "ncp-1", es_rank=1, blended_rank=99.0)
+        self._make_candidate(db_session, "ws-1", "ncp-2", es_rank=2)
+        self._make_candidate(db_session, "ws-1", "ncp-1", es_rank=1)
 
         result = scheduler._get_candidates_needing_enrichment(db_session, "ws-1")
         assert len(result) == 2

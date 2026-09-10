@@ -294,12 +294,6 @@ class WorkspaceLifecycleCases(_ScopedCases):
         db.refresh(workspace)
         return workspace
 
-    def natural_order(self, db: Session, context: ExecutionContext, workspace_id: str):
-        self._authorize(context, action="workspace.candidates.order", workspace_id=workspace_id)
-        if self._service.get_workspace(db, workspace_id) is None:
-            return None
-        return self._service.rerank_workspace(db, workspace_id)
-
     def referential_revisions(
         self, db: Session, context: ExecutionContext, workspace_id: str
     ):

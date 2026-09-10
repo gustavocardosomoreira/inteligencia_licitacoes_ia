@@ -1,31 +1,17 @@
 import json
 import logging
-import os
-import re
-import shutil
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Dict, Any, Mapping, Optional, Sequence
+from typing import Dict, Any, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 from sqlalchemy import func, text
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session, load_only, sessionmaker
 
 from app.db.workspace_models import (
     Workspace,
     WorkspaceCandidate,
-    WorkspaceChat,
-    WorkspaceConversation,
-    WorkspaceConversationLease,
 )
 from app.db.candidate_decision_models import CandidateDecisionState
 from app.db.price_evidence_models import PriceObservation
-from app.domain.models import ContratacaoPNCP
-from app.services.ingestion import IngestionService
-from app.services.quick_discard import avaliar_descarte_rapido
-from app.domain.ranking import CandidateRankingEngine, RankingCandidateInput
-from app.services.embeddings import HelBERTAEmbeddingProvider
-from app.domain.procurement_repository import PNCPProcurementRepository
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.archive_manifest import ArchiveManifestInspector, ArchiveMemberRejected
 from app.services.focus_packet import FocusPacketService
@@ -34,34 +20,38 @@ from app.services.workspace_context import WorkspaceContextAssembler, WorkspaceT
 from app.services.candidate_detail import CandidateDetailService
 from app.services.file_enrichment import FileEnrichmentService
 from app.procurement import (
+    DocumentSizeLimitExceeded,
     ProcurementAcquisition,
     ProcurementDocumentService,
     ProcurementFileService,
     get_procurement_acquisition,
 )
-from app.workspace_core.service import WorkspaceCoreService
 
 logger = logging.getLogger(__name__)
 
-class WorkspaceService:
-    CONVERSATION_TITLE_MAX_LENGTH = 120
-    DEFAULT_CONVERSATION_TITLE = "Conversa Principal"
+class WorkspaceContextService:
+    """Assemble bounded agent context from workspace, decision and Procurement state."""
+
     CANONICAL_SOURCE_TYPES = frozenset(("contratacao", "ata", "contrato"))
+    DEFAULT_FOCUS_DOWNLOAD_LIMIT_BYTES = 500 * 1024 * 1024
 
     def __init__(
         self,
-        ingestion_service: Optional[IngestionService] = None,
         decision_service: Optional[CandidateDecisionService] = None,
         context_assembler: Optional[WorkspaceContextAssembler] = None,
         procurement_acquisition: Optional[ProcurementAcquisition] = None,
         procurement_files: Optional[ProcurementFileService] = None,
         procurement_documents: Optional[ProcurementDocumentService] = None,
         candidate_detail_service: Optional[CandidateDetailService] = None,
+        archive_inspector: Optional[ArchiveManifestInspector] = None,
+        focus_download_limit_bytes: int = DEFAULT_FOCUS_DOWNLOAD_LIMIT_BYTES,
     ):
-        self._ingestion_service = ingestion_service
         self._decision_service = decision_service or CandidateDecisionService()
         self._price_evidence_service = PriceEvidenceService()
-        self._archive_inspector = ArchiveManifestInspector()
+        self._archive_inspector = archive_inspector or ArchiveManifestInspector()
+        if focus_download_limit_bytes < 1:
+            raise ValueError("focus_download_limit_bytes must be positive")
+        self._focus_download_limit_bytes = focus_download_limit_bytes
         self._context_assembler = context_assembler or WorkspaceContextAssembler(
             focus_service=FocusPacketService(
                 archive_manifest_loader=self._load_archive_manifests
@@ -73,34 +63,6 @@ class WorkspaceService:
         )
         self._procurement_files = procurement_files or ProcurementFileService(acquisition)
         self._procurement_documents = procurement_documents or ProcurementDocumentService()
-        self._embedding_provider = None
-        self._ranking_engine = None
-        self._workspace_core = WorkspaceCoreService(
-            ingestion_service=ingestion_service,
-            decision_service=self._decision_service,
-            default_storage_path_provider=lambda workspace_id: self._default_conversation_storage_path(
-                workspace_id
-            ),
-        )
-        from app.workspace_core.cases import WorkspaceLifecycleCases
-        from app.workspace_core.execution import PermitAllAuthorizationPolicy
-        from app.workspace_core.referential import ReferentialRevisionService
-
-        self._workspace_lifecycle_cases = WorkspaceLifecycleCases(
-            self._workspace_core,
-            PermitAllAuthorizationPolicy(),
-            ReferentialRevisionService(self._decision_service),
-        )
-
-    @property
-    def decision_service(self) -> CandidateDecisionService:
-        """Application-owned candidate decisions, cohorts and report samples."""
-        return self._decision_service
-
-    @property
-    def workspace_core(self) -> WorkspaceCoreService:
-        """Workspace Core owner behind this temporary compatibility facade."""
-        return self._workspace_core
 
     @property
     def context_assembler(self) -> WorkspaceContextAssembler:
@@ -187,7 +149,7 @@ class WorkspaceService:
     def _canonical_source_type(value: Any) -> str:
         """Return only a PNCP-supported source type for ingestion routing."""
         source_type = str(value or "").strip().lower()
-        if source_type in WorkspaceService.CANONICAL_SOURCE_TYPES:
+        if source_type in WorkspaceContextService.CANONICAL_SOURCE_TYPES:
             return source_type
         return "contratacao"
 
@@ -214,7 +176,7 @@ class WorkspaceService:
             "warnings": [reason],
             "truncated": False,
         }
-        url = WorkspaceService._archive_source_url(item)
+        url = WorkspaceContextService._archive_source_url(item)
         if url:
             manifest["source_url"] = url
         return manifest
@@ -222,7 +184,7 @@ class WorkspaceService:
     def _materialize_remote_archive_manifests(
         self,
         db: Session,
-        candidate: Optional[WorkspaceCandidate],
+        candidate_ncp: Optional[str],
         files: list[Any],
     ) -> list[Dict[str, Any]]:
         """Download and inspect focused remote archives, or mark them deferred.
@@ -232,8 +194,12 @@ class WorkspaceService:
         to materialize it. A failed/missing download remains visible as a
         deferred manifest instead of silently disappearing from the packet.
         """
-        if candidate is None:
+        if not candidate_ncp:
             return []
+        if db.in_transaction():
+            db.rollback()
+        short_sessions = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+        remaining_focus_bytes = self._focus_download_limit_bytes
         manifests: list[Dict[str, Any]] = []
         for index, raw_item in enumerate(files):
             if not isinstance(raw_item, Mapping):
@@ -280,12 +246,34 @@ class WorkspaceService:
                 ref_item = dict(item)
                 ref_item.setdefault("name", str(source_name))
                 ref_item["url"] = url
-                local_path = self._procurement_documents.materialize(
-                    db,
-                    self._procurement_files.document_ref(
-                        candidate.numero_controle_pncp, ref_item
-                    ),
+                document_ref = self._procurement_files.document_ref(
+                    candidate_ncp, ref_item
                 )
+                with short_sessions() as materialize_db:
+                    if remaining_focus_bytes <= 0:
+                        raise DocumentSizeLimitExceeded(
+                            "candidate focus download byte limit reached"
+                        )
+                    max_bytes = min(
+                        self._archive_inspector.policy.max_archive_bytes,
+                        remaining_focus_bytes,
+                    )
+                    local_path = self._procurement_documents.materialize_bounded(
+                        materialize_db,
+                        document_ref,
+                        max_bytes=max_bytes,
+                    )
+                    if local_path:
+                        remaining_focus_bytes -= Path(local_path).stat().st_size
+            except DocumentSizeLimitExceeded as exc:
+                item["cache_state"] = "deferred"
+                item["archive_status"] = "deferred"
+                manifests.append(
+                    self._deferred_archive_manifest(
+                        item, archive_type, f"archive download deferred: {exc}"
+                    )
+                )
+                continue
             except Exception as exc:
                 logger.warning(
                     "Unable to materialize focused remote archive %s: %s", url, exc
@@ -360,7 +348,7 @@ class WorkspaceService:
         detail loader is passed to ``WorkspaceContextAssembler`` and therefore
         runs only when one of the three focus routes is explicitly requested.
         """
-        workspace = self.get_workspace(db, workspace_id)
+        workspace = db.query(Workspace).filter_by(id=workspace_id).first()
         if workspace is None:
             raise ValueError(f"Workspace {workspace_id} não encontrado")
 
@@ -381,8 +369,6 @@ class WorkspaceService:
                     WorkspaceCandidate.valor_estimado,
                     WorkspaceCandidate.valor_homologado,
                     WorkspaceCandidate.situacao,
-                    WorkspaceCandidate.triagem_resultado,
-                    WorkspaceCandidate.user_flag,
                     WorkspaceCandidate.es_rank,
                     WorkspaceCandidate.metadata_fetched_at,
                     WorkspaceCandidate.arquivos_fetched_at,
@@ -412,7 +398,7 @@ class WorkspaceService:
                 raise ValueError(f"candidate reference is not a persisted candidate: {candidate_id}") from exc
             # File/archive manifests are focused detail. Fetch their metadata
             # only here, never while assembling the all-candidate directory.
-            detail = self.get_candidate_detail(
+            detail = self._candidate_detail_service.get_candidate_detail(
                 db, workspace_id, numeric_id, fetch_files=False
             )
             if detail is None:
@@ -469,8 +455,9 @@ class WorkspaceService:
             else:
                 loaded["focused_findings"] = []
             local_archives = self._load_archive_manifests(str(numeric_id), loaded)
+            candidate_ncp = candidate.numero_controle_pncp if candidate is not None else None
             remote_archives = self._materialize_remote_archive_manifests(
-                db, candidate, files
+                db, candidate_ncp, files
             )
             loaded["files"] = file_result.focus_files()
             loaded["archive_manifest"] = self._combine_archive_manifests(
@@ -532,12 +519,12 @@ class WorkspaceService:
             "valor_homologado": candidate.valor_homologado,
             "situacao": candidate.situacao,
             "quick_viability": state.quick_viability if state else "unknown",
-            "triagem_resultado": (
+            "semantic_triage": (
                 state.semantic_triage if state and state.semantic_triage != "unknown"
                 else "PENDENTE"
             ),
             "evidence_status": state.evidence_eligibility if state else "unknown",
-            "user_disposition": WorkspaceService._effective_user_disposition(
+            "user_disposition": WorkspaceContextService._effective_user_disposition(
                 candidate, state
             ),
             "analysis_status": (
@@ -570,11 +557,11 @@ class WorkspaceService:
         records: list[Dict[str, Any]] = []
         for candidate in candidates:
             state = state_by_candidate.get(candidate.id)
-            record = WorkspaceService._directory_record(
+            record = WorkspaceContextService._directory_record(
                 candidate, state, (counts or {}).get(candidate.id)
             )
             records.append(record)
-            triage = record["triagem_resultado"]
+            triage = record["semantic_triage"]
             triage_counts[triage] = triage_counts.get(triage, 0) + 1
             for target, value in (
                 (quick_viability_counts, record["quick_viability"]),
@@ -1087,7 +1074,7 @@ class WorkspaceService:
         state, not experiential memory, so they must not be replayed here.
         """
         raw = getattr(workspace, "experiential_memory_json", None)
-        payload = WorkspaceService._json_payload(raw)
+        payload = WorkspaceContextService._json_payload(raw)
         if payload is None:
             return []
         if isinstance(payload, Mapping):
@@ -1135,512 +1122,3 @@ class WorkspaceService:
             if len(result) >= 32:
                 break
         return result
-
-    @property
-    def embedding_provider(self) -> HelBERTAEmbeddingProvider:
-        if self._embedding_provider is None:
-            self._embedding_provider = HelBERTAEmbeddingProvider()
-        return self._embedding_provider
-
-    @property
-    def ranking_engine(self) -> CandidateRankingEngine:
-        if self._ranking_engine is None:
-            self._ranking_engine = CandidateRankingEngine(embedding_provider=self.embedding_provider)
-        return self._ranking_engine
-
-    @property
-    def procurement_repo(self) -> PNCPProcurementRepository:
-        if not hasattr(self, "_procurement_repo") or self._procurement_repo is None:
-            self._procurement_repo = PNCPProcurementRepository(
-                ingestion_service=self._ingestion_service,
-                embedding_provider=self.embedding_provider
-            )
-        return self._procurement_repo
-
-    def get_ingestion_service(self, db: Optional[Session] = None) -> IngestionService:
-        return self._workspace_core.get_ingestion_service(db)
-
-    def create_workspace(
-        self,
-        db: Session,
-        descricao_necessidade: str,
-        criterios: Dict[str, Any],
-        max_pncp_results: int = 200,
-        tipo_busca: str = "editais",
-        estimated_value_min: Optional[float] = None,
-        estimated_value_max: Optional[float] = None,
-    ) -> Workspace:
-        from app.workspace_core.execution import ExecutionContext
-
-        return self._workspace_lifecycle_cases.create(
-            db,
-            ExecutionContext.system(subject="workspace-service-compat"),
-            descricao_necessidade=descricao_necessidade,
-            criterios=criterios,
-            max_pncp_results=max_pncp_results,
-            tipo_busca=tipo_busca,
-            estimated_value_min=estimated_value_min,
-            estimated_value_max=estimated_value_max,
-        )
-
-    def prefetch_candidate_values_sequential(
-        self,
-        workspace_id: str,
-        fast_n: int = 5,
-        slow_n: int = 30,
-        db_session=None,
-        top_n=None
-    ):
-        """
-        DEPRECATED: This method is replaced by MetadataScheduler.
-        Kept as no-op for backward compatibility during transition.
-        The scheduler handles all background metadata enrichment now.
-        """
-        logger.info(
-            f"prefetch_candidate_values_sequential called for ws={workspace_id}, "
-            f"but this is now handled by MetadataScheduler. No-op."
-        )
-        return
-
-
-
-    def get_workspace(self, db: Session, workspace_id: str) -> Optional[Workspace]:
-        return self._workspace_core.get_workspace(db, workspace_id)
-
-    @classmethod
-    def validate_conversation_title(cls, title: str) -> str:
-        return WorkspaceCoreService.validate_conversation_title(title)
-
-    def _default_conversation_storage_path(self, workspace_id: str) -> str:
-        from app.services.maestro_agent import default_sdk_storage_path
-
-        return default_sdk_storage_path(workspace_id)
-
-    def _conversation_storage_path(self, workspace_id: str, conversation_id: str) -> str:
-        return self._workspace_core._conversation_storage_path(workspace_id, conversation_id)
-
-    def ensure_default_conversation(
-        self, db: Session, workspace_id: str
-    ) -> Optional[WorkspaceConversation]:
-        return self._workspace_core.ensure_default_conversation(db, workspace_id)
-
-    def list_conversations(
-        self, db: Session, workspace_id: str
-    ) -> List[WorkspaceConversation]:
-        return self._workspace_core.list_conversations(db, workspace_id)
-
-    def get_conversation(
-        self,
-        db: Session,
-        workspace_id: str,
-        conversation_id: Optional[str] = None,
-        *,
-        create_default: bool = True,
-    ) -> Optional[WorkspaceConversation]:
-        return self._workspace_core.get_conversation(
-            db,
-            workspace_id,
-            conversation_id,
-            create_default=create_default,
-        )
-
-    def create_conversation(
-        self, db: Session, workspace_id: str, title: Optional[str] = None
-    ) -> Optional[WorkspaceConversation]:
-        return self._workspace_core.create_conversation(db, workspace_id, title)
-
-    def rename_conversation(
-        self, db: Session, workspace_id: str, conversation_id: str, title: str
-    ) -> Optional[WorkspaceConversation]:
-        return self._workspace_core.rename_conversation(
-            db, workspace_id, conversation_id, title
-        )
-
-    def _conversation_lease_is_active(
-        self, db: Session, workspace_id: str, conversation: WorkspaceConversation
-    ) -> bool:
-        return self._workspace_core._conversation_lease_is_active(
-            db, workspace_id, conversation
-        )
-
-    def _remove_conversation_storage(
-        self,
-        workspace_id: str,
-        conversation_id: str,
-        storage_path: Optional[str],
-        *,
-        allow_workspace_root: bool = False,
-    ) -> None:
-        self._workspace_core._remove_conversation_storage(
-            workspace_id,
-            conversation_id,
-            storage_path,
-            allow_workspace_root=allow_workspace_root,
-        )
-
-    def delete_conversation(
-        self, db: Session, workspace_id: str, conversation_id: str
-    ) -> Optional[Dict[str, Any]]:
-        return self._workspace_core.delete_conversation(db, workspace_id, conversation_id)
-
-    def acquire_conversation_lease(
-        self,
-        db: Session,
-        workspace_id: str,
-        lease_token: str,
-        conversation_id: Optional[str] = None,
-        ttl_seconds: int = 300,
-    ) -> bool:
-        """Atomically reserve one conversation for one active turn."""
-        if conversation_id is None:
-            conversation = self.ensure_default_conversation(db, workspace_id)
-            if conversation is None:
-                db.rollback()
-                return False
-            conversation_id = conversation.id
-        else:
-            conversation = self.get_conversation(
-                db,
-                workspace_id,
-                conversation_id,
-                create_default=False,
-            )
-            if conversation is None:
-                db.rollback()
-                return False
-            conversation_id = conversation.id
-        now = datetime.now(timezone.utc)
-        expires_at = now + timedelta(seconds=ttl_seconds)
-        lease = (
-            db.query(WorkspaceConversationLease)
-            .filter_by(
-                workspace_id=workspace_id,
-                conversation_id=conversation_id,
-            )
-            .with_for_update()
-            .first()
-        )
-        if lease is not None:
-            existing_expiry = lease.expires_at
-            if existing_expiry.tzinfo is None:
-                existing_expiry = existing_expiry.replace(tzinfo=timezone.utc)
-            if existing_expiry > now and lease.lease_token != lease_token:
-                db.rollback()
-                return False
-            lease.conversation_id = conversation_id
-            lease.lease_token = lease_token
-            lease.acquired_at = now
-            lease.expires_at = expires_at
-        else:
-            db.add(
-                WorkspaceConversationLease(
-                    workspace_id=workspace_id,
-                    conversation_id=conversation_id,
-                    lease_token=lease_token,
-                    acquired_at=now,
-                    expires_at=expires_at,
-                )
-            )
-        try:
-            db.commit()
-        except IntegrityError:
-            db.rollback()
-            return False
-        return True
-
-    def release_conversation_lease(
-        self,
-        db: Session,
-        workspace_id: str,
-        lease_token: str,
-        conversation_id: Optional[str] = None,
-    ) -> None:
-        """Release only the lease owned by this turn."""
-        query = db.query(WorkspaceConversationLease).filter_by(
-            workspace_id=workspace_id,
-            lease_token=lease_token,
-        )
-        if conversation_id is not None:
-            query = query.filter_by(conversation_id=conversation_id)
-        query.delete(synchronize_session=False)
-        db.commit()
-
-    def renew_conversation_lease(
-        self,
-        db: Session,
-        workspace_id: str,
-        lease_token: str,
-        ttl_seconds: int = 300,
-        conversation_id: Optional[str] = None,
-    ) -> bool:
-        """Extend an owned lease without allowing another turn to claim it."""
-        query = db.query(WorkspaceConversationLease).filter_by(
-            workspace_id=workspace_id,
-            lease_token=lease_token,
-        )
-        if conversation_id is not None:
-            query = query.filter_by(conversation_id=conversation_id)
-        lease = query.first()
-        if lease is None:
-            return False
-        lease.expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
-        db.commit()
-        return True
-
-    def get_workspace_stats(self, db: Session, workspace_id: str) -> Dict[str, Any]:
-        """Compute current decision metrics without trusting legacy machine triage."""
-        ws = self.get_workspace(db, workspace_id)
-        if not ws:
-            return {}
-
-        candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).all()
-        total_candidates = len(candidates)
-        states = {
-            state.candidate_id: state
-            for state in self._decision_service.list_states(db, workspace_id)
-        }
-        semantic_triage_counts = {"MATCH": 0, "PARTIAL": 0, "DISCARD": 0, "UNKNOWN": 0}
-        user_disposition_counts = {"prioritized": 0, "excluded": 0, "neutral": 0}
-        quick_viability_counts = {"viable": 0, "discarded": 0, "unknown": 0}
-        valor_total_matches = 0.0
-        match_candidates_summary = []
-
-        for cand in candidates:
-            state = states.get(cand.id)
-            semantic = str(state.semantic_triage if state else "UNKNOWN").upper()
-            if semantic in ("COMPLETO",):
-                semantic = "MATCH"
-            elif semantic in ("PARCIAL",):
-                semantic = "PARTIAL"
-            if semantic not in semantic_triage_counts:
-                semantic = "UNKNOWN"
-            semantic_triage_counts[semantic] += 1
-
-            disposition = self._effective_user_disposition(cand, state)
-            user_disposition_counts[disposition] = user_disposition_counts.get(disposition, 0) + 1
-
-            quick = state.quick_viability if state else "unknown"
-            if quick not in quick_viability_counts:
-                quick = "unknown"
-            quick_viability_counts[quick] += 1
-
-            if semantic in ("MATCH", "PARTIAL"):
-                if cand.valor_estimado:
-                    valor_total_matches += cand.valor_estimado
-                match_candidates_summary.append({
-                    "id": cand.id,
-                    "numero_pncp": cand.numero_controle_pncp,
-                    "title": cand.title,
-                    "valor_estimado": cand.valor_estimado,
-                    "semantic_triage": semantic,
-                    "user_disposition": disposition,
-                    "orgao_nome": cand.orgao_nome,
-                })
-
-        total_matches = semantic_triage_counts["MATCH"] + semantic_triage_counts["PARTIAL"]
-        total_avaliados = total_candidates - semantic_triage_counts["UNKNOWN"]
-
-        return {
-            "workspace_id": workspace_id,
-            "total_candidates": total_candidates,
-            "total_avaliados": total_avaliados,
-            "total_pendentes": semantic_triage_counts["UNKNOWN"],
-            "total_matches": total_matches,
-            "semantic_triage_counts": semantic_triage_counts,
-            "user_disposition_counts": user_disposition_counts,
-            "quick_viability_counts": quick_viability_counts,
-            "valor_total_matches": valor_total_matches,
-            "match_candidates": match_candidates_summary,
-        }
-
-
-    def get_candidates(
-        self,
-        db: Session,
-        workspace_id: str,
-        limit: int = 50,
-        offset: int = 0,
-        exclude_discarded: bool = False,
-    ) -> List[WorkspaceCandidate]:
-        return self._workspace_core.get_candidates(
-            db,
-            workspace_id,
-            limit=limit,
-            offset=offset,
-            exclude_discarded=exclude_discarded,
-        )
-
-    def update_criteria(
-        self,
-        db: Session,
-        workspace_id: str,
-        new_criterios: Dict[str, Any],
-    ) -> Optional[Workspace]:
-        return self._workspace_core.update_criteria(db, workspace_id, new_criterios)
-
-    def rerank_workspace(self, db: Session, workspace_id: str) -> List[WorkspaceCandidate]:
-        return self._workspace_core.rerank_workspace(db, workspace_id)
-
-    def get_candidate_detail(
-        self,
-        db: Session,
-        workspace_id: str,
-        candidate_id: int,
-        fetch_files: bool = False
-    ) -> Optional[Dict[str, Any]]:
-        return self._candidate_detail_service.get_candidate_detail(
-            db,
-            workspace_id,
-            candidate_id,
-            fetch_files=fetch_files,
-        )
-
-    def download_all_files_zip(self, db: Session, workspace_id: str, max_candidates: int = 50) -> Optional[tuple[bytes, str]]:
-        """
-        Sequentially downloads all attached files for candidates in the workspace
-        with a polite rate-limiting delay between downloads (400ms), packages them into a ZIP archive,
-        and returns (zip_bytes, filename).
-        """
-        import io
-        import os
-        import re
-        import time
-        import zipfile
-
-        ws = self.get_workspace(db, workspace_id)
-        if not ws:
-            return None
-
-        candidates = self.get_candidates(db, workspace_id, limit=max_candidates)
-        if not candidates:
-            return None
-
-        zip_buffer = io.BytesIO()
-
-        downloaded_count = 0
-        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-            for cand_idx, cand in enumerate(candidates):
-                detail = self.get_candidate_detail(db, workspace_id, cand.id, fetch_files=True)
-                arquivos = detail.get("arquivos", []) if detail else []
-                if not arquivos:
-                    continue
-
-                safe_pncp = re.sub(r'[^a-zA-Z0-9_-]', '_', cand.numero_controle_pncp)
-                cand_folder = f"cand_{cand_idx + 1}_{safe_pncp}"
-
-                for arq in arquivos:
-                    doc_id = arq.get("id") or arq.get("id_documento")
-                    if not doc_id:
-                        continue
-                    nome_raw = arq.get("titulo") or arq.get("tipo_documento_nome") or f"doc_{doc_id}.pdf"
-                    safe_filename = re.sub(r'[^a-zA-Z0-9_.-]', '_', str(nome_raw))
-                    start_dl = time.time()
-                    try:
-                        ref = self._procurement_files.resolve_document_ref(
-                            cand.numero_controle_pncp, arquivos, doc_id
-                        )
-                    except ValueError:
-                        continue
-                    file_path = self._procurement_documents.materialize(db, ref)
-                    dl_elapsed = time.time() - start_dl
-
-                    if file_path and os.path.exists(file_path):
-                        zip_path = f"{cand_folder}/{doc_id}_{safe_filename}"
-                        zf.write(file_path, arcname=zip_path)
-                        downloaded_count += 1
-
-                    # Apply polite download delay (400ms) if network request was executed
-                    if dl_elapsed > 0.05:
-                        time.sleep(0.4)
-
-        if downloaded_count == 0:
-            return None
-
-        zip_buffer.seek(0)
-        filename = f"workspace_{workspace_id[:8]}_arquivos.zip"
-        return zip_buffer.getvalue(), filename
-
-    def download_candidate_files_zip(self, db: Session, workspace_id: str, candidate_id: int) -> Optional[tuple[bytes, str]]:
-        """
-        Sequentially downloads all attached files for a single candidate/contratação
-        with a polite rate-limiting delay between downloads (400ms), packages them into a ZIP archive,
-        and returns (zip_bytes, filename).
-        """
-        import io
-        import os
-        import re
-        import time
-        import zipfile
-
-        detail = self.get_candidate_detail(db, workspace_id, candidate_id, fetch_files=True)
-        if not detail or not detail.get("candidate"):
-            return None
-
-        cand = detail["candidate"]
-        arquivos = detail.get("arquivos", [])
-        if not arquivos:
-            return None
-
-        zip_buffer = io.BytesIO()
-
-        safe_pncp = re.sub(r'[^a-zA-Z0-9_-]', '_', cand["numero_controle_pncp"])
-        downloaded_count = 0
-
-        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-            for arq in arquivos:
-                doc_id = arq.get("id") or arq.get("id_documento")
-                if not doc_id:
-                    continue
-                nome_raw = arq.get("titulo") or arq.get("tipo_documento_nome") or f"doc_{doc_id}.pdf"
-                safe_filename = re.sub(r'[^a-zA-Z0-9_.-]', '_', str(nome_raw))
-                start_dl = time.time()
-                try:
-                    ref = self._procurement_files.resolve_document_ref(
-                        cand["numero_controle_pncp"], arquivos, doc_id
-                    )
-                except ValueError:
-                    continue
-                file_path = self._procurement_documents.materialize(db, ref)
-                dl_elapsed = time.time() - start_dl
-
-                if file_path and os.path.exists(file_path):
-                    zip_path = f"{doc_id}_{safe_filename}"
-                    zf.write(file_path, arcname=zip_path)
-                    downloaded_count += 1
-
-                # Apply polite download delay (400ms) if network request was executed
-                if dl_elapsed > 0.05:
-                    time.sleep(0.4)
-
-        if downloaded_count == 0:
-            return None
-
-        zip_buffer.seek(0)
-        filename = f"contratacao_{safe_pncp}_arquivos.zip"
-        return zip_buffer.getvalue(), filename
-
-    def get_workspace_chat_history(
-        self,
-        db: Session,
-        workspace_id: str,
-        conversation_id: Optional[str] = None,
-    ) -> List[WorkspaceChat]:
-        return self._workspace_core.get_workspace_chat_history(
-            db, workspace_id, conversation_id
-        )
-
-    def save_workspace_chat_history(
-        self,
-        db: Session,
-        workspace_id: str,
-        messages: List[Any],
-        sdk_conversation_id: Optional[str] = None,
-        conversation_id: Optional[str] = None,
-    ) -> Optional[List[WorkspaceChat]]:
-        return self._workspace_core.save_workspace_chat_history(
-            db,
-            workspace_id,
-            messages,
-            sdk_conversation_id=sdk_conversation_id,
-            conversation_id=conversation_id,
-        )

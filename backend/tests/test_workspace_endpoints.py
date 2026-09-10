@@ -7,9 +7,18 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from app.db.session import get_db, Base
-from app.api.workspace_endpoints import get_workspace_service
+from app.api.workspace_endpoints import (
+    get_candidate_decision_service,
+    get_candidate_detail_service,
+    get_document_download_service,
+    get_workspace_context_service,
+    get_workspace_core,
+)
 from app.domain.models import ContratacaoPNCP
-from app.services.workspace_service import WorkspaceService
+from app.services.candidate_decision_service import CandidateDecisionService
+from app.services.candidate_detail import CandidateDetailService
+from app.services.workspace_context_service import WorkspaceContextService
+from app.services.workspace_document_download import WorkspaceDocumentDownloadService
 from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
@@ -22,6 +31,7 @@ from app.workspace_core import (
     PermitAllAuthorizationPolicy,
     ReferentialRevisionService,
     WorkspaceLifecycleCases,
+    WorkspaceCoreService,
 )
 from datetime import datetime, timedelta, timezone
 
@@ -93,20 +103,33 @@ def client(db_session, mock_ingestion):
                 )
             return HydrationResult(numero_controle_pncp=ncp, resources=results)
 
-    service = WorkspaceService(
+    procurement = MockProcurement()
+    decisions = CandidateDecisionService()
+    core = WorkspaceCoreService(
         ingestion_service=mock_ingestion,
-        procurement_acquisition=MockProcurement(),
+        decision_service=decisions,
+    )
+    context_service = WorkspaceContextService(
+        decision_service=decisions,
+        procurement_acquisition=procurement,
+    )
+    detail_service = CandidateDetailService(procurement=procurement)
+    download_service = WorkspaceDocumentDownloadService(
+        workspace_core=core,
+        procurement_acquisition=procurement,
+        candidate_detail=detail_service,
     )
 
     def override_get_db():
         yield db_session
 
-    def override_get_service():
-        return service
-
     from main import app
     app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_workspace_service] = override_get_service
+    app.dependency_overrides[get_candidate_decision_service] = lambda: decisions
+    app.dependency_overrides[get_workspace_core] = lambda: core
+    app.dependency_overrides[get_workspace_context_service] = lambda: context_service
+    app.dependency_overrides[get_candidate_detail_service] = lambda: detail_service
+    app.dependency_overrides[get_document_download_service] = lambda: download_service
     
     test_client = TestClient(app)
     yield test_client
@@ -141,7 +164,7 @@ def test_create_and_get_workspace_endpoints(client):
 def test_retired_candidate_flag_endpoint_is_not_exposed(client):
     response = client.post(
         "/api/workspace/any-workspace/flag",
-        json={"candidate_id": 1, "user_flag": "applicable"},
+        json={"candidate_id": 1},
     )
     assert response.status_code == 404
 
@@ -162,9 +185,12 @@ def test_legacy_workspace_triage_controls_are_retired(client):
         client.patch(f"/api/workspace/{ws_id}/llm-batch", json={"enabled": True, "batch_size": 5}),
         client.post(f"/api/workspace/{ws_id}/evaluate-batch", json={"limit": 10}),
     ]
+    rerank_response = client.post(f"/api/workspace/{ws_id}/rerank")
 
     assert {response.status_code for response in responses} == {410}
     assert all(response.json()["detail"] == "Triagem automática legada aposentada" for response in responses)
+    assert rerank_response.status_code == 410
+    assert rerank_response.json()["detail"] == "Reranking legado aposentado"
 
 
 def test_update_criteria_endpoint(client):
@@ -243,7 +269,7 @@ def test_get_and_put_workspace_chat_endpoints(client, db_session):
 
     # Assistant turn associations are persisted only when they reference a
     # real durable turn (the FK intentionally rejects invented provider IDs).
-    conversation = WorkspaceService().get_conversation(db_session, ws_id)
+    conversation = WorkspaceCoreService().get_conversation(db_session, ws_id)
     TurnActivityService(db_session).start_turn(
         ws_id, conversation_id=conversation.id, turn_id="turn-assistant-1"
     )
@@ -716,15 +742,16 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
     )
     db_session.add_all([workspace, conversation])
     db_session.commit()
-    service = WorkspaceService(ingestion_service=MagicMock())
+    decisions = CandidateDecisionService()
+    service = WorkspaceCoreService(ingestion_service=MagicMock(), decision_service=decisions)
     policy = PermitAllAuthorizationPolicy()
     execution_context = ExecutionContext.http(workspace.id)
     workspace_cases = WorkspaceLifecycleCases(
-        service.workspace_core,
+        service,
         policy,
-        ReferentialRevisionService(service.decision_service),
+        ReferentialRevisionService(decisions),
     )
-    conversation_cases = ConversationCases(service.workspace_core, policy)
+    conversation_cases = ConversationCases(service, policy)
     request = Request(
         {
             "type": "http",
@@ -751,7 +778,7 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
             ),
             request=request,
             db=db_session,
-            service=service,
+            context_service=WorkspaceContextService(decision_service=decisions),
             workspace_cases=workspace_cases,
             conversation_cases=conversation_cases,
             execution_context=execution_context,
@@ -852,7 +879,7 @@ def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_ses
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    conversation = WorkspaceService().ensure_default_conversation(db_session, workspace_id)
+    conversation = WorkspaceCoreService().ensure_default_conversation(db_session, workspace_id)
     db_session.commit()
     db_session.add(WorkspaceConversationLease(
         workspace_id=workspace_id,
@@ -878,7 +905,7 @@ def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client,
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    conversation = WorkspaceService().ensure_default_conversation(db_session, workspace_id)
+    conversation = WorkspaceCoreService().ensure_default_conversation(db_session, workspace_id)
     db_session.commit()
     db_session.add(WorkspaceConversationLease(
         workspace_id=workspace_id,
@@ -914,7 +941,7 @@ def test_workspace_chat_allows_a_different_conversation_while_first_is_active(cl
         .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc())
         .first()
     )
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     assert service.acquire_conversation_lease(
         db_session, workspace_id, "turn-a-lease", first.id
     )

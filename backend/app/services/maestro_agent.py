@@ -11,13 +11,12 @@ import tempfile
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Awaitable, Callable, Protocol
+from typing import List, Dict, Any, Optional, AsyncGenerator, Awaitable, Callable, Protocol
 from sqlalchemy.orm import Session, sessionmaker
 
 from google.antigravity import Agent, LocalOpenAIAgentConfig, CapabilitiesConfig
 from google.antigravity import types as agy_types
 
-from app.db.workspace_models import Workspace, WorkspaceCandidate, WorkspaceConversation
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext, AgentProtocol
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.domain.tools import create_domain_tools, create_scoped_domain_tools
@@ -1812,19 +1811,6 @@ class MaestroAgentService:
 
         return SessionLocal
 
-    def get_sdk_conversation_id(self, db: Session, workspace_id: str) -> Optional[str]:
-        ws = db.query(Workspace).filter_by(id=workspace_id).first()
-        return ws.sdk_conversation_id if ws else None
-
-    def save_sdk_conversation_id(self, db: Session, workspace_id: str, conversation_id: str) -> Optional[str]:
-        validate_saved_agent_conversation_id(conversation_id)
-        ws = db.query(Workspace).filter_by(id=workspace_id).first()
-        if ws:
-            ws.sdk_conversation_id = conversation_id
-            db.commit()
-            return ws.sdk_conversation_id
-        return None
-
     def build_system_prompt(self, context: AgentInputContext) -> str:
         """Contrói o system prompt completo integrando o prompt modular com as instruções evoluídas do workspace."""
         skill_name = f"{context.workspace_type}_skill"
@@ -2156,55 +2142,4 @@ class MaestroAgentService:
                 "score": report.recomendacao.score,
                 "justificativa": report.recomendacao.justificativa,
             } if report.recomendacao else None,
-        }
-
-    def capture_user_decision(
-        self,
-        db: Session,
-        workspace_id: str,
-        candidate_id: int,
-        decisao: Literal["aprovar", "rejeitar", "aprofundar", "ajustar"],
-        justificativa: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Capture user decision for a candidate in the HITL flow.
-        Persists to workspace memory for future reference.
-        """
-        ws = db.query(Workspace).filter_by(id=workspace_id).first()
-        if not ws:
-            return {"erro": "Workspace não encontrado", "status": "erro"}
-
-        candidate = db.query(WorkspaceCandidate).filter_by(
-            id=candidate_id, workspace_id=workspace_id
-        ).first()
-        if not candidate:
-            return {"erro": f"Candidato {candidate_id} não encontrado", "status": "erro"}
-
-        # Update candidate status based on decision
-        if decisao == "aprovar":
-            candidate.potencial_aprofundamento = "aprovado"
-        elif decisao == "rejeitar":
-            candidate.potencial_aprofundamento = "rejeitado"
-            candidate.situacao = "descartado"
-        elif decisao == "aprofundar":
-            candidate.potencial_aprofundamento = "aprofundar"
-            candidate.analise_profunda_status = "pendente"
-        elif decisao == "ajustar":
-            # User wants to modify criteria; no candidate status change
-            pass
-
-        # Store decision in workspace memory
-        memoria = ws.maestro_instructions or ""
-        memoria += f"\n[CANDIDATO {candidate_id}] Decisão: {decisao}"
-        if justificativa:
-            memoria += f" — {justificativa}"
-        ws.maestro_instructions = memoria.strip()
-
-        db.commit()
-
-        return {
-            "status": "sucesso",
-            "candidate_id": candidate_id,
-            "decisao": decisao,
-            "mensagem": f"Decisão '{decisao}' registrada para candidato {candidate_id}.",
         }

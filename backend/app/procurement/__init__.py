@@ -11,6 +11,7 @@ from app.procurement.acquisition import (
     get_procurement_acquisition,
 )
 from app.procurement.documents import (
+    DocumentSizeLimitExceeded,
     PNCPDocumentTransport,
     ProcurementDocumentService,
     ProcurementDocumentStore,
@@ -30,6 +31,7 @@ __all__ = [
     "get_procurement_acquisition",
     "ProcurementDiscovery",
     "DocumentRef",
+    "DocumentSizeLimitExceeded",
     "PNCPDocumentTransport",
     "ProcurementDocumentService",
     "ProcurementDocumentStore",

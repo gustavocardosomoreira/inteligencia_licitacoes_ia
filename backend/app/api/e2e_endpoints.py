@@ -43,7 +43,6 @@ def create_e2e_workspace(
         total_candidates=0,
         status="ready",
         tipo_busca="editais",
-        auto_triage_enabled=False,
     )
     db.add(workspace)
     db.flush()

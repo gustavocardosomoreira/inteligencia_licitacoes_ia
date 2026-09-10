@@ -1,6 +1,6 @@
 # Backend modular refactor
 
-Status: ready-for-agent. Architecture aligned with the user on 2026-09-08; legacy pre-triage persistence policy superseded by the user on 2026-09-09.
+Status: implemented and locally verified on `codex/backend-modular-refactor`. Architecture aligned with the user on 2026-09-08; legacy pre-triage persistence policy superseded by the user on 2026-09-09.
 
 Tracker: https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/115
 

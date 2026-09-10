@@ -121,6 +121,5 @@ backend/app/skills/
 ├── comparar_specs.md             ← Technical cost driver comparison
 ├── avaliar_compatibilidade.md    ← Art. 23 legal compatibility rating
 ├── pesquisa_mercado.md           ← Market research orchestrator
-├── gerar_relatorio.md            ← Legal opinion & report generator
-└── workspace_agent.md            ← Interactive workspace Q&A prompt
+└── gerar_relatorio.md            ← Legal opinion & report generator
 ```

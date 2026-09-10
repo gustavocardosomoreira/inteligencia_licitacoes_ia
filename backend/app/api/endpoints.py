@@ -1,12 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 import json
 import logging
 import uuid
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 
 from datetime import datetime, timedelta
 from sqlalchemy import func
@@ -20,7 +18,6 @@ from app.llm.factory import obter_llm
 from app.llm.circuit_breaker import circuit_breaker
 from app.llm.router import check_model_rate_limit
 from app.services.backup import BackupService
-from app.integrations.pncp import PNCPClient
 
 logger = logging.getLogger(__name__)
 
@@ -51,22 +48,8 @@ async def check_notebooklm_status(db: Session = Depends(get_db)):
         return {"status": "error", "message": f"Erro de autenticação ou configuração: {str(e)}"}
 
 
-class RequisicaoPesquisa(BaseModel):
-    descricao_necessidade: str
-    data_inicial: str
-    data_final: Optional[str] = None
-    modo: str # "pesquisa_mercado" ou "benchmarking"
-    status: str = "todos"  # PNCP status filter: todos|encerradas|propostas_encerradas|recebendo_proposta
-
-class PreSearchCountsRequest(BaseModel):
-    objeto: str
-    sinonimos: List[str]
-    data_inicial: str
-    data_final: Optional[str] = None
-    status: str = "todos"  # PNCP status filter
-
 @router.post("/pesquisa-inteligente")
-def executar_pesquisa_inteligente(requisicao: RequisicaoPesquisa, db: Session = Depends(get_db)):
+def executar_pesquisa_inteligente(payload: Dict[str, Any], db: Session = Depends(get_db)):
     """Compatibility tombstone for the retired pre-triage workflow."""
     raise HTTPException(status_code=410, detail="Pesquisa inteligente legada aposentada")
 
@@ -320,7 +303,7 @@ def obter_status_llm(db: Session = Depends(get_db)):
 # ==========================================
 
 @router.post("/workflow/start")
-def iniciar_workflow(requisicao: RequisicaoPesquisa, db: Session = Depends(get_db)):
+def iniciar_workflow(payload: Dict[str, Any], db: Session = Depends(get_db)):
     """Compatibility tombstone for the retired LangGraph research workflow."""
     raise HTTPException(status_code=410, detail="Workflow de pesquisa legado aposentado")
 
@@ -354,37 +337,9 @@ def retomar_workflow(thread_id: str, background_tasks: BackgroundTasks, db: Sess
 # ==========================================
 
 @router.post("/workflow/pre-search-counts")
-def pre_search_counts(request: PreSearchCountsRequest):
-    """
-    Executa contagens paralelas no PNCP para o objeto principal e seus sinônimos.
-    Não faz chamadas LLM — apenas bate na API pública do PNCP com tamanho_pagina=1
-    e retorna o totalRegistros de cada termo.
-    """
-    client = PNCPClient(timeout=15)
-    termos = [request.objeto] + list(request.sinonimos)
-
-    def fetch_count(termo: str) -> int:
-        return client.buscar_contagem_por_texto(
-            query=termo,
-            data_inicial=request.data_inicial,
-            data_final=request.data_final,
-            status=request.status
-        )
-
-    counts: Dict[str, int] = {}
-    with ThreadPoolExecutor(max_workers=min(len(termos), 8)) as executor:
-        futures = {executor.submit(fetch_count, termo): termo for termo in termos}
-        for future, termo in futures.items():
-            try:
-                counts[termo] = future.result(timeout=20)
-            except Exception as e:
-                logger.error(f"Erro ao buscar contagem para '{termo}': {e}")
-                counts[termo] = 0
-
-    return {
-        "objeto": request.objeto,
-        "counts": counts
-    }
+def pre_search_counts(payload: Dict[str, Any]):
+    """Compatibility tombstone for retired workflow pre-search counting."""
+    raise HTTPException(status_code=410, detail="Workflow de pesquisa legado aposentado")
 
 @router.get("/workflow/history")
 def listar_historico_workflows():
