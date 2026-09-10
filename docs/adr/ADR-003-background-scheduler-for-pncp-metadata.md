@@ -9,7 +9,7 @@ PNCP metadata, file lists, atas, and contratos need to be pre-fetched for worksp
 
 ## Decision
 
-1. **Standalone scheduler module:** A new `services/scheduler.py` (class `MetadataScheduler`) owns all background pre-fetch logic. It is a separate concern from `WorkspaceService` (which handles user-facing operations) and `IngestionService` (which owns PNCP interaction + caching).
+1. **Standalone scheduler module:** `services/scheduler.py` (class `MetadataScheduler`) owns background selection and pacing. In the final modular architecture it is separate from Workspace Core application cases and from Procurement, which owns PNCP acquisition/cache coordination. The former `WorkspaceService` compatibility facade no longer exists.
 
 2. **Always-on daemon:** The scheduler runs a `threading.Thread(daemon=True)` with a sleep-and-poll loop. It never exits — when all candidates are fetched, it sleeps and re-polls. New workspaces and candidates are picked up automatically on the next cycle.
 
@@ -23,7 +23,15 @@ PNCP metadata, file lists, atas, and contratos need to be pre-fetched for worksp
 
 7. **Metadata only:** The scheduler caches file metadata (names, URLs, types), not actual file bytes. Focused operations own all byte downloads: `ler_documento` downloads a selected document or archive member for reading, while Candidate Dossier assembly may download a focused ZIP, RAR, or 7z file solely to persist its bounded manifest. Neither path runs through or consumes the scheduler queue.
 
-## Consequences
+## 2026-09-08 ownership refinement
+
+ADR-014 retains separate background scheduling and shared foreground acquisition. Procurement owns cache-aside coordination behind its interface, with local-only persistence adapters and a remote-only PNCP transport adapter. Scheduler selection/pacing calls that shared acquisition interface with metadata-only background intent. Foreground requests bypass queued prefetch and its delays while respecting the same PNCP transport limits and cooldown. The earlier references to direct caller-side cache checks and IngestionService are transitional implementation details superseded by that decision; byte-download and focused-archive rules remain unchanged.
+
+## 2026-09-09 refactor completion note
+
+#121 moved scheduler workspace selection/hydration behind `BackgroundCases` plus `ProcurementAcquisition`, using `ExecutionOrigin.SCHEDULER` and short per-candidate sessions. #122 removed the temporary `WorkspaceService` facade and the abandoned pre-triage persistence contract. The scheduler does not query Workspace ORM models or call PNCP transport directly.
+
+## Original consequences
 
 - **Positive:** Workspace data is always warm when the user opens it. The 3-stage delay logic lives in one place. Adding new data types is a matter of adding a new `IngestionService` method and a queue entry.
 - **Negative:** The scheduler thread adds a permanent background process. If the app crashes, in-flight fetches are lost — but this is acceptable since the data is a cache and will re-fetch on restart.

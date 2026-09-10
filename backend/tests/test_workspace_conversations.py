@@ -13,11 +13,16 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.workspace_endpoints import get_workspace_service
+from app.api.workspace_endpoints import get_workspace_core
 from app.db.session import Base, get_db
 from app.domain.models import ContratacaoPNCP
 from app.services.conversation_lease import acquire_workspace_lease
-from app.services.workspace_service import WorkspaceService
+from app.workspace_core import (
+    ConversationCases,
+    ExecutionContext,
+    PermitAllAuthorizationPolicy,
+    WorkspaceCoreService,
+)
 
 
 @pytest.fixture
@@ -48,9 +53,7 @@ def client(db_session):
             uf="SP",
         )
     ]
-    triage = MagicMock()
-    triage.gerar_criterios_de_busca.return_value = None
-    service = WorkspaceService(ingestion_service=ingestion, triage_service=triage)
+    service = WorkspaceCoreService(ingestion_service=ingestion)
 
     def override_get_db():
         yield db_session
@@ -61,7 +64,7 @@ def client(db_session):
     from main import app
 
     app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_workspace_service] = override_get_service
+    app.dependency_overrides[get_workspace_core] = override_get_service
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -219,7 +222,7 @@ def test_delete_cascades_conversation_owned_rows_without_touching_workspace_data
     db_session.add_all([workspace, candidate])
     db_session.commit()
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = (
         lambda workspace_id: str(
             Path(__file__).resolve().parents[1] / ".pytest-tmp" / workspace_id
@@ -303,7 +306,7 @@ def test_delete_removes_only_selected_agy_storage_target(db_session):
         / workspace.id
     )
     storage_root.mkdir(parents=True)
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
     default = service.ensure_default_conversation(db_session, workspace.id)
     db_session.commit()
@@ -342,7 +345,7 @@ def test_delete_removes_dedicated_storage_for_default_conversation_with_siblings
         / workspace.id
     )
     storage_root.mkdir(parents=True)
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
     default = service.ensure_default_conversation(db_session, workspace.id)
     other = service.create_conversation(db_session, workspace.id, "Outra")
@@ -418,9 +421,11 @@ def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
     db_session.add(conversation)
     db_session.commit()
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
+    cases = ConversationCases(service, PermitAllAuthorizationPolicy())
+    context = ExecutionContext.http(workspace.id)
     lease = acquire_workspace_lease(
-        service, db_session, workspace.id, conversation.id
+        cases, context, db_session, workspace.id, conversation.id
     )
     try:
         with pytest.raises(ValueError, match="turno ativo"):
@@ -446,7 +451,7 @@ def test_lease_acquisition_rechecks_that_the_conversation_still_exists(db_sessio
     db_session.add_all([workspace, conversation])
     db_session.commit()
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service.delete_conversation(db_session, workspace.id, conversation.id)
 
     assert not service.acquire_conversation_lease(
@@ -476,7 +481,7 @@ def test_delete_cleans_legacy_root_agy_files_preserves_artifacts_and_siblings(
         / workspace.id
     )
     storage_root.mkdir(parents=True)
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
     default = service.ensure_default_conversation(db_session, workspace.id)
     other = service.create_conversation(db_session, workspace.id, "Outra")
@@ -519,7 +524,7 @@ def test_delete_refuses_path_traversal_foreign_paths(db_session):
     db_session.add(workspace)
     db_session.commit()
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     storage_root = Path(__file__).resolve().parents[1] / ".pytest-tmp" / f"safe-root-{uuid.uuid4().hex}" / workspace.id
     storage_root.mkdir(parents=True)
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
@@ -560,7 +565,7 @@ def test_delete_final_conversation_preserves_workspace_data_and_replacement_stor
         / workspace.id
     )
     storage_root.mkdir(parents=True)
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
     
     # Ensure there is only ONE conversation, acting as default, stored at root
@@ -603,7 +608,7 @@ def test_delete_cleans_up_symlinks_safely_without_traversal(db_session):
     outside_dir.mkdir(parents=True)
     (outside_dir / "safe.txt").write_text("must survive", encoding="utf-8")
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(storage_root)
 
     default = service.ensure_default_conversation(db_session, workspace.id)
@@ -648,7 +653,7 @@ def test_delete_conversation_with_symlink_storage_path(db_session):
     outside_dir.mkdir(parents=True)
     (outside_dir / "safe.txt").write_text("must survive", encoding="utf-8")
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
 
     default = service.ensure_default_conversation(db_session, workspace.id)
@@ -692,7 +697,7 @@ def test_delete_refuses_foreign_symlink_storage_path(db_session):
     foreign_dir = tmp_parent / "foreign_dir"
     foreign_dir.mkdir(parents=True)
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
 
     default = service.ensure_default_conversation(db_session, workspace.id)
@@ -725,8 +730,6 @@ def test_delete_handles_missing_and_locked_paths(db_session):
     import json
     import shutil
     from pathlib import Path
-    from app.services.workspace_service import WorkspaceService
-
     workspace = Workspace(
         id="workspace-locked-storage",
         descricao_necessidade="necessidade",
@@ -739,7 +742,7 @@ def test_delete_handles_missing_and_locked_paths(db_session):
     workspace_root = tmp_parent / workspace.id
     workspace_root.mkdir(parents=True)
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
 
     default = service.ensure_default_conversation(db_session, workspace.id)
@@ -794,7 +797,7 @@ def test_delete_survives_storage_inspection_race(db_session, monkeypatch):
     storage_target = workspace_root / "conversation-storage"
     storage_target.mkdir(parents=True)
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
     conversation = service.ensure_default_conversation(db_session, workspace.id)
     conversation.sdk_storage_path = str(storage_target)
@@ -848,7 +851,7 @@ def test_delete_does_not_follow_workspace_root_substitution(db_session, monkeypa
     foreign_sentinel = foreign_target / "must-survive.txt"
     foreign_sentinel.write_text("foreign data", encoding="utf-8")
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     if not service._can_pin_directory_fd():
         pytest.skip("requires descriptor-pinned cleanup")
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
@@ -909,7 +912,7 @@ def test_fallback_cleanup_fails_closed_and_preserves_foreign_sentinel(
     foreign_sentinel = foreign_target / "must-survive.txt"
     foreign_sentinel.write_text("foreign data", encoding="utf-8")
 
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     service._default_conversation_storage_path = lambda _workspace_id: str(workspace_root)
     conversation = service.ensure_default_conversation(db_session, workspace.id)
     conversation.sdk_storage_path = str(storage_target)
@@ -922,7 +925,7 @@ def test_fallback_cleanup_fails_closed_and_preserves_foreign_sentinel(
     monkeypatch.setattr(os, "replace", unexpected_path_isolation)
     warnings = []
     monkeypatch.setattr(
-        "app.services.workspace_service.logger.warning",
+        "app.workspace_core.service.logger.warning",
         lambda message, *args, **_kwargs: warnings.append(message % args),
     )
     try:

@@ -4,9 +4,8 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease
-from app.services.maestro_agent import InvalidSavedAgentConversationError
 from app.services.maestro_agent import MaestroAgentService, WorkspaceAgentRuntime
-from app.services.workspace_service import WorkspaceService
+from app.workspace_core.service import WorkspaceCoreService
 from datetime import datetime, timedelta, timezone
 
 @pytest.fixture
@@ -48,42 +47,6 @@ def test_maestro_agent_initializes_the_agy_runtime():
     service = MaestroAgentService()
     assert isinstance(service.runtime, WorkspaceAgentRuntime)
 
-def test_maestro_agent_sdk_conversation_id_helpers(db_session):
-    ws = Workspace(
-        descricao_necessidade="Teste Maestro Helpers",
-        criterios_json='{"objeto": "teste"}'
-    )
-    db_session.add(ws)
-    db_session.commit()
-
-    service = MaestroAgentService()
-    # Initially None
-    assert service.get_sdk_conversation_id(db_session, ws.id) is None
-
-    # Save conversation ID
-    saved_id = service.save_sdk_conversation_id(db_session, ws.id, "d" * 32)
-    assert saved_id == "d" * 32
-
-    # Get conversation ID
-    retrieved_id = service.get_sdk_conversation_id(db_session, ws.id)
-    assert retrieved_id == "d" * 32
-
-
-def test_maestro_agent_does_not_save_an_invalid_conversation_id(db_session):
-    ws = Workspace(
-        descricao_necessidade="Teste de identidade inválida",
-        criterios_json="{}",
-    )
-    db_session.add(ws)
-    db_session.commit()
-    service = MaestroAgentService()
-
-    with pytest.raises(InvalidSavedAgentConversationError):
-        service.save_sdk_conversation_id(db_session, ws.id, "x" * 31 + "_")
-
-    assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id is None
-
-
 def test_workspace_conversation_lease_is_exclusive_and_refreshable(db_session):
     ws = Workspace(
         descricao_necessidade="Teste lease",
@@ -91,7 +54,7 @@ def test_workspace_conversation_lease_is_exclusive_and_refreshable(db_session):
     )
     db_session.add(ws)
     db_session.commit()
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     conversation_a = service.ensure_default_conversation(db_session, ws.id)
     conversation_b = WorkspaceConversation(workspace_id=ws.id, title="Conversa B")
     db_session.add(conversation_b)
@@ -126,7 +89,7 @@ def test_workspace_conversation_lease_can_be_renewed_by_owner(db_session):
     ws = Workspace(descricao_necessidade="Teste renewal", criterios_json="{}")
     db_session.add(ws)
     db_session.commit()
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     conversation = service.ensure_default_conversation(db_session, ws.id)
     db_session.commit()
 

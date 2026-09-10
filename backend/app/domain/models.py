@@ -1,25 +1,6 @@
 from pydantic import BaseModel, Field
 from typing import List, Optional
-from enum import Enum
 from datetime import datetime
-
-class TipoClassificacao(int, Enum):
-    SIMPLES = 1
-    COMPLEXO = 2
-    OBRAS = 3
-
-class ResultadoTriagemEnum(str, Enum):
-    MATCH = "MATCH"
-    COMPLETO = "COMPLETO"
-    PARCIAL = "PARCIAL"
-    DISCARD = "DISCARD"
-
-class CriteriosBusca(BaseModel):
-    objeto: str = Field(..., description="Objeto padronizado de busca.")
-    sinonimos_tecnicos: List[str] = Field(default_factory=list, description="Lista de sinônimos técnicos.")
-    tipo_classificacao: TipoClassificacao = Field(default=TipoClassificacao.SIMPLES, description="Tipo de complexidade.")
-    criterio_completo: str = Field(default="", description="Descrição de escopo completo.")
-    criterio_parcial: str = Field(default="", description="Descrição de escopo parcial aceitável.")
 
 class ContratacaoPNCP(BaseModel):
     numero_controle_pncp: str
@@ -40,34 +21,6 @@ class ContratacaoPNCP(BaseModel):
     situacao: Optional[str] = None
     resultados: Optional[List[dict]] = None
     itens: Optional[List[dict]] = None
-
-class ResultadoTriagem(BaseModel):
-    triagem_justificativa: str = Field(..., alias="analysis", description="Explicação da análise em 1 parágrafo curto.")
-    triagem_resultado: ResultadoTriagemEnum = Field(..., alias="resultado", description="A classificação de triagem final.")
-
-    @property
-    def analysis(self) -> str:
-        return self.triagem_justificativa
-
-    @property
-    def resultado(self) -> ResultadoTriagemEnum:
-        return self.triagem_resultado
-
-class ItemResultadoTriagemBatch(BaseModel):
-    candidate_id: str = Field(..., description="ID do candidato fornecido no lote.")
-    triagem_justificativa: str = Field(..., alias="analysis", description="Explicação da análise em 1 parágrafo curto.")
-    triagem_resultado: ResultadoTriagemEnum = Field(..., alias="resultado", description="A classificação de triagem final.")
-
-    @property
-    def analysis(self) -> str:
-        return self.triagem_justificativa
-
-    @property
-    def resultado(self) -> ResultadoTriagemEnum:
-        return self.triagem_resultado
-
-class ResultadoTriagemBatch(BaseModel):
-    avaliacoes: List[ItemResultadoTriagemBatch] = Field(..., description="Lista contendo as avaliações de cada candidato do lote.")
 
 class DocumentoLicitatorio(BaseModel):
     id: int

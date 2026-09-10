@@ -17,6 +17,10 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.tools import create_domain_tools
 
+
+ATA_NCP = "80881915000192-1-000010/2026"
+CONTRATO_NCP = "80881915000192-1-000020/2026"
+
 @pytest.fixture(autouse=True)
 def mock_pdf_extraction_and_llm():
     with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext:
@@ -25,10 +29,27 @@ def mock_pdf_extraction_and_llm():
 
 
 @pytest.fixture(autouse=True)
-def mock_pdf_extraction_and_llm():
-    with patch("app.services.pdf_extraction.extrair_de_arquivo") as mock_ext:
-        mock_ext.return_value = {"texto": "A" * 100, "paginas_processadas": 1, "ocr_aplicado": False, "metodo": "fake"}
-        yield
+def bridge_legacy_transport_assertions(monkeypatch, tmp_path):
+    """Keep Issue #47 assertions while production routes through Procurement."""
+    import app.domain.tools as domain_tools
+
+    monkeypatch.setattr(domain_tools, "PNCPClient", MagicMock(), raising=False)
+
+    class _DocumentService:
+        def materialize(self, _db, ref):
+            content = domain_tools.PNCPClient().baixar_arquivo(
+                ref.materialization_ncp,
+                ref.document_id,
+                source_type=ref.source.value,
+                url_direta=ref.url,
+            )
+            if not content:
+                return None
+            path = tmp_path / f"{ref.source.name}-{ref.document_id}.pdf"
+            path.write_bytes(content)
+            return str(path)
+
+    monkeypatch.setattr(domain_tools, "ProcurementDocumentService", _DocumentService)
 
 
 
@@ -72,7 +93,7 @@ class TestLerDocumentoSourceRouting:
     def test_ata_file_routes_with_source_type_ata(self, db_session):
         """File found in atas_json -> source_type='ata'."""
         ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        ata_file = {"id": 101, "titulo": "ata_vigente.pdf"}
+        ata_file = {"id": 101, "titulo": "ata_vigente.pdf", "source_entity_id": ATA_NCP}
         db_session.add(ws)
         db_session.commit()
 
@@ -94,7 +115,7 @@ class TestLerDocumentoSourceRouting:
             )
 
             mock_client.baixar_arquivo.assert_called_once_with(
-                "80881915000192-1-000044/2026",
+                ATA_NCP,
                 101,
                 source_type="ata", url_direta=None)
             assert "resposta" in result
@@ -103,7 +124,7 @@ class TestLerDocumentoSourceRouting:
     def test_contrato_file_routes_with_source_type_contrato(self, db_session):
         """File found in contratos_json -> source_type='contrato'."""
         ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        contrato_file = {"id": 202, "titulo": "contrato_001.pdf"}
+        contrato_file = {"id": 202, "titulo": "contrato_001.pdf", "source_entity_id": CONTRATO_NCP}
         db_session.add(ws)
         db_session.commit()
 
@@ -125,7 +146,7 @@ class TestLerDocumentoSourceRouting:
             )
 
             mock_client.baixar_arquivo.assert_called_once_with(
-                "80881915000192-1-000044/2026",
+                CONTRATO_NCP,
                 202,
                 source_type="contrato", url_direta=None)
             assert "resposta" in result
@@ -171,7 +192,7 @@ class TestLerDocumentoCachePriority:
         """Same ID in arquivos_json and atas_json -> arquivos wins."""
         ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
         file_arquivos = {"id": 999, "titulo": "shared.pdf"}
-        file_ata = {"id": 999, "titulo": "shared_ata.pdf"}
+        file_ata = {"id": 999, "titulo": "shared_ata.pdf", "source_entity_id": ATA_NCP}
         db_session.add(ws)
         db_session.commit()
 
@@ -233,7 +254,7 @@ class TestLerDocumentoErrors:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.listar_arquivos.return_value = [{"id": 10, "titulo": "fake.pdf"}]
+            mock_client.listar_arquivos_strict.return_value = [{"id": 10, "titulo": "fake.pdf"}]
             mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -250,7 +271,7 @@ class TestLerDocumentoDownloadError:
     def test_download_error_returns_error_dict(self, db_session):
         """PNCPClient.baixar_arquivo raises -> error dict returned."""
         ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        ata_file = {"id": 50, "titulo": "ata_vigente.pdf"}
+        ata_file = {"id": 50, "titulo": "ata_vigente.pdf", "source_entity_id": ATA_NCP}
         db_session.add(ws)
         db_session.commit()
 
@@ -285,7 +306,7 @@ class TestLerDocumentoCompositeIDRouting:
 
         cand = _make_candidate(
             db_session, "ws-1",
-            atas_json=json.dumps([{"id": 101, "titulo": "ata.pdf"}]),
+            atas_json=json.dumps([{"id": 101, "titulo": "ata.pdf", "source_entity_id": ATA_NCP}]),
         )
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
@@ -301,7 +322,7 @@ class TestLerDocumentoCompositeIDRouting:
             )
 
             mock_client.baixar_arquivo.assert_called_once_with(
-                "80881915000192-1-000044/2026",
+                ATA_NCP,
                 101,
                 source_type="ata", url_direta=None)
             assert "resposta" in result
@@ -342,7 +363,7 @@ class TestLerDocumentoCompositeIDRouting:
 
         cand = _make_candidate(
             db_session, "ws-1",
-            contratos_json=json.dumps([{"id": 202, "titulo": "contrato.pdf"}]),
+            contratos_json=json.dumps([{"id": 202, "titulo": "contrato.pdf", "source_entity_id": CONTRATO_NCP}]),
         )
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
@@ -358,7 +379,7 @@ class TestLerDocumentoCompositeIDRouting:
             )
 
             mock_client.baixar_arquivo.assert_called_once_with(
-                "80881915000192-1-000044/2026",
+                CONTRATO_NCP,
                 202,
                 source_type="contrato", url_direta=None)
 
@@ -372,7 +393,7 @@ class TestLerDocumentoCompositeIDRouting:
         cand = _make_candidate(
             db_session, "ws-1",
             arquivos_json=json.dumps([{"id": 1, "titulo": "edital.pdf"}]),
-            atas_json=json.dumps([{"id": 1, "titulo": "ata.pdf"}]),
+            atas_json=json.dumps([{"id": 1, "titulo": "ata.pdf", "source_entity_id": ATA_NCP}]),
         )
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
@@ -389,7 +410,7 @@ class TestLerDocumentoCompositeIDRouting:
 
             # Must route to ata, not contratacao (priority no longer matters)
             mock_client.baixar_arquivo.assert_called_once_with(
-                "80881915000192-1-000044/2026",
+                ATA_NCP,
                 1,
                 source_type="ata", url_direta=None)
 
@@ -403,7 +424,7 @@ class TestLerDocumentoCompositeIDRouting:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.listar_arquivos.return_value = [{"id": 10, "titulo": "fake.pdf"}]
+            mock_client.listar_arquivos_strict.return_value = [{"id": 10, "titulo": "fake.pdf"}]
             mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](
@@ -512,7 +533,7 @@ class TestLerDocumentoFallbackStrategies:
 
     def test_auto_strategy_with_ata_file(self, db_session):
         ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        ata_file = {"id": 10, "titulo": "ata.pdf"}
+        ata_file = {"id": 10, "titulo": "ata.pdf", "source_entity_id": ATA_NCP}
         db_session.add(ws)
         db_session.commit()
 
@@ -535,7 +556,7 @@ class TestLerDocumentoFallbackStrategies:
 
     def test_full_context_strategy_with_contrato_file(self, db_session):
         ws = Workspace(id="ws-1", descricao_necessidade="WS", criterios_json="{}")
-        contrato_file = {"id": 20, "titulo": "contrato.pdf"}
+        contrato_file = {"id": 20, "titulo": "contrato.pdf", "source_entity_id": CONTRATO_NCP}
         db_session.add(ws)
         db_session.commit()
 
@@ -569,7 +590,7 @@ class TestLerDocumentoFallbackStrategies:
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.listar_arquivos.return_value = [{"id": 10, "titulo": "fake.pdf"}]
+            mock_client.listar_arquivos_strict.return_value = [{"id": 10, "titulo": "fake.pdf"}]
             mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](

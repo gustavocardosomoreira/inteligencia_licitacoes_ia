@@ -19,6 +19,14 @@ from app.services.maestro_agent import (
     default_sdk_storage_path,
     validate_saved_agent_conversation_id,
 )
+from app.services.agent_runtime_binding import ScopedAgentRuntimeBinding
+from app.workspace_core import (
+    AgentTurnCases,
+    ExecutionContext,
+    ExecutionOrigin,
+    PermitAllAuthorizationPolicy,
+    WorkspaceCoreService,
+)
 from google.antigravity import types as agy_types
 
 
@@ -30,6 +38,18 @@ def db_session():
     session = Session()
     yield session
     session.close()
+
+
+def _runtime_persistence(db_session, workspace_id: str) -> ScopedAgentRuntimeBinding:
+    scoped_session = sessionmaker(bind=db_session.get_bind(), expire_on_commit=False)
+    core = WorkspaceCoreService(default_storage_path_provider=default_sdk_storage_path)
+    cases = AgentTurnCases(core, PermitAllAuthorizationPolicy())
+    context = ExecutionContext.system(
+        workspace_id,
+        subject="runtime-test",
+        origin=ExecutionOrigin.SYSTEM,
+    )
+    return ScopedAgentRuntimeBinding(scoped_session, cases, context, workspace_id)
 
 
 def test_persistent_config_passes_session_continuation_mode_to_agy_strategy(tmp_path):
@@ -362,7 +382,7 @@ def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
         return [ferramenta_simples]
 
     monkeypatch.setattr(
-        "app.services.maestro_agent.create_domain_tools",
+        "app.domain.tools.create_domain_tools",
         fake_create_domain_tools,
     )
     context = AgentInputContext(
@@ -376,6 +396,11 @@ def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
     tool = MaestroAgentService(MagicMock())._create_isolated_domain_tools(
         session_factory,
         context,
+        ExecutionContext.system(
+            "isolated-tool-sessions",
+            subject="test-maestro",
+            origin=ExecutionOrigin.SYSTEM,
+        ),
     )[0]
 
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -775,8 +800,9 @@ async def test_workspace_runtime_persists_conversation_after_stream(db_session):
     runtime = WorkspaceAgentRuntime(
         MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
     )
-    _ = [event async for event in runtime.stream_run(context, db=db_session)]
-    assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id == "d" * 32
+    persistence = _runtime_persistence(db_session, ws.id)
+    _ = [event async for event in runtime.stream_run(context, persistence=persistence)]
+    assert persistence.load().sdk_conversation_id == "d" * 32
 
 
 @pytest.mark.asyncio
@@ -796,7 +822,7 @@ async def test_workspace_runtime_persists_identity_before_first_model_call(db_se
         async def __aenter__(self): return self
         async def __aexit__(self, *_): pass
         async def chat(self, _prompt):
-            assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id == "g" * 32
+            assert persistence.load().sdk_conversation_id == "g" * 32
             raise RuntimeError("falha durante a primeira chamada")
 
     context = AgentInputContext(
@@ -806,8 +832,9 @@ async def test_workspace_runtime_persists_identity_before_first_model_call(db_se
     runtime = WorkspaceAgentRuntime(
         MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
     )
+    persistence = _runtime_persistence(db_session, ws.id)
 
-    events = [event async for event in runtime.stream_run(context, db=db_session)]
+    events = [event async for event in runtime.stream_run(context, persistence=persistence)]
 
     assert events[-1].event_type is AgentEventType.ERROR
 
@@ -847,12 +874,13 @@ async def test_workspace_runtime_persists_identity_before_yielding_new_sdk_chunk
     runtime = WorkspaceAgentRuntime(
         MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
     )
+    persistence = _runtime_persistence(db_session, ws.id)
 
-    stream = runtime.stream_run(context, db=db_session)
+    stream = runtime.stream_run(context, persistence=persistence)
     event = await anext(stream)
 
     assert event.event_type is AgentEventType.MESSAGE
-    assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id == "h" * 32
+    assert persistence.load().sdk_conversation_id == "h" * 32
     await stream.aclose()
 
 
@@ -889,10 +917,11 @@ async def test_workspace_runtime_reuses_persisted_sdk_identity_after_restart(db_
     runtime = WorkspaceAgentRuntime(
         MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
     )
-    _ = [event async for event in runtime.stream_run(context, db=db_session)]
-    first_path = db_session.query(Workspace).filter_by(id=ws.id).one().sdk_storage_path
+    persistence = _runtime_persistence(db_session, ws.id)
+    _ = [event async for event in runtime.stream_run(context, persistence=persistence)]
+    first_path = persistence.load().sdk_storage_path
 
-    _ = [event async for event in runtime.stream_run(context, db=db_session)]
+    _ = [event async for event in runtime.stream_run(context, persistence=persistence)]
 
     assert first_path == default_sdk_storage_path(ws.id)
     assert configs[0].save_dir == first_path
@@ -1012,8 +1041,9 @@ async def test_workspace_runtime_persists_identity_when_stream_is_cancelled(db_s
     runtime = WorkspaceAgentRuntime(
         MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
     )
+    persistence = _runtime_persistence(db_session, ws.id)
 
     with pytest.raises(asyncio.CancelledError):
-        await anext(runtime.stream_run(context, db=db_session))
+        await anext(runtime.stream_run(context, persistence=persistence))
 
-    assert db_session.query(Workspace).filter_by(id=ws.id).one().sdk_conversation_id == "f" * 32
+    assert persistence.load().sdk_conversation_id == "f" * 32

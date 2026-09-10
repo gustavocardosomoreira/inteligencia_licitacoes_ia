@@ -21,10 +21,10 @@ def test_domain_tools_do_not_construct_a_legacy_router():
 
     assert "RouterLLM" not in source
 
-    compatibility_source = (
+    compatibility_path = (
         Path(__file__).parents[1] / "app" / "services" / "workspace_agent.py"
-    ).read_text(encoding="utf-8")
-    assert "RouterLLM" not in compatibility_source
+    )
+    assert not compatibility_path.exists()
 
     analysis_source = (
         Path(__file__).parents[1] / "app" / "api" / "analysis_stream.py"
@@ -82,11 +82,14 @@ def test_maestro_injects_its_model_into_domain_tools(monkeypatch):
     model = object()
     captured = {}
 
-    def fake_create_domain_tools(**kwargs):
+    def fake_create_scoped_domain_tools(*_args, **kwargs):
         captured.update(kwargs)
         return []
 
-    monkeypatch.setattr("app.services.maestro_agent.create_domain_tools", fake_create_domain_tools)
+    monkeypatch.setattr(
+        "app.services.maestro_agent.create_scoped_domain_tools",
+        fake_create_scoped_domain_tools,
+    )
     service = MaestroAgentService(llm=model)
 
     async def fake_runtime_stream(_context, **_kwargs):

@@ -6,13 +6,20 @@ from typing import List, Dict, Any, Optional, AsyncGenerator
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 from sse_starlette.sse import EventSourceResponse
 
 from app.db.session import get_db
-from app.db.workspace_models import WorkspaceTurn
 from app.domain.agent_contract import AgentEventType
-from app.services.workspace_service import WorkspaceService
+from app.api.execution_dependencies import get_authorization_policy, get_execution_context
+from app.price_research import PriceResearchCases
+from app.services.candidate_decision_service import CandidateDecisionService
+from app.services.candidate_detail import CandidateDetailService
+from app.services.ingestion import IngestionService
+from app.services.price_evidence_service import PriceEvidenceService
+from app.services.report_service import ReportService
+from app.services.workspace_context_service import WorkspaceContextService
+from app.services.workspace_document_download import WorkspaceDocumentDownloadService
 from app.services.conversation_lease import acquire_workspace_lease, leased_event_stream
 from app.services.turn_activity import (
     TurnActivityService,
@@ -22,6 +29,19 @@ from app.services.turn_activity import (
     serialize_turn,
 )
 from app.services.turn_control import turn_execution_registry
+from app.workspace_core import (
+    AgentTurnCases,
+    AuthorizationDenied,
+    AuthorizationPolicy,
+    CandidateDecisionCases,
+    ConversationCases,
+    ExecutionContext,
+    FrozenReportCases,
+    ReferentialRevisionService,
+    ResearchCohortCases,
+    WorkspaceCoreService,
+    WorkspaceLifecycleCases,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,24 +56,12 @@ class CreateWorkspaceRequest(BaseModel):
     estimated_value_min: Optional[float] = None
     estimated_value_max: Optional[float] = None
 
-class ToggleAutoTriageRequest(BaseModel):
-    enabled: bool
-
-class ToggleLlmBatchRequest(BaseModel):
-    enabled: bool
-    batch_size: Optional[int] = Field(default=None, ge=1, le=50)
-
 class UpdateCriteriaRequest(BaseModel):
     criterios: Dict[str, Any]
 
-class EvaluateBatchRequest(BaseModel):
-    candidate_ids: Optional[List[int]] = None
-    limit: int = Field(default=50, ge=1, le=200)
 
-class FlagCandidateRequest(BaseModel):
-    candidate_id: int
-    user_flag: Optional[str] = Field(default=None, description="applicable, unapplicable, or null")
-
+class ResearchCapabilityRequest(BaseModel):
+    modo_operacao: str
 
 class QuickViabilityRequest(BaseModel):
     candidate_id: int
@@ -158,67 +166,150 @@ class ConversationTitleRequest(BaseModel):
     def validate_title(cls, value: str) -> str:
         # Keep the API error as a normal 422 while sharing the same title
         # normalization rules as direct service callers.
-        return WorkspaceService.validate_conversation_title(value)
+        return WorkspaceCoreService.validate_conversation_title(value)
 
-# Dependency
-def get_workspace_service(db: Session = Depends(get_db)) -> WorkspaceService:
-    from app.services.ingestion import IngestionService
-    ingestion = IngestionService(db_session=db)
-    return WorkspaceService(ingestion_service=ingestion)
+# Dependencies
+def get_candidate_decision_service() -> CandidateDecisionService:
+    return CandidateDecisionService()
+
+
+def get_workspace_core(db: Session = Depends(get_db)) -> WorkspaceCoreService:
+    return WorkspaceCoreService(ingestion_service=IngestionService(db_session=db))
+
+
+def get_workspace_context_service(
+    decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
+) -> WorkspaceContextService:
+    return WorkspaceContextService(decision_service=decisions)
+
+
+def get_candidate_detail_service() -> CandidateDetailService:
+    return CandidateDetailService()
+
+
+def get_document_download_service(
+    core: WorkspaceCoreService = Depends(get_workspace_core),
+    detail: CandidateDetailService = Depends(get_candidate_detail_service),
+) -> WorkspaceDocumentDownloadService:
+    return WorkspaceDocumentDownloadService(
+        workspace_core=core,
+        candidate_detail=detail,
+    )
+
+
+def _short_session_factory(db: Session):
+    """Derive request-local short sessions and leave the request session idle."""
+    if db.in_transaction():
+        db.rollback()
+    return sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+
+
+def get_referential_service(
+    decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
+) -> ReferentialRevisionService:
+    return ReferentialRevisionService(decisions)
+
+
+def get_price_report_cases(
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    referentials: ReferentialRevisionService = Depends(get_referential_service),
+) -> PriceResearchCases:
+    evidence = PriceEvidenceService()
+    return PriceResearchCases(
+        evidence,
+        policy,
+        referentials,
+        reports=ReportService(price_evidence_service=evidence),
+    )
+
+
+def get_workspace_cases(
+    core: WorkspaceCoreService = Depends(get_workspace_core),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    referentials: ReferentialRevisionService = Depends(get_referential_service),
+) -> WorkspaceLifecycleCases:
+    return WorkspaceLifecycleCases(core, policy, referentials)
+
+
+def get_conversation_cases(
+    core: WorkspaceCoreService = Depends(get_workspace_core),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+) -> ConversationCases:
+    return ConversationCases(core, policy)
+
+
+def get_agent_turn_cases(
+    core: WorkspaceCoreService = Depends(get_workspace_core),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+) -> AgentTurnCases:
+    return AgentTurnCases(core, policy)
+
+
+def get_candidate_decision_cases(
+    decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    referentials: ReferentialRevisionService = Depends(get_referential_service),
+) -> CandidateDecisionCases:
+    return CandidateDecisionCases(decisions, policy, referentials)
+
+
+def get_research_cohort_cases(
+    decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+) -> ResearchCohortCases:
+    return ResearchCohortCases(decisions, policy)
+
+
+def get_frozen_report_cases(
+    decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    referentials: ReferentialRevisionService = Depends(get_referential_service),
+) -> FrozenReportCases:
+    return FrozenReportCases(decisions, policy, referentials)
+
+
+def _raise_case_error(exc: Exception, *, not_found: bool = False) -> None:
+    if isinstance(exc, AuthorizationDenied):
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+    if isinstance(exc, ValueError):
+        raise HTTPException(status_code=404 if not_found else 422, detail=str(exc)) from exc
+    raise exc
 
 
 @router.post("", summary="Criar um novo Workspace")
 def create_workspace(
     req: CreateWorkspaceRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
 ):
-    ws = service.create_workspace(
-        db=db,
-        descricao_necessidade=req.descricao_necessidade,
-        criterios=req.criterios,
-        max_pncp_results=req.max_pncp_results,
-        tipo_busca=req.tipo_busca,
-        estimated_value_min=req.estimated_value_min,
-        estimated_value_max=req.estimated_value_max
-    )
-    return ws
+    try:
+        return cases.create(
+            db,
+            context,
+            descricao_necessidade=req.descricao_necessidade,
+            criterios=req.criterios,
+            max_pncp_results=req.max_pncp_results,
+            tipo_busca=req.tipo_busca,
+            estimated_value_min=req.estimated_value_min,
+            estimated_value_max=req.estimated_value_max,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
 
-@router.patch("/{workspace_id}/auto-triage", summary="Alternar auto-triagem contínua via SLM")
+@router.patch("/{workspace_id}/auto-triage", summary="Endpoint legado de auto-triagem aposentado")
 def toggle_auto_triage(
     workspace_id: str,
-    req: ToggleAutoTriageRequest,
-    db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    payload: Dict[str, Any],
 ):
-    ws = service.get_workspace(db, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    ws.auto_triage_enabled = req.enabled
-    db.commit()
-    db.refresh(ws)
-    return {"workspace_id": workspace_id, "auto_triage_enabled": ws.auto_triage_enabled}
+    raise HTTPException(status_code=410, detail="Triagem automática legada aposentada")
 
-@router.patch("/{workspace_id}/llm-batch", summary="Alternar agrupamento de chamadas LLM por lote na triagem")
+@router.patch("/{workspace_id}/llm-batch", summary="Endpoint legado de triagem LLM em lote aposentado")
 def toggle_llm_batch(
     workspace_id: str,
-    req: ToggleLlmBatchRequest,
-    db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    payload: Dict[str, Any],
 ):
-    ws = service.get_workspace(db, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    ws.llm_batch_enabled = req.enabled
-    if req.batch_size is not None:
-        ws.llm_batch_size = req.batch_size
-    db.commit()
-    db.refresh(ws)
-    return {
-        "workspace_id": workspace_id,
-        "llm_batch_enabled": ws.llm_batch_enabled,
-        "llm_batch_size": ws.llm_batch_size
-    }
+    raise HTTPException(status_code=410, detail="Triagem automática legada aposentada")
 
 
 @router.get("s", summary="Listar todos os Workspaces")
@@ -226,21 +317,27 @@ def list_workspaces(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
 ):
-    from app.db.workspace_models import Workspace
-    workspaces = db.query(Workspace).order_by(Workspace.created_at.desc()).offset(offset).limit(limit).all()
-    return workspaces
+    try:
+        return cases.list(db, context, limit=limit, offset=offset)
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
 
 @router.get("/{workspace_id}", summary="Obter um Workspace pelo ID")
 def get_workspace(
     workspace_id: str,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
 ):
     from app.services.scheduler import scheduler
     scheduler.set_active_workspace_id(workspace_id)
-    ws = service.get_workspace(db, workspace_id)
+    try:
+        ws = cases.get(db, context, workspace_id)
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
     return ws
@@ -262,11 +359,16 @@ def _conversation_payload(conversation):
 def list_workspace_conversations(
     workspace_id: str,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ConversationCases = Depends(get_conversation_cases),
 ):
-    if not service.get_workspace(db, workspace_id):
+    try:
+        conversations = cases.list(db, context, workspace_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
+    if conversations is None:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    return [_conversation_payload(item) for item in service.list_conversations(db, workspace_id)]
+    return [_conversation_payload(item) for item in conversations]
 
 
 @router.post(
@@ -278,9 +380,13 @@ def create_workspace_conversation(
     workspace_id: str,
     req: ConversationTitleRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ConversationCases = Depends(get_conversation_cases),
 ):
-    conversation = service.create_conversation(db, workspace_id, req.title)
+    try:
+        conversation = cases.create(db, context, workspace_id, req.title)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
     return _conversation_payload(conversation)
@@ -294,11 +400,15 @@ def get_workspace_conversation(
     workspace_id: str,
     conversation_id: str,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ConversationCases = Depends(get_conversation_cases),
 ):
-    conversation = service.get_conversation(
-        db, workspace_id, conversation_id, create_default=False
-    )
+    try:
+        conversation = cases.get(
+            db, context, workspace_id, conversation_id, create_default=False
+        )
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     return _conversation_payload(conversation)
@@ -313,14 +423,15 @@ def rename_workspace_conversation(
     conversation_id: str,
     req: ConversationTitleRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ConversationCases = Depends(get_conversation_cases),
 ):
     try:
-        conversation = service.rename_conversation(
-            db, workspace_id, conversation_id, req.title
+        conversation = cases.rename(
+            db, context, workspace_id, conversation_id, req.title
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     return _conversation_payload(conversation)
@@ -334,10 +445,13 @@ def delete_workspace_conversation(
     workspace_id: str,
     conversation_id: str,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ConversationCases = Depends(get_conversation_cases),
 ):
     try:
-        result = service.delete_conversation(db, workspace_id, conversation_id)
+        result = cases.delete(db, context, workspace_id, conversation_id)
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result is None:
@@ -349,32 +463,27 @@ def delete_workspace_conversation(
         ),
     }
 
-@router.get("/{workspace_id}/candidates", summary="Listar candidatos ordenados por Blended Rank")
+@router.get("/{workspace_id}/candidates", summary="Listar candidatos na ordem natural da descoberta PNCP")
 def get_workspace_candidates(
     workspace_id: str,
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
-    triagem_resultado: Optional[str] = Query(default=None, description="Filtra por MATCH, COMPLETO, PARCIAL, DISCARD"),
-    slm_tier: Optional[str] = Query(default=None, description="Deprecated alias para triagem_resultado"),
-    user_flag: Optional[str] = Query(default=None, description="Filtra por applicable, unapplicable"),
     exclude_discarded: bool = Query(default=False, description="Excluir candidatos descartados pelo Quick Discard"),
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
 ):
-    ws = service.get_workspace(db, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-
-    candidates = service.get_candidates(
-        db=db,
-        workspace_id=workspace_id,
-        limit=limit,
-        offset=offset,
-        triagem_resultado=triagem_resultado or slm_tier,
-        user_flag=user_flag,
-        exclude_discarded=exclude_discarded
-    )
-    return candidates
+    try:
+        return cases.list_candidates(
+            db,
+            context,
+            workspace_id,
+            limit=limit,
+            offset=offset,
+            exclude_discarded=exclude_discarded,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
 
 
 @router.get(
@@ -384,13 +493,13 @@ def get_workspace_candidates(
 def list_candidate_decisions(
     workspace_id: str,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: CandidateDecisionCases = Depends(get_candidate_decision_cases),
 ):
     try:
-        states = service.decision_service.list_states(db, workspace_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return [service.decision_service.state_payload(state) for state in states]
+        return cases.list(db, context, workspace_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
 
 
 @router.get(
@@ -401,35 +510,20 @@ def get_candidate_decisions(
     workspace_id: str,
     candidate_id: int,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: CandidateDecisionCases = Depends(get_candidate_decision_cases),
 ):
     try:
-        state = service.decision_service.get_state(db, workspace_id, candidate_id)
-        events = service.decision_service.list_events(db, workspace_id, candidate_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {
-        "candidate_id": candidate_id,
-        "state": service.decision_service.state_payload(state) if state else None,
-        "events": [
-            {
-                "id": event.id,
-                "dimension": event.dimension,
-                "previous_value": event.previous_value,
-                "new_value": event.new_value,
-                "reason": event.reason,
-                "actor": event.actor,
-                "referential_revision": event.referential_revision,
-                "occurred_at": event.occurred_at,
-            }
-            for event in events
-        ],
-    }
+        return cases.get(db, context, workspace_id, candidate_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
 
 
 def _decision_state_response(call):
     try:
         return call()
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -442,14 +536,20 @@ def record_quick_viability(
     workspace_id: str,
     req: QuickViabilityRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: CandidateDecisionCases = Depends(get_candidate_decision_cases),
 ):
-    state = _decision_state_response(
-        lambda: service.decision_service.record_quick_viability(
-            db, workspace_id, req.candidate_id, req.status, req.reason, actor=req.actor
+    return _decision_state_response(
+        lambda: cases.record_quick_viability(
+            db,
+            context,
+            workspace_id,
+            req.candidate_id,
+            req.status,
+            req.reason,
+            client_actor=req.actor,
         )
     )
-    return service.decision_service.state_payload(state)
 
 
 @router.post(
@@ -460,20 +560,21 @@ def record_semantic_triage(
     workspace_id: str,
     req: SemanticTriageRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: CandidateDecisionCases = Depends(get_candidate_decision_cases),
 ):
-    state = _decision_state_response(
-        lambda: service.decision_service.record_semantic_triage(
+    return _decision_state_response(
+        lambda: cases.record_semantic_triage(
             db,
+            context,
             workspace_id,
             req.candidate_id,
             req.result,
             req.rationale,
             req.referential_revision,
-            actor=req.actor,
+            client_actor=req.actor,
         )
     )
-    return service.decision_service.state_payload(state)
 
 
 @router.post(
@@ -484,20 +585,21 @@ def set_candidate_disposition(
     workspace_id: str,
     req: CandidateDispositionRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: CandidateDecisionCases = Depends(get_candidate_decision_cases),
 ):
-    state = _decision_state_response(
-        lambda: service.decision_service.set_user_disposition(
+    return _decision_state_response(
+        lambda: cases.set_disposition(
             db,
+            context,
             workspace_id,
             req.candidate_id,
             req.disposition,
             req.reason,
-            req.actor,
             req.referential_revision,
+            client_actor=req.actor,
         )
     )
-    return service.decision_service.state_payload(state)
 
 
 @router.post(
@@ -508,20 +610,21 @@ def set_candidate_analysis_lifecycle(
     workspace_id: str,
     req: AnalysisLifecycleRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: CandidateDecisionCases = Depends(get_candidate_decision_cases),
 ):
-    state = _decision_state_response(
-        lambda: service.decision_service.set_analysis_lifecycle(
+    return _decision_state_response(
+        lambda: cases.set_analysis_lifecycle(
             db,
+            context,
             workspace_id,
             req.candidate_id,
             req.status,
             req.reason,
-            actor=req.actor,
-            referential_revision=req.referential_revision,
+            req.referential_revision,
+            client_actor=req.actor,
         )
     )
-    return service.decision_service.state_payload(state)
 
 
 @router.post(
@@ -532,20 +635,21 @@ def set_candidate_evidence_eligibility(
     workspace_id: str,
     req: EvidenceEligibilityRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: CandidateDecisionCases = Depends(get_candidate_decision_cases),
 ):
-    state = _decision_state_response(
-        lambda: service.decision_service.set_evidence_eligibility(
+    return _decision_state_response(
+        lambda: cases.set_evidence_eligibility(
             db,
+            context,
             workspace_id,
             req.candidate_id,
             req.status,
             req.reason,
             req.referential_revision,
-            actor=req.actor,
+            client_actor=req.actor,
         )
     )
-    return service.decision_service.state_payload(state)
 
 
 @router.post(
@@ -556,40 +660,27 @@ def advance_candidate_referential_revision(
     workspace_id: str,
     req: ReferentialRevisionRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: CandidateDecisionCases = Depends(get_candidate_decision_cases),
 ):
-    states = _decision_state_response(
-        lambda: service.decision_service.advance_referential_revision(
-            db, workspace_id, req.referential_revision
+    return _decision_state_response(
+        lambda: cases.advance_referential(
+            db, context, workspace_id, req.referential_revision
         )
     )
-    return [service.decision_service.state_payload(state) for state in states]
 
 
 @router.get("/{workspace_id}/cohorts", summary="Listar coortes de pesquisa do workspace")
 def list_research_cohorts(
     workspace_id: str,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ResearchCohortCases = Depends(get_research_cohort_cases),
 ):
     try:
-        cohorts = service.decision_service.list_cohorts(db, workspace_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return [
-        {
-            "id": cohort.id,
-            "workspace_id": cohort.workspace_id,
-            "name": cohort.name,
-            "description": cohort.description,
-            "created_by": cohort.created_by,
-            "referential_revision": cohort.referential_revision,
-            "created_at": cohort.created_at,
-            "updated_at": cohort.updated_at,
-            "candidate_ids": service.decision_service.get_cohort_candidate_ids(db, cohort.id),
-        }
-        for cohort in cohorts
-    ]
+        return cases.list(db, context, workspace_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
 
 
 @router.post("/{workspace_id}/cohorts", summary="Criar coorte de pesquisa sem alterar elegibilidade")
@@ -597,29 +688,22 @@ def create_research_cohort(
     workspace_id: str,
     req: CreateResearchCohortRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ResearchCohortCases = Depends(get_research_cohort_cases),
 ):
     try:
-        cohort = service.decision_service.create_cohort(
+        return cases.create(
             db,
+            context,
             workspace_id,
             req.name,
             req.candidate_ids,
             description=req.description,
-            created_by=req.created_by,
             referential_revision=req.referential_revision,
+            client_actor=req.created_by,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {
-        "id": cohort.id,
-        "workspace_id": cohort.workspace_id,
-        "name": cohort.name,
-        "description": cohort.description,
-        "created_by": cohort.created_by,
-        "referential_revision": cohort.referential_revision,
-        "candidate_ids": service.decision_service.get_cohort_candidate_ids(db, cohort.id),
-    }
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
 
 
 @router.post(
@@ -631,18 +715,20 @@ def add_research_cohort_member(
     cohort_id: str,
     req: AddResearchCohortMemberRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ResearchCohortCases = Depends(get_research_cohort_cases),
 ):
     try:
-        cohort = service.decision_service.get_cohort(db, cohort_id)
-        if cohort.workspace_id != workspace_id:
-            raise ValueError("Cohort não pertence ao workspace")
-        member = service.decision_service.add_to_cohort(
-            db, cohort_id, req.candidate_id, added_by=req.added_by
+        return cases.add_member(
+            db,
+            context,
+            workspace_id,
+            cohort_id,
+            req.candidate_id,
+            client_actor=req.added_by,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"cohort_id": member.cohort_id, "candidate_id": member.candidate_id, "position": member.position}
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
 
 
 @router.delete(
@@ -654,15 +740,15 @@ def remove_research_cohort_member(
     cohort_id: str,
     candidate_id: int,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ResearchCohortCases = Depends(get_research_cohort_cases),
 ):
     try:
-        cohort = service.decision_service.get_cohort(db, cohort_id)
-        if cohort.workspace_id != workspace_id:
-            raise ValueError("Cohort não pertence ao workspace")
-        removed = service.decision_service.remove_from_cohort(db, cohort_id, candidate_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        removed = cases.remove_member(
+            db, context, workspace_id, cohort_id, candidate_id
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
     return {"removed": removed}
 
 
@@ -674,15 +760,13 @@ def download_research_cohort_files(
     workspace_id: str,
     cohort_id: str,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ResearchCohortCases = Depends(get_research_cohort_cases),
 ):
     try:
-        cohort = service.decision_service.get_cohort(db, cohort_id)
-        if cohort.workspace_id != workspace_id:
-            raise ValueError("Cohort não pertence ao workspace")
-        result = service.decision_service.download_cohort_zip(db, cohort_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        result = cases.download(db, context, workspace_id, cohort_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
     if result is None:
         raise HTTPException(status_code=404, detail="Nenhum arquivo encontrado na coorte")
     content, filename = result
@@ -694,21 +778,22 @@ def freeze_research_report(
     workspace_id: str,
     req: FreezeReportSampleRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: FrozenReportCases = Depends(get_frozen_report_cases),
 ):
     try:
-        report = service.decision_service.freeze_report_sample(
+        return cases.freeze(
             db,
+            context,
             workspace_id,
             req.candidate_ids,
             exclusion_reasons=req.exclusion_reasons,
             referential_revision=req.referential_revision,
-            created_by=req.created_by,
             metric=req.metric,
+            client_actor=req.created_by,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return service.decision_service.get_frozen_report(db, report.id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
 
 
 @router.get("/{workspace_id}/frozen-reports/{report_id}", summary="Ler amostra congelada de um relatório")
@@ -716,76 +801,121 @@ def get_frozen_research_report(
     workspace_id: str,
     report_id: str,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: FrozenReportCases = Depends(get_frozen_report_cases),
 ):
     try:
-        report = service.decision_service.get_frozen_report(db, report_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if report["workspace_id"] != workspace_id:
-        raise HTTPException(status_code=404, detail="Relatório não encontrado")
-    return report
+        return cases.get(db, context, workspace_id, report_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
 
 @router.patch("/{workspace_id}/criteria", summary="Editar critérios de busca do Workspace")
 def update_criteria(
     workspace_id: str,
     req: UpdateCriteriaRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
 ):
-    ws = service.update_criteria(db, workspace_id, req.criterios)
+    try:
+        ws = cases.update_criteria(db, context, workspace_id, req.criterios)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
     return ws
 
-@router.post("/{workspace_id}/evaluate-batch", summary="Executar triagem IA em bloco")
+
+@router.patch(
+    "/{workspace_id}/capability",
+    summary="Selecionar a capacidade de pesquisa ativa sem recriar o Workspace",
+)
+def switch_research_capability(
+    workspace_id: str,
+    req: ResearchCapabilityRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+):
+    try:
+        workspace = cases.switch_capability(
+            db, context, workspace_id, req.modo_operacao
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
+    if workspace is None:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    return workspace
+
+
+@router.get(
+    "/{workspace_id}/referential-revisions",
+    summary="Listar revisões confirmadas e imutáveis do referencial do Workspace",
+)
+def list_referential_revisions(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+):
+    try:
+        revisions = cases.referential_revisions(db, context, workspace_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
+    return [
+        {
+            "revision_id": revision.revision_id,
+            "sequence": revision.sequence,
+            "descricao_necessidade": revision.descricao_necessidade,
+            "criterios": json.loads(revision.criterios_json),
+            "confirmed_by": revision.confirmed_by,
+            "confirmed_at": revision.confirmed_at,
+        }
+        for revision in revisions
+    ]
+
+
+@router.post(
+    "/{workspace_id}/referential-revisions/confirm-successor",
+    summary="Confirmar mudança material e criar a próxima revisão do referencial",
+)
+def confirm_referential_successor(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+):
+    try:
+        revision = cases.confirm_referential_successor(
+            db,
+            context,
+            workspace_id,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
+    if revision is None:
+        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    return {
+        "revision_id": revision.revision_id,
+        "sequence": revision.sequence,
+        "descricao_necessidade": revision.descricao_necessidade,
+        "criterios": json.loads(revision.criterios_json),
+        "confirmed_by": revision.confirmed_by,
+        "confirmed_at": revision.confirmed_at,
+    }
+
+@router.post("/{workspace_id}/evaluate-batch", summary="Endpoint legado de avaliação em lote aposentado")
 def evaluate_batch(
     workspace_id: str,
-    req: EvaluateBatchRequest,
-    db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    payload: Dict[str, Any],
 ):
-    ws = service.get_workspace(db, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    raise HTTPException(status_code=410, detail="Triagem automática legada aposentada")
 
-    evaluated = service.evaluate_batch(
-        db=db,
-        workspace_id=workspace_id,
-        candidate_ids=req.candidate_ids,
-        limit=req.limit
-    )
-    return evaluated
-
-@router.post("/{workspace_id}/flag", summary="Sinalizar candidato (👍 / 👎)")
-def flag_candidate(
-    workspace_id: str,
-    req: FlagCandidateRequest,
-    db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
-):
-    cand = service.flag_candidate(
-        db=db,
-        workspace_id=workspace_id,
-        candidate_id=req.candidate_id,
-        user_flag=req.user_flag
-    )
-    if not cand:
-        raise HTTPException(status_code=404, detail="Candidato não encontrado")
-    return cand
-
-@router.post("/{workspace_id}/rerank", summary="Obter candidatos na ordem natural de busca PNCP")
+@router.post("/{workspace_id}/rerank", summary="Endpoint legado de reranking aposentado")
 def rerank_workspace(
     workspace_id: str,
-    db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
 ):
-    ws = service.get_workspace(db, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-
-    reranked = service.rerank_workspace(db, workspace_id)
-    return reranked
+    raise HTTPException(status_code=410, detail="Reranking legado aposentado")
 
 class AgentTaskRequest(BaseModel):
     instruction: str
@@ -822,11 +952,14 @@ class TurnInputRequest(BaseModel):
         return self.resposta if self.resposta is not None else self.freeform_response
 
 
-def _workspace_turn_or_404(db: Session, workspace_id: str, turn_id: str) -> WorkspaceTurn:
-    turn = db.query(WorkspaceTurn).filter_by(
-        id=turn_id,
-        workspace_id=workspace_id,
-    ).one_or_none()
+def _workspace_turn_or_404(
+    cases: AgentTurnCases,
+    db: Session,
+    context: ExecutionContext,
+    workspace_id: str,
+    turn_id: str,
+) -> dict[str, Any]:
+    turn = cases.turn_snapshot(db, context, workspace_id, turn_id)
     if turn is None:
         raise HTTPException(status_code=404, detail="Turn não encontrado")
     return turn
@@ -843,20 +976,24 @@ async def _cancel_workspace_turn(
     workspace_id: str,
     turn_id: str,
     db: Session,
+    context: ExecutionContext,
+    cases: AgentTurnCases,
 ):
-    turn = _workspace_turn_or_404(db, workspace_id, turn_id)
-    if turn.outcome_status not in {"running", "awaiting_input", "waiting_for_input"}:
+    turn = _workspace_turn_or_404(cases, db, context, workspace_id, turn_id)
+    if turn["outcome_status"] not in {"running", "awaiting_input", "waiting_for_input"}:
         raise HTTPException(status_code=409, detail="O turno já foi finalizado.")
     control = turn_execution_registry.get(turn_id)
     if control is None:
         raise HTTPException(status_code=409, detail=_restart_limited_detail())
+    activity_sessions = _short_session_factory(db)
     await control.cancel()
-    TurnActivityService(db).finish_turn(
-        workspace_id,
-        turn_id,
-        status="stopped",
-        conversation_id=turn.conversation_id,
-    )
+    with activity_sessions() as activity_db:
+        TurnActivityService(activity_db).finish_turn(
+            workspace_id,
+            turn_id,
+            status="stopped",
+            conversation_id=turn["conversation_id"],
+        )
     return {"turn_id": turn_id, "status": "stopped"}
 
 
@@ -865,15 +1002,18 @@ async def _answer_workspace_turn(
     turn_id: str,
     req: TurnInputRequest,
     db: Session,
+    context: ExecutionContext,
+    cases: AgentTurnCases,
 ):
-    turn = _workspace_turn_or_404(db, workspace_id, turn_id)
+    turn = _workspace_turn_or_404(cases, db, context, workspace_id, turn_id)
     control = turn_execution_registry.get(turn_id)
     if control is None:
-        if turn.outcome_status in {"running", "awaiting_input", "waiting_for_input"}:
+        if turn["outcome_status"] in {"running", "awaiting_input", "waiting_for_input"}:
             raise HTTPException(status_code=409, detail=_restart_limited_detail())
         raise HTTPException(status_code=409, detail="O turno não está aguardando entrada.")
-    if turn.outcome_status not in {"running", "awaiting_input", "waiting_for_input"}:
+    if turn["outcome_status"] not in {"running", "awaiting_input", "waiting_for_input"}:
         raise HTTPException(status_code=409, detail="O turno não está aguardando entrada.")
+    _short_session_factory(db)
     accepted = await control.answer(
         req.checkpoint_id,
         req.resolved_answer(),
@@ -893,8 +1033,13 @@ async def cancel_workspace_turn(
     workspace_id: str,
     turn_id: str,
     db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: AgentTurnCases = Depends(get_agent_turn_cases),
 ):
-    return await _cancel_workspace_turn(workspace_id, turn_id, db)
+    try:
+        return await _cancel_workspace_turn(workspace_id, turn_id, db, context, cases)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
 
 
 @router.post("/{workspace_id}/turns/{turn_id}/input", summary="Responder a uma interação ativa")
@@ -903,8 +1048,13 @@ async def answer_workspace_turn(
     turn_id: str,
     req: TurnInputRequest,
     db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: AgentTurnCases = Depends(get_agent_turn_cases),
 ):
-    return await _answer_workspace_turn(workspace_id, turn_id, req, db)
+    try:
+        return await _answer_workspace_turn(workspace_id, turn_id, req, db, context, cases)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
 
 
 # Short aliases keep the generic turn controls usable by older clients.
@@ -926,7 +1076,11 @@ async def run_agent_task(
     workspace_id: str,
     req: AgentTaskRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context_service: WorkspaceContextService = Depends(get_workspace_context_service),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    conversation_cases: ConversationCases = Depends(get_conversation_cases),
+    execution_context: ExecutionContext = Depends(get_execution_context),
+    authorization_policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
     """Compatibility endpoint backed by the same AGY runtime as regular chat.
 
@@ -934,20 +1088,44 @@ async def run_agent_task(
     ``step``/``message`` log shape, but it no longer bypasses conversation
     leases, durable turns, safe activity projection, or AGY continuation.
     """
-    ws = service.get_workspace(db, workspace_id)
-    if ws is None:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    conversation = service.get_conversation(db, workspace_id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversa não encontrada")
     try:
-        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
+        ws = workspace_cases.get(db, execution_context, workspace_id)
+        if ws is None:
+            raise HTTPException(status_code=404, detail="Workspace não encontrado")
+        conversation = conversation_cases.get(db, execution_context, workspace_id)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+    conversation_id = conversation.id
+    try:
+        lease = acquire_workspace_lease(
+            conversation_cases,
+            execution_context,
+            db,
+            workspace_id,
+            conversation_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    activity = TurnActivityService(db)
-    turn_id = activity.start_turn(workspace_id, conversation_id=conversation.id)
+    activity_sessions = _short_session_factory(db)
+    with activity_sessions() as activity_db:
+        turn_id = TurnActivityService(activity_db).start_turn(
+            workspace_id, conversation_id=conversation_id
+        )
     turn_execution_registry.register(workspace_id, turn_id)
+    agent_context = _workspace_turn_context(
+        ws,
+        req.instruction,
+        conversation=conversation,
+        db=db,
+        context_service=context_service,
+        turn_id=turn_id,
+        autonomous_candidate_id=req.autonomous_candidate_id,
+    )
+    if db.in_transaction():
+        db.rollback()
     events: list[dict[str, Any]] = []
     response_text: list[str] = []
     turn_status = "completed"
@@ -997,25 +1175,22 @@ async def run_agent_task(
         await lease.start()
         from app.services.maestro_agent import MaestroAgentService
 
-        async for agent_event in MaestroAgentService().stream_run(
-            _workspace_agent_context(
-                ws,
-                req.instruction,
-                conversation=conversation,
-                db=db,
-                service=service,
-                turn_id=turn_id,
-                autonomous_candidate_id=req.autonomous_candidate_id,
-            ),
-            db=db,
+        async for agent_event in MaestroAgentService(
+            session_factory=activity_sessions,
+            authorization_policy=authorization_policy,
+        ).stream_run(
+            agent_context,
+            db=None,
+            execution_context=execution_context,
         ):
-            activity_row = activity.record_event(
-                workspace_id,
-                turn_id,
-                agent_event,
-                conversation_id=conversation.id,
-            )
-            append_compat_event(agent_event, activity_row)
+            with activity_sessions() as activity_db:
+                activity_row = TurnActivityService(activity_db).record_event(
+                    workspace_id,
+                    turn_id,
+                    agent_event,
+                    conversation_id=conversation_id,
+                )
+                append_compat_event(agent_event, activity_row)
         if response_text:
             events.append({
                 "step": "completed",
@@ -1027,16 +1202,17 @@ async def run_agent_task(
         control = turn_execution_registry.get(turn_id)
         if control is not None and control.cancel_requested:
             turn_status = "stopped"
-        activity.finish_turn(
-            workspace_id,
-            turn_id,
-            status=turn_status,
-            conversation_id=conversation.id,
-        )
+        with activity_sessions() as activity_db:
+            TurnActivityService(activity_db).finish_turn(
+                workspace_id,
+                turn_id,
+                status=turn_status,
+                conversation_id=conversation_id,
+            )
         turn_execution_registry.unregister(turn_id)
         await lease.close()
 
-def _workspace_agent_context(
+def _workspace_turn_context(
     ws,
     message: str,
     candidate_id: Optional[int] = None,
@@ -1044,7 +1220,7 @@ def _workspace_agent_context(
     turn_id: Optional[str] = None,
     *,
     db: Optional[Session] = None,
-    service: Optional[WorkspaceService] = None,
+    context_service: Optional[WorkspaceContextService] = None,
     autonomous_candidate_id: Optional[int] = None,
 ):
     from app.domain.agent_contract import AgentInputContext
@@ -1054,9 +1230,9 @@ def _workspace_agent_context(
     except (TypeError, json.JSONDecodeError):
         criterios = {}
     metadata = {"conversation_id": conversation.id} if conversation else {}
-    if db is not None and service is not None:
+    if db is not None and context_service is not None:
         at_reference = _candidate_reference_from_message(message)
-        workspace_context = service.build_workspace_turn_context(
+        workspace_context = context_service.build_workspace_turn_context(
             db,
             ws.id,
             at_reference=at_reference,
@@ -1079,7 +1255,7 @@ def _workspace_agent_context(
     )
 
 
-def _validate_workspace_agent_conversation(ws, conversation) -> None:
+def _validate_workspace_conversation(ws, conversation) -> None:
     from app.services.maestro_agent import validate_saved_agent_conversation_id
 
     saved_id = conversation.sdk_conversation_id if conversation else ws.sdk_conversation_id
@@ -1094,9 +1270,16 @@ async def workspace_chat(
     workspace_id: str,
     req: WorkspaceChatRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context_service: WorkspaceContextService = Depends(get_workspace_context_service),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    conversation_cases: ConversationCases = Depends(get_conversation_cases),
+    execution_context: ExecutionContext = Depends(get_execution_context),
+    authorization_policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
-    ws = service.get_workspace(db, workspace_id)
+    try:
+        ws = workspace_cases.get(db, execution_context, workspace_id)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
     if ws.sdk_conversation_id:
@@ -1106,68 +1289,90 @@ async def workspace_chat(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    conversation = service.get_conversation(db, workspace_id, req.conversation_id)
+    try:
+        conversation = conversation_cases.get(
+            db, execution_context, workspace_id, req.conversation_id
+        )
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
-    _validate_workspace_agent_conversation(ws, conversation)
+    _validate_workspace_conversation(ws, conversation)
+    conversation_id = conversation.id
 
     from app.domain.agent_contract import AgentEventType
     from app.services.maestro_agent import MaestroAgentService
 
     try:
-        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
+        lease = acquire_workspace_lease(
+            conversation_cases,
+            execution_context,
+            db,
+            workspace_id,
+            conversation_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    activity = TurnActivityService(db)
-    turn_id = activity.start_turn(
-        workspace_id,
-        conversation_id=conversation.id,
-    )
+    activity_sessions = _short_session_factory(db)
+    with activity_sessions() as activity_db:
+        turn_id = TurnActivityService(activity_db).start_turn(
+            workspace_id,
+            conversation_id=conversation_id,
+        )
     turn_execution_registry.register(workspace_id, turn_id)
+    agent_context = _workspace_turn_context(
+        ws,
+        req.message,
+        req.candidate_id,
+        conversation,
+        db=db,
+        context_service=context_service,
+        turn_id=turn_id,
+        autonomous_candidate_id=req.autonomous_candidate_id,
+    )
+    if db.in_transaction():
+        db.rollback()
     turn_status = "completed"
     text = []
     try:
         await lease.start()
-        async for event in MaestroAgentService().stream_run(
-            _workspace_agent_context(
-                ws,
-                req.message,
-                req.candidate_id,
-                conversation,
-                db=db,
-                service=service,
-                turn_id=turn_id,
-                autonomous_candidate_id=req.autonomous_candidate_id,
-            ),
-            db=db,
+        async for event in MaestroAgentService(
+            session_factory=activity_sessions,
+            authorization_policy=authorization_policy,
+        ).stream_run(
+            agent_context,
+            db=None,
+            execution_context=execution_context,
         ):
-            activity.record_event(workspace_id, turn_id, event)
-            if event.event_type is AgentEventType.ERROR:
-                turn_status = "failed"
-                raise HTTPException(
-                    status_code=502,
-                    detail=public_runtime_error_message(event.payload.get("mensagem")),
-                )
-            if (
-                event.event_type is AgentEventType.PIPELINE_STEP
-                and event.payload.get("status") in {"cancelled", "stopped"}
-            ):
-                turn_status = "stopped"
-            elif event.event_type is AgentEventType.CHECKPOINT:
-                turn_status = "awaiting_input"
-            elif (
-                event.event_type is AgentEventType.PIPELINE_STEP
-                and event.payload.get("step") == "agent_run"
-                and event.payload.get("status") == "completed"
-            ):
-                turn_status = "completed"
-            if event.event_type is AgentEventType.CHECKPOINT:
-                activity.mark_awaiting_input(
-                    workspace_id,
-                    turn_id,
-                    conversation_id=conversation.id,
-                )
+            with activity_sessions() as activity_db:
+                activity = TurnActivityService(activity_db)
+                activity.record_event(workspace_id, turn_id, event)
+                if event.event_type is AgentEventType.ERROR:
+                    turn_status = "failed"
+                    raise HTTPException(
+                        status_code=502,
+                        detail=public_runtime_error_message(event.payload.get("mensagem")),
+                    )
+                if (
+                    event.event_type is AgentEventType.PIPELINE_STEP
+                    and event.payload.get("status") in {"cancelled", "stopped"}
+                ):
+                    turn_status = "stopped"
+                elif event.event_type is AgentEventType.CHECKPOINT:
+                    turn_status = "awaiting_input"
+                elif (
+                    event.event_type is AgentEventType.PIPELINE_STEP
+                    and event.payload.get("step") == "agent_run"
+                    and event.payload.get("status") == "completed"
+                ):
+                    turn_status = "completed"
+                if event.event_type is AgentEventType.CHECKPOINT:
+                    activity.mark_awaiting_input(
+                        workspace_id,
+                        turn_id,
+                        conversation_id=conversation_id,
+                    )
             if event.event_type is AgentEventType.MESSAGE:
                 text.append(event.payload.get("text", ""))
         return {"response": "".join(text)}
@@ -1175,7 +1380,13 @@ async def workspace_chat(
         control = turn_execution_registry.get(turn_id)
         if control is not None and control.cancel_requested:
             turn_status = "stopped"
-        activity.finish_turn(workspace_id, turn_id, status=turn_status)
+        with activity_sessions() as activity_db:
+            TurnActivityService(activity_db).finish_turn(
+                workspace_id,
+                turn_id,
+                status=turn_status,
+                conversation_id=conversation_id,
+            )
         turn_execution_registry.unregister(turn_id)
         await lease.close()
 
@@ -1183,15 +1394,22 @@ async def workspace_chat(
 async def workspace_chat_stream(
     workspace_id: str,
     req: WorkspaceChatRequest,
-    request: Request = None,
+    request: Request,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context_service: WorkspaceContextService = Depends(get_workspace_context_service),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    conversation_cases: ConversationCases = Depends(get_conversation_cases),
+    execution_context: ExecutionContext = Depends(get_execution_context),
+    authorization_policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
     """
     SSE streaming version of the chat endpoint.
     Streams thought, tool_call, tool_result, pipeline_step, message, and error events.
     """
-    ws = service.get_workspace(db, workspace_id)
+    try:
+        ws = workspace_cases.get(db, execution_context, workspace_id)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
     if ws.sdk_conversation_id:
@@ -1201,24 +1419,49 @@ async def workspace_chat_stream(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    conversation = service.get_conversation(db, workspace_id, req.conversation_id)
+    try:
+        conversation = conversation_cases.get(
+            db, execution_context, workspace_id, req.conversation_id
+        )
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
-    _validate_workspace_agent_conversation(ws, conversation)
+    _validate_workspace_conversation(ws, conversation)
+    conversation_id = conversation.id
 
     try:
-        lease = acquire_workspace_lease(service, db, workspace_id, conversation.id)
+        lease = acquire_workspace_lease(
+            conversation_cases,
+            execution_context,
+            db,
+            workspace_id,
+            conversation_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    activity = TurnActivityService(db)
-    turn_id = activity.start_turn(
-        workspace_id,
-        conversation_id=conversation.id,
-    )
+    activity_sessions = _short_session_factory(db)
+    with activity_sessions() as activity_db:
+        turn_id = TurnActivityService(activity_db).start_turn(
+            workspace_id,
+            conversation_id=conversation_id,
+        )
     turn_execution_registry.register(workspace_id, turn_id)
+    agent_context = _workspace_turn_context(
+        ws,
+        req.message,
+        req.candidate_id,
+        conversation,
+        db=db,
+        context_service=context_service,
+        turn_id=turn_id,
+        autonomous_candidate_id=req.autonomous_candidate_id,
+    )
+    if db.in_transaction():
+        db.rollback()
     from app.services.e2e_agent import resolve_e2e_agent_service
-    e2e_agent = resolve_e2e_agent_service(request) if request is not None else None
+    e2e_agent = resolve_e2e_agent_service(request)
 
     async def chat_event_generator() -> AsyncGenerator[dict, None]:
         from app.services.maestro_agent import MaestroAgentService
@@ -1226,66 +1469,63 @@ async def workspace_chat_stream(
         turn_status = "completed"
         stream_exhausted = False
         try:
-            agent_service = e2e_agent or MaestroAgentService()
+            agent_service = e2e_agent or MaestroAgentService(
+                session_factory=activity_sessions,
+                authorization_policy=authorization_policy
+            )
             async for event in agent_service.stream_run(
-                _workspace_agent_context(
-                    ws,
-                    req.message,
-                    req.candidate_id,
-                    conversation,
-                    db=db,
-                    service=service,
-                    turn_id=turn_id,
-                    autonomous_candidate_id=req.autonomous_candidate_id,
-                ),
-                db=db,
+                agent_context,
+                db=None,
+                execution_context=execution_context,
             ):
-                activity_row = activity.record_event(
-                    workspace_id,
-                    turn_id,
-                    event,
-                    conversation_id=conversation.id,
-                )
-                parent_event = activity_row.turn_id == turn_id
-                if parent_event and event.event_type is AgentEventType.ERROR:
-                    turn_status = "failed"
-                elif parent_event and event.event_type is AgentEventType.CHECKPOINT:
-                    turn_status = "awaiting_input"
-                    activity.mark_awaiting_input(
+                with activity_sessions() as activity_db:
+                    activity = TurnActivityService(activity_db)
+                    activity_row = activity.record_event(
                         workspace_id,
                         turn_id,
-                        conversation_id=conversation.id,
+                        event,
+                        conversation_id=conversation_id,
                     )
-                elif parent_event and (
-                    event.event_type is AgentEventType.PIPELINE_STEP
-                    and event.payload.get("status") in {"cancelled", "stopped"}
-                ):
-                    turn_status = "stopped"
-                elif parent_event and (
-                    event.event_type is AgentEventType.PIPELINE_STEP
-                    and event.payload.get("step") == "agent_run"
-                    and event.payload.get("status") == "completed"
-                ):
-                    turn_status = "completed"
-                payload = public_agent_event_payload(event)
-                if req.show_reasoning and event.event_type is AgentEventType.THOUGHT:
-                    reasoning_text = event.payload.get("text")
-                    if isinstance(reasoning_text, str) and reasoning_text.strip():
-                        payload["text"] = reasoning_text[:8_000]
-                payload.update({
-                    "turn_id": turn_id,
-                    "activity_id": activity_row.id,
-                    "step_id": activity_row.step_id,
-                    "sequence": activity_row.sequence,
-                    "created_at": activity_row.created_at.isoformat() if activity_row.created_at else None,
-                })
-                target_turn = activity_row.turn
-                payload.update({
-                    "trajectory_id": target_turn.trajectory_id,
-                    "parent_turn_id": target_turn.parent_turn_id,
-                    "trajectory_kind": target_turn.trajectory_kind,
-                    "trajectory_label": target_turn.trajectory_label,
-                })
+                    parent_event = activity_row.turn_id == turn_id
+                    if parent_event and event.event_type is AgentEventType.ERROR:
+                        turn_status = "failed"
+                    elif parent_event and event.event_type is AgentEventType.CHECKPOINT:
+                        turn_status = "awaiting_input"
+                        activity.mark_awaiting_input(
+                            workspace_id,
+                            turn_id,
+                            conversation_id=conversation_id,
+                        )
+                    elif parent_event and (
+                        event.event_type is AgentEventType.PIPELINE_STEP
+                        and event.payload.get("status") in {"cancelled", "stopped"}
+                    ):
+                        turn_status = "stopped"
+                    elif parent_event and (
+                        event.event_type is AgentEventType.PIPELINE_STEP
+                        and event.payload.get("step") == "agent_run"
+                        and event.payload.get("status") == "completed"
+                    ):
+                        turn_status = "completed"
+                    payload = public_agent_event_payload(event)
+                    if req.show_reasoning and event.event_type is AgentEventType.THOUGHT:
+                        reasoning_text = event.payload.get("text")
+                        if isinstance(reasoning_text, str) and reasoning_text.strip():
+                            payload["text"] = reasoning_text[:8_000]
+                    payload.update({
+                        "turn_id": turn_id,
+                        "activity_id": activity_row.id,
+                        "step_id": activity_row.step_id,
+                        "sequence": activity_row.sequence,
+                        "created_at": activity_row.created_at.isoformat() if activity_row.created_at else None,
+                    })
+                    target_turn = activity_row.turn
+                    payload.update({
+                        "trajectory_id": target_turn.trajectory_id,
+                        "parent_turn_id": target_turn.parent_turn_id,
+                        "trajectory_kind": target_turn.trajectory_kind,
+                        "trajectory_label": target_turn.trajectory_label,
+                    })
                 yield {"event": event.event_type.value,
                        "data": json.dumps(payload, ensure_ascii=False)}
             stream_exhausted = True
@@ -1298,12 +1538,13 @@ async def workspace_chat_stream(
             control = turn_execution_registry.get(turn_id)
             if control is not None and control.cancel_requested:
                 turn_status = "stopped"
-            activity.finish_turn(
-                workspace_id,
-                turn_id,
-                status=turn_status,
-                conversation_id=conversation.id,
-            )
+            with activity_sessions() as activity_db:
+                TurnActivityService(activity_db).finish_turn(
+                    workspace_id,
+                    turn_id,
+                    status=turn_status,
+                    conversation_id=conversation_id,
+                )
             turn_execution_registry.unregister(turn_id)
 
     return EventSourceResponse(
@@ -1322,16 +1563,26 @@ def get_workspace_activity(
     conversation_id: Optional[str] = Query(default=None),
     limit: int = Query(default=500, ge=1, le=1000),
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    conversation_cases: ConversationCases = Depends(get_conversation_cases),
 ):
-    ws = service.get_workspace(db, workspace_id)
+    try:
+        ws = workspace_cases.get(db, context, workspace_id)
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    conversation = service.get_conversation(
-        db, workspace_id, conversation_id, create_default=False
-    ) if conversation_id else service.get_conversation(
-        db, workspace_id, None, create_default=False
-    )
+    try:
+        conversation = conversation_cases.get(
+            db,
+            context,
+            workspace_id,
+            conversation_id,
+            create_default=False,
+        )
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
     if conversation_id and conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     resolved_conversation_id = conversation.id if conversation is not None else conversation_id
@@ -1360,16 +1611,16 @@ def get_workspace_chat(
     workspace_id: str,
     conversation_id: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ConversationCases = Depends(get_conversation_cases),
 ):
-    ws = service.get_workspace(db, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-    
-    conversation = service.get_conversation(db, workspace_id, conversation_id)
+    try:
+        conversation = cases.get(db, context, workspace_id, conversation_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
-    chats = service.get_workspace_chat_history(db, workspace_id, conversation.id)
+    chats = cases.history(db, context, workspace_id, conversation.id)
     return {
         "conversation_id": conversation.id,
         "sdk_conversation_id": conversation.sdk_conversation_id,
@@ -1381,24 +1632,25 @@ def save_workspace_chat(
     workspace_id: str,
     req: SaveWorkspaceChatRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ConversationCases = Depends(get_conversation_cases),
 ):
-    ws = service.get_workspace(db, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace não encontrado")
-
-    saved_chats = service.save_workspace_chat_history(
-        db=db,
-        workspace_id=workspace_id,
-        messages=req.messages,
-        sdk_conversation_id=req.sdk_conversation_id,
-        conversation_id=req.conversation_id,
-    )
+    try:
+        saved_chats = cases.save_history(
+            db,
+            context,
+            workspace_id,
+            req.messages,
+            sdk_conversation_id=req.sdk_conversation_id,
+            conversation_id=req.conversation_id,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
 
     if saved_chats is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
 
-    conversation = service.get_conversation(db, workspace_id, req.conversation_id)
+    conversation = cases.get(db, context, workspace_id, req.conversation_id)
 
     return {
         "conversation_id": conversation.id,
@@ -1415,19 +1667,21 @@ def get_conversation_chat(
     workspace_id: str,
     conversation_id: str,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ConversationCases = Depends(get_conversation_cases),
 ):
-    conversation = service.get_conversation(
-        db, workspace_id, conversation_id, create_default=False
-    )
+    try:
+        conversation = cases.get(
+            db, context, workspace_id, conversation_id, create_default=False
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     return {
         "conversation_id": conversation.id,
         "sdk_conversation_id": conversation.sdk_conversation_id,
-        "messages": service.get_workspace_chat_history(
-            db, workspace_id, conversation.id
-        ),
+        "messages": cases.history(db, context, workspace_id, conversation.id),
     }
 
 
@@ -1440,22 +1694,27 @@ def save_conversation_chat(
     conversation_id: str,
     req: SaveWorkspaceChatRequest,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: ConversationCases = Depends(get_conversation_cases),
 ):
-    conversation = service.get_conversation(
-        db, workspace_id, conversation_id, create_default=False
-    )
+    try:
+        conversation = cases.get(
+            db, context, workspace_id, conversation_id, create_default=False
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
-    saved_chats = service.save_workspace_chat_history(
-        db=db,
-        workspace_id=workspace_id,
-        messages=req.messages,
+    saved_chats = cases.save_history(
+        db,
+        context,
+        workspace_id,
+        req.messages,
         sdk_conversation_id=req.sdk_conversation_id,
         conversation_id=conversation_id,
     )
-    conversation = service.get_conversation(
-        db, workspace_id, conversation_id, create_default=False
+    conversation = cases.get(
+        db, context, workspace_id, conversation_id, create_default=False
     )
     return {
         "conversation_id": conversation.id,
@@ -1470,9 +1729,19 @@ def get_candidate_detail(
     candidate_id: int,
     fetch_files: bool = Query(default=False, description="Se true, inclui listagem de anexos"),
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context: ExecutionContext = Depends(get_execution_context),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    detail_service: CandidateDetailService = Depends(get_candidate_detail_service),
 ):
-    detail = service.get_candidate_detail(db, workspace_id, candidate_id, fetch_files=fetch_files)
+    try:
+        candidate = workspace_cases.get_candidate(db, context, workspace_id, candidate_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=True)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Candidato ou metadados não encontrados")
+    detail = detail_service.get_candidate_detail(
+        db, workspace_id, candidate_id, fetch_files=fetch_files
+    )
     if not detail:
         raise HTTPException(status_code=404, detail="Candidato ou metadados não encontrados")
     return detail
@@ -1481,9 +1750,16 @@ def get_candidate_detail(
 def download_all_files_zip(
     workspace_id: str,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context: ExecutionContext = Depends(get_execution_context),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    downloads: WorkspaceDocumentDownloadService = Depends(get_document_download_service),
 ):
-    result = service.download_all_files_zip(db, workspace_id)
+    try:
+        if workspace_cases.get(db, context, workspace_id) is None:
+            raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    result = downloads.download_all_files_zip(db, workspace_id)
     if not result:
         raise HTTPException(status_code=404, detail="Nenhum arquivo encontrado para os candidatos deste workspace")
     
@@ -1501,9 +1777,16 @@ def download_candidate_files_zip(
     workspace_id: str,
     candidate_id: int,
     db: Session = Depends(get_db),
-    service: WorkspaceService = Depends(get_workspace_service)
+    context: ExecutionContext = Depends(get_execution_context),
+    workspace_cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    downloads: WorkspaceDocumentDownloadService = Depends(get_document_download_service),
 ):
-    result = service.download_candidate_files_zip(db, workspace_id, candidate_id)
+    try:
+        if workspace_cases.get_candidate(db, context, workspace_id, candidate_id) is None:
+            raise HTTPException(status_code=404, detail="Candidato não encontrado")
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    result = downloads.download_candidate_files_zip(db, workspace_id, candidate_id)
     if not result:
         raise HTTPException(status_code=404, detail="Nenhum arquivo encontrado para esta contratação")
     
@@ -1561,14 +1844,15 @@ class ReportExportRequest(BaseModel):
 async def report_preview(
     workspace_id: str,
     req: ReportPreviewRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: PriceResearchCases = Depends(get_price_report_cases),
 ):
-    from app.services.report_service import ReportService
-    service = ReportService()
     try:
-        data = await service.obter_dados_relatorio_consolidado(
-            db=db,
-            workspace_id=workspace_id,
+        return await cases.consolidated_report(
+            db,
+            context,
+            workspace_id,
             candidate_ids=req.candidate_ids,
             metrica_ref=req.metrica_referencia,
             observacoes_usuario=req.observacoes_usuario,
@@ -1579,24 +1863,26 @@ async def report_preview(
             objective_threshold=req.objective_threshold,
             objective_referential_revision=req.objective_referential_revision,
         )
-        return data
+    except AuthorizationDenied as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=404, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erro ao gerar prévia do relatório: {e}")
+        raise HTTPException(status_code=500, detail=f"Erro ao gerar prévia do relatório: {e}") from e
 
 @router.post("/{workspace_id}/relatorio/export", summary="Exportar o Relatório Consolidado (Excel .xlsx 3 abas, PDF ou JSON)")
 async def report_export(
     workspace_id: str,
     req: ReportExportRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: PriceResearchCases = Depends(get_price_report_cases),
 ):
-    from app.services.report_service import ReportService
-    service = ReportService()
     try:
-        data = await service.obter_dados_relatorio_consolidado(
-            db=db,
-            workspace_id=workspace_id,
+        data = await cases.consolidated_report(
+            db,
+            context,
+            workspace_id,
             candidate_ids=req.candidate_ids,
             metrica_ref=req.metrica_referencia,
             observacoes_usuario=req.observacoes_usuario,
@@ -1607,37 +1893,22 @@ async def report_export(
             objective_threshold=req.objective_threshold,
             objective_referential_revision=req.objective_referential_revision,
         )
-        fmt = (req.format or "excel").lower()
-
-        if fmt == "excel":
-            excel_stream = service.gerar_planilha_excel(data)
-            filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.xlsx"
-            return Response(
-                content=excel_stream.getvalue(),
-                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                headers={"Content-Disposition": f'attachment; filename="{filename}"'}
-            )
-        elif fmt == "pdf":
-            pdf_stream = service.gerar_relatorio_pdf(data)
-            filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.pdf"
-            return Response(
-                content=pdf_stream.getvalue(),
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'attachment; filename="{filename}"'}
-            )
-        elif fmt == "json":
-            json_bytes = json.dumps(data, ensure_ascii=False, indent=2, default=str).encode("utf-8")
-            filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.json"
-            return Response(
-                content=json_bytes,
-                media_type="application/json",
-                headers={"Content-Disposition": f'attachment; filename="{filename}"'}
-            )
-        else:
-            raise HTTPException(status_code=400, detail=f"Formato de exportação '{req.format}' inválido. Use excel, pdf ou json.")
+        content, media_type, extension = cases.render_report_export(
+            context, workspace_id, data, req.format
+        )
+        filename = f"Relatorio_Pesquisa_Mercado_{workspace_id[:8]}.{extension}"
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except AuthorizationDenied as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        if "Formato de exportação" in str(e):
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        raise HTTPException(status_code=404, detail=str(e)) from e
     except Exception as e:
         logger.exception("Erro ao exportar relatorio:")
-        raise HTTPException(status_code=500, detail=f"Erro ao exportar relatório: {e}")
+        raise HTTPException(status_code=500, detail=f"Erro ao exportar relatório: {e}") from e
 

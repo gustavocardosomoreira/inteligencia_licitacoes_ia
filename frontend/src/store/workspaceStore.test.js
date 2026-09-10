@@ -40,8 +40,8 @@ describe('workspace candidate metadata hydration', () => {
   it('hydrates independent candidate decision dimensions without replacing card data', async () => {
     useWorkspaceStore.setState({
       candidates: [
-        { id: 1, title: 'Mantido', triagem_resultado: 'MATCH' },
-        { id: 2, title: 'Sem projeção', triagem_resultado: null },
+        { id: 1, title: 'Mantido', semantic_triage: 'MATCH' },
+        { id: 2, title: 'Sem projeção', semantic_triage: null },
       ],
     });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
@@ -170,24 +170,40 @@ describe('workspace candidate metadata hydration', () => {
     });
   });
 
-  it('omits user-excluded candidates from automatic batch evaluation', async () => {
+  it('never reactivates retired automatic triage from persisted workspace flags', async () => {
     useWorkspaceStore.setState({
-      currentWorkspace: { id: 'workspace-1', llm_batch_enabled: false },
-      candidates: [
-        { id: 1, triagem_resultado: null, user_disposition: 'excluded' },
-        { id: 2, triagem_resultado: null, user_disposition: 'neutral' },
-      ],
-      isEvaluatingBatch: false,
+      currentWorkspace: {
+        id: 'workspace-1',
+        llm_batch_enabled: true,
+        llm_batch_size: 10,
+      },
+      candidates: [],
       evaluatingCandidateIds: [],
     });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [{
+          id: 1,
+          metadata_json: {},
+          valor_estimado: 100,
+          user_disposition: 'neutral',
+        }],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [],
+      }));
 
-    await useWorkspaceStore.getState().evaluateBatch(20);
+    await useWorkspaceStore.getState().loadCandidates('workspace-1');
 
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
-      candidate_ids: [2],
-    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls.map(([url]) => String(url))).not.toEqual(
+      expect.arrayContaining([expect.stringContaining('/evaluate-batch')]),
+    );
+    expect(useWorkspaceStore.getState().evaluateBatch).toBeUndefined();
+    expect(useWorkspaceStore.getState().toggleAutoTriage).toBeUndefined();
+    expect(useWorkspaceStore.getState().toggleLlmBatch).toBeUndefined();
   });
 });
 

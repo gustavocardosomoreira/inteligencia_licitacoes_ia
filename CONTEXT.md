@@ -170,11 +170,15 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 ## Workspace & Prompt Modularity
 
-> **`domain:modoOperacao`** — Workspace-level setting that controls which skill
-> prompt the Maestro agent loads. Stored as `modo_operacao` on the `Workspace`
-> model and mapped to `AgentInputContext.workspace_type` at the API boundary.
+> **`domain:modoOperacao`** — Mutable selector for the research capability active in a
+> Workspace, controlling the skill prompt/case used for the next research run without
+> defining the Workspace's permanent identity. A Workspace may remain pure Price Research
+> or pure Benchmarking, or switch between them while preserving shared referential,
+> candidates, documents, provenance, and user decisions. Capability-specific findings,
+> evidence, samples, and reports remain separate. Stored as `modo_operacao` for compatibility
+> and mapped to `AgentInputContext.workspace_type` at the API boundary.
 > Values: `"pesquisa_precos"` (default), `"benchmarking"` (future).
-> The agent's system prompt is loaded from `backend/app/skills/{modo}_skill.md`.
+> _Avoid_: immutable workspace type, converting benchmark findings into price observations.
 
 > **`domain:buscarPncp`** — Domain tool that performs expanded PNCP search when
 > the workspace's initial candidates are exhausted without reaching the Art. 23
@@ -200,6 +204,11 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > prioritize, or exclude a candidate, recorded separately from machine triage, analysis
 > lifecycle, and evidence eligibility.
 > _Avoid_: applicable/unapplicable as a combined machine and user flag.
+
+> **`domain:quickViability`** — Deterministic, advisory assessment of candidate
+> metadata, distinct from user disposition and evidence eligibility; it never excludes
+> a candidate or establishes comparability.
+> _Avoid_: automatic SLM pre-triage, terminal quick discard, blended ranking.
 
 > **`domain:researchCohort`** — User-curated set of candidates intended for joint work.
 > It is distinct from the complete directory, temporary execution queue, eligible evidence

@@ -2,18 +2,37 @@ import asyncio
 import json
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from app.db.session import get_db, Base
-from app.api.workspace_endpoints import get_workspace_service
+from app.api.workspace_endpoints import (
+    get_candidate_decision_service,
+    get_candidate_detail_service,
+    get_document_download_service,
+    get_workspace_context_service,
+    get_workspace_core,
+)
 from app.domain.models import ContratacaoPNCP
-from app.services.workspace_service import WorkspaceService
+from app.services.candidate_decision_service import CandidateDecisionService
+from app.services.candidate_detail import CandidateDetailService
+from app.services.workspace_context_service import WorkspaceContextService
+from app.services.workspace_document_download import WorkspaceDocumentDownloadService
+from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease, WorkspaceTurn
 from app.services.turn_activity import TurnActivityService
 from app.services.turn_control import turn_execution_registry
+from app.workspace_core import (
+    ConversationCases,
+    ExecutionContext,
+    PermitAllAuthorizationPolicy,
+    ReferentialRevisionService,
+    WorkspaceLifecycleCases,
+    WorkspaceCoreService,
+)
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.pool import StaticPool
@@ -58,17 +77,59 @@ def mock_ingestion():
 
 @pytest.fixture
 def client(db_session, mock_ingestion):
-    service = WorkspaceService(ingestion_service=mock_ingestion)
+    class MockProcurement:
+        def hydrate(self, _db, ncp, resources, **_kwargs):
+            results = {}
+            meta = None
+            for resource in resources:
+                ref = resource if isinstance(resource, ResourceRef) else ResourceRef(resource)
+                data = None
+                if ref.kind == ResourceKind.METADATA:
+                    meta = mock_ingestion.buscar_metadados_com_cache(ncp)
+                    data = meta.model_dump() if meta else None
+                    if isinstance(data, dict):
+                        data = {k: v for k, v in data.items() if k not in {"itens", "items"}}
+                elif ref.kind == ResourceKind.ITEMS:
+                    meta = meta or mock_ingestion.buscar_metadados_com_cache(ncp)
+                    data = list(getattr(meta, "itens", []) or []) if meta else []
+                elif ref.kind == ResourceKind.CONTRATACAO_FILES:
+                    data = mock_ingestion.buscar_arquivos_com_cache(ncp)
+                state = ResourceState.EMPTY if data in (None, [], {}) else ResourceState.FRESH
+                results[ref.key] = ResourceResult(
+                    ref=ref,
+                    state=state,
+                    data=data,
+                    fetched_at=datetime.now(timezone.utc),
+                )
+            return HydrationResult(numero_controle_pncp=ncp, resources=results)
+
+    procurement = MockProcurement()
+    decisions = CandidateDecisionService()
+    core = WorkspaceCoreService(
+        ingestion_service=mock_ingestion,
+        decision_service=decisions,
+    )
+    context_service = WorkspaceContextService(
+        decision_service=decisions,
+        procurement_acquisition=procurement,
+    )
+    detail_service = CandidateDetailService(procurement=procurement)
+    download_service = WorkspaceDocumentDownloadService(
+        workspace_core=core,
+        procurement_acquisition=procurement,
+        candidate_detail=detail_service,
+    )
 
     def override_get_db():
         yield db_session
 
-    def override_get_service():
-        return service
-
     from main import app
     app.dependency_overrides[get_db] = override_get_db
-    app.dependency_overrides[get_workspace_service] = override_get_service
+    app.dependency_overrides[get_candidate_decision_service] = lambda: decisions
+    app.dependency_overrides[get_workspace_core] = lambda: core
+    app.dependency_overrides[get_workspace_context_service] = lambda: context_service
+    app.dependency_overrides[get_candidate_detail_service] = lambda: detail_service
+    app.dependency_overrides[get_document_download_service] = lambda: download_service
     
     test_client = TestClient(app)
     yield test_client
@@ -100,26 +161,37 @@ def test_create_and_get_workspace_endpoints(client):
     assert len(cands) == 1
     assert cands[0]["numero_controle_pncp"] == "00000000000191-1-000001/2026"
 
-def test_flag_candidate_endpoint(client):
-    # Create workspace first
-    payload = {
+def test_retired_candidate_flag_endpoint_is_not_exposed(client):
+    response = client.post(
+        "/api/workspace/any-workspace/flag",
+        json={"candidate_id": 1},
+    )
+    assert response.status_code == 404
+
+
+def test_legacy_workspace_triage_controls_are_retired(client):
+    create_res = client.post("/api/workspace", json={
         "descricao_necessidade": "Água mineral",
-        "criterios": {"objeto": "água mineral"},
-        "max_pncp_results": 10
-    }
-    create_res = client.post("/api/workspace", json=payload)
+        "criterios": {
+            "objeto": "água mineral",
+            "criterio_completo": "Fornecimento de água mineral",
+        },
+        "max_pncp_results": 10,
+    })
     ws_id = create_res.json()["id"]
 
-    cands_res = client.get(f"/api/workspace/{ws_id}/candidates")
-    cand_id = cands_res.json()[0]["id"]
+    responses = [
+        client.patch(f"/api/workspace/{ws_id}/auto-triage", json={"enabled": True}),
+        client.patch(f"/api/workspace/{ws_id}/llm-batch", json={"enabled": True, "batch_size": 5}),
+        client.post(f"/api/workspace/{ws_id}/evaluate-batch", json={"limit": 10}),
+    ]
+    rerank_response = client.post(f"/api/workspace/{ws_id}/rerank")
 
-    # Flag candidate
-    flag_res = client.post(f"/api/workspace/{ws_id}/flag", json={
-        "candidate_id": cand_id,
-        "user_flag": "applicable"
-    })
-    assert flag_res.status_code == 200
-    assert flag_res.json()["user_flag"] == "applicable"
+    assert {response.status_code for response in responses} == {410}
+    assert all(response.json()["detail"] == "Triagem automática legada aposentada" for response in responses)
+    assert rerank_response.status_code == 410
+    assert rerank_response.json()["detail"] == "Reranking legado aposentado"
+
 
 def test_update_criteria_endpoint(client):
     payload = {
@@ -197,7 +269,7 @@ def test_get_and_put_workspace_chat_endpoints(client, db_session):
 
     # Assistant turn associations are persisted only when they reference a
     # real durable turn (the FK intentionally rejects invented provider IDs).
-    conversation = WorkspaceService().get_conversation(db_session, ws_id)
+    conversation = WorkspaceCoreService().get_conversation(db_session, ws_id)
     TurnActivityService(db_session).start_turn(
         ws_id, conversation_id=conversation.id, turn_id="turn-assistant-1"
     )
@@ -468,7 +540,7 @@ def test_workspace_chat_collects_agy_message_events(client):
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "Encontrei "})
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "opções."})
         yield AgentEvent(AgentEventType.PIPELINE_STEP, {"step": "agent_run", "status": "completed"})
@@ -492,7 +564,7 @@ def test_workspace_chat_stream_projects_agy_events_as_sse(client):
         json={"title": "Conversa SSE"},
     ).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(
             AgentEventType.MESSAGE,
             {"text": "Encontrei opções.", "delta": False},
@@ -601,7 +673,7 @@ def test_workspace_chat_stream_projects_app_owned_child_trajectory_ids(client):
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(
             AgentEventType.MESSAGE,
             {
@@ -639,7 +711,7 @@ def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(
             AgentEventType.MESSAGE,
             {"text": "unknown", "trajectory_id": "sdk-unknown"},
@@ -670,10 +742,29 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
     )
     db_session.add_all([workspace, conversation])
     db_session.commit()
-    service = WorkspaceService(ingestion_service=MagicMock())
+    decisions = CandidateDecisionService()
+    service = WorkspaceCoreService(ingestion_service=MagicMock(), decision_service=decisions)
+    policy = PermitAllAuthorizationPolicy()
+    execution_context = ExecutionContext.http(workspace.id)
+    workspace_cases = WorkspaceLifecycleCases(
+        service,
+        policy,
+        ReferentialRevisionService(decisions),
+    )
+    conversation_cases = ConversationCases(service, policy)
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": f"/api/workspace/{workspace.id}/chat/stream",
+            "headers": [],
+            "query_string": b"",
+            "path_params": {"workspace_id": workspace.id},
+        }
+    )
     never = asyncio.Event()
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro evento"})
         await never.wait()
 
@@ -685,8 +776,13 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
                 message="Pesquise",
                 conversation_id=conversation.id,
             ),
+            request=request,
             db=db_session,
-            service=service,
+            context_service=WorkspaceContextService(decision_service=decisions),
+            workspace_cases=workspace_cases,
+            conversation_cases=conversation_cases,
+            execution_context=execution_context,
+            authorization_policy=policy,
         )
         iterator = response.body_iterator
         first = await anext(iterator)
@@ -706,7 +802,7 @@ def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.THOUGHT, {"text": "segredo interno"})
         yield AgentEvent(
             AgentEventType.TOOL_CALL,
@@ -740,7 +836,7 @@ def test_workspace_chat_stream_exposes_bounded_provider_reasoning_only_when_requ
     ).json()["id"]
     provider_reasoning = "Comparando critérios visíveis do provedor."
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.THOUGHT, {"text": provider_reasoning})
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "Resposta final", "delta": True})
         yield AgentEvent(
@@ -783,7 +879,7 @@ def test_workspace_chat_rejects_a_concurrent_default_conversation(client, db_ses
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    conversation = WorkspaceService().ensure_default_conversation(db_session, workspace_id)
+    conversation = WorkspaceCoreService().ensure_default_conversation(db_session, workspace_id)
     db_session.commit()
     db_session.add(WorkspaceConversationLease(
         workspace_id=workspace_id,
@@ -809,7 +905,7 @@ def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client,
         "criterios": {"objeto": "camisetas"},
         "max_pncp_results": 10,
     }).json()["id"]
-    conversation = WorkspaceService().ensure_default_conversation(db_session, workspace_id)
+    conversation = WorkspaceCoreService().ensure_default_conversation(db_session, workspace_id)
     db_session.commit()
     db_session.add(WorkspaceConversationLease(
         workspace_id=workspace_id,
@@ -845,7 +941,7 @@ def test_workspace_chat_allows_a_different_conversation_while_first_is_active(cl
         .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc())
         .first()
     )
-    service = WorkspaceService()
+    service = WorkspaceCoreService()
     assert service.acquire_conversation_lease(
         db_session, workspace_id, "turn-a-lease", first.id
     )
@@ -853,7 +949,7 @@ def test_workspace_chat_allows_a_different_conversation_while_first_is_active(cl
         workspace_id, conversation_id=first.id
     )
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "B concluída"})
 
     try:
@@ -893,7 +989,7 @@ def test_workspace_chat_releases_its_lease_after_completion(client, db_session):
         "max_pncp_results": 10,
     }).json()["id"]
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.MESSAGE, {"text": "ok"})
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
@@ -920,7 +1016,7 @@ def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db
         json={"sdk_conversation_id": "f" * 32, "messages": []},
     )
 
-    async def agy_stream(_context, *, db):
+    async def agy_stream(_context, *, db, execution_context=None):
         yield AgentEvent(AgentEventType.ERROR, {"mensagem": "Sessão AGY não encontrada."})
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:

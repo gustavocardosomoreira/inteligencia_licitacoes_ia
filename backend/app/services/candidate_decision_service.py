@@ -551,6 +551,15 @@ class CandidateDecisionService:
     # ------------------------------------------------------------------
     # Scheduling (never a destructive filter)
     # ------------------------------------------------------------------
+    @staticmethod
+    def effective_user_disposition(
+        candidate: WorkspaceCandidate,
+        state: Optional[CandidateDecisionState],
+    ) -> str:
+        """Project only the canonical user disposition state."""
+        del candidate
+        return state.user_disposition if state and state.user_disposition else "neutral"
+
     def schedule_candidates(
         self,
         db: Session,
@@ -584,7 +593,8 @@ class CandidateDecisionService:
 
         def priority_key(candidate: WorkspaceCandidate) -> tuple[int, int, int, int]:
             state = states.get(candidate.id)
-            disposition_rank = 0 if state and state.user_disposition == "prioritized" else 1
+            disposition = self.effective_user_disposition(candidate, state)
+            disposition_rank = 0 if disposition == "prioritized" else 1
             triage = (state.semantic_triage if state else "UNKNOWN").upper()
             triage_rank = _TRIAGE_ORDER.get(triage, _TRIAGE_ORDER["UNKNOWN"])
             natural_rank = candidate.es_rank if candidate.es_rank is not None else 2**31 - 1
@@ -594,10 +604,7 @@ class CandidateDecisionService:
             candidate
             for candidate in candidates
             if candidate.id not in seen_intent
-            and not (
-                states.get(candidate.id)
-                and states[candidate.id].user_disposition == "excluded"
-            )
+            and self.effective_user_disposition(candidate, states.get(candidate.id)) != "excluded"
         ]
         remainder.sort(key=priority_key)
         return [by_id[candidate_id] for candidate_id in intent_ids] + remainder
@@ -880,8 +887,6 @@ class CandidateDecisionService:
             "valor_estimado": candidate.valor_estimado,
             "valor_homologado": candidate.valor_homologado,
             "semantic_similarity": candidate.semantic_similarity,
-            "triagem_resultado": candidate.triagem_resultado,
-            "triagem_justificativa": candidate.triagem_justificativa,
             "analysis": analysis,
             "es_rank": candidate.es_rank,
         }

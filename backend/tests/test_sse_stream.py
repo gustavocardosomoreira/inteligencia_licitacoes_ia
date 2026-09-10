@@ -35,6 +35,18 @@ def client():
     app.dependency_overrides.clear()
 
 def test_iniciar_analise_endpoint(client):
+    db = TestingSessionLocal()
+    db.merge(
+        Workspace(
+            id="ws_test_123",
+            descricao_necessidade="WS",
+            criterios_json=json.dumps({}),
+            status="ready",
+        )
+    )
+    db.commit()
+    db.close()
+
     response = client.post(
         "/api/workspace/ws_test_123/deep_analysis/iniciar",
         json={"prompt_adicional": "Teste"}
@@ -43,6 +55,7 @@ def test_iniciar_analise_endpoint(client):
     data = response.json()
     assert data["workspace_id"] == "ws_test_123"
     assert "stream_url" in data
+    assert "conversation_id=" in data["stream_url"]
 
 def test_responder_checkpoint_endpoint(client):
     db = TestingSessionLocal()
@@ -64,12 +77,13 @@ def test_responder_checkpoint_endpoint(client):
         assert "text/event-stream" in response.headers["content-type"]
 
 def test_analysis_event_generator_auto_approval():
-    from app.api.analysis_stream import _analysis_event_generator
+    from app.api.analysis_stream import _analysis_event_generator, _build_agent_input_context
     
     db = TestingSessionLocal()
     ws = Workspace(id="ws_test_1", descricao_necessidade="WS", criterios_json=json.dumps({}), status="ready")
     db.add(ws)
     db.commit()
+    agent_context = _build_agent_input_context(ws)
 
     async def run_gen():
         events = []
@@ -80,7 +94,7 @@ def test_analysis_event_generator_auto_approval():
             mock_agent.stream_run.side_effect = fake_stream_run
             mock_agent_cls.return_value = mock_agent
 
-            async for event in _analysis_event_generator(ws.id, db=db):
+            async for event in _analysis_event_generator(ws.id, db=db, agent_context=agent_context):
                 events.append(event)
         return events
 
@@ -91,12 +105,13 @@ def test_analysis_event_generator_auto_approval():
     db.close()
 
 def test_analysis_event_generator_raciocinio_and_tool_call_routing():
-    from app.api.analysis_stream import _analysis_event_generator
+    from app.api.analysis_stream import _analysis_event_generator, _build_agent_input_context
     
     db = TestingSessionLocal()
     ws = Workspace(id="ws_test_2", descricao_necessidade="WS", criterios_json=json.dumps({}), status="ready")
     db.add(ws)
     db.commit()
+    agent_context = _build_agent_input_context(ws)
 
     async def run_gen():
         events = []
@@ -108,7 +123,7 @@ def test_analysis_event_generator_raciocinio_and_tool_call_routing():
             mock_agent.stream_run.side_effect = fake_stream_run
             mock_agent_cls.return_value = mock_agent
 
-            async for event in _analysis_event_generator(ws.id, db=db):
+            async for event in _analysis_event_generator(ws.id, db=db, agent_context=agent_context):
                 events.append(event)
         return events
 
@@ -208,18 +223,24 @@ def test_maestro_agent_yields_raciocinio_and_tool_call():
 
 
 def test_analysis_disconnect_persists_stopped_turn():
-    from app.api.analysis_stream import _analysis_event_generator
+    from app.api.analysis_stream import _analysis_event_generator, _build_agent_input_context
 
     db = TestingSessionLocal()
     workspace_id = "ws-disconnect-turn"
     db.add(Workspace(id=workspace_id, descricao_necessidade="WS", criterios_json="{}", status="ready"))
     db.add(WorkspaceConversation(id="conversation-disconnect", workspace_id=workspace_id))
     db.commit()
+    ws = db.query(Workspace).filter_by(id=workspace_id).one()
     turn_id = TurnActivityService(db).start_turn(
         workspace_id,
         conversation_id="conversation-disconnect",
     )
     turn_execution_registry.register(workspace_id, turn_id)
+    agent_context = _build_agent_input_context(
+        ws,
+        turn_id=turn_id,
+        conversation_id="conversation-disconnect",
+    )
 
     async def fake_stream_run(context, db=None):
         raise asyncio.CancelledError()
@@ -228,7 +249,12 @@ def test_analysis_disconnect_persists_stopped_turn():
     async def run_gen():
         with patch("app.api.analysis_stream.MaestroAgentService") as mock_agent_cls:
             mock_agent_cls.return_value.stream_run.side_effect = fake_stream_run
-            async for _event in _analysis_event_generator(workspace_id, db, turn_id=turn_id):
+            async for _event in _analysis_event_generator(
+                workspace_id,
+                db,
+                agent_context,
+                turn_id=turn_id,
+            ):
                 pass
 
     with pytest.raises(asyncio.CancelledError):
@@ -243,7 +269,7 @@ def test_analysis_disconnect_persists_stopped_turn():
 
 
 def test_live_checkpoint_answer_finishes_the_same_turn_as_completed():
-    from app.api.analysis_stream import _analysis_event_generator
+    from app.api.analysis_stream import _analysis_event_generator, _build_agent_input_context
 
     db = TestingSessionLocal()
     workspace_id = "ws-live-checkpoint-complete"
@@ -251,11 +277,17 @@ def test_live_checkpoint_answer_finishes_the_same_turn_as_completed():
     db.add(Workspace(id=workspace_id, descricao_necessidade="WS", criterios_json="{}", status="ready"))
     db.add(WorkspaceConversation(id=conversation_id, workspace_id=workspace_id))
     db.commit()
+    ws = db.query(Workspace).filter_by(id=workspace_id).one()
     turn_id = TurnActivityService(db).start_turn(
         workspace_id,
         conversation_id=conversation_id,
     )
     turn_execution_registry.register(workspace_id, turn_id)
+    agent_context = _build_agent_input_context(
+        ws,
+        turn_id=turn_id,
+        conversation_id=conversation_id,
+    )
 
     async def fake_stream_run(context, db=None):
         yield AgentEvent(
@@ -275,6 +307,7 @@ def test_live_checkpoint_answer_finishes_the_same_turn_as_completed():
                 async for event in _analysis_event_generator(
                     workspace_id,
                     db,
+                    agent_context,
                     turn_id=turn_id,
                 )
             ]

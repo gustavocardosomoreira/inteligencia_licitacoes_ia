@@ -7,19 +7,30 @@ with workspace-aware priority, 3-stage rate limiting, and 70/15/15 queue weighti
 Architecture decision: ADR-003
 """
 
-import json
 import logging
 import random
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
-from app.db.base import as_utc
-from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.procurement import (
+    ExecutionClass,
+    ProcurementAcquisition,
+    ResourceKind,
+    get_procurement_acquisition,
+)
+from app.workspace_core import (
+    AuthorizationPolicy,
+    BackgroundCases,
+    ExecutionContext,
+    ExecutionOrigin,
+    PermitAllAuthorizationPolicy,
+    WorkspaceCoreService,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +41,27 @@ class MetadataScheduler:
     for workspace candidates. Respects workspace priority and rate limits.
     """
 
-    def __init__(self):
+    def __init__(
+        self,
+        procurement_acquisition: Optional[ProcurementAcquisition] = None,
+        *,
+        sleep_fn=None,
+        session_factory=SessionLocal,
+        authorization_policy: Optional[AuthorizationPolicy] = None,
+    ):
         self._active_workspace_id: Optional[str] = None
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        self._procurement = procurement_acquisition or get_procurement_acquisition()
+        self._sleep = sleep_fn or time.sleep
+        self._session_factory = session_factory
+        self._authorization_policy = (
+            authorization_policy or PermitAllAuthorizationPolicy()
+        )
+        self._background_cases = BackgroundCases(
+            WorkspaceCoreService(), self._authorization_policy
+        )
 
         # Rate limiting constants (3-stage delays)
         self.DELAY_STAGE1 = 0.3   # 300ms for top 5
@@ -47,9 +74,6 @@ class MetadataScheduler:
         self.WEIGHT_METADATA = 0.70
         self.WEIGHT_ATAS = 0.15
         self.WEIGHT_CONTRATOS = 0.15
-
-        # Cache TTL
-        self.CACHE_TTL_MESES = 3
 
         # Idle sleep
         self.IDLE_SLEEP_SECONDS = 60
@@ -87,27 +111,31 @@ class MetadataScheduler:
                 self._poll_once()
             except Exception as e:
                 logger.error(f"MetadataScheduler poll error: {e}")
-            time.sleep(self.IDLE_SLEEP_SECONDS)
+            self._sleep(self.IDLE_SLEEP_SECONDS)
 
     def _poll_once(self):
         """Single poll iteration: find candidates, enrich one, sleep, repeat."""
-        db = SessionLocal()
+        db = self._session_factory()
         try:
             candidates = self._get_candidates_needing_enrichment(db)
-            if not candidates:
-                return
-
-            for idx, cand in enumerate(candidates):
-                if not self._running:
-                    break
-
-                fetch_type = self._determine_fetch_type(random.random())
-                self._enrich_one_candidate(db, cand, fetch_type)
-
-                delay = self._get_delay(idx)
-                time.sleep(delay)
         finally:
             db.close()
+        if not candidates:
+            return
+
+        for idx, cand in enumerate(candidates):
+            if not self._running:
+                break
+
+            fetch_type = self._determine_fetch_type(random.random())
+            candidate_db = self._session_factory()
+            try:
+                self._enrich_one_candidate(candidate_db, cand, fetch_type)
+            finally:
+                candidate_db.close()
+
+            delay = self._get_delay(idx)
+            self._sleep(delay)
 
     def _get_delay(self, index: int) -> float:
         """Return the delay for a given candidate index (3-stage)."""
@@ -129,155 +157,95 @@ class MetadataScheduler:
 
     def _get_candidates_needing_enrichment(
         self, db: Session, workspace_id: Optional[str] = None
-    ) -> List[WorkspaceCandidate]:
+    ) -> List[SimpleNamespace]:
         """
-        Query candidates that need enrichment.
+        Query candidates eligible for background enrichment.
 
         If workspace_id is given, returns only candidates from that workspace.
         Otherwise, returns candidates from all workspaces ordered by updated_at DESC.
-        Only returns candidates with tem_resultado == True and missing data.
+        Procurement owns cache/freshness decisions, so legacy candidate projection
+        columns never exclude a candidate from acquisition.
         """
         active_id = workspace_id if workspace_id is not None else self.get_active_workspace_id()
-
-        base_filter = [
-            WorkspaceCandidate.tem_resultado == True,  # noqa: E712
-            # Skip fully enriched candidates (all 4 data types populated)
-            ~(
-                WorkspaceCandidate.metadata_json.isnot(None)
-                & WorkspaceCandidate.atas_json.isnot(None)
-                & WorkspaceCandidate.contratos_json.isnot(None)
-                & WorkspaceCandidate.arquivos_json.isnot(None)
-            ),
-        ]
-
-        if active_id:
-            candidates = (
-                db.query(WorkspaceCandidate)
-                .filter(WorkspaceCandidate.workspace_id == active_id, *base_filter)
-                .order_by(WorkspaceCandidate.blended_rank.asc().nullslast())
-                .all()
+        if active_id is not None:
+            context = ExecutionContext.system(
+                active_id,
+                subject="metadata-scheduler",
+                origin=ExecutionOrigin.SCHEDULER,
             )
-            if candidates:
-                return candidates
+            rows = self._background_cases.list_candidates(db, context, active_id)
+            if rows or workspace_id is not None:
+                return [SimpleNamespace(**row) for row in rows]
 
-        # Fallback: all workspaces by updated_at DESC
-        ws_subq = (
-            db.query(Workspace.id)
-            .order_by(Workspace.updated_at.desc())
-            .subquery()
+        # `_poll_once()` may fall back from an empty active workspace to the
+        # global queue, but that is a distinct cross-workspace read and must
+        # receive its own authorization before any global query is executed.
+        global_context = ExecutionContext.system(
+            None,
+            subject="metadata-scheduler",
+            origin=ExecutionOrigin.SCHEDULER,
         )
-        candidates = (
-            db.query(WorkspaceCandidate)
-            .filter(
-                WorkspaceCandidate.workspace_id.in_(ws_subq),
-                *base_filter,
-            )
-            .order_by(WorkspaceCandidate.blended_rank.asc().nullslast())
-            .all()
-        )
-        return candidates
-
-    def _needs_fetch(self, candidate: WorkspaceCandidate, fetch_type: str) -> bool:
-        """Check if a candidate needs a specific type of fetch."""
-        from dateutil.relativedelta import relativedelta
-
-        hoje = datetime.now(timezone.utc)
-        limite = hoje - relativedelta(months=self.CACHE_TTL_MESES)
-
-        if fetch_type == "metadata":
-            return (
-                candidate.metadata_json is None
-                or candidate.metadata_fetched_at is None
-                or as_utc(candidate.metadata_fetched_at) < limite
-            )
-        elif fetch_type == "atas":
-            return (
-                candidate.atas_json is None
-                or candidate.atas_fetched_at is None
-                or as_utc(candidate.atas_fetched_at) < limite
-            )
-        elif fetch_type == "contratos":
-            return (
-                candidate.contratos_json is None
-                or candidate.contratos_fetched_at is None
-                or as_utc(candidate.contratos_fetched_at) < limite
-            )
-        return False
+        rows = self._background_cases.list_candidates(db, global_context, None)
+        return [SimpleNamespace(**row) for row in rows]
 
     def _enrich_one_candidate(
-        self, db: Session, candidate: WorkspaceCandidate, fetch_type: str
+        self, db: Session, candidate: SimpleNamespace, fetch_type: str
     ):
-        """Fetch one data type for a candidate and persist to DB."""
+        """Hydrate one candidate through the shared Procurement interface."""
         try:
-            # Lazy import to avoid circular imports
-            from app.services.ingestion import IngestionService
-            from app.integrations.pncp import parse_numero_controle_pncp, PNCPClient
+            resource_map = {
+                "metadata": [
+                    ResourceKind.METADATA,
+                    ResourceKind.ITEMS,
+                    ResourceKind.CONTRATACAO_FILES,
+                ],
+                "atas": [ResourceKind.ATA_ENTITIES],
+                "contratos": [ResourceKind.CONTRATO_ENTITIES],
+            }
+            resources = resource_map.get(fetch_type)
+            if not resources:
+                return
 
-            ingestion = IngestionService(db_session=db)
+            candidate_id = candidate.id
+            workspace_id = candidate.workspace_id
+            context = ExecutionContext.system(
+                workspace_id,
+                subject="metadata-scheduler",
+                origin=ExecutionOrigin.SCHEDULER,
+            )
+            scoped_candidate = self._background_cases.candidate(
+                db, context, workspace_id, candidate_id
+            )
+            if scoped_candidate is None:
+                return
+            numero_controle_pncp = scoped_candidate["numero_controle_pncp"]
+            execution_class = (
+                ExecutionClass.ACTIVE_BACKGROUND
+                if workspace_id == self.get_active_workspace_id()
+                else ExecutionClass.BACKGROUND
+            )
 
-            if fetch_type == "metadata":
-                self._fetch_metadata(db, ingestion, candidate)
-            elif fetch_type == "atas":
-                self._fetch_atas(db, ingestion, candidate)
-            elif fetch_type == "contratos":
-                self._fetch_contratos(db, ingestion, candidate)
-
-            db.commit()
+            # Release the scheduler's candidate-selection transaction before
+            # remote I/O. Procurement persists cache records in short local sessions.
+            db.rollback()
+            hydration = self._procurement.hydrate(
+                db,
+                numero_controle_pncp,
+                resources,
+                execution_class=execution_class,
+            )
+            self._background_cases.apply_hydration(
+                db,
+                context,
+                workspace_id,
+                candidate_id,
+                hydration,
+            )
         except Exception as e:
             logger.error(
                 f"Error enriching {candidate.numero_controle_pncp} ({fetch_type}): {e}"
             )
             db.rollback()
-
-    def _fetch_metadata(self, db, ingestion, candidate: WorkspaceCandidate):
-        """Fetch metadata and file list for a candidate."""
-        ncp = candidate.numero_controle_pncp
-
-        # Fetch metadata
-        if self._needs_fetch(candidate, "metadata"):
-            meta = ingestion.buscar_metadados_com_cache(ncp)
-            if meta:
-                candidate.metadata_json = json.dumps(meta.model_dump(), ensure_ascii=False)
-                candidate.metadata_fetched_at = datetime.now(timezone.utc)
-
-        # Fetch file metadata list
-        if candidate.arquivos_fetched_at is None:
-            arquivos = ingestion.buscar_arquivos_com_cache(ncp)
-            if arquivos is not None:
-                candidate.arquivos_json = json.dumps(arquivos, ensure_ascii=False)
-                candidate.arquivos_fetched_at = datetime.now(timezone.utc)
-
-    def _fetch_atas(self, db, ingestion, candidate: WorkspaceCandidate):
-        """Fetch atas for a candidate from its parsed PNCP key."""
-        if not self._needs_fetch(candidate, "atas"):
-            return
-
-        from app.integrations.pncp import parse_numero_controle_pncp
-
-        cnpj, ano, seq = parse_numero_controle_pncp(candidate.numero_controle_pncp)
-        if not (cnpj and ano and seq):
-            return
-
-        atas = ingestion.buscar_atas_com_cache(cnpj, ano, seq)
-        if atas is not None:
-            candidate.atas_json = json.dumps(atas, ensure_ascii=False)
-            candidate.atas_fetched_at = datetime.now(timezone.utc)
-
-    def _fetch_contratos(self, db, ingestion, candidate: WorkspaceCandidate):
-        """Fetch contratos for a candidate from its parsed PNCP key."""
-        if not self._needs_fetch(candidate, "contratos"):
-            return
-
-        from app.integrations.pncp import parse_numero_controle_pncp
-
-        cnpj, ano, seq = parse_numero_controle_pncp(candidate.numero_controle_pncp)
-        if not (cnpj and ano and seq):
-            return
-
-        contratos = ingestion.buscar_contratos_com_cache(cnpj, ano, seq)
-        if contratos is not None:
-            candidate.contratos_json = json.dumps(contratos, ensure_ascii=False)
-            candidate.contratos_fetched_at = datetime.now(timezone.utc)
 
 
 # Module-level singleton

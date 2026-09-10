@@ -163,9 +163,6 @@ class ReportService:
             query = query.filter(WorkspaceCandidate.id.in_(candidate_ids))
             candidatos = query.all()
         else:
-            # The additive decision projection owns new user dispositions.  A
-            # candidate with no projection still follows the legacy defaults,
-            # including a pending (NULL) triage result.
             all_candidates = query.all()
             states = {
                 state.candidate_id: state
@@ -176,15 +173,10 @@ class ReportService:
             candidatos = []
             for candidate in all_candidates:
                 state = states.get(candidate.id)
-                if state is not None:
-                    if state.user_disposition != "excluded":
-                        candidatos.append(candidate)
-                    continue
-                legacy_default = candidate.user_flag == "applicable" or (
-                    candidate.user_flag is None
-                    and candidate.triagem_resultado != "DISCARD"
+                disposition = self.decision_service.effective_user_disposition(
+                    candidate, state
                 )
-                if legacy_default:
+                if disposition != "excluded":
                     candidatos.append(candidate)
         if frozen_report is not None:
             # Build the report entirely from immutable entry snapshots. This
@@ -209,6 +201,13 @@ class ReportService:
                 for candidate_id in frozen_report["included_candidate_ids"]
                 if candidate_id in by_id
             ]
+
+        decision_states = {
+            state.candidate_id: state
+            for state in db.query(CandidateDecisionState)
+            .filter_by(workspace_id=workspace_id)
+            .all()
+        }
 
         # A price observation is the only source eligible for report
         # statistics.  Candidate-level estimates remain visible as explicitly
@@ -394,7 +393,9 @@ class ReportService:
                 "quantidade": qtd,
                 "unidade": unid,
                 "semantic_similarity": cand.semantic_similarity or 0.0,
-                "triagem_resultado": cand.triagem_resultado or "N/A",
+                "semantic_triage": getattr(
+                    decision_states.get(cand.id), "semantic_triage", "unknown"
+                ),
                 "compatibilidade_referencia": analise_data.get("compatibilidade_referencia", "N/A"),
                 "evidence_status": "legacy_unverified",
                 "is_legacy_candidate_value": True,
@@ -409,7 +410,13 @@ class ReportService:
 
             spec_str = "; ".join(specs[:3]) if specs else ""
             citacao_txt = escopo or cand.description or "Sem escopo detalhado"
-            justificativa = (cand.triagem_justificativa or obs or spec_str or "Alinhado ao objeto licitado")
+            state = decision_states.get(cand.id)
+            justificativa = (
+                getattr(state, "semantic_triage_rationale", None)
+                or obs
+                or spec_str
+                or "Alinhado ao objeto licitado"
+            )
 
             evidencia = {
                 "candidate_id": cand.id,
@@ -478,7 +485,7 @@ class ReportService:
                 "quantidade": observation.get("quantity"),
                 "unidade": observation.get("unit"),
                 "semantic_similarity": None,
-                "triagem_resultado": "evidence",
+                "semantic_triage": "evidence",
                 "compatibilidade_referencia": assessment.get("comparability_status", "unassessed"),
                 "price_basis": observation.get("price_basis"),
                 "price_origin": observation.get("price_origin"),
@@ -674,6 +681,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         ws = db.query(Workspace).filter_by(id=workspace_id).first()
         if not ws:
             raise ValueError(f"Workspace {workspace_id} não encontrado.")
+        descricao_necessidade = ws.descricao_necessidade
 
         dados_compilados = self.compilar_dados_candidatos(
             db,
@@ -696,8 +704,13 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             dados_compilados["valores_para_estatistica"], effective_metric
         )
 
+        # Everything needed by the remote synthesis is now an in-memory
+        # snapshot. Do not hold an ORM transaction across inference.
+        if db.in_transaction():
+            db.rollback()
+
         sintese_llm = await self.gerar_sintese_maestro(
-            descricao_necessidade=ws.descricao_necessidade,
+            descricao_necessidade=descricao_necessidade,
             estatisticas=estatisticas,
             itens_tabela=dados_compilados["itens_tabela"],
             evidencias=dados_compilados["evidencias_citacoes"],
@@ -716,7 +729,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
 
         relatorio_payload = {
             "workspace_id": workspace_id,
-            "descricao_necessidade": ws.descricao_necessidade,
+            "descricao_necessidade": descricao_necessidade,
             "data_geracao": datetime.utcnow().strftime("%d/%m/%Y %H:%M:%S"),
             "estatisticas": estatisticas,
             "sintese_executiva": sintese_llm["sintese_executiva"],
@@ -897,7 +910,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         headers_aba2 = [
             "Nº PNCP / Ata", "Objeto / Título", "Órgão / Ente", "UF",
             "Data Publicação", "Tipo", "Valor Estimado Total", "Preço Unitário",
-            "Qtd", "Unid", "Similaridade (%)", "Status Triagem", "Compatibilidade"
+            "Qtd", "Unid", "Similaridade (%)", "Avaliação Semântica", "Compatibilidade"
         ]
 
         for col_idx, h in enumerate(headers_aba2, 1):
@@ -929,7 +942,7 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             
             sim_pct = round((item.get("semantic_similarity") or 0.5) * 100, 1)
             ws2.cell(row=row_idx, column=11, value=f"{sim_pct}%").alignment = align_center
-            ws2.cell(row=row_idx, column=12, value=item.get("triagem_resultado")).alignment = align_center
+            ws2.cell(row=row_idx, column=12, value=item.get("semantic_triage")).alignment = align_center
             ws2.cell(row=row_idx, column=13, value=item.get("compatibilidade_referencia")).alignment = align_center
 
             for c in range(1, 14):

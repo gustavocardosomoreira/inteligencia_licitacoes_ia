@@ -21,13 +21,12 @@ class Workspace(Base):
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     descricao_necessidade = Column(String, nullable=False)
-    criterios_json = Column(Text, nullable=False)  # Serialized CriteriosBusca
+    criterios_json = Column(Text, nullable=False)  # Serialized search/research criteria
     estimated_value_min = Column(Float, nullable=True)
     estimated_value_max = Column(Float, nullable=True)
     total_candidates = Column(Integer, default=0)
     status = Column(String, default="ready")  # "fetching", "ready", "archived"
     tipo_busca = Column(String, default="editais") # "editais", "atas", "ambos"
-    auto_triage_enabled = Column(Boolean, default=False) # Auto-triagem contínua via SLM
     llm_batch_enabled = Column(Boolean, default=False)   # Se ativado, agrupamento de chamadas LLM por lote
     llm_batch_size = Column(Integer, default=10)         # Quantidade de candidatos por prompt LLM em lote
     maestro_instructions = Column(Text, nullable=True)   # Prompt / instruções evoluídas do Maestro para o workspace
@@ -38,6 +37,7 @@ class Workspace(Base):
     sdk_conversation_id = Column(String, nullable=True)  # SDK Antigravity Conversation ID para rastreamento de sessão do Maestro
     sdk_storage_path = Column(String, nullable=True)  # Diretório persistente exato usado pelo armazenamento do SDK
     modo_operacao = Column(String, default="pesquisa_precos")  # "pesquisa_precos", "benchmarking"
+    active_referential_revision = Column(String, nullable=True)
     hitl_state_json = Column(Text, nullable=True)       # Serialized HitlState JSON for stateless suspension
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
@@ -79,6 +79,51 @@ class Workspace(Base):
         back_populates="workspace",
         cascade="all, delete-orphan",
     )
+    referential_revisions = relationship(
+        "ResearchReferentialRevision",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        order_by="ResearchReferentialRevision.sequence",
+    )
+
+
+class ResearchReferentialRevision(Base):
+    """Immutable workspace-owned snapshot of one confirmed research need."""
+
+    __tablename__ = "research_referential_revisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "revision_id",
+            name="uq_research_referential_workspace_revision",
+        ),
+        UniqueConstraint(
+            "workspace_id",
+            "sequence",
+            name="uq_research_referential_workspace_sequence",
+        ),
+        Index(
+            "ix_research_referential_workspace_sequence",
+            "workspace_id",
+            "sequence",
+        ),
+    )
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    workspace_id = Column(
+        String,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    revision_id = Column(String, nullable=False)
+    sequence = Column(Integer, nullable=False)
+    descricao_necessidade = Column(Text, nullable=False)
+    criterios_json = Column(Text, nullable=False)
+    confirmed_by = Column(String, nullable=False)
+    confirmed_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    workspace = relationship("Workspace", back_populates="referential_revisions")
 
 class WorkspaceCandidate(Base):
     __tablename__ = "workspace_candidates"
@@ -103,15 +148,6 @@ class WorkspaceCandidate(Base):
     
     es_rank = Column(Integer, nullable=True)           # Initial rank position from PNCP
     semantic_similarity = Column(Float, nullable=True) # Cosine similarity score (0.0 to 1.0)
-    blended_rank = Column(Float, nullable=True, index=True) # Computed composite sort key
-    
-    triagem_resultado = Column(String, nullable=True)     # "MATCH", "COMPLETO", "PARCIAL", "DISCARD"
-    triagem_justificativa = Column(Text, nullable=True)  # Justificativa de triagem IA
-    triagem_avaliado_em = Column(DateTime(timezone=True), nullable=True)
-    
-    user_flag = Column(String, nullable=True)          # "applicable", "unapplicable"
-    user_flag_at = Column(DateTime(timezone=True), nullable=True)
-    
     metadata_json = Column(Text, nullable=True)        # Cached metadados_contratacao
     metadata_fetched_at = Column(DateTime(timezone=True), nullable=True)
     arquivos_json = Column(Text, nullable=True)        # Cached list of attached files

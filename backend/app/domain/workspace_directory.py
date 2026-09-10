@@ -116,7 +116,7 @@ class DirectoryCard:
     homologated_value: Optional[float] = None
     status: Optional[str] = None
     quick_viability: Optional[str] = None
-    triage_result: Optional[str] = None
+    semantic_triage: Optional[str] = None
     evidence_status: Optional[str] = None
     user_disposition: Optional[str] = None
     analysis_status: Optional[str] = None
@@ -212,7 +212,7 @@ class WorkspaceDirectoryBuilder:
 
     def _card(self, record: Any) -> DirectoryCard:
         candidate_id = _candidate_id(record)
-        triage = _text(_value(record, "triage_result", "triagem_resultado"))
+        triage = _text(_value(record, "semantic_triage"))
         status = _text(_value(record, "status", "situacao"))
         freshness = {
             "metadata": _value(record, "metadata_fetched_at"),
@@ -259,13 +259,13 @@ class WorkspaceDirectoryBuilder:
             quick_viability=_text(
                 _value(record, "quick_viability", "quick_viability_status")
             ),
-            triage_result=triage,
+            semantic_triage=triage,
             evidence_status=_text(
                 _value(record, "evidence_status", "evidence_state", "report_eligibility"),
                 limit=80,
             ),
             user_disposition=_user_disposition(
-                _value(record, "user_disposition", "user_flag")
+                _value(record, "user_disposition")
             ),
             analysis_status=_text(
                 _value(record, "analysis_status", "analise_profunda_status"), limit=60
@@ -303,7 +303,7 @@ class WorkspaceDirectoryBuilder:
     ) -> dict[str, Any]:
         triage_counts = {status: 0 for status in _TRIAGE_STATUSES}
         for card in cards:
-            status = card.triage_result or "PENDENTE"
+            status = card.semantic_triage or "PENDENTE"
             triage_counts[status] = triage_counts.get(status, 0) + 1
         compact = {
             "total_candidates": len(cards),

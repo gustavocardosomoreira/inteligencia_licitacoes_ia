@@ -76,29 +76,37 @@ Each confirmed version is immutable. Maestro may accumulate hypotheses while wor
 
 Every triage result, comparison, deep analysis, price observation, benchmark finding, and report records the referential revision and relevant source-file hashes. A new revision marks affected results stale; it does not erase them. Reanalysis creates a new revision and preserves the prior result.
 
+### 3.1 Research capability activation and transitions
+
+A Workspace is the durable container for the research, not a permanent Price Research or Benchmarking type. `modo_operacao` selects the research capability active for the next run and may change over the Workspace lifetime. A pure Price Research workspace may never activate Benchmarking; a pure Benchmarking workspace may never activate Price Research; both remain first-class cases.
+
+Switching capability preserves shared Workspace state: the confirmed Research Referential and revisions, candidate directory, source documents, PNCP hydration, provenance, memory, and user dispositions. Capability-specific outputs remain owned by their capability. Benchmark findings are not converted into Price Observations, and Price Research samples/reports do not become benchmark coverage.
+
+Changing capability alone does not create a new Referential Revision. If the user materially changes the research need while switching capability, the normal Referential lifecycle applies and a successor revision is confirmed. Switching back to a previously used capability resumes its preserved outputs when still current; outputs tied to superseded revisions remain historical/stale rather than being overwritten.
+
 ## 4. Candidate states and scheduling
 
 The system must not overload one flag with several meanings. It keeps these dimensions separate:
 
-1. **Quick viability filter** — cheap metadata signal.
-2. **Semantic triage** — recall-first machine assessment and rationale.
+1. **Quick viability** — deterministic, advisory metadata signal; never a terminal filter.
+2. **Semantic assessment** — optional, revisioned recall-first research assessment and rationale; never a mandatory light-LLM pre-triage stage.
 3. **User disposition** — neutral, prioritized, or reversibly excluded, with reason and timestamp.
 4. **Analysis lifecycle** — not started, queued, running, awaiting input, completed, failed, cancelled, or stale.
 5. **Evidence/report eligibility** — determined from evidence and the active referential, not from a UI flag.
 
-Machine triage advises scheduling and never becomes an irreversible gate. A user exclusion remains visible, is omitted from the automatic queue and default report sample, and can be explicitly reintroduced. User decisions never erase machine assessment; conflicts remain explainable.
+Explicit revisioned machine assessment may advise focus and never becomes an irreversible gate. The retired automatic SLM pipeline, batch evaluation and legacy blended scores are not authoritative scheduling inputs (ADR-014). Quick viability remains advisory. A user exclusion remains visible, is omitted from the automatic queue and default report sample, and can be explicitly reintroduced. User decisions never erase machine assessment; conflicts remain explainable.
 
 Scheduling priority is:
 
 ```text
-explicit current intent > user priority > semantic triage > natural PNCP rank
+explicit current intent > user priority > explicit current research assessment (when available) > natural PNCP rank
 ```
 
 When work is already running, Maestro finishes the current safe candidate step before moving a newly prioritized candidate to the front. Selecting the already-running candidate joins or focuses that run. Reanalysis creates a revision rather than overwriting the completed result.
 
 The application distinguishes the complete directory, transient focus queue, user research cohort, eligible evidence set, and frozen report sample. A report records its exact sample so later discoveries or referential revisions cannot silently change it.
 
-CATMAT/CATSER is available through **Catalog-Assisted Discovery**, a positive-only item-level lane shared by Pesquisa de Preços and Benchmarking. Catalog matches may add or prioritize candidates before the same semantic triage; missing, generic, conflicting, or different codes never exclude a candidate, and equal codes never establish comparability. An exact-code UI lens is reversible and does not narrow Maestro's authoritative directory awareness. See [catalog_assisted_discovery.md](./catalog_assisted_discovery.md) and ADR-013.
+CATMAT/CATSER is available through **Catalog-Assisted Discovery**, a positive-only item-level lane shared by Pesquisa de Preços and Benchmarking. Catalog matches may add or prioritize candidates for research assessment; missing, generic, conflicting, or different codes never exclude a candidate, and equal codes never establish comparability. An exact-code UI lens is reversible and does not narrow Maestro's authoritative directory awareness. See [catalog_assisted_discovery.md](./catalog_assisted_discovery.md) and ADR-013.
 
 ## 5. UI and agent interaction
 

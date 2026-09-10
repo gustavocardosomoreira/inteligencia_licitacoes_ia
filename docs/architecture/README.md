@@ -8,7 +8,7 @@ This directory documents the core technical architecture pillars, system specifi
 
 ```mermaid
 flowchart TB
-    subgraph Ingestion ["Phase 1: Ingestão & Pré-filtragem"]
+    subgraph Ingestion ["Phase 1: Descoberta & Ingestão"]
         A["User Search Query / TR Input"] --> B["Quad-Query Expansion Engine"]
         B --> C["PNCP API & Atas RP Ingestion"]
         C --> D["Candidate Pool Ingestion"]
@@ -38,6 +38,7 @@ flowchart TB
 ## Directory Navigation
 
 ### 1. Canonical Technical Architecture References
+- **[backend_modular_refactor_spec.md](./backend_modular_refactor_spec.md)**: User-aligned modular backend target and acceptance criteria; implementation pending. [ADR-014](../adr/ADR-014-modular-backend-and-incremental-extraction.md) records ownership and trade-offs; [ticket breakdown](./backend_modular_refactor_tickets.md) is pending review.
 - **[system_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/system_architecture.md)**: End-to-end system execution pipeline flowchart, `google.antigravity` SDK 3-layer architecture breakdown, RouterLLM / LiteLLM multi-provider configuration, `AgentProtocol` seam, and machine-readable skill registry.
 - **[domain_and_hitl_protocol.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/domain_and_hitl_protocol.md)**: Domain Tool Catalog, current persistence payload, item-level evidence rules (target 5 / minimum 3 with limitation), homologated-first policy, and supported AGY interaction/cancellation protocol.
 - **[frontend_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/frontend_architecture.md)**: Full ASCII Frontend/Backend architecture diagram, `@assistant-ui/react` runtime integration (`MaestroRuntimeAdapter.js`), Client Tool DOM events (`destacar_candidato`, `salvar_analise`, `filtrar_lista`), responsibility matrix, and PNCP Design System style tokens (`Raleway` font, navy `#003366`, slate `#f8fafc`).
