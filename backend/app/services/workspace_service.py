@@ -39,6 +39,7 @@ from app.procurement import (
     ProcurementFileService,
     get_procurement_acquisition,
 )
+from app.workspace_core.service import WorkspaceCoreService
 
 logger = logging.getLogger(__name__)
 
@@ -74,11 +75,23 @@ class WorkspaceService:
         self._procurement_documents = procurement_documents or ProcurementDocumentService()
         self._embedding_provider = None
         self._ranking_engine = None
+        self._workspace_core = WorkspaceCoreService(
+            ingestion_service=ingestion_service,
+            decision_service=self._decision_service,
+            default_storage_path_provider=lambda workspace_id: self._default_conversation_storage_path(
+                workspace_id
+            ),
+        )
 
     @property
     def decision_service(self) -> CandidateDecisionService:
         """Application-owned candidate decisions, cohorts and report samples."""
         return self._decision_service
+
+    @property
+    def workspace_core(self) -> WorkspaceCoreService:
+        """Workspace Core owner behind this temporary compatibility facade."""
+        return self._workspace_core
 
     @property
     def context_assembler(self) -> WorkspaceContextAssembler:
@@ -1136,9 +1149,7 @@ class WorkspaceService:
         return self._procurement_repo
 
     def get_ingestion_service(self, db: Optional[Session] = None) -> IngestionService:
-        if self._ingestion_service is not None:
-            return self._ingestion_service
-        return IngestionService(db_session=db)
+        return self._workspace_core.get_ingestion_service(db)
 
     def create_workspace(
         self,
@@ -1148,187 +1159,17 @@ class WorkspaceService:
         max_pncp_results: int = 200,
         tipo_busca: str = "editais",
         estimated_value_min: Optional[float] = None,
-        estimated_value_max: Optional[float] = None
+        estimated_value_max: Optional[float] = None,
     ) -> Workspace:
-        """
-        Creates a new Workspace from caller-supplied criteria, fetches candidates from
-        PNCP across the primary query and synonyms, deduplicates them, and persists the
-        natural PNCP search order.
-        """
-        criterios = dict(criterios or {})
-        if not criterios.get("objeto"):
-            criterios["objeto"] = descricao_necessidade
-
-        criterios_str = json.dumps(criterios, ensure_ascii=False) if isinstance(criterios, dict) else str(criterios)
-        
-        workspace = Workspace(
-            descricao_necessidade=descricao_necessidade,
-            criterios_json=criterios_str,
+        return self._workspace_core.create_workspace(
+            db,
+            descricao_necessidade,
+            criterios,
+            max_pncp_results=max_pncp_results,
+            tipo_busca=tipo_busca,
             estimated_value_min=estimated_value_min,
             estimated_value_max=estimated_value_max,
-            status="fetching",
-            tipo_busca=tipo_busca,
-            auto_triage_enabled=False
         )
-        db.add(workspace)
-        db.commit()
-        db.refresh(workspace)
-
-        # Extract search terms: primary object + up to 3 synonyms
-        termo_busca = criterios.get("objeto") if isinstance(criterios, dict) and criterios.get("objeto") else descricao_necessidade
-        sinonimos = criterios.get("sinonimos_tecnicos", []) if isinstance(criterios, dict) else []
-        search_terms = [termo_busca] + [s for s in sinonimos if s and s != termo_busca][:3]
-
-        ingestion_svc = self.get_ingestion_service(db)
-        candidatos_brutos_map: Dict[str, Dict[str, Any]] = {}
-        limit_per_term = min(100, max_pncp_results)
-
-        def parse_ata_to_dict(ata):
-            return {
-                "numero_controle_pncp": ata.numero_controle_pncp_ata,
-                "title": f"Ata {ata.numero_ata or ''}",
-                "description": ata.objeto,
-                "valor_estimado": ata.valor_estimado,
-                "valor_homologado": ata.valor_homologado,
-                "sigiloso": False,
-                "orgao_nome": ata.orgao_nome,
-                "uf": ata.uf,
-                "data_publicacao": ata.data_publicacao_pncp if hasattr(ata, 'data_publicacao_pncp') else None,
-                "tipo_documento": "ata",
-                "permite_adesao": ata.permite_adesao,
-                "data_encerramento_proposta": None,
-                "tem_resultado": True,
-                "situacao": ata.situacao
-            }
-
-        def parse_edital_to_dict(ed):
-            return {
-                "numero_controle_pncp": ed.numero_controle_pncp,
-                "title": ed.title,
-                "description": ed.description,
-                "valor_estimado": ed.valorTotalEstimado,
-                "valor_homologado": ed.valorTotalHomologado,
-                "sigiloso": getattr(ed, "sigiloso", False),
-                "orgao_nome": ed.orgao_nome,
-                "uf": ed.uf,
-                "data_publicacao": ed.data_publicacao_pncp,
-                "tipo_documento": "edital",
-                "permite_adesao": None,
-                "data_encerramento_proposta": getattr(ed, "data_encerramento_proposta", None),
-                "tem_resultado": getattr(ed, "existe_resultado", False),
-                "situacao": getattr(ed, "situacao", None)
-            }
-
-        # Multi-term fetch & deduplication across search terms
-        for term in search_terms:
-            if len(candidatos_brutos_map) >= max_pncp_results:
-                break
-            try:
-                if tipo_busca in ("editais", "ambos"):
-                    eds = ingestion_svc.buscar_lista_contratacoes(termo_busca=term, max_resultados=limit_per_term)
-                    for ed in eds:
-                        if ed.numero_controle_pncp not in candidatos_brutos_map:
-                            candidatos_brutos_map[ed.numero_controle_pncp] = parse_edital_to_dict(ed)
-
-                if tipo_busca in ("atas", "ambos"):
-                    atas = ingestion_svc.buscar_atas_rp(palavra_chave=term, tamanho_pagina=limit_per_term)
-                    for ata in atas:
-                        if ata.numero_controle_pncp not in candidatos_brutos_map:
-                            candidatos_brutos_map[ata.numero_controle_pncp] = parse_ata_to_dict(ata)
-            except Exception as e:
-                logger.error(f"Error searching for term '{term}': {e}")
-
-        # Fallback if 0 candidates found: extract key words
-        if not candidatos_brutos_map:
-            import re
-            STOP_WORDS = {"compra", "contratacao", "empresa", "especializada", "prestacao", "servicos", "para", "festa", "cidade", "estado", "orgao", "municipio", "aquisicao", "projeto", "fornecimento"}
-            words = [w.lower() for w in re.findall(r'\b[a-zA-ZáéíóúãõâêîôûçÁÉÍÓÚÃÕÂÊÎÔÛÇ]{4,}\b', termo_busca) if w.lower() not in STOP_WORDS]
-            for kw in words:
-                try:
-                    eds = ingestion_svc.buscar_lista_contratacoes(termo_busca=kw, max_resultados=limit_per_term)
-                    for ed in eds:
-                        if ed.numero_controle_pncp not in candidatos_brutos_map:
-                            candidatos_brutos_map[ed.numero_controle_pncp] = parse_edital_to_dict(ed)
-                            if len(candidatos_brutos_map) >= max_pncp_results:
-                                break
-                except Exception as e:
-                    logger.error(f"Error in keyword fallback '{kw}': {e}")
-
-        candidatos_list = list(candidatos_brutos_map.values())[:max_pncp_results]
-
-        # Create WorkspaceCandidate DB objects preserving natural PNCP search order:
-        # 1. Primary search term results (in PNCP search relevance order)
-        # 2. Technical synonym results (in PNCP search relevance order)
-        total_candidates = len(candidatos_list)
-        for idx, cand_dict in enumerate(candidatos_list):
-            seq_rank = idx + 1
-            db_cand = WorkspaceCandidate(
-                workspace_id=workspace.id,
-                numero_controle_pncp=cand_dict["numero_controle_pncp"],
-                title=cand_dict["title"],
-                description=cand_dict["description"],
-                valor_estimado=cand_dict["valor_estimado"],
-                valor_homologado=cand_dict.get("valor_homologado"),
-                sigiloso=cand_dict.get("sigiloso", False),
-                orgao_nome=cand_dict["orgao_nome"],
-                uf=cand_dict["uf"],
-                data_publicacao=cand_dict["data_publicacao"],
-                tipo_documento=cand_dict["tipo_documento"],
-                permite_adesao=cand_dict["permite_adesao"],
-                data_encerramento_proposta=cand_dict.get("data_encerramento_proposta"),
-                tem_resultado=cand_dict.get("tem_resultado", False),
-                situacao=cand_dict.get("situacao"),
-                es_rank=seq_rank,
-                semantic_similarity=None,
-                blended_rank=float(seq_rank),
-                embedding_json=None
-            )
-            db.add(db_cand)
-
-        # Quick Viability — record deterministic, advisory heuristics before commit.
-        all_candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace.id).all()
-        discarded_count = 0
-        for cand in all_candidates:
-            evaluation = avaliar_descarte_rapido(
-                situacao=cand.situacao,
-                data_publicacao=cand.data_publicacao,
-                data_encerramento_proposta=cand.data_encerramento_proposta,
-                title=cand.title,
-                description=cand.description,
-                sigiloso=cand.sigiloso or False,
-                arquivos_json=cand.arquivos_json,
-                query_text=descricao_necessidade,
-            )
-            if evaluation.discard:
-                self._decision_service.record_quick_discard(
-                    db,
-                    workspace.id,
-                    cand.id,
-                    discarded=True,
-                    reason=evaluation.justification,
-                )
-                discarded_count += 1
-            else:
-                self._decision_service.record_quick_discard(
-                    db,
-                    workspace.id,
-                    cand.id,
-                    discarded=False,
-                )
-
-        if discarded_count > 0:
-            logger.info(
-                "Quick Viability: %s/%s candidatos receberam sinal consultivo de atenção",
-                discarded_count,
-                total_candidates,
-            )
-
-        workspace.total_candidates = total_candidates
-        workspace.status = "ready"
-        db.commit()
-        db.refresh(workspace)
-
-        return workspace
 
     def prefetch_candidate_values_sequential(
         self,
@@ -1352,24 +1193,11 @@ class WorkspaceService:
 
 
     def get_workspace(self, db: Session, workspace_id: str) -> Optional[Workspace]:
-        """
-        Retrieves a workspace by ID.
-        """
-        return db.query(Workspace).filter_by(id=workspace_id).first()
+        return self._workspace_core.get_workspace(db, workspace_id)
 
     @classmethod
     def validate_conversation_title(cls, title: str) -> str:
-        """Normalize a user-visible conversation title at the domain seam."""
-        if not isinstance(title, str):
-            raise ValueError("O título da conversa deve ser texto.")
-        normalized = " ".join(title.split())
-        if not normalized:
-            raise ValueError("O título da conversa não pode ficar vazio.")
-        if len(normalized) > cls.CONVERSATION_TITLE_MAX_LENGTH:
-            raise ValueError(
-                f"O título da conversa deve ter no máximo {cls.CONVERSATION_TITLE_MAX_LENGTH} caracteres."
-            )
-        return normalized
+        return WorkspaceCoreService.validate_conversation_title(title)
 
     def _default_conversation_storage_path(self, workspace_id: str) -> str:
         from app.services.maestro_agent import default_sdk_storage_path
@@ -1377,71 +1205,17 @@ class WorkspaceService:
         return default_sdk_storage_path(workspace_id)
 
     def _conversation_storage_path(self, workspace_id: str, conversation_id: str) -> str:
-        """Return a dedicated child target for conversations created after migration."""
-        return str(Path(self._default_conversation_storage_path(workspace_id)) / conversation_id)
+        return self._workspace_core._conversation_storage_path(workspace_id, conversation_id)
 
     def ensure_default_conversation(
         self, db: Session, workspace_id: str
     ) -> Optional[WorkspaceConversation]:
-        """Materialize the legacy workspace chat as its default conversation."""
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace is None:
-            return None
-        conversation = (
-            db.query(WorkspaceConversation)
-            .filter_by(workspace_id=workspace_id)
-            .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc())
-            .first()
-        )
-        if conversation is not None:
-            if not conversation.sdk_storage_path:
-                conversation.sdk_storage_path = (
-                    workspace.sdk_storage_path
-                    or self._default_conversation_storage_path(workspace_id)
-                )
-            if conversation.sdk_conversation_id is None and workspace.sdk_conversation_id:
-                conversation.sdk_conversation_id = workspace.sdk_conversation_id
-            workspace.sdk_storage_path = conversation.sdk_storage_path
-            return conversation
-
-        conversation = WorkspaceConversation(
-            workspace_id=workspace_id,
-            title=self.DEFAULT_CONVERSATION_TITLE,
-            sdk_conversation_id=workspace.sdk_conversation_id,
-            sdk_storage_path=workspace.sdk_storage_path
-            or self._default_conversation_storage_path(workspace_id),
-        )
-        db.add(conversation)
-        db.flush()
-
-        # Rows written by versions before #92 have no conversation foreign key.
-        # They belong to this materialized default and must not disappear.
-        (
-            db.query(WorkspaceChat)
-            .filter(
-                WorkspaceChat.workspace_id == workspace_id,
-                WorkspaceChat.conversation_id.is_(None),
-            )
-            .update(
-                {WorkspaceChat.conversation_id: conversation.id},
-                synchronize_session=False,
-            )
-        )
-        workspace.sdk_storage_path = conversation.sdk_storage_path
-        return conversation
+        return self._workspace_core.ensure_default_conversation(db, workspace_id)
 
     def list_conversations(
         self, db: Session, workspace_id: str
     ) -> List[WorkspaceConversation]:
-        if self.ensure_default_conversation(db, workspace_id) is None:
-            return []
-        db.commit()
-        return (
-            db.query(WorkspaceConversation)
-            .filter_by(workspace_id=workspace_id)
-            .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc())
-            .all()
-        )
+        return self._workspace_core.list_conversations(db, workspace_id)
 
     def get_conversation(
         self,
@@ -1451,97 +1225,31 @@ class WorkspaceService:
         *,
         create_default: bool = True,
     ) -> Optional[WorkspaceConversation]:
-        if conversation_id is None:
-            if create_default:
-                conversation = self.ensure_default_conversation(db, workspace_id)
-                if conversation is not None:
-                    # GET /chat is also allowed to materialize a legacy
-                    # workspace history; do not lose that resource on request
-                    # close when no later write happens.
-                    db.commit()
-            else:
-                conversation = (
-                    db.query(WorkspaceConversation)
-                    .filter_by(workspace_id=workspace_id)
-                    .order_by(
-                        WorkspaceConversation.created_at.asc(),
-                        WorkspaceConversation.id.asc(),
-                    )
-                    .first()
-                )
-        else:
-            conversation = (
-                db.query(WorkspaceConversation)
-                .filter_by(workspace_id=workspace_id, id=conversation_id)
-                .first()
-            )
-        return conversation
+        return self._workspace_core.get_conversation(
+            db,
+            workspace_id,
+            conversation_id,
+            create_default=create_default,
+        )
 
     def create_conversation(
         self, db: Session, workspace_id: str, title: Optional[str] = None
     ) -> Optional[WorkspaceConversation]:
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace is None:
-            return None
-        # Ensure the legacy/default row exists before adding a second resource.
-        self.ensure_default_conversation(db, workspace_id)
-        normalized_title = self.validate_conversation_title(
-            "Nova Conversa" if title is None else title
-        )
-        conversation = WorkspaceConversation(
-            workspace_id=workspace_id,
-            title=normalized_title,
-        )
-        db.add(conversation)
-        db.flush()
-        conversation.sdk_storage_path = self._conversation_storage_path(
-            workspace_id, conversation.id
-        )
-        db.commit()
-        db.refresh(conversation)
-        return conversation
+        return self._workspace_core.create_conversation(db, workspace_id, title)
 
     def rename_conversation(
         self, db: Session, workspace_id: str, conversation_id: str, title: str
     ) -> Optional[WorkspaceConversation]:
-        conversation = self.get_conversation(
-            db, workspace_id, conversation_id, create_default=False
+        return self._workspace_core.rename_conversation(
+            db, workspace_id, conversation_id, title
         )
-        if conversation is None:
-            return None
-        conversation.title = self.validate_conversation_title(title)
-        db.commit()
-        db.refresh(conversation)
-        return conversation
 
     def _conversation_lease_is_active(
         self, db: Session, workspace_id: str, conversation: WorkspaceConversation
     ) -> bool:
-        default = self.get_conversation(db, workspace_id, create_default=False)
-        is_default = default is not None and default.id == conversation.id
-        identities = {
-            value
-            for value in (conversation.id, conversation.sdk_conversation_id)
-            if value
-        }
-        now = datetime.now(timezone.utc)
-        leases = db.query(WorkspaceConversationLease).filter_by(
-            workspace_id=workspace_id
-        ).all()
-        for lease in leases:
-            # Null rows only exist on pre-migration schemas and refer to the
-            # legacy default conversation. SDK identities are accepted during
-            # rolling upgrades; the current schema stores the durable ID.
-            if lease.conversation_id not in identities and not (
-                lease.conversation_id is None and is_default
-            ):
-                continue
-            expires_at = lease.expires_at
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-            if expires_at > now:
-                return True
-        return False
+        return self._workspace_core._conversation_lease_is_active(
+            db, workspace_id, conversation
+        )
 
     def _remove_conversation_storage(
         self,
@@ -1551,84 +1259,17 @@ class WorkspaceService:
         *,
         allow_workspace_root: bool = False,
     ) -> None:
-        """Remove only a target under this workspace's AGY storage root."""
-        target = Path(
-            storage_path
-            or self._conversation_storage_path(workspace_id, conversation_id)
-        ).resolve()
-        workspace_root = Path(
-            self._default_conversation_storage_path(workspace_id)
-        ).resolve()
-        if target == workspace_root and not allow_workspace_root:
-            logger.info(
-                "Preserving legacy workspace AGY root while other conversations remain: %s",
-                target,
-            )
-            return
-        if target != workspace_root and workspace_root not in target.parents:
-            logger.warning(
-                "Skipping unsafe AGY storage cleanup for conversation %s: %s",
-                conversation_id,
-                target,
-            )
-            return
-        if not target.exists():
-            return
-        if target.is_dir():
-            shutil.rmtree(target)
-        else:
-            target.unlink()
+        self._workspace_core._remove_conversation_storage(
+            workspace_id,
+            conversation_id,
+            storage_path,
+            allow_workspace_root=allow_workspace_root,
+        )
 
     def delete_conversation(
         self, db: Session, workspace_id: str, conversation_id: str
     ) -> Optional[Dict[str, Any]]:
-        conversation = self.get_conversation(
-            db, workspace_id, conversation_id, create_default=False
-        )
-        if conversation is None:
-            return None
-        if self._conversation_lease_is_active(db, workspace_id, conversation):
-            raise ValueError("Não é possível excluir uma conversa com turno ativo.")
-        deleted_conversation_id = conversation.id
-        deleted_storage_path = conversation.sdk_storage_path
-
-        conversations = (
-            db.query(WorkspaceConversation)
-            .filter_by(workspace_id=workspace_id)
-            .order_by(WorkspaceConversation.created_at.asc(), WorkspaceConversation.id.asc())
-            .all()
-        )
-        was_only_conversation = len(conversations) == 1
-        was_default_conversation = conversations[0].id == conversation.id
-        replacement = next((item for item in conversations if item.id != conversation.id), None)
-        if replacement is None:
-            replacement = WorkspaceConversation(
-                workspace_id=workspace_id,
-                title=self.DEFAULT_CONVERSATION_TITLE,
-            )
-            db.add(replacement)
-            db.flush()
-            replacement.sdk_storage_path = self._conversation_storage_path(
-                workspace_id, replacement.id
-            )
-
-        workspace = self.get_workspace(db, workspace_id)
-        if workspace and was_default_conversation:
-            workspace.sdk_conversation_id = replacement.sdk_conversation_id
-            workspace.sdk_storage_path = replacement.sdk_storage_path
-        db.delete(conversation)
-        db.commit()
-        self._remove_conversation_storage(
-            workspace_id,
-            deleted_conversation_id,
-            deleted_storage_path,
-            allow_workspace_root=was_only_conversation,
-        )
-        db.refresh(replacement)
-        return {
-            "deleted_conversation_id": deleted_conversation_id,
-            "replacement_conversation": replacement,
-        }
+        return self._workspace_core.delete_conversation(db, workspace_id, conversation_id)
 
     def acquire_conversation_lease(
         self,
@@ -1810,101 +1451,40 @@ class WorkspaceService:
         triagem_resultado: Optional[str] = None,
         slm_tier: Optional[str] = None,
         user_flag: Optional[str] = None,
-        exclude_discarded: bool = False
+        exclude_discarded: bool = False,
     ) -> List[WorkspaceCandidate]:
-        """Return the complete candidate directory in canonical PNCP order.
-
-        Legacy triage/filter parameters remain accepted by the transitional
-        facade but are intentionally non-authoritative. Focus, priority and
-        exclusion belong to CandidateDecisionService projections.
-        """
-        return (
-            db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id)
-            .order_by(
-                WorkspaceCandidate.es_rank.asc().nullslast(),
-                WorkspaceCandidate.id.asc(),
-            )
-            .offset(offset)
-            .limit(limit)
-            .all()
+        return self._workspace_core.get_candidates(
+            db,
+            workspace_id,
+            limit=limit,
+            offset=offset,
+            triagem_resultado=triagem_resultado,
+            slm_tier=slm_tier,
+            user_flag=user_flag,
+            exclude_discarded=exclude_discarded,
         )
 
     def update_criteria(
         self,
         db: Session,
         workspace_id: str,
-        new_criterios: Dict[str, Any]
+        new_criterios: Dict[str, Any],
     ) -> Optional[Workspace]:
-        """
-        Updates criteria for an existing workspace while preserving natural PNCP order.
-        """
-        ws = self.get_workspace(db, workspace_id)
-        if not ws:
-            return None
-
-        ws.criterios_json = json.dumps(new_criterios, ensure_ascii=False)
-        ws.updated_at = datetime.utcnow()
-
-        self.rerank_workspace(db, workspace_id)
-        db.refresh(ws)
-        return ws
+        return self._workspace_core.update_criteria(db, workspace_id, new_criterios)
 
     def flag_candidate(
         self,
         db: Session,
         workspace_id: str,
         candidate_id: int,
-        user_flag: Optional[str]
+        user_flag: Optional[str],
     ) -> Optional[WorkspaceCandidate]:
-        """
-        Sets user_flag ("applicable" | "unapplicable" | None) and triggers queue re-sort.
-        """
-        cand = db.query(WorkspaceCandidate).filter_by(id=candidate_id, workspace_id=workspace_id).first()
-        if not cand:
-            return None
-
-        cand.user_flag = user_flag
-        cand.user_flag_at = datetime.utcnow() if user_flag else None
-
-        db.commit()
-
-        self.rerank_workspace(db, workspace_id)
-        db.refresh(cand)
-        return cand
+        return self._workspace_core.flag_candidate(
+            db, workspace_id, candidate_id, user_flag
+        )
 
     def rerank_workspace(self, db: Session, workspace_id: str) -> List[WorkspaceCandidate]:
-        """
-        Returns workspace candidates ordered by natural PNCP search relevance order.
-        Primary query term candidates first, followed by technical synonym candidates.
-        """
-        candidates = (
-            db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id)
-            .order_by(
-                WorkspaceCandidate.es_rank.asc().nullslast(),
-                WorkspaceCandidate.id.asc(),
-            )
-            .all()
-        )
-        if not candidates:
-            return []
-
-        for idx, cand in enumerate(candidates):
-            seq_rank = idx + 1
-            if cand.es_rank is None:
-                cand.es_rank = seq_rank
-
-        db.commit()
-        return (
-            db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id)
-            .order_by(
-                WorkspaceCandidate.es_rank.asc().nullslast(),
-                WorkspaceCandidate.id.asc(),
-            )
-            .all()
-        )
+        return self._workspace_core.rerank_workspace(db, workspace_id)
 
     def get_candidate_detail(
         self,
@@ -2050,23 +1630,8 @@ class WorkspaceService:
         workspace_id: str,
         conversation_id: Optional[str] = None,
     ) -> List[WorkspaceChat]:
-        """
-        Retrieves one conversation's chat messages ordered chronologically.
-
-        Omitting ``conversation_id`` preserves the legacy default-conversation
-        API while allowing callers to address any durable conversation.
-        """
-        conversation = self.get_conversation(db, workspace_id, conversation_id)
-        if conversation is None:
-            return []
-        return (
-            db.query(WorkspaceChat)
-            .filter(
-                WorkspaceChat.workspace_id == workspace_id,
-                WorkspaceChat.conversation_id == conversation.id,
-            )
-            .order_by(WorkspaceChat.id.asc())
-            .all()
+        return self._workspace_core.get_workspace_chat_history(
+            db, workspace_id, conversation_id
         )
 
     def save_workspace_chat_history(
@@ -2077,53 +1642,10 @@ class WorkspaceService:
         sdk_conversation_id: Optional[str] = None,
         conversation_id: Optional[str] = None,
     ) -> Optional[List[WorkspaceChat]]:
-        """
-        Replaces one conversation's chat history and updates its SDK identity.
-        """
-        ws = self.get_workspace(db, workspace_id)
-        if not ws:
-            return None
-
-        conversation = self.get_conversation(db, workspace_id, conversation_id)
-        if conversation is None:
-            return None
-
-        if sdk_conversation_id is not None:
-            from app.services.maestro_agent import validate_saved_agent_conversation_id
-
-            validate_saved_agent_conversation_id(sdk_conversation_id)
-            conversation.sdk_conversation_id = sdk_conversation_id
-            if conversation.id == self.get_conversation(db, workspace_id).id:
-                ws.sdk_conversation_id = sdk_conversation_id
-
-        # Replace existing messages
-        db.query(WorkspaceChat).filter_by(
-            workspace_id=workspace_id, conversation_id=conversation.id
-        ).delete(synchronize_session="fetch")
-
-        new_chats = []
-        for msg in messages:
-            role = getattr(msg, "role", None) if hasattr(msg, "role") else (msg.get("role") if isinstance(msg, dict) else None)
-            content = getattr(msg, "content", None) if hasattr(msg, "content") else (msg.get("content") if isinstance(msg, dict) else None)
-            candidate_id = getattr(msg, "candidate_id", None) if hasattr(msg, "candidate_id") else (msg.get("candidate_id") if isinstance(msg, dict) else None)
-            reasoning = getattr(msg, "reasoning", None) if hasattr(msg, "reasoning") else (msg.get("reasoning") if isinstance(msg, dict) else None)
-            turn_id = getattr(msg, "turn_id", None) if hasattr(msg, "turn_id") else (msg.get("turn_id") if isinstance(msg, dict) else None)
-
-            chat_item = WorkspaceChat(
-                workspace_id=workspace_id,
-                conversation_id=conversation.id,
-                candidate_id=candidate_id,
-                turn_id=turn_id,
-                role=role,
-                content=content,
-                reasoning=reasoning if role == "assistant" else None,
-            )
-            db.add(chat_item)
-            new_chats.append(chat_item)
-
-        db.commit()
-        for chat_item in new_chats:
-            db.refresh(chat_item)
-
-        db.refresh(ws)
-        return new_chats
+        return self._workspace_core.save_workspace_chat_history(
+            db,
+            workspace_id,
+            messages,
+            sdk_conversation_id=sdk_conversation_id,
+            conversation_id=conversation_id,
+        )

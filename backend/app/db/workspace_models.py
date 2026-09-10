@@ -38,6 +38,7 @@ class Workspace(Base):
     sdk_conversation_id = Column(String, nullable=True)  # SDK Antigravity Conversation ID para rastreamento de sessão do Maestro
     sdk_storage_path = Column(String, nullable=True)  # Diretório persistente exato usado pelo armazenamento do SDK
     modo_operacao = Column(String, default="pesquisa_precos")  # "pesquisa_precos", "benchmarking"
+    active_referential_revision = Column(String, nullable=True)
     hitl_state_json = Column(Text, nullable=True)       # Serialized HitlState JSON for stateless suspension
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
@@ -79,6 +80,51 @@ class Workspace(Base):
         back_populates="workspace",
         cascade="all, delete-orphan",
     )
+    referential_revisions = relationship(
+        "ResearchReferentialRevision",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        order_by="ResearchReferentialRevision.sequence",
+    )
+
+
+class ResearchReferentialRevision(Base):
+    """Immutable workspace-owned snapshot of one confirmed research need."""
+
+    __tablename__ = "research_referential_revisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "revision_id",
+            name="uq_research_referential_workspace_revision",
+        ),
+        UniqueConstraint(
+            "workspace_id",
+            "sequence",
+            name="uq_research_referential_workspace_sequence",
+        ),
+        Index(
+            "ix_research_referential_workspace_sequence",
+            "workspace_id",
+            "sequence",
+        ),
+    )
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    workspace_id = Column(
+        String,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    revision_id = Column(String, nullable=False)
+    sequence = Column(Integer, nullable=False)
+    descricao_necessidade = Column(Text, nullable=False)
+    criterios_json = Column(Text, nullable=False)
+    confirmed_by = Column(String, nullable=False)
+    confirmed_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    workspace = relationship("Workspace", back_populates="referential_revisions")
 
 class WorkspaceCandidate(Base):
     __tablename__ = "workspace_candidates"
