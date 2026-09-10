@@ -1,4 +1,11 @@
 # planned_features.md
+
+> **Arquivo histórico.** Os marcadores abaixo retratam momentos diferentes do produto e
+> não são a fonte canônica do backlog atual. A auditoria de 2026-09-10, com o destino de
+> cada ideia ainda aberta, está em
+> [`planned_features_audit_2026-09-10.md`](planned_features_audit_2026-09-10.md).
+> Use as issues vinculadas naquela matriz para planejamento e implementação.
+
 [x] completely implemented
 [-] partially implemented
 [ ] not implemented

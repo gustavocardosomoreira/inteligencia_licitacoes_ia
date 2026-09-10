@@ -61,5 +61,6 @@ Consulte o diretório `docs/` para obter especificações detalhadas:
 * `docs/architecture/ui_layout_redesign_spec.md`: Detalhamento da Ideia 4 (Floating Command Bar + Modal Glassmorphic) e preservação da Ideia 1 (Drawer).
 * `docs/architecture/hybrid_agent_ui_spec.md`: Especificação funcional completa do app híbrido e regras de domínio.
 * `docs/roadmap/analise_profunda_feature.md`: Visão macro do fluxo de análise profunda de contratações.
-* `docs/roadmap/planned_features.md`: Roadmap completo de funcionalidades, bugs resolvidos e melhorias futuras.
+* `docs/roadmap/planned_features.md`: Backlog histórico; consulte a auditoria vinculada no próprio arquivo para o destino atual de cada ideia.
+* `docs/roadmap/procurement_product_notebook.md`: Caderno vivo de conhecimento prático, ideias, hipóteses e decisões pendentes do domínio de licitações.
 * `docs/guides/INSTALL.md`: Guia de instalação do ambiente backend (venv) e frontend (npm).

@@ -22,3 +22,8 @@
 - Run independent commands as separate calls in parallel when possible.
 - Do not split a single efficient command merely because it processes multiple inputs.
 - If the executor rejects a compound command, immediately retry using simple independent calls.
+
+## Domain continuity
+
+- Before product or domain design involving procurement practice, Pesquisa de Preços, Benchmarking, CATMAT/CATSER, statistical analysis, or Maestro behavior, read `CONTEXT.md`, the accepted ADRs, and `docs/roadmap/procurement_product_notebook.md`.
+- Capture newly supplied practitioner knowledge and product ideas in that notebook with an explicit status (`DECIDIDO`, `PRÁTICA`, `HIPÓTESE`, `IDEIA`, or `PENDENTE`) so the user does not have to repeat it in later conversations. Promote settled terminology to `CONTEXT.md` and hard-to-reverse decisions to an ADR/spec without treating the notebook itself as normative.
