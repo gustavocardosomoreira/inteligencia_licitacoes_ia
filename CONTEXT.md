@@ -263,13 +263,35 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > **`domain:dirigido`** — A spec describing a single brand/model without naming it. Handled
 > as a flag, not a skip signal — search proceeds and hit-rate is learned.
 
-> **`domain:hitRate`** — Metric `(usable_candidates / total_evaluated)`. Technical failures
-> (e.g. timeouts) are excluded from the denominator; PNCP quick discards are included.
+> **`domain:hitRate`** — Metric `(usable_candidates / total_evaluated)` for a named
+> evidence-quality population. Technical acquisition and extraction failures are excluded;
+> advisory metadata signals are not rejections and belong only in explicitly named diagnostics.
 > See [ADR-007](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-007-hitl-aggregation-strategy.md).
 
-> **`domain:memoriaWorkspace`** — Database-backed memory on the `Workspace` table (via
-> `salvar_aprendizado`) for cross-cutting market patterns across four categories:
-> `"especificacao"`, `"modelagem"`, `"modalidade"`, `"geral"`.
+> **`domain:researchLedger`** — Durable body of evidence, findings, decisions, citations,
+> freshness, and progress produced by one research capability in a Workspace.
+> _Avoid_: conversation history, universal Research Engine, Experiential Memory.
+
+> **`domain:researchFinding`** — Evidence-linked conclusion captured during research for
+> one candidate or across candidates, scoped to its capability and Referential Revision.
+> _Avoid_: ungrounded model opinion, automatically trusted memory.
+
+> **`domain:learningProposal`** — Non-blocking, workspace-owned suggestion that a supported
+> Research Finding may deserve reuse as Experiential Memory; it awaits later curation.
+> _Avoid_: HITL checkpoint, active instruction, automatically promoted learning.
+
+> **`domain:experientialMemory`** — User-confirmed, reusable textual knowledge for one
+> Workspace, either shared or scoped to a research capability, with preserved provenance.
+> _Avoid_: Research Finding, Maestro instruction, mutable prompt blob, cross-workspace memory.
+
+> **`domain:researchDecisionRequest`** — Material choice required to continue a live research
+> path responsibly, retained while pending and resolved or expired with that operational state.
+> _Avoid_: permanent learning card, non-blocking suggestion, generic chat question.
+
+> **`domain:learningCurationPolicy`** — Future guidance derived from explicit user direction
+> and recorded curation feedback about which supported findings Maestro should propose for
+> reuse; it never changes evidence or bypasses explicit promotion.
+> _Avoid_: legacy pre-triage prompt, evidence rule, automatic memory authority.
 
 > **`domain:objectClassification`** — Classification of contratações by type: Bem Simples,
 > Serviço, Serviço DEMO (independent items — compare item-by-item), Contratação Integrada,

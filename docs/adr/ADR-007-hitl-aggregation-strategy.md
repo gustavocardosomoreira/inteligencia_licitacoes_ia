@@ -1,31 +1,18 @@
-# ADR-007: HITL Aggregation Strategy & Pattern Reporting
+# ADR-007: Adaptive HITL aggregation and pattern reporting
 
-## Context
+`status`: `ACCEPTED`
 
-Interrupting human procurement analysts after every low-similarity candidate or unhelpful document leads to severe alert fatigue and poor user experience. Conversely, allowing the AI to run unchecked without human alignment when hit-rates drop risks generating invalid price research.
+`tracking`: [GitHub #71](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/71)
 
-## Decision
+Maestro researches autonomously and aggregates evidence before asking for user direction. A blocking Human-in-the-Loop checkpoint is reserved for a **Research Decision Request**: a material choice needed to continue responsibly, such as expanding the candidate pool, changing search terms, stopping below the usable sample, changing the procurement approach, or confirming a material Research Referential revision. Approximately fifteen evaluated candidates remains a configurable heuristic for a natural review point, not a domain invariant; pool exhaustion, conflicting evidence, material uncertainty, and the state of the active research capability are stronger signals.
 
-The Maestro evaluates candidates autonomously in batches, aggregating its findings before prompting the user:
+Useful evidence, candidate findings, and cross-candidate findings are persisted without waiting for a checkpoint. A potentially reusable conclusion becomes a non-blocking **Learning Proposal** under ADR-015. It may appear in a persistent frontend learning projection or as an optional conversational suggestion, but it never suspends research merely to avoid losing knowledge. Promotion to Experiential Memory is a separate user-confirmed action and does not alter the Research Referential.
 
-1. **Aggregation Threshold**:
-   - The Maestro evaluates candidates without interruption for **~15 candidate evaluations** (or until the search pool is exhausted).
-   - Human-In-The-Loop (HITL) checkpoints are triggered only after this batch completes, or if severe systematic patterns emerge.
-
-2. **Hit-Rate Tracking & Denominator Rules**:
-   - The system tracks `hit_rate = (usable_candidates / total_evaluated)`.
-   - **Critical Rule**: Technical failures (e.g. PNCP timeouts, unparseable corrupt PDFs) are explicitly **excluded from the denominator** so they do not falsely skew hit-rate statistics.
-   - PNCP Quick Viability results are deterministic advisory market signals. They may be included in diagnostic denominators when that metric explicitly calls for them, but they are not rejections: they do not remove candidates, create user exclusions, or decide report eligibility.
-
-3. **Pattern-Based Insights & Actionable Options**:
-   - The HITL prompt synthesizes common failure patterns across the batch (e.g. *"Item 'garantia 36 meses' not found in 12 of 15 candidates"*).
-   - Proactively presents actionable options: (a) relax specific non-critical requirements, (b) broaden PNCP search filters, or (c) change the procurement approach.
-   - Provides a "tip" with clickable drill-downs to the source PDF pages with hover miniatures.
-
-4. **Workspace Memory Persistence**:
-   - Insights and cross-cutting market patterns discovered during evaluation are persisted to the database (`Workspace.maestro_instructions` or structured memory) via `salvar_aprendizado(insight, categoria)`.
+Hit-rate metrics exclude technical failures such as PNCP timeouts, corrupt documents, and failed extraction from their evidence-quality denominator. Quick Viability is only an advisory metadata signal and may appear only in explicitly named diagnostic metrics; it is never a rejection or evidence-eligibility decision. When a Research Decision Request is required, Maestro presents the aggregate pattern, its source-backed explanation, and concrete alternatives rather than interrupting after every weak candidate.
 
 ## Consequences
 
-- Human analysts are only interrupted with high-signal, aggregated insights.
-- The system prevents alert fatigue while maintaining full user control over specification relaxations.
+- Research can preserve useful intelligence continuously without creating alert fatigue.
+- Blocking checkpoints remain tied to the live research state and expire or resolve with that decision; they are not permanent knowledge cards.
+- Learning curation and research control can evolve independently.
+- Fixed batch size, model prompt, proposal ranking, and presentation style remain replaceable policy rather than domain state.

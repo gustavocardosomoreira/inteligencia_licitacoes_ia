@@ -15,11 +15,11 @@ The platform exposes the following canonical domain tools created via `create_do
 2. `comparar_candidato(candidate_id: int, criterios_atuais: dict = None, referential_revision: str = None) -> dict`: Compares candidate observations against the active referential and appends revisioned `PriceComparabilityAssessment` rows; private Chain-of-Thought is neither required nor persisted.
 3. `ler_documento(candidate_id: int, pergunta: str, arquivo: str | int = None, estrategia: str = "auto") -> dict`: Grounded single-file retrieval; `full_context` returns bounded source text to the extraction boundary and never a legacy model answer.
 4. `start_subagent(name="deep-document-analysis")`: AGY's single supported child trajectory for multi-file document analysis. It receives the bounded document/evidence tools and cannot start nested subagents.
-5. `salvar_aprendizado(insight: str, categoria: str) -> dict`: Saves cross-cutting market patterns to workspace DB memory.
+5. `salvar_aprendizado(insight: str, categoria: str) -> dict`: Existing compatibility interface for Workspace learning persistence. Under ADR-015, arbitrary model text must first become a provenance-bearing Learning Proposal; only an explicit user confirmation promotes it to Experiential Memory. The direct append implementation remains transitional.
 6. `listar_candidatos(potencial, status) -> list[dict]`: Candidate summary dictionaries for workspace context, including independent decision dimensions; legacy candidate status remains compatibility metadata and is not a report-evidence count.
 7. `obter_detalhes_candidato(candidate_id) -> dict`: Full candidate metadata, PNCP line items, attachment files with `tipo_documento_nome`, and cached extractions.
 8. `salvar_analise(candidate_id, analise_dict) -> dict`: Persists structured analysis JSON into `WorkspaceCandidate.analise_profunda_json` with evidence quotes and file paths.
-9. `solicitar_decisao_usuario(pergunta, opcoes) -> dict`: Triggers Human-in-the-Loop checkpoint (aggregated after ~15 candidate evaluations per ADR-007).
+9. `solicitar_decisao_usuario(pergunta, opcoes) -> dict`: Triggers a blocking Research Decision Request only when a material choice is required to continue. Approximately fifteen evaluations is a configurable review heuristic, not a mandatory checkpoint.
 10. `gerar_relatorio_art23(referential_revision: str) -> dict`: Calculates the Art. 23 statistical report (Mean, Median, P25, P75) over directly eligible, revisioned item/lot observations from distinct sources. Legacy candidate estimated/deep-analysis values are excluded.
 11. `buscar_pncp(query: str) -> dict`: Domain tool for expanding PNCP candidate search when workspace pool is exhausted.
 12. `buscar_evidencias_preco(query: str, referential_revision: str = None) -> dict`: Executes bounded homologated-first expansion and only then supplements with explicitly labelled published estimates. Search candidates remain subject to document grounding and revisioned evidence assessment.
@@ -103,6 +103,11 @@ sequenceDiagram
     UI->>API: Visible chat or structured UI intent
     API->>Agent: stream_run(context + directory + optional focus packet)
     Agent->>Agent: Execute tools and child trajectories
+
+    opt Supported reusable finding
+        Agent->>DB: Persist Research Finding and Learning Proposal
+        API-->>UI: Update non-blocking Workspace learning projection
+    end
     
     opt Material uncertainty or exhausted bounded search
         Agent->>Agent: Chama solicitar_decisao_usuario(pergunta, opcoes)
@@ -119,12 +124,22 @@ sequenceDiagram
     Agent-->>UI: Transmite AgentEvent(MESSAGE / ARTIFACT / CONCLUIDO)
 ```
 
-1. **Supported lifecycle only**:
+1. **Learning curation is not a checkpoint**:
+   - Useful findings are persisted automatically in the capability-owned Research Ledger.
+   - Pending Learning Proposals can be accepted, edited, rejected, or deferred from a persistent Workspace projection; optional user feedback is retained for a future Learning Curation Policy.
+   - A dismissible proposal shown in chat does not suspend the run and is not a HITL checkpoint.
+2. **Research control uses HITL**:
+   - A Research Decision Request is tied to the current run and evidence state because its answer changes how research proceeds.
+   - Expanding candidates, changing search terms, stopping below the usable sample, changing approach, and confirming a material Referential revision are representative decisions.
+   - Resolved or expired requests leave audit history but do not remain as knowledge cards.
+3. **Supported lifecycle only**:
    - Application callers see generic checkpoint and outcome types, never AGY-specific interaction payloads.
    - The runtime may resume only through mechanisms verified in the installed AGY SDK.
-2. **No fabricated stateless resume**:
+4. **No fabricated stateless resume**:
    - A process restart must not silently convert an unsupported suspended interaction into a fresh conversation.
    - Unsupported restart recovery fails visibly and preserves the user's durable research state.
-3. **Safe-boundary cancellation and priority**:
+5. **Safe-boundary cancellation and priority**:
    - Cancellation settles the current runtime lifecycle and persists a stopped outcome.
    - Candidate reprioritization takes effect after the current safe candidate step; it is not a destructive interruption of evidence persistence.
+
+Prompt wording and a future Learning Curation Policy may change which supported findings are proposed and how they are prioritized. Those prompts are policy adapters at the curation seam; retired pre-triage prompts and their candidate-scoring behavior are not an authority for memory promotion.

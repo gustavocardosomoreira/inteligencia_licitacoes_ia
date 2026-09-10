@@ -26,7 +26,8 @@ This document defines the ubiquitous domain language, architectural decisions (A
   - `maestro`: Modelo primário configurado para planejamento, síntese e orquestração; pode ser um modelo Flash capaz.
   - `worker`: Modelo leve compatível com a tarefa para investigação, extração, implementação e testes, com escalonamento somente quando necessário.
 - **Validade Direta**: Uma observação com evidência verificável e comparabilidade $\ge 80\%$ pode integrar automaticamente o conjunto elegível. Um candidato, isoladamente, não equivale a uma observação de preço válida.
-- **HITL Agêntico (`solicitar_decisao_usuario`)**: Ferramenta chamada quando resta uma decisão material após análise agregada ou quando a busca expandida razoável se esgota abaixo da amostra mínima. O usuário sempre pode pedir busca adicional.
+- **Pedido de Decisão da Pesquisa (`solicitar_decisao_usuario`)**: HITL bloqueante usado somente quando uma escolha material é necessária para continuar responsavelmente, como ampliar candidatos, trocar termos de busca, parar abaixo da amostra, mudar abordagem ou confirmar alteração material do Referencial. O usuário sempre pode pedir busca adicional.
+- **Proposta de Aprendizado**: Sugestão não bloqueante de promover um achado sustentado para Memória Experiencial. Pode aparecer numa projeção persistente do Workspace ou numa sugestão conversacional dispensável; não suspende a pesquisa.
 - **Client Tool Calls**: Chamadas a ferramentas cliente (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) emitidas pelo agente via SSE em formato **Fire-and-Forget** (unidirecionais, sem travar o raciocínio da IA).
 - **CandidateRankingEngine**: Módulo puro de domínio em `backend/app/domain/ranking.py` encarregado de preservar a ordem natural de relevância do PNCP (termo principal primeiro, seguido dos sinônimos técnicos com deduplicação).
 
@@ -47,9 +48,13 @@ This document defines the ubiquitous domain language, architectural decisions (A
 - **Dirigido**: Flag que indica se uma especificação do TR parece direcionada a um fornecedor específico. Detectado por LLM durante a análise.
 
 ### 7. Memória e Aprendizado
-- **`memoriaWorkspace`**: Memória persistente no banco de dados (tabela `Workspace`). Insights de mercado salvos via `salvar_aprendizado(insight, categoria)`. Categorias: `"especificacao"`, `"modelagem"`, `"modalidade"`, `"geral"`.
+- **Research Ledger**: Evidências, achados, decisões, citações, freshness e progresso duráveis pertencentes à capacidade de pesquisa que os produziu.
+- **Research Finding**: Conclusão ligada às suas evidências, a um candidato ou conjunto de candidatos, à capacidade ativa e à revisão do Referencial.
+- **Learning Proposal**: Estado intermediário, não bloqueante, entre um achado sustentado e sua possível reutilização.
+- **Experiential Memory**: Conhecimento textual reutilizável confirmado pelo usuário, escopado ao Workspace e, quando necessário, à capacidade que o produziu. Não é `maestro_instructions`, histórico de conversa ou Referencial.
+- **Learning Curation Policy**: Diretriz futura configurável, alimentada por instruções explícitas e feedback de aceitar/editar/rejeitar, sobre quais achados Maestro deve propor. Prompts não estabelecem evidência nem promovem memória sozinhos.
 - **`hitRate`**: Proporção de candidatos com preços utilizáveis vs total avaliado. Falhas técnicas (timeouts PNCP, PDFs ilegíveis) são excluídas do denominador.
-- **Three Layers of Domain Knowledge**: Layer 1 (Classificação de Objetos), Layer 2 (Padrões de Evolução de Especificações), Layer 3 (Padrões de Documentos de Licitação).
+- **Conhecimento de Domínio Estático**: Classificações, técnicas e orientações procedurais mantidas pelo produto. É distinto de Memória Experiencial e não deve reintroduzir os prompts ou scores da pré-triagem aposentada.
 
 ---
 
@@ -70,6 +75,8 @@ This document defines the ubiquitous domain language, architectural decisions (A
 | ADR-011 | Workspace Directory + Focus Packet Context | ACCEPTED |
 | ADR-012 | Auditable Price Evidence & Directional Objectives | ACCEPTED |
 | ADR-013 | CATMAT/CATSER as Positive-Only Discovery Lane | ACCEPTED |
+| ADR-014 | Modular Backend and Incremental Capability Extraction | ACCEPTED |
+| ADR-015 | Research Knowledge Capture and Experiential Memory Promotion | ACCEPTED |
 
 See `docs/adr/` for full decision records.
 

@@ -24,12 +24,14 @@ flowchart TB
     end
 
     subgraph Evaluation ["Phase 3: Quorum Evaluation & HITL Protocol"]
-        CP --> EVAL{"Score Evaluation & Quorum Check"}
+        CP --> EVAL{"Evidence Eligibility & Sample Check"}
         EVAL -->|Target 5 / minimum 3 with limitation| RPT["Freeze sample and report"]
-        EVAL -->|Exhaustion / material doubt| HITL["solicitar_decisao_usuario()"]
+        EVAL -->|Exhaustion / material decision| HITL["Research Decision Request"]
+        EVAL -->|Reusable supported finding| LP["Non-blocking Learning Proposal"]
         
         SV --> SSE["📡 Safe normalized AgentEvents"]
         HITL --> SSE
+        LP --> SSE
     end
 ```
 
@@ -38,11 +40,12 @@ flowchart TB
 ## Directory Navigation
 
 ### 1. Canonical Technical Architecture References
-- **[backend_modular_refactor_spec.md](./backend_modular_refactor_spec.md)**: User-aligned modular backend target and acceptance criteria; implementation pending. [ADR-014](../adr/ADR-014-modular-backend-and-incremental-extraction.md) records ownership and trade-offs; [ticket breakdown](./backend_modular_refactor_tickets.md) is pending review.
+- **[backend_modular_refactor_spec.md](./backend_modular_refactor_spec.md)**: Implemented modular backend target and acceptance criteria. [ADR-014](../adr/ADR-014-modular-backend-and-incremental-extraction.md) records ownership and trade-offs; the [ticket breakdown](./backend_modular_refactor_tickets.md) records the completed migration trail.
 - **[system_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/system_architecture.md)**: End-to-end system execution pipeline flowchart, `google.antigravity` SDK 3-layer architecture breakdown, RouterLLM / LiteLLM multi-provider configuration, `AgentProtocol` seam, and machine-readable skill registry.
 - **[domain_and_hitl_protocol.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/domain_and_hitl_protocol.md)**: Domain Tool Catalog, current persistence payload, item-level evidence rules (target 5 / minimum 3 with limitation), homologated-first policy, and supported AGY interaction/cancellation protocol.
 - **[frontend_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/frontend_architecture.md)**: Full ASCII Frontend/Backend architecture diagram, `@assistant-ui/react` runtime integration (`MaestroRuntimeAdapter.js`), Client Tool DOM events (`destacar_candidato`, `salvar_analise`, `filtrar_lista`), responsibility matrix, and PNCP Design System style tokens (`Raleway` font, navy `#003366`, slate `#f8fafc`).
 - **[maestro_workspace_intelligence.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/maestro_workspace_intelligence.md)**: Canonical Maestro workspace-awareness, revisioned referential, directory-plus-focus context, UI intent, candidate-state, price-evidence, benchmark-planning, file-manifest, and memory rules.
+- **[ADR-015](../adr/ADR-015-workspace-knowledge-capture-and-memory-promotion.md)**: Separates automatic Research Finding capture, non-blocking Learning Proposals, user-confirmed Experiential Memory, and blocking Research Decision Requests.
 - **[catalog_assisted_discovery.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/catalog_assisted_discovery.md)**: Positive-only CATMAT/CATSER discovery lane, item-level catalog signals, reversible UI lens, code/file provenance, and strict-filter false-negative safeguards.
 
 ### 2. Baseline Architecture

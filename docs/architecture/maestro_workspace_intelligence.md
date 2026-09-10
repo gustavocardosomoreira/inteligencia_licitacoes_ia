@@ -1,6 +1,7 @@
 # Maestro Workspace Intelligence and Research Flow
 
 `date`: `2026-08-26`
+`updated`: `2026-09-10`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 This document defines how Maestro understands a workspace, collaborates with the user, selects candidate contratações, delegates document work, and produces auditable research. It complements the AGY runtime architecture: AGY owns the conversation and agent lifecycle, while application-owned research state remains durable outside chat history.
@@ -9,14 +10,27 @@ This document defines how Maestro understands a workspace, collaborates with the
 
 Maestro is the conversational orchestrator for one workspace. The application must give it enough structured awareness to act intelligently without injecting every item, file, extraction, and document into every turn.
 
-The workspace has four distinct kinds of durable state:
+The workspace has five distinct kinds of durable knowledge and research state:
 
 1. **Workspace directory and statistics** — compact awareness of all discovered candidates.
 2. **Research referential** — the confirmed, revisioned shared understanding of the research need and intent.
 3. **Candidate evidence and research ledger** — structured findings, citations, decisions, freshness, and cross-candidate progress.
-4. **Experiential memory** — reusable patterns and organizational preferences, kept separate from case-specific decisions.
+4. **Learning proposals** — non-blocking suggestions that supported findings may deserve reuse, awaiting later curation.
+5. **Experiential memory** — user-confirmed reusable patterns and organizational preferences, kept separate from case-specific decisions.
 
 AGY conversation history and safe turn activity are separate records. Conversation compaction must not delete workspace research state, and UI activity must never be replayed as model context.
+
+### 1.1 Knowledge capture, curation, and reuse
+
+Maestro automatically captures useful evidence and conclusions without asking merely to avoid losing them. Candidate and cross-candidate **Research Findings** remain in the active capability's Research Ledger, carry source provenance and Referential Revision, and may be provisional, supported, contradicted, superseded, or stale. Pesquisa de Preços and Benchmarking own the semantics of their respective findings; changing `modo_operacao` neither converts nor reinterprets them.
+
+A supported finding that may be reusable becomes a **Learning Proposal**. Proposals are Workspace-owned, non-blocking, and separate from model context trusted as Experiential Memory. The frontend may expose pending proposals as a persistent list, set of colored cards, or idea cloud independent of any one conversation. Maestro may also mention a proposal through an optional, dismissible conversational interaction, but research does not suspend for an answer.
+
+Accepting a proposal creates an **Experiential Memory** entry and preserves a reference to the original finding. Promotion never moves, mutates, or deletes research history. Memory content may remain free text, but each entry retains minimal lifecycle, capability scope, provenance, confirmation, and supersession metadata. Memory is scoped to the current Workspace for now; organization-wide and cross-workspace learning remain deferred.
+
+A **Research Decision Request** is different. It represents a material choice required to continue a live research path responsibly, such as expanding the pool, changing search terms, stopping below a usable sample, changing the procurement approach, or confirming a material Referential change. It uses a blocking HITL checkpoint, remains durable while pending, and is resolved or expires with that operational state rather than becoming a permanent learning card.
+
+Model prompts and a future **Learning Curation Policy** may use explicit user guidance and recorded accept/edit/reject feedback to influence what Maestro considers useful enough to propose and how proposals are ranked. They do not establish evidence, silently promote memory, or revive the retired pre-triage pipeline. The exact prompting strategy and checkpoint timing are replaceable policy; the capture, provenance, scope, and promotion lifecycle are application-owned invariants. See ADR-007 and ADR-015.
 
 ## 2. Context assembly: directory plus detail on demand
 
@@ -33,7 +47,9 @@ A **Focus Packet** is a bounded, decision-useful projection of the Candidate Dos
 - file manifest and archive-member manifest;
 - prior analyses, evidence, user decisions, and freshness;
 - the active research-referential revision;
-- relevant workspace memory and cross-candidate findings.
+- relevant confirmed Workspace memory and supported cross-candidate findings.
+
+Pending Learning Proposals are supplied through a separate Workspace curation projection rather than being silently injected as trusted Focus Packet memory.
 
 The `obter_detalhes_candidato` tool is another projection of the same Candidate Dossier. Its tool-oriented shape may differ from the Focus Packet, but its facts, freshness, file identities, archive state, and partial-failure semantics must agree.
 
@@ -117,6 +133,11 @@ Chat and buttons that express the same intent share one auditable run record and
 Deterministic UI actions do not call Maestro: open/close a drawer, filter, sort, scroll, resize, follow a link, download a known artifact, edit a form field, or change a simple user disposition.
 
 Safe activity may show progress, tool status, child attribution, evidence counts, and outcomes. It must not expose raw tool arguments/results, provider payloads, secrets, signatures, or hidden chain-of-thought.
+
+The UI keeps two kinds of user attention separate:
+
+- **Learning curation** is non-blocking. A Workspace-level projection lists pending Learning Proposals and lets the user accept, edit before acceptance, reject, or defer them, with optional feedback that a future curation policy may use. A conversational card is optional and dismissible; unanswered proposals do not suspend research.
+- **Research control** is blocking when Maestro cannot responsibly choose the next path. A Research Decision Request is tied to the current run and its evidence state, appears as HITL in the conversation, and does not remain as an unresolved knowledge card after it is answered or expires.
 
 ## 6. File and archive awareness
 
@@ -209,7 +230,13 @@ The following invariants apply:
 - User disposition, machine triage, analysis lifecycle, and report eligibility remain separate.
 - Evidence provenance is never overwritten by a derived value or directional objective.
 - Reports are reproducible from a frozen sample and versioned referential.
+- Useful research findings are captured before any decision about reuse.
+- Learning Proposals never behave as confirmed memory or blocking research decisions.
+- Memory promotion preserves the source finding and cannot change the Research Referential implicitly.
+- Capability-specific findings and memory remain correctly scoped when the active capability changes.
 
 ## 10. Known implementation gaps
 
-The current implementation predates this design. In particular, it recreates AGY runtime state per request, does not inject the complete Workspace Directory, stores criteria as one mutable JSON blob, conflates triage and user disposition, reports mainly estimated candidate-level values, does not enforce evidence eligibility consistently, and lacks a durable price-observation model. Runtime skill prompts still contain older three-versus-five, expansion-approval, document-priority, and no-normalization assumptions. Implementation tickets must close these gaps incrementally rather than treating the current persistence shapes as the domain model.
+The AGY/runtime, Workspace Core, revisioned Referential, candidate-decision, source-acquisition, and Price Observation foundations have been implemented incrementally. Remaining architecture work includes the dedicated Candidate Dossier assembler and its bounded projections, the future Benchmarking evidence model, and the knowledge lifecycle defined by ADR-015 and tracked by [#126](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/126).
+
+Current memory persistence still appends model-provided text directly to a bounded Workspace JSON envelope. It has no durable Learning Proposal state, confirmation provenance, capability scope, source-finding relationship, or frontend curation projection. Some runtime contracts still describe Maestro instructions as Experiential Memory, and the older HITL aggregate implementation retains a fixed fifteen-candidate cap and retired synthetic-ranking concepts. These shapes are transitional implementation details, not the target domain model.
