@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import threading
+import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -8,6 +10,13 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Protocol
 
 from sqlalchemy.orm import Session
 
+from app.integrations.pncp_observability import (
+    PNCPEvent,
+    PNCPEventSink,
+    bind_pncp_observation,
+    emit_pncp_event,
+    get_default_pncp_event_sink,
+)
 from app.procurement.cache_store import CacheRecord, CacheState, SQLAlchemyProcurementCacheStore
 
 
@@ -91,11 +100,17 @@ class ProcurementAcquisition:
         ttl: timedelta = timedelta(days=90),
         clock: Callable[[], datetime] | None = None,
         store_factory: Callable[[Session], SQLAlchemyProcurementCacheStore] | None = None,
+        event_sink: PNCPEventSink | None = None,
+        elapsed_clock: Callable[[], float] | None = None,
+        correlation_id_factory: Callable[[], str] | None = None,
     ):
         self._transport = transport
         self._ttl = ttl
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._store_factory = store_factory or SQLAlchemyProcurementCacheStore.from_session
+        self._event_sink = event_sink or get_default_pncp_event_sink()
+        self._elapsed_clock = elapsed_clock or time.monotonic
+        self._correlation_id_factory = correlation_id_factory or (lambda: uuid.uuid4().hex)
         self._inflight_lock = threading.Lock()
         self._inflight: dict[tuple[str, str, str], threading.Event] = {}
 
@@ -126,11 +141,25 @@ class ProcurementAcquisition:
         ref: ResourceRef,
         execution_class: ExecutionClass,
     ) -> ResourceResult:
+        correlation_id = self._correlation_id_factory()
+        observation_started = self._elapsed_clock()
         now = self._clock()
         cached = store.read(numero_controle_pncp, ref)
         cached_result = self._cached_result(ref, cached, now)
         if cached_result and cached_result.state in {ResourceState.FRESH, ResourceState.EMPTY}:
-            return cached_result
+            return self._observe_result(
+                cached_result,
+                execution_class=execution_class,
+                cache_outcome="hit",
+                correlation_id=correlation_id,
+                started=observation_started,
+            )
+
+        cache_outcome = "miss"
+        if cached_result is not None:
+            cache_outcome = (
+                "stale" if cached_result.state == ResourceState.STALE else "failed"
+            )
 
         inflight_key = (numero_controle_pncp, ref.key, execution_class.value)
         owner, event = self._claim_inflight(inflight_key)
@@ -138,11 +167,22 @@ class ProcurementAcquisition:
             event.wait()
             refreshed = store.read(numero_controle_pncp, ref)
             result = self._cached_result(ref, refreshed, self._clock())
-            return result or ResourceResult(ref=ref, state=ResourceState.UNATTEMPTED)
+            return self._observe_result(
+                result or ResourceResult(ref=ref, state=ResourceState.UNATTEMPTED),
+                execution_class=execution_class,
+                cache_outcome="coalesced",
+                correlation_id=correlation_id,
+                started=observation_started,
+            )
 
         attempted_at = self._clock()
         try:
-            data = self._transport.fetch(numero_controle_pncp, ref)
+            with bind_pncp_observation(
+                correlation_id=correlation_id,
+                resource_kind=ref.kind.value,
+                execution_class=execution_class.value,
+            ):
+                data = self._transport.fetch(numero_controle_pncp, ref)
             fetched_at = self._clock()
             stored = store.write_success(
                 numero_controle_pncp,
@@ -151,7 +191,13 @@ class ProcurementAcquisition:
                 attempted_at=attempted_at,
                 fetched_at=fetched_at,
             )
-            return self._record_to_result(ref, stored, from_cache=False)
+            return self._observe_result(
+                self._record_to_result(ref, stored, from_cache=False),
+                execution_class=execution_class,
+                cache_outcome=cache_outcome,
+                correlation_id=correlation_id,
+                started=observation_started,
+            )
         except Exception as exc:
             stored = store.write_failure(
                 numero_controle_pncp,
@@ -160,9 +206,49 @@ class ProcurementAcquisition:
                 error=str(exc),
                 prior=cached,
             )
-            return self._record_to_result(ref, stored, from_cache=False)
+            return self._observe_result(
+                self._record_to_result(ref, stored, from_cache=False),
+                execution_class=execution_class,
+                cache_outcome=cache_outcome,
+                correlation_id=correlation_id,
+                started=observation_started,
+            )
         finally:
             self._release_inflight(inflight_key, event)
+
+    def _observe_result(
+        self,
+        result: ResourceResult,
+        *,
+        execution_class: ExecutionClass,
+        cache_outcome: str,
+        correlation_id: str,
+        started: float,
+    ) -> ResourceResult:
+        if result.state == ResourceState.FAILED:
+            outcome = "failure"
+        elif result.state == ResourceState.UNATTEMPTED:
+            outcome = "unattempted"
+        elif result.state == ResourceState.STALE and result.error:
+            outcome = "stale_fallback"
+        else:
+            outcome = "success"
+        latency_ms = max(0, int(round((self._elapsed_clock() - started) * 1000)))
+        emit_pncp_event(
+            self._event_sink,
+            PNCPEvent(
+                event="pncp.acquisition.completed",
+                operation=result.ref.kind.value,
+                resource_kind=result.ref.kind.value,
+                execution_class=execution_class.value,
+                cache_outcome=cache_outcome,
+                outcome=outcome,
+                latency_ms=latency_ms,
+                resource_state=result.state.value,
+                correlation_id=correlation_id,
+            ),
+        )
+        return result
 
     def _cached_result(
         self,

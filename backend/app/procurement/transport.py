@@ -3,7 +3,10 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+import requests
+
 from app.integrations.pncp import PNCPClient, parse_numero_controle_pncp
+from app.integrations.pncp_observability import bind_pncp_observation
 from app.procurement.acquisition import ResourceKind, ResourceRef
 
 
@@ -27,6 +30,16 @@ class PNCPMetadataTransport:
         self._client = client or get_procurement_pncp_client()
 
     def fetch(self, numero_controle_pncp: str, ref: ResourceRef) -> Any:
+        with bind_pncp_observation(
+            resource_kind=ref.kind.value,
+            operation=ref.kind.value,
+        ):
+            try:
+                return self._fetch_bound(numero_controle_pncp, ref)
+            except requests.exceptions.RequestException as exc:
+                raise RuntimeError("Falha de transporte PNCP") from exc
+
+    def _fetch_bound(self, numero_controle_pncp: str, ref: ResourceRef) -> Any:
         if ref.kind == ResourceKind.METADATA:
             return self._client.buscar_metadados_contratacao_strict(numero_controle_pncp)
         if ref.kind == ResourceKind.ITEMS:
@@ -36,7 +49,7 @@ class PNCPMetadataTransport:
         if ref.kind in {ResourceKind.ATA_ENTITIES, ResourceKind.CONTRATO_ENTITIES}:
             cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
             if not (cnpj and ano and sequencial):
-                raise ValueError(f"Número de controle PNCP inválido: {numero_controle_pncp}")
+                raise ValueError("Número de controle PNCP inválido")
             if ref.kind == ResourceKind.ATA_ENTITIES:
                 return self._client.buscar_atas_por_compra_strict(cnpj, ano, sequencial)
             return self._client.buscar_contratos_por_compra_strict(cnpj, ano, sequencial)
