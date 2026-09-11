@@ -22,7 +22,12 @@ from google.antigravity.hooks import hooks as agy_hooks
 
 from app.db.models import LLMProvider
 from app.llm.circuit_breaker import circuit_breaker
-from app.llm.router import RouterLLM, check_model_rate_limit, provider_to_router_config
+from app.llm.router import (
+    RouterLLM,
+    check_model_rate_limit,
+    get_rate_limit_config,
+    provider_to_router_config,
+)
 from app.llm.router_bridge import RouterLLMBridge
 from app.services.maestro_agent import PersistentLocalOpenAIAgentConfig
 
@@ -37,6 +42,9 @@ PROBE_MAX_LLM_CALLS = 4
 PROBE_MAX_OUTPUT_TOKENS = 256
 PROBE_TOTAL_TIMEOUT_SECONDS = 45.0
 PROBE_ROUNDS = frozenset({1, 5})
+PROBE_MIN_REQUEST_INTERVAL_SECONDS = 3.0
+PROBE_RATE_LIMIT_HEADROOM = 1.05
+INCONCLUSIVE_STAGES = frozenset({"rate_limit", "circuit_breaker"})
 
 CHECK_NAMES = (
     "connectivity",
@@ -50,6 +58,14 @@ CHECK_NAMES = (
 
 class ProbeLimitExceeded(RuntimeError):
     """The synthetic probe exceeded its explicit bounded execution limits."""
+
+
+class ProbeInconclusive(RuntimeError):
+    """The probe could not make a fair compatibility observation."""
+
+    def __init__(self, stage: str, message: str):
+        super().__init__(message)
+        self.stage = stage
 
 
 @dataclass(frozen=True)
@@ -67,7 +83,66 @@ class ProbeTrace:
     tool_results: list[tuple[str, int]] = field(default_factory=list)
     terminal_text: Optional[str] = None
     limit_exceeded: bool = False
+    inconclusive_stage: Optional[str] = None
     runtime_error: Optional[BaseException] = None
+
+
+def probe_request_interval_seconds(model_name: str) -> float:
+    """Return a conservative start-to-start request interval for this model."""
+    limits = get_rate_limit_config(model_name)
+    try:
+        rpm = int(limits.get("RPM", 60))
+    except (TypeError, ValueError):
+        rpm = 60
+    if rpm <= 0:
+        rpm = 60
+    configured_interval = (60.0 / rpm) * PROBE_RATE_LIMIT_HEADROOM
+    return max(PROBE_MIN_REQUEST_INTERVAL_SECONDS, configured_interval)
+
+
+def _probe_availability(model_name: str) -> Optional[tuple[str, str]]:
+    cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(model_name)
+    if not cb_allowed:
+        return (
+            "circuit_breaker",
+            f"Circuit breaker {cb_state or 'open'}; cooldown {(cb_cooldown or 0):.0f}s.",
+        )
+
+    is_limited, rate_reason, rate_remaining = check_model_rate_limit(model_name)
+    if is_limited:
+        return (
+            "rate_limit",
+            f"Rate limit ativo: {rate_reason or 'limite temporário'}; "
+            f"retoma em {(rate_remaining or 0):.0f}s.",
+        )
+    return None
+
+
+def _inconclusive_stage_from_error(error: BaseException) -> Optional[str]:
+    if isinstance(error, ProbeInconclusive):
+        return error.stage
+    error_name = type(error).__name__.lower()
+    text = str(error).lower()
+    if (
+        "ratelimit" in error_name
+        or "rate limit" in text
+        or "too many requests" in text
+        or "status code: 429" in text
+        or "status_code=429" in text
+        or "http 429" in text
+    ):
+        return "rate_limit"
+    if "circuit breaker" in text:
+        return "circuit_breaker"
+    return None
+
+
+def _probe_router_config(provider: LLMProvider) -> dict[str, Any]:
+    """Use the selected provider while preventing hidden retry bursts."""
+    config = provider_to_router_config(provider)
+    config["max_retries"] = 0
+    config["retries"] = 0
+    return config
 
 
 class _ProviderScopedRouter(RouterLLM):
@@ -87,11 +162,20 @@ class _ProbeRouterGuard:
         *,
         max_calls: int = PROBE_MAX_LLM_CALLS,
         max_output_tokens: int = PROBE_MAX_OUTPUT_TOKENS,
+        min_request_interval_seconds: float = 0.0,
+        availability_check: Optional[Callable[[], Optional[tuple[str, str]]]] = None,
+        sleeper: Callable[[float], Any] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.router = router
         self.trace = trace
         self.max_calls = max_calls
         self.max_output_tokens = max_output_tokens
+        self.min_request_interval_seconds = max(0.0, min_request_interval_seconds)
+        self.availability_check = availability_check
+        self.sleeper = sleeper
+        self.clock = clock
+        self._last_call_started_at: Optional[float] = None
 
     def _begin_call(self) -> None:
         if self.trace.llm_calls >= self.max_calls:
@@ -100,6 +184,33 @@ class _ProbeRouterGuard:
                 f"O probe atingiu o limite de {self.max_calls} chamadas LLM."
             )
         self.trace.llm_calls += 1
+
+    def _raise_if_unavailable(self) -> None:
+        if self.availability_check is None:
+            return
+        unavailable = self.availability_check()
+        if unavailable is None:
+            return
+        stage, message = unavailable
+        error = ProbeInconclusive(stage, message)
+        self.trace.inconclusive_stage = stage
+        self.trace.runtime_error = error
+        raise error
+
+    async def _before_call(self) -> None:
+        if self.trace.llm_calls >= self.max_calls:
+            self._begin_call()
+        if self._last_call_started_at is None:
+            self._raise_if_unavailable()
+        else:
+            if self.min_request_interval_seconds > 0:
+                elapsed = self.clock() - self._last_call_started_at
+                remaining = self.min_request_interval_seconds - elapsed
+                if remaining > 0:
+                    await self.sleeper(remaining)
+            self._raise_if_unavailable()
+        self._begin_call()
+        self._last_call_started_at = self.clock()
 
     def _options(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         options = dict(kwargs)
@@ -111,7 +222,7 @@ class _ProbeRouterGuard:
         return options
 
     async def astream_raw(self, messages, **kwargs):
-        self._begin_call()
+        await self._before_call()
         responded = False
         async for chunk in self.router.astream_raw(messages, **self._options(kwargs)):
             if not responded:
@@ -120,7 +231,7 @@ class _ProbeRouterGuard:
             yield chunk
 
     async def ainvoke(self, messages, **kwargs):
-        self._begin_call()
+        await self._before_call()
         response = await self.router.ainvoke(messages, **self._options(kwargs))
         self.trace.responded_calls += 1
         return response
@@ -164,9 +275,16 @@ def evaluate_probe_trace(trace: ProbeTrace) -> tuple[dict[str, str], Optional[st
     """Classify one deterministic trace without relying on provider text or secrets."""
     checks = _not_reached_checks()
 
-    checks["connectivity"] = "passed" if trace.responded_calls > 0 else "failed"
+    if trace.responded_calls > 0:
+        checks["connectivity"] = "passed"
+    elif trace.inconclusive_stage:
+        checks["connectivity"] = "not_reached"
+    else:
+        checks["connectivity"] = "failed"
     if trace.limit_exceeded:
         return checks, "non_termination", "O probe excedeu o limite de chamadas LLM."
+    if trace.inconclusive_stage and trace.responded_calls == 0:
+        return checks, trace.inconclusive_stage, sanitize_probe_error(trace.runtime_error)
     if trace.runtime_error is not None and trace.responded_calls == 0:
         return checks, "connectivity", sanitize_probe_error(trace.runtime_error)
     if not trace.tool_calls:
@@ -190,11 +308,15 @@ def evaluate_probe_trace(trace: ProbeTrace) -> tuple[dict[str, str], Optional[st
 
     later_model_call = trace.llm_calls > first.llm_call_index
     if not later_model_call:
+        if trace.inconclusive_stage:
+            return checks, trace.inconclusive_stage, sanitize_probe_error(trace.runtime_error)
         checks["continuation_after_tool_result"] = "failed"
         return checks, "continuation_failure", "O modelo não continuou após o resultado da ferramenta A."
     checks["continuation_after_tool_result"] = "passed"
 
     if len(trace.tool_calls) < 2:
+        if trace.inconclusive_stage and trace.responded_calls <= first.llm_call_index:
+            return checks, trace.inconclusive_stage, sanitize_probe_error(trace.runtime_error)
         checks["second_tool_call"] = "failed"
         error = sanitize_probe_error(trace.runtime_error) or "A segunda tool call não foi emitida."
         return checks, "missing_second_tool_call", error
@@ -221,9 +343,13 @@ def evaluate_probe_trace(trace: ProbeTrace) -> tuple[dict[str, str], Optional[st
         return checks, "continuation_failure", "A ferramenta B não concluiu no harness AGY."
 
     if trace.llm_calls <= second.llm_call_index:
+        if trace.inconclusive_stage:
+            return checks, trace.inconclusive_stage, sanitize_probe_error(trace.runtime_error)
         checks["continuation_after_tool_result"] = "failed"
         return checks, "continuation_failure", "O modelo não continuou após o resultado da ferramenta B."
 
+    if trace.terminal_text is None and trace.inconclusive_stage:
+        return checks, trace.inconclusive_stage, sanitize_probe_error(trace.runtime_error)
     checks["terminal_response"] = "passed" if trace.terminal_text == EXPECTED_TERMINAL else "failed"
     if trace.terminal_text != EXPECTED_TERMINAL:
         return checks, "incorrect_terminal_response", f"A resposta terminal não foi exatamente {EXPECTED_TERMINAL}."
@@ -266,35 +392,34 @@ class AGYProviderProbeHarness:
         agent_factory: Callable[..., Any] = Agent,
         timeout_seconds: float = PROBE_TOTAL_TIMEOUT_SECONDS,
         max_llm_calls: int = PROBE_MAX_LLM_CALLS,
+        interval_resolver: Callable[[str], float] = probe_request_interval_seconds,
+        sleeper: Callable[[float], Any] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.router_factory = router_factory
         self.bridge_factory = bridge_factory
         self.agent_factory = agent_factory
         self.timeout_seconds = timeout_seconds
         self.max_llm_calls = max_llm_calls
+        self.interval_resolver = interval_resolver
+        self.sleeper = sleeper
+        self.clock = clock
 
     async def run_once(self, provider: LLMProvider, round_number: int) -> dict[str, Any]:
         started_at = time.perf_counter()
         trace = ProbeTrace()
         usage_payload = None
 
-        cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(provider.model)
-        if not cb_allowed:
-            trace.runtime_error = RuntimeError(
-                f"Circuit breaker {cb_state or 'open'}; cooldown {(cb_cooldown or 0):.0f}s."
-            )
+        unavailable = _probe_availability(provider.model)
+        if unavailable is not None:
+            stage, message = unavailable
+            trace.inconclusive_stage = stage
+            trace.runtime_error = ProbeInconclusive(stage, message)
             return self._result(trace, round_number, started_at, usage_payload)
 
-        is_limited, rate_reason, rate_remaining = check_model_rate_limit(provider.model)
-        if is_limited:
-            trace.runtime_error = RuntimeError(
-                f"Rate limit ativo: {rate_reason or 'limite temporário'}; "
-                f"retoma em {(rate_remaining or 0):.0f}s."
-            )
-            return self._result(trace, round_number, started_at, usage_payload)
-
+        request_interval = self.interval_resolver(provider.model)
         router = self.router_factory(
-            models_config=[provider_to_router_config(provider)],
+            models_config=[_probe_router_config(provider)],
             forced_model=provider.model,
             no_fallback=True,
             thread_id=f"agy-probe-{provider.id}-{uuid.uuid4().hex[:10]}",
@@ -303,6 +428,10 @@ class AGYProviderProbeHarness:
             router,
             trace,
             max_calls=self.max_llm_calls,
+            min_request_interval_seconds=request_interval,
+            availability_check=lambda: _probe_availability(provider.model),
+            sleeper=self.sleeper,
+            clock=self.clock,
         )
 
         def agy_probe_codigo() -> dict[str, int]:
@@ -382,11 +511,15 @@ class AGYProviderProbeHarness:
                             )
 
         try:
-            await asyncio.wait_for(execute(), timeout=self.timeout_seconds)
+            pacing_budget = request_interval * max(0, self.max_llm_calls - 1)
+            await asyncio.wait_for(execute(), timeout=self.timeout_seconds + pacing_budget)
         except asyncio.TimeoutError as exc:
             trace.limit_exceeded = trace.responded_calls > 0
             trace.runtime_error = exc
         except BaseException as exc:  # noqa: BLE001 - provider/harness failures are probe results
+            inconclusive_stage = _inconclusive_stage_from_error(exc)
+            if inconclusive_stage:
+                trace.inconclusive_stage = inconclusive_stage
             trace.runtime_error = exc
 
         return self._result(trace, round_number, started_at, usage_payload)
@@ -399,9 +532,11 @@ class AGYProviderProbeHarness:
         usage_payload: Optional[dict[str, int]],
     ) -> dict[str, Any]:
         checks, failure_stage, error = evaluate_probe_trace(trace)
+        inconclusive = failure_stage in INCONCLUSIVE_STAGES
         return {
             "round": round_number,
-            "ok": failure_stage is None,
+            "ok": failure_stage is None and not inconclusive,
+            "inconclusive": inconclusive,
             "checks": checks,
             "llm_calls": trace.llm_calls,
             "duration_ms": max(0, round((time.perf_counter() - started_at) * 1000)),
@@ -414,21 +549,39 @@ class AGYProviderProbeHarness:
 class AGYProviderProbeService:
     """Repeat the isolated probe and aggregate reliability without persistence."""
 
-    def __init__(self, harness: Optional[AGYProviderProbeHarness] = None) -> None:
+    def __init__(
+        self,
+        harness: Optional[AGYProviderProbeHarness] = None,
+        *,
+        interval_resolver: Callable[[str], float] = probe_request_interval_seconds,
+        sleeper: Callable[[float], Any] = asyncio.sleep,
+    ) -> None:
         self.harness = harness or AGYProviderProbeHarness()
+        self.interval_resolver = interval_resolver
+        self.sleeper = sleeper
 
     async def run(self, provider: LLMProvider, rounds: int) -> dict[str, Any]:
         if rounds not in PROBE_ROUNDS:
             raise ValueError("rounds deve ser 1 ou 5")
 
+        started_at = time.perf_counter()
         results = []
+        request_interval = self.interval_resolver(provider.model)
         for round_number in range(1, rounds + 1):
+            if round_number > 1:
+                await self.sleeper(request_interval)
             results.append(await self.harness.run_once(provider, round_number))
 
         successes = sum(1 for result in results if result["ok"])
+        inconclusive_rounds = sum(1 for result in results if result.get("inconclusive"))
+        failures = rounds - successes - inconclusive_rounds
         if successes == rounds:
             classification = "compatible"
-        elif successes == 0:
+        elif successes > 0 and failures > 0:
+            classification = "unstable"
+        elif inconclusive_rounds > 0:
+            classification = "inconclusive"
+        elif failures == rounds:
             classification = "incompatible"
         else:
             classification = "unstable"
@@ -462,11 +615,14 @@ class AGYProviderProbeService:
             },
             "classification": classification,
             "successes": successes,
+            "failures": failures,
+            "inconclusive_rounds": inconclusive_rounds,
             "total_rounds": rounds,
             "score": f"{successes}/{rounds}",
+            "request_interval_ms": round(request_interval * 1000),
             "checks": aggregate_checks,
             "llm_calls": sum(result["llm_calls"] for result in results),
-            "duration_ms": sum(result["duration_ms"] for result in results),
+            "duration_ms": max(0, round((time.perf_counter() - started_at) * 1000)),
             "tokens": token_totals or None,
             "rounds": results,
         }

@@ -96,6 +96,7 @@ function makeProbeRound(round, { ok = true, failureStage = null } = {}) {
   return {
     round,
     ok,
+    inconclusive: false,
     checks: {
       connectivity: 'passed',
       first_tool_call: 'passed',
@@ -131,8 +132,11 @@ function makeProbePayload(rounds) {
     provider: { id: 2, name: 'OpenRouter fallback', model: providers[1].model },
     classification: successes === rounds ? 'compatible' : 'unstable',
     successes,
+    failures: rounds - successes,
+    inconclusive_rounds: 0,
     total_rounds: rounds,
     score: `${successes}/${rounds}`,
+    request_interval_ms: 3000,
     checks,
     llm_calls: roundResults.reduce((total, round) => total + round.llm_calls, 0),
     duration_ms: roundResults.reduce((total, round) => total + round.duration_ms, 0),
@@ -141,7 +145,7 @@ function makeProbePayload(rounds) {
   };
 }
 
-function installFetchMock({ configStatus = 200 } = {}) {
+function installFetchMock({ configStatus = 200, probePayloadFactory = makeProbePayload } = {}) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init = {}) => {
     const url = String(input);
     const method = init.method || 'GET';
@@ -157,7 +161,7 @@ function installFetchMock({ configStatus = 200 } = {}) {
     }
     if (/\/config\/llm\/\d+\/agy-probe$/.test(url) && method === 'POST') {
       const { rounds } = JSON.parse(init.body);
-      return jsonResponse(makeProbePayload(rounds));
+      return jsonResponse(probePayloadFactory(rounds));
     }
     if (url.endsWith('/config/llm/order') && method === 'PUT') return jsonResponse({ ok: true });
     if (/\/config\/llm\/\d+\/toggle$/.test(url) && method === 'PATCH') return jsonResponse({ ok: true });
@@ -250,6 +254,60 @@ describe('ConfigPage visual refresh', () => {
     probeCalls = fetchMock.mock.calls.filter(([url, init]) =>
       String(url).endsWith('/config/llm/2/agy-probe') && init?.method === 'POST');
     expect(JSON.parse(probeCalls[1][1].body)).toEqual({ rounds: 5 });
+  });
+
+  it('shows rate-limited battery rounds as inconclusive instead of compatibility failures', async () => {
+    const probePayloadFactory = (rounds) => {
+      const payload = makeProbePayload(rounds);
+      if (rounds !== 5) return payload;
+
+      const inconclusiveRound = {
+        round: 5,
+        ok: false,
+        inconclusive: true,
+        checks: {
+          connectivity: 'not_reached',
+          first_tool_call: 'not_reached',
+          valid_arguments: 'not_reached',
+          continuation_after_tool_result: 'not_reached',
+          second_tool_call: 'not_reached',
+          terminal_response: 'not_reached',
+        },
+        llm_calls: 0,
+        duration_ms: 25,
+        tokens: null,
+        failure_stage: 'rate_limit',
+        error: 'Rate limit ativo; retoma em 20s.',
+      };
+      payload.rounds = [
+        makeProbeRound(1),
+        makeProbeRound(2),
+        makeProbeRound(3),
+        makeProbeRound(4),
+        inconclusiveRound,
+      ];
+      payload.classification = 'inconclusive';
+      payload.successes = 4;
+      payload.failures = 0;
+      payload.inconclusive_rounds = 1;
+      payload.score = '4/5';
+      payload.request_interval_ms = 3200;
+      payload.llm_calls = 12;
+      return payload;
+    };
+
+    installFetchMock({ probePayloadFactory });
+    render(<ConfigPage />);
+    await screen.findByText('OpenRouter fallback');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir configurações completas do RouterLLM' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mais configurações para OpenRouter fallback' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bateria 5x' }));
+
+    expect(await screen.findByText('Inconclusivo')).toBeDefined();
+    expect(screen.getByText('1 inconclusiva')).toBeDefined();
+    expect(screen.getAllByText('Rate limit').length).toBeGreaterThan(1);
+    expect(screen.getByText('intervalo ≥ 3.2 s')).toBeDefined();
   });
 
   it('keeps the existing provider ordering endpoint contract', async () => {

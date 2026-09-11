@@ -1201,6 +1201,10 @@
   border-color: var(--color-danger-border);
 }
 
+.config-probe-round.is-inconclusive {
+  border-color: var(--color-warning-border);
+}
+
 .config-probe-round-head {
   display: flex;
   align-items: baseline;
@@ -1267,6 +1271,10 @@
 .config-probe-failure span {
   color: var(--color-text-muted);
   overflow-wrap: anywhere;
+}
+
+.config-probe-failure.is-inconclusive {
+  color: var(--config-warning-text);
 }
 
 .config-detail-actions {
