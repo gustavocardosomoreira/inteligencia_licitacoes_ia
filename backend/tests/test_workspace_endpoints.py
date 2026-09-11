@@ -238,9 +238,8 @@ def test_download_all_files_zip_endpoint(client, mock_ingestion):
     mock_file = MagicMock()
     mock_file.model_dump.return_value = {"id": 1, "titulo": "Edital.pdf", "url": "http://example.com/edital.pdf"}
     mock_ingestion.buscar_arquivos_com_cache.return_value = [mock_file.model_dump()]
-    mock_ingestion.download_e_armazenar_arquivo.return_value = "/tmp/fake_edital.pdf"
-
-    with patch("os.path.exists", return_value=True), \
+    with patch("app.services.workspace_document_download.ProcurementDocumentService.materialize", return_value="/tmp/fake_edital.pdf"), \
+         patch("os.path.exists", return_value=True), \
          patch("zipfile.ZipFile.write"):
         dl_res = client.get(f"/api/workspace/{ws_id}/download-all-files")
         assert dl_res.status_code == 200
@@ -263,9 +262,8 @@ def test_download_candidate_files_zip_endpoint(client, mock_ingestion):
     mock_file = MagicMock()
     mock_file.model_dump.return_value = {"id": 1, "titulo": "Edital.pdf", "url": "http://example.com/edital.pdf"}
     mock_ingestion.buscar_arquivos_com_cache.return_value = [mock_file.model_dump()]
-    mock_ingestion.download_e_armazenar_arquivo.return_value = "/tmp/fake_edital.pdf"
-
-    with patch("os.path.exists", return_value=True), \
+    with patch("app.services.workspace_document_download.ProcurementDocumentService.materialize", return_value="/tmp/fake_edital.pdf"), \
+         patch("os.path.exists", return_value=True), \
          patch("zipfile.ZipFile.write"):
         dl_res = client.get(f"/api/workspace/{ws_id}/candidate/{cand_id}/download-files")
         assert dl_res.status_code == 200
