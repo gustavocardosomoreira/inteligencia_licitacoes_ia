@@ -12,6 +12,13 @@ CONSULTA_BASE_URL = "https://pncp.gov.br/api/consulta/v1"
 PNCP_BASE_URL = "https://pncp.gov.br/api/pncp/v1"
 
 from app.integrations.pncp_enums import PNCPFileSource
+from app.integrations.pncp_observability import (
+    PNCPEvent,
+    PNCPEventSink,
+    emit_pncp_event,
+    get_default_pncp_event_sink,
+    get_pncp_observation_context,
+)
 
 SourceType = Literal["contratacao", "ata", "contrato"]
 """Discriminador de roteamento para endpoints de arquivo PNCP.
@@ -97,11 +104,13 @@ class PNCPClient:
         *,
         clock=None,
         sleeper=None,
+        event_sink: Optional[PNCPEventSink] = None,
     ):
         self.timeout = timeout
         self.max_attempts = max_attempts
         self._clock = clock or time.monotonic
         self._sleep = sleeper or time.sleep
+        self._event_sink = event_sink or get_default_pncp_event_sink()
 
         # Sessão 1: Evasão WAF / Cloudflare no /api/search/ (Navegador Real)
         self.search_session = requests.Session()
@@ -135,8 +144,20 @@ class PNCPClient:
         Executa requisição HTTP com tentativas e backoff exponencial em erros retentáveis.
         """
         last_error = None
+        recovered_retry = False
+        operation = self._request_operation(url, params=params, stream=stream)
         for attempt in range(self.max_attempts):
-            self._wait_for_cooldown()
+            attempt_number = attempt + 1
+            cooldown_wait = self._wait_for_cooldown()
+            if cooldown_wait > 0:
+                self._emit_remote_event(
+                    event="pncp.remote.cooldown",
+                    operation=operation,
+                    attempt=attempt_number,
+                    outcome="waited",
+                    cooldown_wait_ms=self._milliseconds(cooldown_wait),
+                )
+            started = self._clock()
             try:
                 response = session.request(
                     method=method,
@@ -148,9 +169,30 @@ class PNCPClient:
                 
                 # Se for erro 4xx definitivo (exceto 408 e 429), não retenta
                 if 400 <= response.status_code < 500 and response.status_code not in (408, 429):
+                    self._emit_remote_event(
+                        event="pncp.remote.attempt",
+                        operation=operation,
+                        attempt=attempt_number,
+                        outcome="non_retryable_response",
+                        status_code=response.status_code,
+                        retryable=False,
+                        latency_ms=self._elapsed_ms(started),
+                        cooldown_wait_ms=self._milliseconds(cooldown_wait),
+                    )
                     return response
 
                 response.raise_for_status()
+                self._emit_remote_event(
+                    event="pncp.remote.attempt",
+                    operation=operation,
+                    attempt=attempt_number,
+                    outcome="success",
+                    recovered_retry=recovered_retry,
+                    status_code=response.status_code,
+                    retryable=False,
+                    latency_ms=self._elapsed_ms(started),
+                    cooldown_wait_ms=self._milliseconds(cooldown_wait),
+                )
                 return response
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.HTTPError) as e:
                 last_error = e
@@ -158,6 +200,17 @@ class PNCPClient:
                 if isinstance(e, requests.exceptions.HTTPError) and e.response is not None:
                     status = e.response.status_code
                     if 400 <= status < 500 and status not in (408, 429):
+                        self._emit_remote_event(
+                            event="pncp.remote.attempt",
+                            operation=operation,
+                            attempt=attempt_number,
+                            outcome="terminal_failure",
+                            status_code=status,
+                            error_category="http",
+                            retryable=False,
+                            latency_ms=self._elapsed_ms(started),
+                            cooldown_wait_ms=self._milliseconds(cooldown_wait),
+                        )
                         raise e
 
                 is_429 = (
@@ -166,25 +219,165 @@ class PNCPClient:
                     and e.response.status_code == 429
                 )
                 sleep_sec = 0.5 * (2 ** attempt)
+                retry_after_used = False
                 if is_429:
                     retry_after = e.response.headers.get("Retry-After")
                     try:
-                        sleep_sec = max(sleep_sec, float(retry_after)) if retry_after is not None else sleep_sec
+                        if retry_after is not None:
+                            retry_after_used = True
+                            sleep_sec = max(sleep_sec, float(retry_after))
                     except (TypeError, ValueError):
                         pass
                     # Persist provider cooldown even when this was the terminal
                     # retry so the next foreground/background caller honors it.
                     self._extend_cooldown(sleep_sec)
+                    self._emit_remote_event(
+                        event="pncp.remote.cooldown",
+                        operation=operation,
+                        attempt=attempt_number,
+                        outcome="scheduled",
+                        status_code=429,
+                        cooldown_wait_ms=self._milliseconds(sleep_sec),
+                        retry_after_used=retry_after_used,
+                    )
 
-                if attempt < self.max_attempts - 1:
+                will_retry = attempt < self.max_attempts - 1
+                self._emit_remote_event(
+                    event="pncp.remote.attempt",
+                    operation=operation,
+                    attempt=attempt_number,
+                    outcome="retry" if will_retry else "terminal_failure",
+                    status_code=self._status_from_error(e),
+                    error_category=self._error_category(e),
+                    retryable=True,
+                    latency_ms=self._elapsed_ms(started),
+                    cooldown_wait_ms=self._milliseconds(cooldown_wait),
+                    retry_after_used=retry_after_used,
+                )
+
+                if will_retry:
+                    recovered_retry = True
                     if is_429:
-                        self._wait_for_cooldown()
+                        retry_wait = self._wait_for_cooldown()
+                        if retry_wait > 0:
+                            self._emit_remote_event(
+                                event="pncp.remote.cooldown",
+                                operation=operation,
+                                attempt=attempt_number + 1,
+                                outcome="waited",
+                                cooldown_wait_ms=self._milliseconds(retry_wait),
+                            )
                     else:
                         self._sleep(sleep_sec)
 
         if last_error:
             raise last_error
-        raise RuntimeError(f"Falha na requisição para {url}")
+        raise RuntimeError("Falha na requisição PNCP")
+
+    def _emit_remote_event(
+        self,
+        *,
+        event: str,
+        operation: str,
+        attempt: int,
+        outcome: str,
+        status_code: Optional[int] = None,
+        error_category: Optional[str] = None,
+        retryable: Optional[bool] = None,
+        latency_ms: Optional[int] = None,
+        cooldown_wait_ms: Optional[int] = None,
+        retry_after_used: Optional[bool] = None,
+        recovered_retry: Optional[bool] = None,
+    ) -> None:
+        context = get_pncp_observation_context()
+        emit_pncp_event(
+            self._event_sink,
+            PNCPEvent(
+                event=event,
+                operation=operation,
+                resource_kind=context.resource_kind,
+                execution_class=context.execution_class,
+                attempt=attempt,
+                max_attempts=self.max_attempts,
+                outcome=outcome,
+                status_code=status_code,
+                error_category=error_category,
+                retryable=retryable,
+                latency_ms=latency_ms,
+                cooldown_wait_ms=cooldown_wait_ms,
+                retry_after_used=retry_after_used,
+                recovered_retry=recovered_retry,
+                correlation_id=context.correlation_id,
+            ),
+        )
+
+    def _request_operation(
+        self,
+        url: str,
+        *,
+        params: Optional[Dict[str, Any]],
+        stream: bool,
+    ) -> str:
+        context = get_pncp_observation_context()
+        if context.operation:
+            return context.operation
+
+        path = urllib.parse.urlparse(url).path.lower()
+        if path.startswith("/api/search"):
+            document_type = (params or {}).get("tipos_documento")
+            if document_type == "ata":
+                return "search_atas"
+            if document_type == "contrato":
+                return "search_contracts"
+            return "search_procurements"
+        if "/resultados" in path:
+            return "item_results"
+        if path.endswith("/itens"):
+            return "items"
+        if "/atas/" in path and "/arquivos" in path:
+            return "ata_files"
+        if path.endswith("/atas"):
+            return "ata_entities"
+        if "/contratos/" in path and "/arquivos" in path:
+            return "contrato_files"
+        if path.endswith("/contratos"):
+            return "contrato_entities"
+        if "/arquivos" in path:
+            return "contratacao_files"
+        if "/documentos/" in path or stream:
+            return "document_download"
+        if "/compras/" in path or "/contratacoes/" in path:
+            return "metadata"
+        return "pncp_request"
+
+    def _elapsed_ms(self, started: float) -> int:
+        return self._milliseconds(max(0.0, self._clock() - started))
+
+    @staticmethod
+    def _milliseconds(seconds: float) -> int:
+        return max(0, int(round(seconds * 1000)))
+
+    @staticmethod
+    def _status_from_error(exc: Exception) -> Optional[int]:
+        if isinstance(exc, requests.exceptions.HTTPError) and exc.response is not None:
+            return exc.response.status_code
+        return None
+
+    @staticmethod
+    def _error_category(exc: Exception) -> str:
+        if isinstance(exc, requests.exceptions.Timeout):
+            return "timeout"
+        if isinstance(exc, requests.exceptions.ConnectionError):
+            return "connection"
+        if isinstance(exc, requests.exceptions.HTTPError):
+            return "http"
+        return "transport"
+
+    @staticmethod
+    def _safe_exception_detail(exc: Exception) -> str:
+        if isinstance(exc, requests.exceptions.RequestException):
+            return f"transport:{PNCPClient._error_category(exc)}"
+        return str(exc)
 
     def _extend_cooldown(self, seconds: float) -> None:
         with PNCPClient._cooldown_lock:
@@ -193,14 +386,16 @@ class PNCPClient:
                 self._clock() + max(0.0, seconds),
             )
 
-    def _wait_for_cooldown(self) -> None:
+    def _wait_for_cooldown(self) -> float:
+        waited = 0.0
         while True:
             with PNCPClient._cooldown_lock:
                 remaining = PNCPClient._cooldown_until - self._clock()
                 if remaining <= 0:
                     PNCPClient._cooldown_until = 0.0
-                    return
+                    return waited
             self._sleep(remaining)
+            waited += max(0.0, remaining)
 
     def buscar_contratacoes_por_texto(
         self,
@@ -256,9 +451,8 @@ class PNCPClient:
             resp = self._request_with_retry(self.search_session, "GET", SEARCH_BASE_URL, params=params)
             resp.raise_for_status()
             return resp.json()
-        except Exception as e:
-            print(f"Erro ao buscar contratações por texto no PNCP: {e}")
-            return {"items": [], "total": 0, "error": str(e)}
+        except Exception:
+            return {"items": [], "total": 0, "error": "pncp_request_failed"}
 
     def search_atas_rp(
         self,
@@ -330,9 +524,8 @@ class PNCPClient:
                 "pagina": pagina,
                 "total_paginas": (data.get("total", len(items)) // tam_pag_seguro) + 1
             }
-        except Exception as e:
-            print(f"Erro ao buscar Atas de Registro de Preço no PNCP: {e}")
-            return {"items": [], "total": 0, "error": str(e)}
+        except Exception:
+            return {"items": [], "total": 0, "error": "pncp_request_failed"}
 
 
     def buscar_metadados_contratacao(self, numero_controle_pncp: str) -> Optional[Dict[str, Any]]:
@@ -348,8 +541,8 @@ class PNCPClient:
                 resp = self._request_with_retry(self.pncp_session, "GET", url_consulta)
                 if resp.status_code == 200:
                     return resp.json()
-            except Exception as e:
-                print(f"Aviso ao consultar metadados via consulta/v1 para {numero_controle_pncp}: {e}")
+            except Exception:
+                pass
 
         # Fallback para rota v1
         url_v1 = f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}"
@@ -357,8 +550,8 @@ class PNCPClient:
             resp = self._request_with_retry(self.pncp_session, "GET", url_v1)
             if resp.status_code == 200:
                 return resp.json()
-        except Exception as e:
-            print(f"Erro ao buscar metadados para {numero_controle_pncp}: {e}")
+        except Exception:
+            pass
 
         return None
 
@@ -398,7 +591,9 @@ class PNCPClient:
         except Exception as exc:
             if last_error is not None:
                 raise RuntimeError(
-                    f"Falha ao buscar metadados PNCP por ambas as rotas: {last_error}; {exc}"
+                    "Falha ao buscar metadados PNCP por ambas as rotas: "
+                    f"{self._safe_exception_detail(last_error)}; "
+                    f"{self._safe_exception_detail(exc)}"
                 ) from exc
             raise
 
@@ -422,8 +617,8 @@ class PNCPClient:
                     return data
                 elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
                     return data["data"]
-        except Exception as e:
-            print(f"Aviso ao consultar itens via /pncp/v1 para {numero_controle_pncp}: {e}")
+        except Exception:
+            pass
 
         # Tentativa 2: API /api/consulta/v1
         url_consulta = f"{CONSULTA_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
@@ -435,8 +630,8 @@ class PNCPClient:
                     return data
                 elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
                     return data["data"]
-        except Exception as e:
-            print(f"Erro ao consultar itens via /consulta/v1 para {numero_controle_pncp}: {e}")
+        except Exception:
+            pass
 
         return []
 
@@ -449,7 +644,7 @@ class PNCPClient:
         """Remote-only item fetch that distinguishes successful empty results from failures."""
         cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
         if not (cnpj and ano and sequencial):
-            raise ValueError(f"Número de controle PNCP inválido: {numero_controle_pncp}")
+            raise ValueError("Número de controle PNCP inválido")
 
         last_error = None
         url_v1 = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
@@ -483,7 +678,9 @@ class PNCPClient:
         except Exception as exc:
             if last_error is not None:
                 raise RuntimeError(
-                    f"Falha ao buscar itens PNCP por ambas as rotas: {last_error}; {exc}"
+                    "Falha ao buscar itens PNCP por ambas as rotas: "
+                    f"{self._safe_exception_detail(last_error)}; "
+                    f"{self._safe_exception_detail(exc)}"
                 ) from exc
             raise
 
@@ -501,8 +698,8 @@ class PNCPClient:
             resp = self._request_with_retry(self.pncp_session, "GET", url)
             if resp.status_code == 200:
                 return resp.json()
-        except Exception as e:
-            print(f"Aviso ao consultar resultados do item {numero_item} para {numero_controle_pncp}: {e}")
+        except Exception:
+            pass
 
         return []
 
@@ -560,7 +757,6 @@ class PNCPClient:
         """
         cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
         if not (cnpj and ano and sequencial):
-            print(f"Não foi possível extrair CNPJ/Ano/Sequencial de {numero_controle_pncp}")
             return []
 
         url = self._build_file_url(cnpj, ano, sequencial, source_type)
@@ -570,8 +766,7 @@ class PNCPClient:
             if resp.status_code == 200:
                 return self._parse_arquivos_response(resp.json())
             return []
-        except Exception as e:
-            print(f"Erro ao listar arquivos ({source_type}) para {numero_controle_pncp}: {e}")
+        except Exception:
             return []
 
     def listar_arquivos_strict(
@@ -582,7 +777,7 @@ class PNCPClient:
         """Remote-only file-list fetch that raises on transport/provider failure."""
         cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
         if not (cnpj and ano and sequencial):
-            raise ValueError(f"Número de controle PNCP inválido: {numero_controle_pncp}")
+            raise ValueError("Número de controle PNCP inválido")
         url = self._build_file_url(cnpj, ano, sequencial, source_type)
         resp = self._request_with_retry(self.pncp_session, "GET", url)
         if resp.status_code == 200:
@@ -613,8 +808,8 @@ class PNCPClient:
                 resp = self._request_with_retry(self.pncp_session, "GET", url_direta, stream=True)
                 if resp.status_code == 200:
                     return resp.content
-            except Exception as e:
-                print(f"Aviso ao baixar via url_direta ({url_direta}): {e}")
+            except Exception:
+                pass
 
         cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
         if cnpj and ano and sequencial:
@@ -624,8 +819,8 @@ class PNCPClient:
                 resp = self._request_with_retry(self.pncp_session, "GET", url, stream=True)
                 if resp.status_code == 200:
                     return resp.content
-            except Exception as e:
-                print(f"Aviso ao baixar arquivo ({source_type}) via orgao url: {e}")
+            except Exception:
+                pass
 
         if source_type == "contratacao":
             url_v1 = f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}/documentos/{id_documento}/download"
@@ -633,8 +828,8 @@ class PNCPClient:
                 resp = self._request_with_retry(self.pncp_session, "GET", url_v1, stream=True)
                 if resp.status_code == 200:
                     return resp.content
-            except Exception as e:
-                print(f"Erro ao baixar documento {id_documento} de {numero_controle_pncp}: {e}")
+            except Exception:
+                pass
 
         return None
 
@@ -675,8 +870,7 @@ class PNCPClient:
                 resp = self._request_with_retry(
                     self.pncp_session, "GET", url, stream=True
                 )
-            except Exception as exc:
-                print(f"Aviso ao abrir download de documento ({url}): {exc}")
+            except Exception:
                 continue
             if resp.status_code != 200:
                 resp.close()
@@ -703,8 +897,7 @@ class PNCPClient:
             if resp.status_code == 200:
                 return self._parse_arquivos_response(resp.json())
             return []
-        except Exception as e:
-            print(f"Erro ao buscar atas por compra para {cnpj}/{ano}/{sequencial}: {e}")
+        except Exception:
             return []
 
     def buscar_atas_por_compra_strict(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
@@ -740,8 +933,8 @@ class PNCPClient:
                 items = data.get("items", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
                 if items:
                     return items
-        except Exception as e:
-            print(f"Aviso na busca primária de contratos via search para {query_str}: {e}")
+        except Exception:
+            pass
 
         url_fallback = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/contratos"
         try:
@@ -755,8 +948,7 @@ class PNCPClient:
                 elif isinstance(data, dict) and "items" in data and isinstance(data["items"], list):
                     return data["items"]
             return []
-        except Exception as e:
-            print(f"Erro ao buscar contratos por compra via fallback para {cnpj}/{ano}/{sequencial}: {e}")
+        except Exception:
             return []
 
     def buscar_contratos_por_compra_strict(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
@@ -790,7 +982,9 @@ class PNCPClient:
         except Exception as exc:
             if search_error is not None:
                 raise RuntimeError(
-                    f"Falha ao buscar contratos PNCP por ambas as rotas: {search_error}; {exc}"
+                    "Falha ao buscar contratos PNCP por ambas as rotas: "
+                    f"{self._safe_exception_detail(search_error)}; "
+                    f"{self._safe_exception_detail(exc)}"
                 ) from exc
             raise
 
