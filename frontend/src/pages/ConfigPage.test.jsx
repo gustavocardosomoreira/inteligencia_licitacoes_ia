@@ -92,6 +92,55 @@ function jsonResponse(data, status = 200) {
   });
 }
 
+function makeProbeRound(round, { ok = true, failureStage = null } = {}) {
+  return {
+    round,
+    ok,
+    checks: {
+      connectivity: 'passed',
+      first_tool_call: 'passed',
+      valid_arguments: ok ? 'passed' : 'failed',
+      continuation_after_tool_result: ok ? 'passed' : 'not_reached',
+      second_tool_call: ok ? 'passed' : 'not_reached',
+      terminal_response: ok ? 'passed' : 'not_reached',
+    },
+    llm_calls: ok ? 3 : 1,
+    duration_ms: 420 + round,
+    tokens: { total_tokens: ok ? 90 : 30 },
+    failure_stage: failureStage,
+    error: ok ? null : 'A ferramenta B não recebeu codigo=7319.',
+  };
+}
+
+function makeProbePayload(rounds) {
+  const roundResults = Array.from({ length: rounds }, (_, index) => (
+    rounds === 5 && index === 4
+      ? makeProbeRound(index + 1, { ok: false, failureStage: 'invalid_arguments' })
+      : makeProbeRound(index + 1)
+  ));
+  const successes = roundResults.filter((round) => round.ok).length;
+  const checks = {
+    connectivity: { passed: rounds, attempted: rounds, total: rounds },
+    first_tool_call: { passed: rounds, attempted: rounds, total: rounds },
+    valid_arguments: { passed: successes, attempted: rounds, total: rounds },
+    continuation_after_tool_result: { passed: successes, attempted: successes, total: rounds },
+    second_tool_call: { passed: successes, attempted: successes, total: rounds },
+    terminal_response: { passed: successes, attempted: successes, total: rounds },
+  };
+  return {
+    provider: { id: 2, name: 'OpenRouter fallback', model: providers[1].model },
+    classification: successes === rounds ? 'compatible' : 'unstable',
+    successes,
+    total_rounds: rounds,
+    score: `${successes}/${rounds}`,
+    checks,
+    llm_calls: roundResults.reduce((total, round) => total + round.llm_calls, 0),
+    duration_ms: roundResults.reduce((total, round) => total + round.duration_ms, 0),
+    tokens: { total_tokens: roundResults.reduce((total, round) => total + round.tokens.total_tokens, 0) },
+    rounds: roundResults,
+  };
+}
+
 function installFetchMock({ configStatus = 200 } = {}) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init = {}) => {
     const url = String(input);
@@ -105,6 +154,10 @@ function installFetchMock({ configStatus = 200 } = {}) {
     if (url.endsWith('/llm/status') && method === 'GET') return jsonResponse(statusPayload);
     if (url.endsWith('/llm/test') && method === 'POST') {
       return jsonResponse({ response: 'pong', model_used: 'openai/gpt-4o' });
+    }
+    if (/\/config\/llm\/\d+\/agy-probe$/.test(url) && method === 'POST') {
+      const { rounds } = JSON.parse(init.body);
+      return jsonResponse(makeProbePayload(rounds));
     }
     if (url.endsWith('/config/llm/order') && method === 'PUT') return jsonResponse({ ok: true });
     if (/\/config\/llm\/\d+\/toggle$/.test(url) && method === 'PATCH') return jsonResponse({ ok: true });
@@ -171,6 +224,32 @@ describe('ConfigPage visual refresh', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mais configurações para OpenRouter fallback' }));
     expect(screen.getByText('upstream timeout')).toBeDefined();
     expect(screen.getByRole('button', { name: 'Excluir provider' })).toBeDefined();
+  });
+
+  it('runs the AGY probe for one or five rounds on the selected provider', async () => {
+    const fetchMock = installFetchMock();
+    render(<ConfigPage />);
+    await screen.findByText('OpenRouter fallback');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir configurações completas do RouterLLM' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mais configurações para OpenRouter fallback' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Testar compatibilidade AGY' }));
+    expect(await screen.findByText('Compatível')).toBeDefined();
+    expect(screen.getAllByText('1/1').length).toBeGreaterThan(0);
+
+    let probeCalls = fetchMock.mock.calls.filter(([url, init]) =>
+      String(url).endsWith('/config/llm/2/agy-probe') && init?.method === 'POST');
+    expect(JSON.parse(probeCalls[0][1].body)).toEqual({ rounds: 1 });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bateria 5x' }));
+    expect(await screen.findByText('Instável')).toBeDefined();
+    expect(screen.getAllByText('4/5').length).toBeGreaterThan(0);
+    expect(screen.getByText('Argumentos inválidos')).toBeDefined();
+
+    probeCalls = fetchMock.mock.calls.filter(([url, init]) =>
+      String(url).endsWith('/config/llm/2/agy-probe') && init?.method === 'POST');
+    expect(JSON.parse(probeCalls[1][1].body)).toEqual({ rounds: 5 });
   });
 
   it('keeps the existing provider ordering endpoint contract', async () => {

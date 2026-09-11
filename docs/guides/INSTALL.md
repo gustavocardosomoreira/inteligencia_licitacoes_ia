@@ -85,6 +85,8 @@ O runtime de produção usa `google-antigravity==0.1.8`, fixado em
 `backend/requirements.txt`. O contrato do harness está coberto pelo teste
 hermético `backend/tests/test_railway_agy_runtime.py`; qualquer atualização do
 SDK deve atualizar esse contrato e passar a suíte de backend antes do deploy.
+Para verificar manualmente se um provider sustenta o loop mínimo do AGY sem
+fallback, use o [probe de compatibilidade por provider](agy-provider-compatibility-probe.md).
 
 O volume do serviço backend deve permanecer montado em `/app/data`, com
 `AGY_STORAGE_DIR=/app/data/agy`. O processo cria um diretório por workspace e

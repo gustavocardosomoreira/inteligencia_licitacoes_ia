@@ -103,6 +103,85 @@ def test_router_llm_test_endpoint_returns_response_and_model(client_with_db):
     }
     mock_obter_llm.return_value.invoke.assert_called_once_with("Responda somente OK.")
 
+
+def test_agy_provider_probe_http_seam_uses_selected_provider_and_replaceable_harness(client_with_db):
+    client, db = client_with_db
+    from main import app
+    from app.services.agy_provider_probe import (
+        AGYProviderProbeService,
+        CHECK_NAMES,
+        get_agy_provider_probe_service,
+    )
+
+    provider = LLMProvider(
+        name="Provider isolado",
+        model="openrouter/test-probe-model",
+        api_key="never-return-this-key",
+        enabled=False,
+        priority=99,
+    )
+    db.add(provider)
+    db.commit()
+    db.refresh(provider)
+
+    class FakeHarness:
+        def __init__(self):
+            self.seen = []
+
+        async def run_once(self, selected_provider, round_number):
+            self.seen.append((selected_provider.id, selected_provider.model, round_number))
+            return {
+                "round": round_number,
+                "ok": True,
+                "checks": {name: "passed" for name in CHECK_NAMES},
+                "llm_calls": 3,
+                "duration_ms": 12,
+                "tokens": {"total_tokens": 20},
+                "failure_stage": None,
+                "error": None,
+            }
+
+    harness = FakeHarness()
+    app.dependency_overrides[get_agy_provider_probe_service] = lambda: AGYProviderProbeService(harness)
+    try:
+        response = client.post(
+            f"/api/config/llm/{provider.id}/agy-probe",
+            json={"rounds": 5},
+        )
+    finally:
+        app.dependency_overrides.pop(get_agy_provider_probe_service, None)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["classification"] == "compatible"
+    assert payload["score"] == "5/5"
+    assert payload["llm_calls"] == 15
+    assert payload["tokens"] == {"total_tokens": 100}
+    assert harness.seen == [
+        (provider.id, provider.model, round_number) for round_number in range(1, 6)
+    ]
+    assert "never-return-this-key" not in response.text
+
+
+def test_agy_provider_probe_rejects_round_counts_other_than_quick_or_battery(client_with_db):
+    client, db = client_with_db
+    provider = LLMProvider(
+        name="Provider",
+        model="openai/test",
+        enabled=True,
+        priority=1,
+    )
+    db.add(provider)
+    db.commit()
+    db.refresh(provider)
+
+    response = client.post(
+        f"/api/config/llm/{provider.id}/agy-probe",
+        json={"rounds": 3},
+    )
+
+    assert response.status_code == 422
+
 def test_retired_research_workflow_routes_return_gone_without_running_legacy_graph(client_with_db):
     client, _ = client_with_db
     payload = {

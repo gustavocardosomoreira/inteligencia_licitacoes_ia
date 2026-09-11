@@ -38,6 +38,32 @@ const TIER_LABELS = {
   worker: 'Worker',
 };
 
+const AGY_PROBE_CHECKS = [
+  ['connectivity', 'Conectividade'],
+  ['first_tool_call', 'Tool A'],
+  ['valid_arguments', 'Argumentos'],
+  ['continuation_after_tool_result', 'Continuação'],
+  ['second_tool_call', 'Tool B'],
+  ['terminal_response', 'Terminal'],
+];
+
+const AGY_PROBE_CLASSIFICATIONS = {
+  compatible: { label: 'Compatível', tone: 'success' },
+  unstable: { label: 'Instável', tone: 'warning' },
+  incompatible: { label: 'Incompatível', tone: 'danger' },
+};
+
+const AGY_PROBE_FAILURE_LABELS = {
+  connectivity: 'Conectividade',
+  missing_first_tool_call: 'Tool A ausente',
+  invalid_arguments: 'Argumentos inválidos',
+  continuation_failure: 'Falha de continuação',
+  missing_second_tool_call: 'Tool B ausente',
+  incorrect_order: 'Ordem incorreta',
+  non_termination: 'Loop sem término',
+  incorrect_terminal_response: 'Terminal incorreto',
+};
+
 const numberFormatter = new Intl.NumberFormat('pt-BR');
 
 function getUsage(status, period) {
@@ -109,6 +135,104 @@ function ToggleSwitch({ checked, disabled, label, onClick, className = '' }) {
   );
 }
 
+function formatProbeDuration(durationMs) {
+  if (durationMs == null) return '—';
+  if (durationMs < 1000) return `${durationMs} ms`;
+  return `${(durationMs / 1000).toFixed(1)} s`;
+}
+
+function ProbeCheckMark({ status }) {
+  if (status === 'passed') {
+    return <CheckCircle2 size={13} aria-label="Aprovado" />;
+  }
+  if (status === 'failed') {
+    return <XCircle size={13} aria-label="Falhou" />;
+  }
+  return <span className="config-probe-not-reached" aria-label="Não alcançado">—</span>;
+}
+
+function AGYProbeResult({ state }) {
+  if (!state || state.status === 'idle') return null;
+  if (state.status === 'loading') {
+    return (
+      <div className="config-probe-loading" role="status">
+        <RefreshCw size={14} aria-hidden="true" />
+        Executando {state.rounds === 5 ? 'bateria de 5 rodadas' : 'probe rápido'}…
+      </div>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <div className="config-probe-error" role="alert">
+        <XCircle size={14} aria-hidden="true" /> {state.message}
+      </div>
+    );
+  }
+
+  const result = state.result;
+  const classification = AGY_PROBE_CLASSIFICATIONS[result.classification]
+    || AGY_PROBE_CLASSIFICATIONS.incompatible;
+  return (
+    <div className="config-probe-result">
+      <div className="config-probe-summary">
+        <div className="config-probe-summary-main">
+          <span className={`config-state-tag config-state-tag--${classification.tone}`}>
+            {classification.label}
+          </span>
+          <strong>{result.score}</strong>
+          <span>{result.llm_calls} chamadas LLM</span>
+          <span>{formatProbeDuration(result.duration_ms)}</span>
+          <span>
+            {result.tokens?.total_tokens != null
+              ? `${numberFormatter.format(result.tokens.total_tokens)} tokens`
+              : 'Tokens indisponíveis'}
+          </span>
+        </div>
+        <div className="config-probe-aggregate-checks" aria-label="Resultado agregado do probe AGY">
+          {AGY_PROBE_CHECKS.map(([key, label]) => {
+            const check = result.checks?.[key] || { passed: 0, total: result.total_rounds };
+            return (
+              <div key={key}>
+                <span>{label}</span>
+                <strong>{check.passed}/{check.total}</strong>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="config-probe-rounds">
+        {result.rounds.map((round) => (
+          <div className={`config-probe-round ${round.ok ? 'is-ok' : 'is-failed'}`} key={round.round}>
+            <div className="config-probe-round-head">
+              <strong>Rodada {round.round}</strong>
+              <span>{round.llm_calls} chamadas · {formatProbeDuration(round.duration_ms)}</span>
+              <span>
+                {round.tokens?.total_tokens != null
+                  ? `${numberFormatter.format(round.tokens.total_tokens)} tokens`
+                  : 'tokens —'}
+              </span>
+            </div>
+            <div className="config-probe-round-checks">
+              {AGY_PROBE_CHECKS.map(([key, label]) => (
+                <span className={`config-probe-check is-${round.checks?.[key] || 'not_reached'}`} key={key}>
+                  <ProbeCheckMark status={round.checks?.[key]} /> {label}
+                </span>
+              ))}
+            </div>
+            {!round.ok && (
+              <div className="config-probe-failure">
+                <strong>{AGY_PROBE_FAILURE_LABELS[round.failure_stage] || 'Falha'}</strong>
+                {round.error && <span>{round.error}</span>}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ConfigPage() {
   const showThinking = useWorkspaceStore((state) => state.showThinking);
   const setShowThinking = useWorkspaceStore((state) => state.setShowThinking);
@@ -126,6 +250,7 @@ export function ConfigPage() {
   const [pendingAction, setPendingAction] = useState(null);
   const [period, setPeriod] = useState('today');
   const [routerTest, setRouterTest] = useState({ status: 'idle', message: '', modelUsed: null });
+  const [agyProbeByProvider, setAgyProbeByProvider] = useState({});
   const [expandedProviderId, setExpandedProviderId] = useState(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [draggedIndex, setDraggedIndex] = useState(null);
@@ -362,6 +487,34 @@ export function ConfigPage() {
       fetchData({ background: true });
     } catch (err) {
       setRouterTest({ status: 'error', message: err.message, modelUsed: null });
+    }
+  };
+
+  const handleAgyProbe = async (provider, rounds) => {
+    setAgyProbeByProvider((current) => ({
+      ...current,
+      [provider.id]: { status: 'loading', rounds },
+    }));
+    try {
+      const res = await fetch(`${API_BASE}/config/llm/${provider.id}/agy-probe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rounds }),
+      });
+      if (!res.ok) {
+        throw new Error(await responseErrorMessage(res, 'Falha ao testar compatibilidade AGY'));
+      }
+      const result = await readJson(res, 'Probe de compatibilidade AGY');
+      setAgyProbeByProvider((current) => ({
+        ...current,
+        [provider.id]: { status: 'success', rounds, result },
+      }));
+      fetchData({ background: true });
+    } catch (err) {
+      setAgyProbeByProvider((current) => ({
+        ...current,
+        [provider.id]: { status: 'error', rounds, message: err.message },
+      }));
     }
   };
 
@@ -765,7 +918,9 @@ export function ConfigPage() {
                   const health = getProviderHealth(provider, status);
                   const usage = getUsage(status, period);
                   const isExpanded = expandedProviderId === provider.id;
-                  const isBusy = pendingAction?.endsWith(`-${provider.id}`) || pendingAction === 'reorder';
+                  const probeState = agyProbeByProvider[provider.id] || { status: 'idle' };
+                  const isProbeRunning = probeState.status === 'loading';
+                  const isBusy = pendingAction?.endsWith(`-${provider.id}`) || pendingAction === 'reorder' || isProbeRunning;
 
                   return (
                     <article
@@ -916,6 +1071,36 @@ export function ConfigPage() {
                               </dl>
                             </section>
                           </div>
+
+                          <section className="config-agy-probe-panel" aria-label={`Compatibilidade AGY de ${provider.name}`}>
+                            <div className="config-agy-probe-head">
+                              <div>
+                                <div className="config-detail-heading"><Activity size={14} aria-hidden="true" /> Compatibilidade AGY</div>
+                                <p>Valida o loop real com este provider isolado, sem fallback e sem persistir dados de workspace.</p>
+                              </div>
+                              <div className="config-agy-probe-actions">
+                                <button
+                                  type="button"
+                                  className="config-btn config-btn--secondary"
+                                  disabled={isProbeRunning}
+                                  onClick={() => handleAgyProbe(provider, 1)}
+                                >
+                                  <Activity size={14} aria-hidden="true" />
+                                  {isProbeRunning && probeState.rounds === 1 ? 'Testando…' : 'Testar compatibilidade AGY'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="config-btn config-btn--secondary"
+                                  disabled={isProbeRunning}
+                                  onClick={() => handleAgyProbe(provider, 5)}
+                                >
+                                  <RefreshCw size={14} aria-hidden="true" />
+                                  {isProbeRunning && probeState.rounds === 5 ? 'Executando 5x…' : 'Bateria 5x'}
+                                </button>
+                              </div>
+                            </div>
+                            <AGYProbeResult state={probeState} />
+                          </section>
 
                           <div className="config-detail-actions">
                             <div className="config-detail-actions-main">

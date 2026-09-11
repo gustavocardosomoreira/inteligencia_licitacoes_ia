@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import List, Optional
+from typing import List, Literal, Optional
 from datetime import datetime
 
 class ContratacaoPNCP(BaseModel):
@@ -59,6 +59,10 @@ class LLMProviderOrderSchema(BaseModel):
 
 class LLMToggleSchema(BaseModel):
     enabled: bool
+
+
+class AGYProviderProbeRequest(BaseModel):
+    rounds: Literal[1, 5] = 1
 
 class LLMUsagePeriodSchema(BaseModel):
     prompt_tokens: int = 0

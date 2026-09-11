@@ -1061,6 +1061,214 @@
   font-size: 9.5px;
 }
 
+.config-agy-probe-panel {
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.config-agy-probe-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.config-agy-probe-head .config-detail-heading {
+  margin-bottom: 4px;
+}
+
+.config-agy-probe-head p {
+  max-width: 560px;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 9.5px;
+  line-height: 1.45;
+}
+
+.config-agy-probe-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 7px;
+}
+
+.config-probe-loading,
+.config-probe-error {
+  margin-top: 10px;
+  min-height: 34px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  background: var(--color-surface-subtle);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.config-probe-loading svg {
+  animation: config-spin 1s linear infinite;
+}
+
+.config-probe-error {
+  border-color: var(--color-danger-border);
+  color: var(--config-danger-text);
+  background: var(--color-danger-bg);
+}
+
+.config-probe-result {
+  margin-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.config-probe-summary {
+  display: grid;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+}
+
+.config-probe-summary-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  color: var(--color-text-muted);
+  font-size: 9.5px;
+}
+
+.config-probe-summary-main > strong {
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.config-probe-aggregate-checks {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.config-probe-aggregate-checks > div {
+  min-width: 0;
+  padding: 6px 7px;
+  display: grid;
+  gap: 2px;
+  border-right: 1px solid var(--config-line);
+}
+
+.config-probe-aggregate-checks > div:last-child {
+  border-right: 0;
+}
+
+.config-probe-aggregate-checks span {
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 8.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-probe-aggregate-checks strong {
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.config-probe-rounds {
+  display: grid;
+  gap: 6px;
+}
+
+.config-probe-round {
+  padding: 8px 9px;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.config-probe-round.is-failed {
+  border-color: var(--color-danger-border);
+}
+
+.config-probe-round-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  color: var(--color-text-muted);
+  font-size: 8.5px;
+}
+
+.config-probe-round-head strong {
+  margin-right: auto;
+  color: var(--color-text-secondary);
+  font-size: 9.5px;
+}
+
+.config-probe-round-checks {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.config-probe-check {
+  min-height: 22px;
+  padding: 3px 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--config-line);
+  border-radius: 999px;
+  color: var(--color-text-muted);
+  background: var(--color-surface-subtle);
+  font-size: 8.5px;
+  font-weight: 650;
+}
+
+.config-probe-check.is-passed {
+  border-color: var(--color-success-border);
+  color: var(--config-success-text);
+  background: var(--color-success-bg);
+}
+
+.config-probe-check.is-failed {
+  border-color: var(--color-danger-border);
+  color: var(--config-danger-text);
+  background: var(--color-danger-bg);
+}
+
+.config-probe-not-reached {
+  width: 13px;
+  text-align: center;
+}
+
+.config-probe-failure {
+  margin-top: 7px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--config-danger-text);
+  font-size: 9px;
+}
+
+.config-probe-failure span {
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
 .config-detail-actions {
   margin-top: 12px;
   padding-top: 12px;
@@ -1662,6 +1870,32 @@
 
   .config-detail-panel:last-child {
     grid-column: auto;
+  }
+
+  .config-agy-probe-head {
+    flex-direction: column;
+  }
+
+  .config-agy-probe-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .config-agy-probe-actions .config-btn {
+    width: 100%;
+  }
+
+  .config-probe-aggregate-checks {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .config-probe-aggregate-checks > div:nth-child(3n) {
+    border-right: 0;
+  }
+
+  .config-probe-aggregate-checks > div:nth-child(-n + 3) {
+    border-bottom: 1px solid var(--config-line);
   }
 
   .config-detail-actions {

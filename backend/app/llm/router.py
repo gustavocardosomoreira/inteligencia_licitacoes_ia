@@ -5,6 +5,7 @@ import threading
 import asyncio
 import contextlib
 import random
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, List, Dict, Optional, Tuple
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -196,6 +197,54 @@ def check_model_rate_limit(model_name: str) -> Tuple[bool, Optional[str], Option
         logger.warning(f"Não foi possível verificar rate limit para {model_name}: {e}")
         return False, None, None
 
+
+def provider_to_router_config(provider: Any) -> Dict[str, Any]:
+    """Resolve one stored provider exactly as RouterLLM does at runtime."""
+    api_key = provider.api_key
+    if not api_key:
+        model_lower = provider.model.lower()
+        if model_lower.startswith("openai/"):
+            api_key = os.getenv("OPENAI_API_KEY")
+        elif model_lower.startswith("anthropic/"):
+            api_key = os.getenv("ANTHROPIC_API_KEY")
+        elif model_lower.startswith("gemini/") or "gemini" in model_lower:
+            api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        elif model_lower.startswith("openrouter/"):
+            api_key = os.getenv("OPENROUTER_API_KEY")
+        elif model_lower.startswith("xai/") or model_lower.startswith("grok/"):
+            api_key = os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY")
+        elif model_lower.startswith("xiaomi_mimo/") or model_lower.startswith("mimo/"):
+            api_key = os.getenv("XIAOMI_MIMO_API_KEY")
+        elif "openai" in model_lower:
+            api_key = os.getenv("OPENAI_API_KEY")
+        elif "anthropic" in model_lower:
+            api_key = os.getenv("ANTHROPIC_API_KEY")
+        elif "google" in model_lower or "gemini" in model_lower:
+            api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        elif "openrouter" in model_lower:
+            api_key = os.getenv("OPENROUTER_API_KEY")
+        elif "xai" in model_lower or "grok" in model_lower:
+            api_key = os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY")
+        elif "xiaomi" in model_lower or "mimo" in model_lower:
+            api_key = os.getenv("XIAOMI_MIMO_API_KEY")
+
+    config = {
+        "model": provider.model,
+        "api_key": api_key if api_key else None,
+        "api_base": provider.api_base if provider.api_base else None,
+        "input_token_limit": provider.input_token_limit,
+        "output_token_limit": provider.output_token_limit,
+        "timeout": provider.timeout,
+        "retries": provider.retries,
+        "max_retries": provider.max_retries if provider.max_retries is not None else 3,
+        "base_backoff_seconds": (
+            provider.base_backoff_seconds
+            if provider.base_backoff_seconds is not None
+            else 1.0
+        ),
+    }
+    return {key: value for key, value in config.items() if value is not None and value != ""}
+
 class RouterLLM(BaseChatModel):
     models_config: List[Dict[str, Any]] = Field(default_factory=list)
     thread_id: Optional[str] = Field(default=None)
@@ -284,56 +333,11 @@ class RouterLLM(BaseChatModel):
         try:
             from app.db.session import SessionLocal
             from app.db.models import LLMProvider
-            import os
             db = SessionLocal()
             try:
                 providers = db.query(LLMProvider).filter(LLMProvider.enabled == True).order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
                 if providers:
-                    active_configs = []
-                    for p in providers:
-                        # Resolução híbrida: se o banco não possuir a chave, tenta obter das variáveis de ambiente
-                        api_key = p.api_key
-                        if not api_key:
-                            model_lower = p.model.lower()
-                            if model_lower.startswith("openai/"):
-                                api_key = os.getenv("OPENAI_API_KEY")
-                            elif model_lower.startswith("anthropic/"):
-                                api_key = os.getenv("ANTHROPIC_API_KEY")
-                            elif model_lower.startswith("gemini/") or "gemini" in model_lower:
-                                api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-                            elif model_lower.startswith("openrouter/"):
-                                api_key = os.getenv("OPENROUTER_API_KEY")
-                            elif model_lower.startswith("xai/") or model_lower.startswith("grok/"):
-                                api_key = os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY")
-                            elif model_lower.startswith("xiaomi_mimo/") or model_lower.startswith("mimo/"):
-                                api_key = os.getenv("XIAOMI_MIMO_API_KEY")
-                            else:
-                                if "openai" in model_lower:
-                                    api_key = os.getenv("OPENAI_API_KEY")
-                                elif "anthropic" in model_lower:
-                                    api_key = os.getenv("ANTHROPIC_API_KEY")
-                                elif "google" in model_lower or "gemini" in model_lower:
-                                    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-                                elif "openrouter" in model_lower:
-                                    api_key = os.getenv("OPENROUTER_API_KEY")
-                                elif "xai" in model_lower or "grok" in model_lower:
-                                    api_key = os.getenv("XAI_API_KEY") or os.getenv("GROK_API_KEY")
-                                elif "xiaomi" in model_lower or "mimo" in model_lower:
-                                    api_key = os.getenv("XIAOMI_MIMO_API_KEY")
-
-                        cfg = {
-                            "model": p.model,
-                            "api_key": api_key if api_key else None,
-                            "api_base": p.api_base if p.api_base else None,
-                            "input_token_limit": p.input_token_limit,
-                            "output_token_limit": p.output_token_limit,
-                            "timeout": p.timeout,
-                            "retries": p.retries,
-                            "max_retries": p.max_retries if p.max_retries is not None else 3,
-                            "base_backoff_seconds": p.base_backoff_seconds if p.base_backoff_seconds is not None else 1.0,
-                        }
-                        cfg = {k: v for k, v in cfg.items() if v is not None and v != ""}
-                        active_configs.append(cfg)
+                    active_configs = [provider_to_router_config(p) for p in providers]
 
                     if self.forced_model:
                         filtered = [c for c in active_configs if self.forced_model.lower() in c.get("model", "").lower() or c.get("model", "").lower() in self.forced_model.lower()]
