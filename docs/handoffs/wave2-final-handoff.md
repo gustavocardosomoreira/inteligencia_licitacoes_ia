@@ -1,16 +1,21 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-09-10
+`updated`: 2026-09-11
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
 
 ## Current repository state
 
-- `main` and `origin/main`: `01c15c5ccf26407e8da1062e28a1e5b121bcb11c` (merge of PR #125).
+- `main` and `origin/main`: `65b0d3256beca119705c9181d82cef2b7232dcd8` (structured PNCP observability, after the post-Wave integrations below).
 - PR #114 integrated Wave 2 into `main`.
 - PR #124 integrated the modular backend refactor (#115-#122).
 - PR #125 fixed the remaining cross-platform CI blocker from #108; #108 is closed.
-- New work should start from current `main`; the Candidate Dossier follow-up is being prepared on `codex/candidate-dossier`.
+- PR #140 integrated the canonical Candidate Dossier (#127), implemented in `e7a362c` and merged through `53cfec5`.
+- PR #142 integrated the ConfigPage visual refresh (#138), implemented in `cf60f82`.
+- PR #144 integrated the synthetic AGY provider compatibility probe (#109), with the follow-up pacing correction from #145 in `e287167`.
+- PR #143 integrated structured PNCP observability (#136) in `65b0d325`.
+- The mobile experience (#137) was integrated directly from `d23b104` through merge `4601195`.
+- New work should start from current `main`; the Candidate Dossier follow-up is complete and its dedicated branch is no longer needed.
 
 Wave 2 is already contained in `main`. There is no pending Wave 2 merge.
 
@@ -24,18 +29,19 @@ The Wave 2 behavior release gate is complete. The user manually reran the comple
 
 The final isolated Chromium validator run for cases 16–19 was GitHub Actions run `34078545038`; all four passed against Railway DEV.
 
-Issues already closed after stabilization include #84, #87, #88, #95, and #110.
+Issues already closed after stabilization include #84, #87, #88, #95, #99, #110, #127, #136, and #137. #138 is also complete and closed after PR #142.
 
 ## Recommended next order
 
 The post-refactor decision supersedes the earlier sequencing recorded in this handoff:
 
-1. **Candidate Dossier first**, defining and implementing the canonical focused candidate record and the bounded projections consumed by `Focus Packet` and `obter_detalhes_candidato`.
-2. **Choose the next Wave/Deep Analysis step only after Candidate Dossier is complete.** Do not treat the older `#94 -> #97 -> Dossier` ordering as current guidance.
+1. **Candidate Dossier is complete**, with the canonical focused candidate record and bounded projections consumed by `Focus Packet` and `obter_detalhes_candidato` integrated in PR #140.
+2. **Choose the next Wave/Deep Analysis step now that Candidate Dossier is complete.** The open candidates are #94 (Deep Analysis as an AGY child trajectory) and #97 (complete Railway AGY runtime verification/cutover). Do not treat the older `#94 -> #97 -> Dossier` ordering as current guidance.
+3. Before implementing #94, settle its product and persistence contract: focused candidate vs. batch scope, bounded local full-context engine, result ownership, and activation gate. RAG and NotebookLM remain future adapters, not implicit requirements.
 
 #108 is complete and closed after PR #125.
 
-Future/planned reasoning work remains separate: #109 (synthetic provider compatibility probe), #111 (provider-aware reasoning effort), and #112 (multiple interleaved reasoning spans preserved across tools/reload).
+Future/planned reasoning work remains separate: #111 (provider-aware reasoning effort) and #112 (multiple interleaved reasoning spans preserved across tools/reload). The synthetic provider compatibility probe (#109) is complete.
 
 ## Settled behavior contract
 
@@ -132,9 +138,7 @@ When this area is changed again, tests should cover HATEOAS `itens`, actual item
 
 ## Current future queue
 
-- Candidate Dossier — next dedicated feature; canonical focused record plus bounded projections.
-- #94 / #97 — sequencing to be reconsidered after Candidate Dossier is complete.
-- #109 — synthetic RouterLLM/AGY provider compatibility probe.
+- #94 / #97 — next Wave/Deep Analysis decision after Candidate Dossier; their sequencing and readiness must be explicitly settled.
 - #111 — provider-aware reasoning effort / thinking level.
 - #112 — preserve independently expandable reasoning spans interleaved with tool calls and reload.
 
