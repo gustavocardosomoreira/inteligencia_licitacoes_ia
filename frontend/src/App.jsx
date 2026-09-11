@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { useWorkspaceStore } from './store/workspaceStore';
 import { HomePage } from './pages/HomePage';
 import { WorkspacePage } from './pages/WorkspacePage';
@@ -51,20 +51,26 @@ export default function App() {
 
   return (
     <div className="app-container">
+      <a className="skip-to-content" href="#main-content">Ir para o conteúdo principal</a>
 
       {/* Header */}
       <header className="codex-header">
-        <div className="codex-brand" style={{ cursor: 'pointer' }} onClick={() => setActiveTab('home')}>
+        <button
+          type="button"
+          className="codex-brand codex-brand-button"
+          onClick={() => setActiveTab('home')}
+          aria-label="Ir para o início"
+        >
           <Sparkles size={16} color="var(--color-primary)" />
           <span style={{ fontWeight: '700', fontSize: '14px', fontFamily: 'var(--font-display)', letterSpacing: '-0.3px' }}>LICITAÇÕES IA</span>
           <span style={{ fontSize: '9px', padding: '1px 5px', backgroundColor: 'var(--color-primary-subtle)', color: 'var(--color-primary)', border: '1px solid #bfdbfe', borderRadius: '4px', fontFamily: 'var(--font-mono)', fontWeight: '600' }}>
             PNCP
           </span>
-        </div>
+        </button>
 
         <LLMStatusBar />
 
-        <nav className="codex-nav" style={{ display: 'flex', gap: '6px' }}>
+        <nav className="codex-nav" aria-label="Navegação principal">
           <button
             onClick={() => setActiveTab('home')}
             className={`codex-pill-btn ${activeTab === 'home' ? '' : 'codex-pill-btn-secondary'}`}
@@ -97,7 +103,7 @@ export default function App() {
       </header>
 
       {/* Main View Container */}
-      <main style={{ flex: 1, height: 'calc(100vh - 40px)', overflow: 'hidden', backgroundColor: 'var(--color-surface-subtle)' }}>
+      <main id="main-content" className="app-main" tabIndex={-1}>
         <ErrorBoundary key={activeTab}>
           {activeTab === 'home' && <HomePage />}
           {activeTab === 'workspace' && <WorkspacePage />}

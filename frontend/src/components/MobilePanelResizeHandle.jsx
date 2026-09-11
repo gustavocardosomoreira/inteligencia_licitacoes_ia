@@ -13,7 +13,8 @@ function clampHeight(value) {
 }
 
 function getViewportHeight() {
-  return (typeof window !== 'undefined' && window.innerHeight) || 800;
+  if (typeof window === 'undefined') return 800;
+  return window.visualViewport?.height || window.innerHeight || 800;
 }
 
 export function MobilePanelResizeHandle({ height, onResize, panelRef }) {
@@ -34,7 +35,7 @@ export function MobilePanelResizeHandle({ height, onResize, panelRef }) {
       previewHeightRef.current = nextHeight;
       // Keep the live preview outside React's render path; commit once on release.
       if (panelRef?.current) {
-        panelRef.current.style.minHeight = `${nextHeight}vh`;
+        panelRef.current.style.minHeight = `${nextHeight}dvh`;
         panelRef.current.style.height = `${nextHeight}dvh`;
       }
     };
@@ -86,7 +87,7 @@ export function MobilePanelResizeHandle({ height, onResize, panelRef }) {
       }
       pendingPointerRef.current = null;
       if (panelRef?.current) {
-        panelRef.current.style.minHeight = `${pointer.startHeight}vh`;
+        panelRef.current.style.minHeight = `${pointer.startHeight}dvh`;
         panelRef.current.style.height = `${pointer.startHeight}dvh`;
       }
       previewHeightRef.current = pointer.startHeight;

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { PreviewPanel } from './PreviewPanel';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
@@ -35,7 +35,26 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
 
     render(<PreviewPanel />);
 
+    expect(screen.getByRole('dialog', { name: 'Detalhes do Edital' })).toBeDefined();
     expect(screen.getByRole('heading', { name: 'Edital' })).toBeDefined();
     expect(screen.getByText('Carregando anexos do PNCP...')).toBeDefined();
+  });
+
+  it('closes with Escape so keyboard users are not trapped in the preview', () => {
+    useWorkspaceStore.setState({
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+      selectedCandidateDetail: {
+        candidate: { id: 1, numero_controle_pncp: 'PNCP-1', title: 'Edital' },
+        metadata: { itens: [] },
+        arquivos: [],
+      },
+    });
+
+    render(<PreviewPanel />);
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(useWorkspaceStore.getState().isPreviewOpen).toBe(false);
   });
 });

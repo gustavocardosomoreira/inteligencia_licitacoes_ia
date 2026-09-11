@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { getPncpEditalUrl } from '../services/pncpUrl';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import { X, ExternalLink, FileText, Download, MessageSquare, CheckCircle2, AlertTriangle, XCircle, Clock, Archive, Loader2 } from 'lucide-react';
 
 export function PreviewPanel() {
@@ -11,6 +12,8 @@ export function PreviewPanel() {
   const closeCandidateDetail = useWorkspaceStore((state) => state.closeCandidateDetail);
   const downloadCandidateFilesZip = useWorkspaceStore((state) => state.downloadCandidateFilesZip);
   const downloadingCandidateZipIds = useWorkspaceStore((state) => state.downloadingCandidateZipIds || []);
+  const handleClose = useCallback(() => closeCandidateDetail(), [closeCandidateDetail]);
+  const dialogRef = useDialogFocusTrap(isPreviewOpen, handleClose);
 
   if (!isPreviewOpen) return null;
 
@@ -48,8 +51,9 @@ export function PreviewPanel() {
     <>
       {/* Backdrop overlay (clicking outside closes the drawer) */}
       <div
-        onClick={closeCandidateDetail}
+        onClick={handleClose}
         data-testid="preview-backdrop"
+        className="candidate-preview-backdrop"
         style={{
           position: 'fixed',
           inset: 0,
@@ -60,7 +64,13 @@ export function PreviewPanel() {
       />
 
       <div
+        ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
+        className="candidate-preview-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="candidate-preview-title"
+        tabIndex={-1}
         style={{
           position: 'fixed',
           top: 0,
@@ -76,17 +86,17 @@ export function PreviewPanel() {
         }}
       >
       {/* Header */}
-      <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--color-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <h3 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+      <div className="candidate-preview-header" style={{ padding: '16px 20px', borderBottom: '1px solid var(--color-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <h3 id="candidate-preview-title" style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <FileText size={18} /> Detalhes do Edital
         </h3>
-        <button onClick={closeCandidateDetail} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
+        <button onClick={handleClose} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
           <X size={14} /> Fechar
         </button>
       </div>
 
       {/* Content */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '20px' }}>
+      <div className="candidate-preview-content" style={{ flex: 1, overflowY: 'auto', padding: '20px' }}>
         {isFetchingDetail ? (
           <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
             Carregando metadados e arquivos do PNCP...
@@ -99,7 +109,7 @@ export function PreviewPanel() {
           <>
             {/* Title & Control Number */}
             <div style={{ marginBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+              <div className="candidate-preview-title-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
                 <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-muted)' }}>
                   {candidate.numero_controle_pncp}
                 </span>
@@ -129,7 +139,7 @@ export function PreviewPanel() {
               <h4 style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', fontFamily: "'Raleway', sans-serif", color: 'var(--color-text-muted)', marginBottom: '8px' }}>
                 Informações da Compra
               </h4>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '13px', fontFamily: "'Raleway', sans-serif" }}>
+              <div className="candidate-preview-info-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '13px', fontFamily: "'Raleway', sans-serif" }}>
                 <div><strong>Órgão:</strong> {candidate.orgao_nome}</div>
                 <div><strong>UF:</strong> {candidate.uf}</div>
                 <div><strong>Valor Estimado:</strong> {formatValorEstimado(candidate.valor_estimado, candidate.sigiloso)}</div>
@@ -150,7 +160,7 @@ export function PreviewPanel() {
                   {metadata.itens.slice(0, 10).map((item, idx) => (
                     <div key={idx} style={{ padding: '8px 12px', borderBottom: '1px solid var(--color-border)', backgroundColor: idx % 2 === 0 ? 'var(--color-surface)' : 'var(--color-surface-subtle)' }}>
                       <div style={{ fontWeight: '600', color: 'var(--color-text)' }}>{item.descricao || `Item ${idx+1}`}</div>
-                      <div style={{ display: 'flex', gap: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', marginTop: '2px' }}>
+                      <div className="candidate-preview-item-meta" style={{ display: 'flex', gap: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', marginTop: '2px' }}>
                         <span>Qtd: {item.quantidade || '-'}</span>
                         <span>Unitário: {formatCurrency(item.valorUnitarioEstimado)}</span>
                         <span>Total: {formatCurrency(item.valorTotal)}</span>
@@ -163,7 +173,7 @@ export function PreviewPanel() {
 
             {/* Attached Files List */}
             <div style={{ marginBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <div className="candidate-preview-files-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
                 <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)' }}>
                   📎 Anexos e Documentos ({arquivos.length})
                 </h4>
@@ -189,8 +199,8 @@ export function PreviewPanel() {
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   {arquivos.map((file) => (
-                    <div key={file.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', fontSize: '12px' }}>
-                      <span style={{ fontWeight: '500', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '300px' }}>
+                    <div key={file.id} className="candidate-preview-file-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', fontSize: '12px' }}>
+                      <span className="candidate-preview-file-name" style={{ fontWeight: '500', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '300px' }}>
                         {file.titulo || file.tipo_documento_nome || `Arquivo ${file.id}`}
                       </span>
                       {file.url && (

@@ -287,7 +287,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
 
     render(<AgentChatWindow isOpen={true} />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
-    expect(screen.getByTestId('active-chat-window').style.width).toBe('100vw');
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('100%');
 
     window.innerWidth = 1024;
     fireEvent(window, new Event('resize'));
@@ -465,8 +465,10 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(dragHandle).toBeDefined();
     expect(screen.queryByTestId('agent-resize-handle')).toBeNull();
     expect(screen.getByTestId('mobile-resize-handle')).toBeDefined();
-    expect(screen.getByTestId('active-chat-window').style.width).toBe('100vw');
+    expect(screen.getByTestId('active-chat-window').style.width).toBe('100%');
     expect(screen.getByTestId('active-chat-window').style.height).toBe('88dvh');
+    expect(screen.getByTestId('active-chat-window').style.minHeight).toBe('88dvh');
+    expect(screen.getByTestId('active-chat-window').style.maxHeight).toBe('100dvh');
 
     // Simulate touch swipe down (> 70px)
     fireEvent.touchStart(dragHandle, { touches: [{ clientY: 100 }] });

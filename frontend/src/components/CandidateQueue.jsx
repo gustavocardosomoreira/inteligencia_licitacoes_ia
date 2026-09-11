@@ -142,9 +142,9 @@ export function CandidateQueue() {
   ];
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', maxHeight: '100%', minHeight: 0, overflow: 'hidden' }}>
+    <div className="candidate-queue">
       {/* Single Header Bar: Todos Results Counter + Baixar Anexos ZIP + Live Search */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--color-border)', paddingBottom: '6px', marginBottom: '6px', flexShrink: 0, flexWrap: 'wrap', gap: '8px' }}>
+      <div className="candidate-queue-toolbar">
         {/* Left: Todos (N) Results Counter Badge */}
         <span
           style={{
@@ -166,7 +166,7 @@ export function CandidateQueue() {
         </span>
 
         {/* Right: Baixar Anexos ZIP + Live Search Input */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        <div className="candidate-queue-actions">
           <button
             onClick={downloadAllFilesZip}
             disabled={isDownloadingZip}
@@ -185,9 +185,10 @@ export function CandidateQueue() {
             )}
           </button>
 
-          <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+          <div className="candidate-search-wrap">
             <input
               type="text"
+              aria-label="Buscar candidatos por título, órgão, PNCP ou UF"
               placeholder="🔍 Busca instantânea (Título, Órgão, PNCP, UF)..."
               value={textSearch}
               onChange={(e) => setTextSearch(e.target.value)}
@@ -216,6 +217,8 @@ export function CandidateQueue() {
                   padding: '2px'
                 }}
                 title="Limpar busca"
+                aria-label="Limpar busca de candidatos"
+                className="candidate-search-clear"
               >
                 ✕
               </button>
@@ -228,6 +231,7 @@ export function CandidateQueue() {
       <div
         ref={listContainerRef}
         onScroll={handleScroll}
+        className="candidate-list"
         style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: '2px' }}
       >
         {isLoadingCandidates ? (

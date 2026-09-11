@@ -47,7 +47,7 @@ export function CriteriaPanel() {
   if (!currentWorkspace) return null;
 
   return (
-    <div className="codex-card" style={{ width: '240px', alignSelf: 'stretch', flexShrink: 0, padding: '8px 10px', overflowY: 'auto' }}>
+    <div className="codex-card criteria-panel" style={{ width: '240px', alignSelf: 'stretch', flexShrink: 0, padding: '8px 10px', overflowY: 'auto' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', paddingBottom: '4px', borderBottom: '1px solid var(--color-border)' }}>
         <h3 style={{ fontSize: '12px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '4px' }}>
           <Sliders size={13} /> Critérios
@@ -92,7 +92,14 @@ export function CriteriaPanel() {
             <span key={idx} className="codex-badge codex-badge-neutral" style={{ fontSize: '10px', padding: '1px 5px' }}>
               {sin}
               {isEditing && (
-                <X size={10} style={{ cursor: 'pointer', marginLeft: '3px' }} onClick={() => handleRemoveSinonimo(idx)} />
+                <button
+                  type="button"
+                  className="criteria-chip-remove"
+                  onClick={() => handleRemoveSinonimo(idx)}
+                  aria-label={`Remover sinônimo ${sin}`}
+                >
+                  <X size={10} />
+                </button>
               )}
             </span>
           ))}
@@ -108,7 +115,7 @@ export function CriteriaPanel() {
               onKeyDown={(e) => e.key === 'Enter' && handleAddSinonimo()}
               style={{ flex: 1, padding: '3px 6px', fontSize: '11px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}
             />
-            <button onClick={handleAddSinonimo} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '3px 6px' }}>
+            <button onClick={handleAddSinonimo} aria-label="Adicionar sinônimo" className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '3px 6px' }}>
               <Plus size={11} />
             </button>
           </div>

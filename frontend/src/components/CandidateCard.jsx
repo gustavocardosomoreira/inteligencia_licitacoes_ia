@@ -138,19 +138,20 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
 
   const hasBottomLayer = !analiseParsed;
   const isCardExpanded = expandedCandidateId === candidate.id;
+  const toggleCardExpansion = () => {
+    toggleCandidateExpansion(candidate.id);
+    if (!candidate.metadata_json) {
+      useWorkspaceStore.getState().pncpQueueEngine.fetchOnDemand(candidate.id);
+    }
+  };
 
   return (
     <div
       id={`candidate-card-${candidate.id}`}
       data-candidate-id={candidate.id}
       data-testid="single-card-container"
-      onClick={() => {
-        toggleCandidateExpansion(candidate.id);
-        if (!candidate.metadata_json) {
-          useWorkspaceStore.getState().pncpQueueEngine.fetchOnDemand(candidate.id);
-        }
-      }}
-      className={`pncp-row ${isHighlighted ? 'ring-2 ring-emerald-400' : ''}`}
+      onClick={toggleCardExpansion}
+      className={`pncp-row candidate-card ${isHighlighted ? 'ring-2 ring-emerald-400' : ''}`}
       style={{
         position: 'relative',
         marginBottom: '20px',
@@ -169,6 +170,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
     >
       {/* MAIN CONTENT: Authentic PNCP 5-Line Schema & Side Toolbar */}
       <div
+        className="candidate-card-layout"
         style={{
           padding: '16px 20px',
           display: 'grid',
@@ -178,7 +180,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
         }}
       >
         {/* Left Column: Authentic PNCP 5-Line Schema */}
-        <div style={{ minWidth: 0 }}>
+        <div className="candidate-card-copy" style={{ minWidth: 0 }}>
           {/* Line 1 (L1): Title / Edital Number */}
           <div style={{ marginBottom: '4px' }}>
             <a
@@ -195,20 +197,20 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
           </div>
 
           {/* Line 2 (L2): Id contratação PNCP + Valor Estimado + Valor Homologado */}
-          <div style={{ marginBottom: '4px', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
+          <div className="candidate-card-meta-row" style={{ marginBottom: '4px', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
             <span><strong style={{ fontWeight: '700' }}>Id contratação PNCP:</strong> {pncpId}</span>
             <span><strong style={{ fontWeight: '700' }}>Valor Estimado:</strong> {formatValorEstimado(candidate.valor_estimado, candidate.sigiloso)}</span>
             <span><strong style={{ fontWeight: '700' }}>Valor Homologado:</strong> {formatValorHomologado(candidate.valor_homologado)}</span>
           </div>
 
           {/* Line 3 (L3): Modalidade da Contratação + Última Atualização */}
-          <div style={{ marginBottom: '4px', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
+          <div className="candidate-card-meta-row" style={{ marginBottom: '4px', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
             <span><strong style={{ fontWeight: '700' }}>Modalidade da Contratação:</strong> {modalidade}</span>
             <span><strong style={{ fontWeight: '700' }}>Última Atualização:</strong> {dataAtualizacao}</span>
           </div>
 
           {/* Line 4 (L4): Órgão + Local */}
-          <div style={{ marginBottom: '6px', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
+          <div className="candidate-card-meta-row" style={{ marginBottom: '6px', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
             <span><strong style={{ fontWeight: '700' }}>Órgão:</strong> {orgao}</span>
             <span><strong style={{ fontWeight: '700' }}>Local:</strong> {local}</span>
           </div>
@@ -247,6 +249,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
 
         {/* Right Column: Bordered Side Box with Stacked Buttons */}
         <div
+          className="candidate-card-actions"
           style={{
             backgroundColor: '#f8fafc',
             border: '1px solid #cbd5e1',
@@ -301,7 +304,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
               Reintroduzir
             </button>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+            <div className="candidate-card-decision-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
               {userDisposition !== 'prioritized' && (
                 <button
                   onClick={(e) => handleDisposition(
@@ -427,12 +430,28 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
           >
             Detalhes & Arquivos
           </button>
+
+          {hasBottomLayer && (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleCardExpansion();
+              }}
+              className="candidate-card-expand"
+              aria-expanded={isCardExpanded}
+              aria-controls={`candidate-items-${candidate.id}`}
+            >
+              {isCardExpanded ? 'Recolher itens' : 'Ver itens'}
+            </button>
+          )}
         </div>
       </div>
 
       {/* EXPANDED STATE: Items Table attached seamlessly inside the card */}
       {hasBottomLayer && isCardExpanded && (
         <div
+          id={`candidate-items-${candidate.id}`}
           data-testid="items-section"
           style={{
             borderTop: '1px solid #e2e8f0',
@@ -440,38 +459,40 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
           }}
         >
           {rawItems.length > 0 ? (
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid #cbd5e1', color: '#475569', fontWeight: '700', backgroundColor: '#f8fafc' }}>
-                  <th style={{ padding: '10px 16px' }}>Item #</th>
-                  <th style={{ padding: '10px 16px' }}>Descrição</th>
-                  <th style={{ padding: '10px 16px' }}>Qtd</th>
-                  <th style={{ padding: '10px 16px' }}>Unidade</th>
-                  <th style={{ padding: '10px 16px' }}>Valor Unitário</th>
-                  <th style={{ padding: '10px 16px' }}>Valor Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rawItems.map((item, idx) => {
-                  const num = item.numeroItem || item.numero_item || idx + 1;
-                  const desc = item.descricao || item.descricaoItem || '-';
-                  const qtd = item.quantidade || item.quantidadeItem || '-';
-                  const und = item.unidadeMedida || item.unidade || '-';
-                  const vUnit = item.valorUnitarioEstimado || item.valor_unitario;
-                  const vTot = item.valorTotal || item.valor_total || (vUnit && typeof qtd === 'number' ? vUnit * qtd : null);
-                  return (
-                    <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0' }}>
-                      <td style={{ padding: '10px 16px' }}>{num}</td>
-                      <td style={{ padding: '10px 16px' }}>{desc}</td>
-                      <td style={{ padding: '10px 16px' }}>{qtd}</td>
-                      <td style={{ padding: '10px 16px' }}>{und}</td>
-                      <td style={{ padding: '10px 16px' }}>{formatCurrency(vUnit)}</td>
-                      <td style={{ padding: '10px 16px' }}>{formatCurrency(vTot)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="candidate-items-scroll" tabIndex={0} aria-label="Tabela de itens da contratação; role horizontalmente para ver todas as colunas">
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid #cbd5e1', color: '#475569', fontWeight: '700', backgroundColor: '#f8fafc' }}>
+                    <th style={{ padding: '10px 16px' }}>Item #</th>
+                    <th style={{ padding: '10px 16px' }}>Descrição</th>
+                    <th style={{ padding: '10px 16px' }}>Qtd</th>
+                    <th style={{ padding: '10px 16px' }}>Unidade</th>
+                    <th style={{ padding: '10px 16px' }}>Valor Unitário</th>
+                    <th style={{ padding: '10px 16px' }}>Valor Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rawItems.map((item, idx) => {
+                    const num = item.numeroItem || item.numero_item || idx + 1;
+                    const desc = item.descricao || item.descricaoItem || '-';
+                    const qtd = item.quantidade || item.quantidadeItem || '-';
+                    const und = item.unidadeMedida || item.unidade || '-';
+                    const vUnit = item.valorUnitarioEstimado || item.valor_unitario;
+                    const vTot = item.valorTotal || item.valor_total || (vUnit && typeof qtd === 'number' ? vUnit * qtd : null);
+                    return (
+                      <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '10px 16px' }}>{num}</td>
+                        <td style={{ padding: '10px 16px' }}>{desc}</td>
+                        <td style={{ padding: '10px 16px' }}>{qtd}</td>
+                        <td style={{ padding: '10px 16px' }}>{und}</td>
+                        <td style={{ padding: '10px 16px' }}>{formatCurrency(vUnit)}</td>
+                        <td style={{ padding: '10px 16px' }}>{formatCurrency(vTot)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           ) : (
             <div style={{ color: '#64748b', fontSize: '13px', fontStyle: 'italic', textAlign: 'center', padding: '14px 16px' }}>
               Nenhum item cadastrado ou em processo de carregamento.

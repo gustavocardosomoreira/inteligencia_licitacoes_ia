@@ -1,10 +1,16 @@
-import React, { useState, useEffect } from 'react';
-import { Activity, Power, ShieldAlert, Cpu } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Power } from 'lucide-react';
 import { API_BASE } from '../config/api';
 
 export function LLMStatusBar() {
   const [providers, setProviders] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [popoverMode, setPopoverMode] = useState(null);
+  const barRef = useRef(null);
+  const triggerRef = useRef(null);
+  const suppressFocusOpenRef = useRef(false);
+
+  const isPopoverOpen = popoverMode !== null;
 
   const fetchStatus = async () => {
     try {
@@ -26,25 +32,68 @@ export function LLMStatusBar() {
     return () => clearInterval(interval);
   }, []);
 
-  const handleToggle = async (providerId, currentEnabled, e) => {
-    e.stopPropagation();
+  useEffect(() => {
+    if (!isPopoverOpen) return undefined;
+
+    const handlePointerDown = (event) => {
+      if (!barRef.current?.contains(event.target)) {
+        setPopoverMode(null);
+      }
+    };
+
+    const handleKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      suppressFocusOpenRef.current = true;
+      setPopoverMode(null);
+      triggerRef.current?.focus();
+      requestAnimationFrame(() => {
+        suppressFocusOpenRef.current = false;
+      });
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isPopoverOpen]);
+
+  const handleMouseEnter = () => {
+    setPopoverMode((current) => current ?? 'hover');
+  };
+
+  const handleMouseLeave = () => {
+    setPopoverMode((current) => (current === 'hover' ? null : current));
+  };
+
+  const handleFocusCapture = () => {
+    if (suppressFocusOpenRef.current) return;
+    setPopoverMode((current) => current ?? 'focus');
+  };
+
+  const handleBlurCapture = (event) => {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    setPopoverMode((current) => (current === 'focus' ? null : current));
+  };
+
+  const handleToggle = async (providerId, currentEnabled, event) => {
+    event.stopPropagation();
     const nextState = !currentEnabled;
 
-    // Optimistic UI update
     setProviders((prev) =>
-      prev.map((p) => (p.id === providerId ? { ...p, enabled: nextState } : p))
+      prev.map((provider) => (
+        provider.id === providerId ? { ...provider, enabled: nextState } : provider
+      ))
     );
 
     try {
       const res = await fetch(`${API_BASE}/config/llm/${providerId}/toggle`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: nextState })
+        body: JSON.stringify({ enabled: nextState }),
       });
-      if (!res.ok) {
-        // Rollback on failure
-        fetchStatus();
-      }
+      if (!res.ok) fetchStatus();
     } catch (err) {
       console.error('Erro ao alterar status do LLM:', err);
       fetchStatus();
@@ -55,86 +104,141 @@ export function LLMStatusBar() {
     return null;
   }
 
-  // Display top 3 providers by priority
-  const topProviders = providers.slice(0, 3);
-
-  const getStatusColor = (p) => {
-    if (!p.enabled) return '#6b7280'; // Gray
-    if (p.circuit_state === 'open') return '#ef4444'; // Red
-    if (p.circuit_state === 'half_open' || p.rate_limited) return '#eab308'; // Yellow
-    return '#22c55e'; // Green
+  const getStatusColor = (provider) => {
+    if (!provider.enabled) return '#6b7280';
+    if (provider.circuit_state === 'open') return '#ef4444';
+    if (provider.circuit_state === 'half_open' || provider.rate_limited) return '#eab308';
+    return '#22c55e';
   };
 
-  const getStatusLabel = (p) => {
-    if (!p.enabled) return 'Inativo';
-    if (p.circuit_state === 'open') return `Circuit Open (${p.circuit_cooldown_remaining || 0}s)`;
-    if (p.circuit_state === 'half_open') return 'Sonda Half-Open';
-    if (p.rate_limited) return `Rate Limited (${p.rate_limit_remaining_seconds || 0}s)`;
+  const getStatusLabel = (provider) => {
+    if (!provider.enabled) return 'Inativo';
+    if (provider.circuit_state === 'open') {
+      return `Circuit Open (${provider.circuit_cooldown_remaining || 0}s)`;
+    }
+    if (provider.circuit_state === 'half_open') return 'Sonda Half-Open';
+    if (provider.rate_limited) {
+      return `Rate Limited (${provider.rate_limit_remaining_seconds || 0}s)`;
+    }
     return 'Saudável';
   };
 
-  const formatModelName = (fullModel) => {
-    const parts = fullModel.split('/');
-    const name = parts[parts.length - 1];
-    return name.length > 18 ? name.substring(0, 16) + '…' : name;
+  const getStatusKind = (provider) => {
+    if (!provider.enabled) return 'disabled';
+    if (provider.circuit_state === 'open') return 'error';
+    if (provider.circuit_state === 'half_open' || provider.rate_limited) return 'warning';
+    return 'healthy';
   };
 
+  const formatModelName = (fullModel = '') => {
+    const parts = fullModel.split('/');
+    return parts[parts.length - 1] || fullModel;
+  };
+
+  const visibleProviders = [...providers]
+    .sort((left, right) => {
+      if (left.enabled !== right.enabled) return left.enabled ? -1 : 1;
+      return (left.priority ?? Number.MAX_SAFE_INTEGER) - (right.priority ?? Number.MAX_SAFE_INTEGER);
+    });
+
+  if (visibleProviders.length === 0) return null;
+
+  const enabledProviders = providers.filter((provider) => provider.enabled);
+  const overallStatusKind = enabledProviders.length === 0
+    ? 'disabled'
+    : enabledProviders.some((provider) => getStatusKind(provider) === 'error')
+      ? 'error'
+      : enabledProviders.some((provider) => getStatusKind(provider) === 'warning')
+        ? 'warning'
+        : 'healthy';
+  const overallStatusColor = {
+    disabled: '#6b7280',
+    error: '#ef4444',
+    warning: '#eab308',
+    healthy: '#22c55e',
+  }[overallStatusKind];
+  const overallStatusLabel = {
+    disabled: 'Nenhum provider ativo',
+    error: 'Provider com falha',
+    warning: 'Provider com atenção',
+    healthy: 'Providers saudáveis',
+  }[overallStatusKind];
+
   return (
-    <div className="llm-status-bar" style={{ display: 'flex', alignItems: 'center', gap: '8px', marginLeft: '16px', marginRight: 'auto' }}>
-      <div className="llm-status-label" style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--color-text-muted)', fontWeight: '600', marginRight: '4px' }}>
-        <Activity size={13} color="var(--color-primary)" />
-        <span>ROUTER LLM:</span>
+    <div
+      ref={barRef}
+      className="llm-status-bar"
+      data-testid="llm-status-bar"
+      aria-label="Status dos provedores LLM"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      onFocusCapture={handleFocusCapture}
+      onBlurCapture={handleBlurCapture}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        className="llm-status-dot-trigger"
+        data-status={overallStatusKind}
+        data-testid="llm-status-trigger"
+        aria-label={`${overallStatusLabel}. ${enabledProviders.length} provider${enabledProviders.length === 1 ? '' : 's'} ativo${enabledProviders.length === 1 ? '' : 's'}. Abrir lista.`}
+        aria-expanded={isPopoverOpen}
+        aria-controls="llm-status-popover"
+        onClick={() => setPopoverMode((current) => (current === 'pinned' ? null : 'pinned'))}
+      >
+        <span className="llm-status-trigger-visual" aria-hidden="true">
+          <span
+            className="llm-status-dot"
+            style={{ backgroundColor: overallStatusColor }}
+          />
+        </span>
+      </button>
+
+      <div
+        id="llm-status-popover"
+        className="llm-status-popover"
+        data-open={isPopoverOpen ? 'true' : 'false'}
+        data-testid="llm-status-popover"
+        role="group"
+        aria-label="Providers LLM"
+      >
+        <div className="llm-status-popover-heading">
+          <strong>Providers LLM</strong>
+          <span>{enabledProviders.length} ativos</span>
+        </div>
+
+        <div className="llm-status-provider-list">
+          {visibleProviders.map((provider) => {
+            const statusText = getStatusLabel(provider);
+            const statusKind = getStatusKind(provider);
+
+            return (
+              <div key={provider.id} className="llm-status-provider-row">
+                <span
+                  className="llm-status-provider-dot"
+                  data-status={statusKind}
+                  style={{ backgroundColor: getStatusColor(provider) }}
+                  aria-hidden="true"
+                />
+                <div className="llm-status-provider-copy">
+                  <strong>{provider.name}</strong>
+                  <span>{formatModelName(provider.model)} · {statusText}</span>
+                </div>
+                <button
+                  type="button"
+                  className="llm-status-toggle"
+                  aria-label={`${provider.enabled ? 'Desativar' : 'Ativar'} ${provider.name}`}
+                  onClick={(event) => handleToggle(provider.id, provider.enabled, event)}
+                >
+                  <Power size={13} aria-hidden="true" />
+                  <span>{provider.enabled ? 'Desativar' : 'Ativar'}</span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
       </div>
-
-      {topProviders.map((p) => {
-        const dotColor = getStatusColor(p);
-        const statusText = getStatusLabel(p);
-
-        return (
-          <div
-            key={p.id}
-            className="llm-status-provider"
-            onClick={(e) => handleToggle(p.id, p.enabled, e)}
-            title={`Provedor: ${p.name}\nModelo: ${p.model}\nStatus: ${statusText}\nLatência: ${p.last_call?.latency ? p.last_call.latency + 's' : 'N/A'}\nTokens Hoje: ${p.usage?.today?.total_tokens || 0}\nClique para ${p.enabled ? 'desativar' : 'ativar'}`}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '3px 9px',
-              backgroundColor: p.enabled ? 'var(--color-surface-hover)' : '#1f2937',
-              border: `1px solid ${p.enabled ? 'var(--color-border)' : '#374151'}`,
-              borderRadius: 'var(--radius-pill)',
-              cursor: 'pointer',
-              fontSize: '11px',
-              fontFamily: 'var(--font-mono)',
-              color: p.enabled ? 'var(--color-text)' : '#9ca3af',
-              transition: 'all 0.15s ease',
-              userSelect: 'none'
-            }}
-          >
-            <span
-              style={{
-                width: '7px',
-                height: '7px',
-                borderRadius: '50%',
-                backgroundColor: dotColor,
-                boxShadow: p.enabled && dotColor !== '#6b7280' ? `0 0 6px ${dotColor}` : 'none',
-                display: 'inline-block'
-              }}
-            />
-            <span style={{ fontWeight: '600' }}>#{p.priority ?? (topProviders.indexOf(p) + 1)}</span>
-            <span>{formatModelName(p.model)}</span>
-            <Power
-              size={11}
-              style={{
-                marginLeft: '2px',
-                color: p.enabled ? 'var(--color-primary)' : '#6b7280',
-                opacity: 0.7
-              }}
-            />
-          </div>
-        );
-      })}
     </div>
   );
 }

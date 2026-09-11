@@ -23,7 +23,7 @@ export function HomePage() {
   };
 
   return (
-    <div style={{ maxWidth: '880px', margin: '24px auto', padding: '0 20px', overflowY: 'auto', maxHeight: 'calc(100vh - 55px)' }}>
+    <div className="home-page">
       {/* Hero Section */}
       <div style={{ textAlign: 'center', marginBottom: '28px' }}>
         <h1 style={{ fontSize: '24px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-primary)', letterSpacing: '-0.4px', marginBottom: '6px' }}>
@@ -62,9 +62,9 @@ export function HomePage() {
             }}
           />
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+          <div className="home-search-actions">
             {/* Scope Pill Buttons */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div className="home-scope-controls">
               <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--color-text-muted)', marginRight: '2px', fontFamily: 'var(--font-sans)' }}>Âmbito:</span>
               <button
                 type="button"
@@ -125,10 +125,11 @@ export function HomePage() {
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '12px' }}>
             {workspacesHistory.map((ws) => (
-              <div
+              <button
+                type="button"
                 key={ws.id}
                 onClick={() => loadWorkspace(ws.id)}
-                className="codex-card"
+                className="codex-card home-workspace-card"
                 style={{
                   cursor: 'pointer',
                   display: 'flex',
@@ -138,6 +139,7 @@ export function HomePage() {
                   backgroundColor: 'var(--color-surface)',
                   transition: 'all 0.2s ease'
                 }}
+                aria-label={`Abrir workspace: ${ws.descricao_necessidade}`}
               >
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
@@ -156,7 +158,7 @@ export function HomePage() {
                   <span>{new Date(ws.created_at).toLocaleDateString('pt-BR')}</span>
                   <span style={{ color: 'var(--color-primary)', fontWeight: '600' }}>Abrir →</span>
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         )}

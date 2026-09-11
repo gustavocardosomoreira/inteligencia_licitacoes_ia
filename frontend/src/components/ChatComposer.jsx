@@ -110,12 +110,13 @@ export default function ChatComposer({ handleSendMessage, isRunning, analysisSta
   };
 
   return (
-    <div style={{ position: 'relative' }}>
+    <div className="maestro-composer" style={{ position: 'relative' }}>
       {showPopover && filteredItems.length > 0 && (
         <div
           id="autocomplete-listbox"
           role="listbox"
           aria-label="Sugestões de autocompletar"
+          className="maestro-autocomplete"
           style={{
             position: 'absolute',
             bottom: '100%',
@@ -168,6 +169,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, analysisSta
 
       <form
         onSubmit={handleSubmit}
+        className="maestro-composer-form"
         style={{
           display: 'flex',
           gap: '8px',
@@ -179,6 +181,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, analysisSta
       >
         <input
           data-testid="chat-composer-input"
+          className="maestro-composer-input"
           ref={inputRef}
           type="text"
           role="combobox"
@@ -211,6 +214,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, analysisSta
           type="submit"
           disabled={!draft.trim() || isRunning || analysisStatus === 'analisando'}
           className="codex-pill-btn interactive-btn"
+          aria-label="Enviar mensagem ao Maestro"
           style={{ padding: '7px 14px', fontSize: '12px', backgroundColor: '#0284c7', color: '#ffffff', border: 'none' }}
         >
           {isRunning ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />} Enviar

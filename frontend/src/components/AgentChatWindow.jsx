@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { useMaestroRuntimeAdapter } from '../adapters/MaestroRuntimeAdapter';
 import { AssistantRuntimeProvider } from '@assistant-ui/react';
@@ -10,6 +10,7 @@ import { GroupedReasoning } from './ReasoningAccordion';
 import { DesktopPanelResizeHandle } from './DesktopPanelResizeHandle';
 import { MobilePanelResizeHandle } from './MobilePanelResizeHandle';
 import { useDesktopPanelBounds } from './desktopPanelBounds';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import {
   Send, Loader2, Sparkles,
   CheckCircle2, AlertCircle,
@@ -328,6 +329,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
 
   const [selectedOption, setSelectedOption] = useState(dynamicOptions[0]?.id || 'expandir');
   const [customText, setCustomText] = useState('');
+  const dialogRef = useDialogFocusTrap(isOpen, onClose);
 
   useEffect(() => {
     setSelectedOption(dynamicOptions[0]?.id || 'expandir');
@@ -339,6 +341,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
   return (
     <div
       data-testid="agy-question-modal-overlay"
+      className="maestro-question-overlay"
       style={{
         position: 'absolute',
         inset: 0,
@@ -353,6 +356,12 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
       }}
     >
       <div
+        ref={dialogRef}
+        className="maestro-question-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="maestro-question-title"
+        tabIndex={-1}
         style={{
           width: '100%',
           maxWidth: '460px',
@@ -370,7 +379,7 @@ function AGYQuestionModal({ isOpen, checkpointData, onClose, onAction }) {
         <div style={{ padding: '12px 16px', backgroundColor: 'rgba(234, 179, 8, 0.12)', borderBottom: '1px solid rgba(234, 179, 8, 0.25)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <HelpCircle size={17} color="#fde047" />
-            <span style={{ fontSize: '12.5px', fontWeight: '700', color: '#fef08a' }}>
+            <span id="maestro-question-title" style={{ fontSize: '12.5px', fontWeight: '700', color: '#fef08a' }}>
               AGY 2.0 • Decisão do Usuário (HITL)
             </span>
           </div>
@@ -548,11 +557,11 @@ function ThreadSwitcher() {
   };
 
   return (
-    <div style={{ position: 'relative' }} ref={containerRef}>
+    <div className="maestro-thread-switcher" style={{ position: 'relative' }} ref={containerRef}>
       <button
         onClick={() => setIsOpen(!isOpen)}
         onKeyDown={handleKeyDown}
-        className="interactive-btn"
+        className="interactive-btn maestro-thread-trigger"
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={isOpen}
@@ -577,6 +586,7 @@ function ThreadSwitcher() {
           id="thread-listbox"
           role="listbox"
           aria-label="Lista de conversas do workspace"
+          className="maestro-thread-listbox"
           style={{
             position: 'absolute', top: '100%', left: 0, marginTop: '8px',
             backgroundColor: '#0f172a', border: '1px solid rgba(255, 255, 255, 0.15)',
@@ -781,6 +791,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const pendingTouchYRef = useRef(null);
   const touchFrameRef = useRef(null);
   const { bounds: desktopPanelBounds, resizePanel } = useDesktopPanelBounds(layoutMode);
+  const closeQuestionModal = useCallback(() => setIsQuestionModalOpen(false), []);
 
   const handleTouchStart = (e) => {
     const startY = e.touches[0].clientY;
@@ -1010,15 +1021,17 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
       <div
         data-testid="active-chat-window"
         ref={panelRef}
+        className={`maestro-panel ${isMobile ? 'maestro-panel--mobile' : isDrawer ? 'maestro-panel--drawer' : 'maestro-panel--floating'}`}
         style={{
           position: 'fixed',
           ...(isMobile
             ? {
                 bottom: 0,
                 left: 0,
-                width: '100vw',
-                minHeight: `${mobilePanelHeight}vh`,
+                width: '100%',
+                minHeight: `${mobilePanelHeight}dvh`,
                 height: `${mobilePanelHeight}dvh`,
+                maxHeight: '100dvh',
                 backgroundColor: '#0f172a',
                 borderTopLeftRadius: '20px',
                 borderTopRightRadius: '20px',
@@ -1028,7 +1041,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 transform: `translateY(${dragOffsetY}px)`,
                 transition: isDragging ? 'none' : 'transform 0.35s cubic-bezier(0.16, 1, 0.3, 1)',
                 zIndex: 1000,
-                paddingBottom: 'max(16px, env(safe-area-inset-bottom, 16px))'
+                paddingBottom: 'env(safe-area-inset-bottom, 0px)'
               }
             : isDrawer
             ? {
@@ -1067,6 +1080,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         {isMobile && (
           <div
             data-testid="mobile-drag-handle"
+            className="maestro-mobile-drag-handle"
             role="button"
             aria-label="Arrastar para fechar a janela"
             tabIndex={0}
@@ -1127,12 +1141,13 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         <AGYQuestionModal
           isOpen={isQuestionModalOpen}
           checkpointData={checkpointData}
-          onClose={() => setIsQuestionModalOpen(false)}
+          onClose={closeQuestionModal}
           onAction={handleHitlAction}
         />
 
         {/* Chat Window Header */}
         <div
+          className="maestro-header"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1143,7 +1158,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             flexShrink: 0
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div className="maestro-header-main" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <div style={{ width: '24px', height: '24px', borderRadius: '6px', backgroundColor: 'rgba(56, 189, 248, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <Sparkles size={14} color="#38bdf8" />
             </div>
@@ -1173,7 +1188,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div className="maestro-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             {(isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando' || analysisStatus === 'checkpoint') && (
               <button
                 type="button"
@@ -1243,6 +1258,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         <div
           role="log"
           aria-live="polite"
+          className="maestro-message-feed"
           style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
         >
           {analysisStatus === 'erro' && analysisMessage && (
@@ -1315,6 +1331,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                           }}
                         >
                           <div
+                            className="maestro-message-bubble"
                             style={{
                               maxWidth: '88%',
                               backgroundColor: msg.role === 'user' ? '#0284c7' : 'rgba(255, 255, 255, 0.07)',
