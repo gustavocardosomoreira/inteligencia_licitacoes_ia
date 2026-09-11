@@ -1,14 +1,22 @@
+from types import SimpleNamespace
+from unittest.mock import patch
+
 import pytest
 
 from app.services.agy_provider_probe import (
+    AGYProviderProbeService,
     EXPECTED_TERMINAL,
+    ProbeInconclusive,
     PROBE_TOOL_A,
     PROBE_TOOL_B,
     ProbeLimitExceeded,
     ProbeTrace,
     ToolObservation,
     _ProbeRouterGuard,
+    _inconclusive_stage_from_error,
+    _probe_router_config,
     evaluate_probe_trace,
+    probe_request_interval_seconds,
     sanitize_probe_error,
 )
 
@@ -174,3 +182,199 @@ def test_probe_error_sanitizer_redacts_credentials_and_private_payload_tail():
     assert "private" not in sanitized
     assert "[redigido]" in sanitized
     assert "payload=[omitido]" in sanitized
+
+
+@pytest.mark.asyncio
+async def test_probe_router_guard_paces_logical_calls_without_hidden_burst():
+    class FakeRouter:
+        def __init__(self):
+            self.calls = 0
+
+        async def astream_raw(self, _messages, **_kwargs):
+            self.calls += 1
+            yield {"choices": []}
+
+    now = [100.0]
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    router = FakeRouter()
+    trace = ProbeTrace()
+    guard = _ProbeRouterGuard(
+        router,
+        trace,
+        min_request_interval_seconds=3.0,
+        sleeper=fake_sleep,
+        clock=lambda: now[0],
+    )
+
+    _ = [chunk async for chunk in guard.astream_raw([])]
+    _ = [chunk async for chunk in guard.astream_raw([])]
+
+    assert router.calls == 2
+    assert trace.llm_calls == 2
+    assert sleeps == [3.0]
+
+
+@pytest.mark.asyncio
+async def test_probe_router_guard_stops_on_rate_limit_without_counting_or_forwarding_request():
+    class FakeRouter:
+        def __init__(self):
+            self.calls = 0
+
+        async def astream_raw(self, _messages, **_kwargs):
+            self.calls += 1
+            yield {"choices": []}
+
+    availability = iter([None, ("rate_limit", "Rate limit ativo; retoma em 20s.")])
+    router = FakeRouter()
+    trace = ProbeTrace()
+    guard = _ProbeRouterGuard(
+        router,
+        trace,
+        availability_check=lambda: next(availability),
+    )
+
+    _ = [chunk async for chunk in guard.astream_raw([])]
+    with pytest.raises(ProbeInconclusive) as exc_info:
+        _ = [chunk async for chunk in guard.astream_raw([])]
+
+    assert exc_info.value.stage == "rate_limit"
+    assert router.calls == 1
+    assert trace.llm_calls == 1
+    assert trace.inconclusive_stage == "rate_limit"
+
+
+def test_probe_router_config_disables_internal_retries_only_for_probe():
+    provider = SimpleNamespace(
+        model="openrouter/example/model",
+        api_key="test-key",
+        api_base="https://example.invalid/v1",
+        input_token_limit=8000,
+        output_token_limit=2000,
+        timeout=30,
+        retries=5,
+        max_retries=5,
+        base_backoff_seconds=2.0,
+    )
+
+    config = _probe_router_config(provider)
+
+    assert config["model"] == provider.model
+    assert config["timeout"] == 30
+    assert config["max_retries"] == 0
+    assert config["retries"] == 0
+
+
+def test_probe_request_interval_has_safe_floor_and_honors_lower_rpm():
+    with patch(
+        "app.services.agy_provider_probe.get_rate_limit_config",
+        return_value={"RPM": 60, "RPD": 10000},
+    ):
+        assert probe_request_interval_seconds("model") == 3.0
+
+    with patch(
+        "app.services.agy_provider_probe.get_rate_limit_config",
+        return_value={"RPM": 15, "RPD": 10000},
+    ):
+        assert probe_request_interval_seconds("model") == pytest.approx(4.2)
+
+
+def test_rate_limit_error_is_inconclusive_instead_of_agentic_failure():
+    trace = ProbeTrace(
+        inconclusive_stage="rate_limit",
+        runtime_error=ProbeInconclusive("rate_limit", "Rate limit ativo; retoma em 20s."),
+    )
+
+    checks, failure_stage, error = evaluate_probe_trace(trace)
+
+    assert failure_stage == "rate_limit"
+    assert checks["connectivity"] == "not_reached"
+    assert checks["first_tool_call"] == "not_reached"
+    assert "Rate limit" in error
+    assert _inconclusive_stage_from_error(RuntimeError("HTTP 429 Too Many Requests")) == "rate_limit"
+
+
+def test_rate_limit_after_observed_missing_second_tool_does_not_hide_agentic_failure():
+    trace = ProbeTrace(
+        llm_calls=3,
+        responded_calls=2,
+        tool_calls=[ToolObservation(PROBE_TOOL_A, 1, True)],
+        tool_results=[(PROBE_TOOL_A, 1)],
+        inconclusive_stage="rate_limit",
+        runtime_error=ProbeInconclusive("rate_limit", "Rate limit ativo; retoma em 20s."),
+    )
+
+    checks, failure_stage, error = evaluate_probe_trace(trace)
+
+    assert failure_stage == "missing_second_tool_call"
+    assert checks["continuation_after_tool_result"] == "passed"
+    assert checks["second_tool_call"] == "failed"
+    assert "Rate limit" in error
+
+
+@pytest.mark.asyncio
+async def test_battery_paces_rounds_and_does_not_penalize_inconclusive_rate_limit():
+    class FakeHarness:
+        async def run_once(self, _provider, round_number):
+            if round_number >= 4:
+                return {
+                    "round": round_number,
+                    "ok": False,
+                    "inconclusive": True,
+                    "checks": {name: "not_reached" for name in (
+                        "connectivity",
+                        "first_tool_call",
+                        "valid_arguments",
+                        "continuation_after_tool_result",
+                        "second_tool_call",
+                        "terminal_response",
+                    )},
+                    "llm_calls": 0,
+                    "duration_ms": 1,
+                    "tokens": None,
+                    "failure_stage": "rate_limit",
+                    "error": "Rate limit ativo.",
+                }
+            return {
+                "round": round_number,
+                "ok": True,
+                "inconclusive": False,
+                "checks": {name: "passed" for name in (
+                    "connectivity",
+                    "first_tool_call",
+                    "valid_arguments",
+                    "continuation_after_tool_result",
+                    "second_tool_call",
+                    "terminal_response",
+                )},
+                "llm_calls": 3,
+                "duration_ms": 1,
+                "tokens": None,
+                "failure_stage": None,
+                "error": None,
+            }
+
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    provider = SimpleNamespace(id=1, name="Provider", model="openrouter/example/model")
+    service = AGYProviderProbeService(
+        FakeHarness(),
+        interval_resolver=lambda _model: 2.5,
+        sleeper=fake_sleep,
+    )
+
+    result = await service.run(provider, 5)
+
+    assert sleeps == [2.5, 2.5, 2.5, 2.5]
+    assert result["classification"] == "inconclusive"
+    assert result["successes"] == 3
+    assert result["failures"] == 0
+    assert result["inconclusive_rounds"] == 2
+    assert result["request_interval_ms"] == 2500

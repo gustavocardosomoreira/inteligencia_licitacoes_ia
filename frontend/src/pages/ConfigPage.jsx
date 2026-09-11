@@ -50,6 +50,7 @@ const AGY_PROBE_CHECKS = [
 const AGY_PROBE_CLASSIFICATIONS = {
   compatible: { label: 'Compatível', tone: 'success' },
   unstable: { label: 'Instável', tone: 'warning' },
+  inconclusive: { label: 'Inconclusivo', tone: 'warning' },
   incompatible: { label: 'Incompatível', tone: 'danger' },
 };
 
@@ -62,6 +63,8 @@ const AGY_PROBE_FAILURE_LABELS = {
   incorrect_order: 'Ordem incorreta',
   non_termination: 'Loop sem término',
   incorrect_terminal_response: 'Terminal incorreto',
+  rate_limit: 'Rate limit',
+  circuit_breaker: 'Circuit breaker',
 };
 
 const numberFormatter = new Intl.NumberFormat('pt-BR');
@@ -157,7 +160,7 @@ function AGYProbeResult({ state }) {
     return (
       <div className="config-probe-loading" role="status">
         <RefreshCw size={14} aria-hidden="true" />
-        Executando {state.rounds === 5 ? 'bateria de 5 rodadas' : 'probe rápido'}…
+        Executando {state.rounds === 5 ? 'bateria de 5 rodadas com espaçamento seguro' : 'probe rápido'}…
       </div>
     );
   }
@@ -180,8 +183,14 @@ function AGYProbeResult({ state }) {
             {classification.label}
           </span>
           <strong>{result.score}</strong>
+          {result.inconclusive_rounds > 0 && (
+            <span>{result.inconclusive_rounds} {result.inconclusive_rounds === 1 ? 'inconclusiva' : 'inconclusivas'}</span>
+          )}
           <span>{result.llm_calls} chamadas LLM</span>
           <span>{formatProbeDuration(result.duration_ms)}</span>
+          {result.request_interval_ms > 0 && (
+            <span>intervalo ≥ {formatProbeDuration(result.request_interval_ms)}</span>
+          )}
           <span>
             {result.tokens?.total_tokens != null
               ? `${numberFormatter.format(result.tokens.total_tokens)} tokens`
@@ -203,7 +212,7 @@ function AGYProbeResult({ state }) {
 
       <div className="config-probe-rounds">
         {result.rounds.map((round) => (
-          <div className={`config-probe-round ${round.ok ? 'is-ok' : 'is-failed'}`} key={round.round}>
+          <div className={`config-probe-round ${round.ok ? 'is-ok' : round.inconclusive ? 'is-inconclusive' : 'is-failed'}`} key={round.round}>
             <div className="config-probe-round-head">
               <strong>Rodada {round.round}</strong>
               <span>{round.llm_calls} chamadas · {formatProbeDuration(round.duration_ms)}</span>
@@ -221,7 +230,7 @@ function AGYProbeResult({ state }) {
               ))}
             </div>
             {!round.ok && (
-              <div className="config-probe-failure">
+              <div className={`config-probe-failure ${round.inconclusive ? 'is-inconclusive' : ''}`}>
                 <strong>{AGY_PROBE_FAILURE_LABELS[round.failure_stage] || 'Falha'}</strong>
                 {round.error && <span>{round.error}</span>}
               </div>
@@ -1076,7 +1085,7 @@ export function ConfigPage() {
                             <div className="config-agy-probe-head">
                               <div>
                                 <div className="config-detail-heading"><Activity size={14} aria-hidden="true" /> Compatibilidade AGY</div>
-                                <p>Valida o loop real com este provider isolado, sem fallback e sem persistir dados de workspace.</p>
+                                <p>Valida o loop real com este provider isolado, sem fallback e sem persistir dados de workspace. As chamadas são espaçadas conforme o limite de RPM.</p>
                               </div>
                               <div className="config-agy-probe-actions">
                                 <button

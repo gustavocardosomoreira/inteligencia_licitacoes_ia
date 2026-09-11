@@ -141,8 +141,15 @@ def test_agy_provider_probe_http_seam_uses_selected_provider_and_replaceable_har
                 "error": None,
             }
 
+    async def no_sleep(_seconds):
+        return None
+
     harness = FakeHarness()
-    app.dependency_overrides[get_agy_provider_probe_service] = lambda: AGYProviderProbeService(harness)
+    app.dependency_overrides[get_agy_provider_probe_service] = lambda: AGYProviderProbeService(
+        harness,
+        interval_resolver=lambda _model: 0.0,
+        sleeper=no_sleep,
+    )
     try:
         response = client.post(
             f"/api/config/llm/{provider.id}/agy-probe",
