@@ -54,16 +54,16 @@ export function WorkspacePage() {
   }
 
   return (
-    <div data-testid="workspace-shell" style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '6px 12px 8px 12px', boxSizing: 'border-box' }}>
+    <div data-testid="workspace-shell" className="workspace-shell">
       {/* Top Streamlined Bar */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '34px', minHeight: '34px', marginBottom: '6px', paddingBottom: '4px', borderBottom: '1px solid var(--color-border)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+      <div className="workspace-toolbar">
+        <div className="workspace-heading-row">
           <button onClick={() => setActiveTab('home')} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '3px 8px', fontSize: '11px' }}>
             <ArrowLeft size={12} /> Voltar
           </button>
 
-          <div style={{ minWidth: 0 }}>
-            <h2 style={{ fontSize: '13px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <div className="workspace-title-wrap">
+            <h2 className="workspace-title">
               {currentWorkspace.descricao_necessidade}
             </h2>
           </div>
@@ -73,10 +73,10 @@ export function WorkspacePage() {
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+        <div className="workspace-actions">
           {/* Visual Layout Selector */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '2px', backgroundColor: 'rgba(255, 255, 255, 0.05)', padding: '2px 4px', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
-            <span style={{ fontSize: '10px', fontWeight: '600', color: 'var(--color-text-muted)', paddingRight: '2px' }}>Layout:</span>
+          <div className="workspace-layout-selector">
+            <span className="workspace-layout-label">Layout:</span>
             <button
               onClick={() => setLayoutMode('idea4')}
               className={`codex-pill-btn ${layoutMode === 'idea4' ? '' : 'codex-pill-btn-secondary'}`}
@@ -149,13 +149,13 @@ export function WorkspacePage() {
       </div>
 
       {/* Main Content Layout (Criteria Sidebar + Workspace Queue) */}
-      <div style={{ display: 'flex', gap: '10px', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      <div className="workspace-main">
 
         {/* Left: Criteria Panel (Collapsible) */}
         {!isPanelsCollapsed && <CriteriaPanel />}
 
         {/* Right: Batch Controls + Candidate Queue (Full vertical space) */}
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+        <div className="workspace-content">
           <BatchControls />
           <CandidateQueue />
         </div>

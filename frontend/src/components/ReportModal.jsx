@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 
 export function ReportModal() {
   const {
@@ -17,6 +18,8 @@ export function ReportModal() {
   const [metricaRef, setMetricaRef] = useState('mediana');
   const [observacoes, setObservacoes] = useState('');
   const [isExporting, setIsExporting] = useState(false);
+  const handleClose = useCallback(() => setReportModalOpen(false), [setReportModalOpen]);
+  const dialogRef = useDialogFocusTrap(isReportModalOpen, handleClose);
 
   // Exclusions are a reversible user decision. Machine triage remains
   // advisory and must not silently remove candidates from the default sample.
@@ -69,27 +72,35 @@ export function ReportModal() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col border border-slate-100 overflow-hidden text-slate-800">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto report-modal-overlay">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col border border-slate-100 overflow-hidden text-slate-800 report-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="report-modal-title"
+        tabIndex={-1}
+      >
         
         {/* Modal Header */}
-        <div className="bg-slate-900 text-white p-6 flex justify-between items-center shrink-0" style={{ fontFamily: "'Raleway', sans-serif" }}>
+        <div className="bg-slate-900 text-white p-6 flex justify-between items-center shrink-0 report-modal-header" style={{ fontFamily: "'Raleway', sans-serif" }}>
           <div>
             <div className="flex items-center space-x-2">
-              <h2 className="text-xl font-bold tracking-tight">Relatório de Fechamento & Pesquisa de Mercado</h2>
+              <h2 id="report-modal-title" className="text-xl font-bold tracking-tight">Relatório de Fechamento & Pesquisa de Mercado</h2>
             </div>
             <p className="text-slate-400 text-xs mt-1">Consolidação Estatística (Art. 23 da Lei 14.133/2021) e Parecer Auditável</p>
           </div>
           <button
-            onClick={() => setReportModalOpen(false)}
-            className="text-slate-400 hover:text-white text-2xl font-semibold leading-none p-1 rounded-lg hover:bg-slate-800 transition-colors"
+            onClick={handleClose}
+            aria-label="Fechar relatório"
+            className="text-slate-400 hover:text-white text-2xl font-semibold leading-none p-1 rounded-lg hover:bg-slate-800 transition-colors report-modal-close"
           >
             &times;
           </button>
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 overflow-y-auto space-y-6" style={{ fontFamily: "'Raleway', sans-serif" }}>
+        <div className="p-6 overflow-y-auto space-y-6 report-modal-body" style={{ fontFamily: "'Raleway', sans-serif" }}>
           
           {/* Quadro Sintético de Estatísticas Art. 23 */}
           <div>
@@ -102,7 +113,7 @@ export function ReportModal() {
                 Calculando estatísticas e sintetizando dados da amostra...
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 report-stats-grid">
                 <div className="bg-teal-50 border border-teal-200 rounded-xl p-3 text-center">
                   <div className="text-xs text-teal-700 font-semibold uppercase">Amostras Válidas</div>
                   <div className="text-2xl font-black text-teal-900 mt-1">{stats.quantidade_amostras}</div>
@@ -132,9 +143,9 @@ export function ReportModal() {
             )}
 
             {/* Seleção de Métrica de Referência */}
-            <div className="mt-4 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="mt-4 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 report-metric-row">
               <span className="text-xs font-bold text-slate-700 uppercase">Preço de Referência Escolhido:</span>
-              <div className="flex items-center gap-4 text-xs font-medium">
+              <div className="flex items-center gap-4 text-xs font-medium report-metric-options">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="radio"
@@ -164,7 +175,7 @@ export function ReportModal() {
 
           {/* Seleção Dinâmica de Candidatos */}
           <div>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center justify-between mb-2 report-sample-heading">
               <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
                 <span>📋</span> Candidatos para a Amostragem ({selectedIds.length}/{candidates?.length || 0})
               </h3>
@@ -176,7 +187,7 @@ export function ReportModal() {
               </button>
             </div>
 
-            <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-slate-50/50">
+            <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-slate-50/50 report-candidate-list">
               {candidates && candidates.length > 0 ? (
                 candidates.map(cand => {
                   const isChecked = selectedIds.includes(cand.id);
@@ -187,11 +198,11 @@ export function ReportModal() {
                   return (
                     <label
                       key={cand.id}
-                      className={`flex items-center justify-between p-3 hover:bg-slate-100/80 cursor-pointer transition-colors text-xs ${
+                      className={`flex items-center justify-between p-3 hover:bg-slate-100/80 cursor-pointer transition-colors text-xs report-candidate-row ${
                         isChecked ? 'bg-teal-50/40' : 'opacity-75'
                       }`}
                     >
-                      <div className="flex items-center gap-3 pr-2 min-w-0">
+                      <div className="flex items-center gap-3 pr-2 min-w-0 report-candidate-copy">
                         <input
                           type="checkbox"
                           checked={isChecked}
@@ -208,7 +219,7 @@ export function ReportModal() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex items-center gap-3 shrink-0 report-candidate-meta">
                         <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
                           isExcluded
                             ? 'bg-amber-100 text-amber-800'
@@ -276,15 +287,15 @@ export function ReportModal() {
         </div>
 
         {/* Modal Footer / Download Actions */}
-        <div className="bg-slate-50 p-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="bg-slate-50 p-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0 report-modal-footer">
           <button
-            onClick={() => setReportModalOpen(false)}
+            onClick={handleClose}
             className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 rounded-xl transition-colors"
           >
             Cancelar
           </button>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 report-modal-actions">
             <button
               disabled={isExporting || selectedIds.length === 0}
               onClick={() => handleExport('json')}

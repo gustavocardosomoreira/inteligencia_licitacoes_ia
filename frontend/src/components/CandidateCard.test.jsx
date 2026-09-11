@@ -64,6 +64,17 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     unmount();
   });
 
+  it('provides an explicit keyboard-accessible control to expand candidate items', () => {
+    render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
+
+    const expandButton = screen.getByRole('button', { name: 'Ver itens' });
+    expect(expandButton.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(expandButton);
+
+    expect(screen.getByText(/Camiseta Algodão/i)).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Recolher itens' }).getAttribute('aria-expanded')).toBe('true');
+  });
+
   it('should render Candidate B unique items when card is clicked', () => {
     const { unmount } = render(<CandidateCard candidate={dummyCandidateB} isHighlighted={false} variant="B" />);
     const cardContainer = screen.getByTestId('single-card-container');
