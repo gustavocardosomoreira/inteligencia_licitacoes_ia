@@ -62,6 +62,14 @@ Este arquivo não substitui:
 - **PENDENTE** — validar em protótipo os rótulos, o default e a apresentação responsiva de envio imediato versus enfileirado. Recomendação atual: envio normal entra na fila durante trabalho ativo; “interromper e enviar agora” fica como ação secundária explícita. Tracker: #94.
 - **PENDENTE** — prototipar os estados chat focal, chat acoplado e conteúdo focal em desktop e mobile antes de fixar a composição visual da #94; a conversa e o estado de turno devem permanecer os mesmos ao trocar de apresentação.
 
+### Continuidade arquitetural da #94
+
+- **DECIDIDO** — `docs/architecture/deep_analysis_investigation.md` é o documento-pai obrigatório da #94. A regra central recuperada do grill é: **a Investigation é question-centric; a profundidade pode ser candidate-centric**. Uma implementação que parta apenas da engineering spec/tickets e não carregue ativamente esse documento está fora do processo decidido.
+- **DECIDIDO** — o continuum adaptativo inclui leitura focal, filho focado, filho longo/retomável, varredura ampla em batches, fan-out limitado quando a decomposição compensa e síntese/verificação. Trabalho amplo não implica um agente por candidato.
+- **DECIDIDO** — ReSum, DeerFlow, Hermes e Step-DeepResearch são precedentes concretos com graus diferentes de reuso; AGY continua o único orquestrador inicial. Reuso de código preserva avisos/licença; reuso conceitual é creditado; uma adaptação materialmente diferente recebe identidade própria em vez de manter indevidamente o nome do método original.
+- **DECIDIDO** — um filho pode registrar um Finding por operação restrita/auditada da capability quando os invariantes de evidência/proveniência são satisfeitos, sem ratificação ritual do Maestro. Isso não dá autoridade genérica de escrita ao filho nem permite contornar o Research Ledger dono.
+- **DECIDIDO** — Findings preservam proveniência externa e investigativa, podem ser contestados/superados sem reescrever o histórico e não desaparecem ao arquivar a Investigation. Hipóteses provisórias permanecem ligadas à Investigation e não vazam por padrão para conversas não relacionadas.
+
 ### Research Referential, Dossier e conhecimento
 
 - **DECIDIDO** — o Research Referential representa o entendimento confirmado da necessidade: objeto, requisitos, objetivo, preocupações, hipóteses e perguntas abertas. Uma mudança material confirmada cria uma revisão sucessora imutável.

@@ -1,5 +1,13 @@
 # Deep Research for Procurement Benchmarking (Art. 23 Lei 14.133/2021)
 
+> **Status: historical research input, not current architecture.** This early note
+> predates the accepted #94 Investigation architecture. Its framework observations may
+> still be useful, but its DR-Tulu-first integration proposal, fixed tier language,
+> workflow prescriptions, and legal/compliance claims do not override
+> `docs/architecture/deep_analysis_investigation.md`, accepted ADRs, or current
+> capability evidence rules. For the current harness comparison, use
+> `docs/research/2026-09-12-long-research-harness-architecture-comparison.md`.
+
 ## 1. Architectural Comparison Matrix
 
 | Framework | Modularity | MCP Compatibility | Model Agnosticism | Integration Effort | Key Strength |

@@ -32,6 +32,10 @@ specialized trajectories may occasionally examine the same candidate.
    - The Maestro selects bounded document retrieval, a resumed trajectory, a new
      candidate-focused trajectory, or controlled cross-candidate fan-out according
      to the question, uncertainty, context risk, and policy limits.
+   - The Investigation is question-centric while depth may be candidate-centric.
+     Cross-candidate breadth may use batched/tool work inside one trajectory; fan-out
+     is bounded and used only when independence, parallelism, specialization, or
+     context isolation justifies it.
 
 3. **Durable Investigation, replaceable trajectories**
    - The durable line of work is an Investigation centered on a question or
@@ -47,8 +51,10 @@ specialized trajectories may occasionally examine the same candidate.
 4. **Application-owned truth**
    - Child conversations, checkpoints, and final text do not own case truth.
    - Children use bounded document/evidence tools and propose source-located claims.
-     Deterministic verification and the active research capability's domain operations
-     admit durable evidence and findings.
+     A child may invoke a restricted audited capability operation that performs
+     deterministic/source-aware admission; it does not need a ceremonial parent
+     approval, but it cannot bypass the owning capability or obtain generic write
+     authority.
    - The Candidate Dossier and Focus Packet provide consistent focused context; they
      are not child-owned stores.
 
@@ -67,6 +73,10 @@ specialized trajectories may occasionally examine the same candidate.
    - Strategy choice remains empirically comparable through safe provider-neutral
      execution metadata; evaluation telemetry is not research evidence or private
      reasoning.
+   - ReSum, DeerFlow, Hermes and Step-DeepResearch are behavioral/code precedents,
+     not additional production orchestrators. Direct reuse must preserve upstream
+     notices/licenses; materially changed methods receive their own strategy identity
+     rather than borrowing an upstream name.
 
 The complete behavior and ownership model is defined in
 [`deep_analysis_investigation.md`](../architecture/deep_analysis_investigation.md).

@@ -8,9 +8,15 @@
 
 `product E2E`: [`deep_analysis_investigation_e2e_scenarios.md`](deep_analysis_investigation_e2e_scenarios.md)
 
+`status`: `PAUSED — REAUDIT AFTER HIGH-LEVEL RECOVERY ACCEPTANCE`
+
 This is the implementation order derived from the accepted engineering spec. Each
 ticket is a tracer bullet with a coherent product seam; none introduces a second
 top-level orchestrator or a universal Research Engine.
+
+The order below is preserved as the current candidate trail, but it is not execution
+authority until the recovered high-level parent specification has been accepted and
+the engineering spec/tickets have completed the post-recovery consistency pass.
 
 | Order | Issue | Purpose | Depends on |
 | --- | --- | --- | --- |

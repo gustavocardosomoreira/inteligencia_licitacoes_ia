@@ -2,7 +2,7 @@
 
 `date`: `2026-09-12`
 
-`status`: `ENGINEERING SPEC — READY FOR TICKETS`
+`status`: `ENGINEERING SPEC — PAUSED FOR POST-RECOVERY AUDIT`
 
 `tracking`: [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94)
 
@@ -26,6 +26,13 @@ persistence ownership, lifecycle rules, provider mapping, steering, compaction,
 evidence admission and verification. It deliberately does **not** select RAG,
 NotebookLM or another long-research harness as the mandatory execution strategy,
 and it does not invent the future Benchmarking evidence ledger.
+
+> **Authority checkpoint (2026-09-12):** the original high-level planning
+> conversation was recovered after a context-compaction gap and reconciled into
+> `deep_analysis_investigation.md`. Do not start implementation from this engineering
+> spec until the user accepts that recovered parent plan and this document receives
+> one consistency audit against it. Existing medium-level content is preserved as the
+> audit candidate, not discarded or silently treated as current execution authority.
 
 ## 1. Engineering outcome
 
@@ -690,9 +697,14 @@ works.
 - no replacement of the PNCP-like Candidate Browser as the Workspace home;
 - no production/Railway infrastructure mutation as part of engineering planning.
 
-## 22. Definition of ready for implementation
+## 22. Post-recovery readiness gate
 
-#94 is ready to receive implementation tickets when:
+The conditions below were the original readiness gate and remain useful, but the
+post-recovery hold at the top of this document now takes precedence. Before #147 may
+start, this engineering spec and its tickets must also be reconciled once against the
+user-accepted recovered high-level parent specification.
+
+The original gate required:
 
 - the old issues that prescribe mandatory RAG/NotebookLM or one-child-per-candidate
   behavior are marked historical/superseded or downgraded;

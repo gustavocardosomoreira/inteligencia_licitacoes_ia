@@ -15,6 +15,12 @@ investigation, child-agent collaboration, continuity, evidence admission, and us
 steering. It deliberately stops before database schemas, API payloads, prompts,
 provider-specific events, model budgets, and exact visual composition.
 
+**Authority rule:** this is the parent specification for issue #94. Engineering
+specifications, tickets, prompts, and provider adapters must be read through this
+document rather than used to reconstruct the product behavior from implementation
+details. If a lower-level document conflicts with this one, stop and reconcile the
+lower-level document before implementation.
+
 The canonical end-to-end procurement scenarios that pressure-test this behavior are
 recorded in [`deep_analysis_investigation_e2e_scenarios.md`](deep_analysis_investigation_e2e_scenarios.md).
 They are acceptance narratives, not implementation examples.
@@ -32,6 +38,19 @@ It is not a fixed amount of computation and does not guarantee one child agent p
 candidate. The Maestro selects the minimum sufficient strategy and may deepen or
 widen it as evidence and open questions evolve.
 
+The central architectural rule is:
+
+> **The Investigation is question-centric; the depth may be candidate-centric.**
+
+That rule preserves rich, resumable candidate work without turning every candidate
+into a permanent agent or forcing cross-candidate questions through hundreds of
+full deep-analysis sessions.
+
+The product-quality invariant is stronger than any harness choice:
+
+> **No conclusion without traceable evidence is presented as fact; uncertainty,
+> contradiction, and incomplete coverage are never hidden.**
+
 The familiar PNCP-like candidate browser remains the default surface when a
 Workspace is opened or reopened. It remains useful independently of the agent:
 the user can scan cards, expand items, open details and source documents, and
@@ -42,11 +61,11 @@ research artifacts complement this surface rather than replacing it.
 
 | Concept | Meaning and owner | It is not |
 | --- | --- | --- |
-| **Investigation** | Workspace-scoped, capability-aware line of inquiry centered on a question or subproblem. Agent Runtime coordinates its progress, open hypotheses, gaps, trajectory references, and links to durable outcomes. | A universal Research Engine or an evidence store. |
+| **Investigation** | Workspace-owned, capability-aware line of inquiry centered on a question or subproblem. Maestro/Agent Runtime advances it while the Workspace preserves its identity, continuity, trajectory references, and links to durable outcomes. | A universal Research Engine, an evidence store, or a transcript mirror. |
 | **Agent trajectory** | One provider-managed execution and conversational continuity attempt used to advance an Investigation. The Maestro owns topology and may resume or replace it. | Case truth, a permanent agent identity, or necessarily one-per-candidate. |
 | **Investigation checkpoint** | Compact continuation state: mission, progress, decisions, constraints, attempted paths, open questions, important sources, and next steps. | Evidence, a final answer, or private Chain-of-Thought. |
 | **Research Ledger** | Capability-owned canonical evidence, findings, citations, decisions, freshness, and completion state. | Conversation history or a shared generic research lifecycle. |
-| **Research artifact** | Human- and LLM-readable synthesis of an Investigation and its admitted ledger state: question, scope, sources, conclusions, evidence, limitations, and open questions. | A second source of truth or an unverified transcript dump. |
+| **Research artifact** | On-demand/reconstructible human- and LLM-readable synthesis of an Investigation and its admitted ledger state: question, scope, sources, conclusions, evidence, limitations, and open questions. | A mandatory pipeline stage, a second source of truth, or an unverified transcript dump. |
 | **Candidate Dossier** | Read-only canonical focused projection of candidate facts, documents, research state, decisions, freshness, and relevant confirmed Workspace knowledge. | A separate aggregate or write store. |
 | **Focus Packet** | Bounded context assembled from the Candidate Dossier, current question, active Referential Revision, and relevant admitted knowledge for a Maestro or child trajectory. | All Workspace data or the child's complete lifetime history. |
 
@@ -55,6 +74,13 @@ cross-candidate question. Candidate focus is an important link, not the identity
 the work itself. This lets the same architecture support both “understand everything
 relevant about candidate @37” and “ask the same warranty question of the six most
 comparable candidates”.
+
+“Live investigation state” is a view, not a requirement to serialize every thought.
+While a child conversation remains healthy, that conversation is the richest working
+state. Efficient continuation is assembled from the healthy trajectory when
+available, the latest checkpoint when needed, admitted Findings/evidence, open
+questions, and current trusted Workspace context. Hypotheses, dead ends, and fog may
+exist in the trajectory/checkpoint without being promoted to case truth.
 
 ## 3. Invocation and adaptive planning
 
@@ -79,6 +105,25 @@ The Maestro plans adaptively:
 4. Deepen only where uncertainty, contradiction, missing evidence, or user intent
    justifies the additional work.
 
+The available execution continuum is deliberately broader than “direct answer vs
+subagent”:
+
+```text
+focused question
+    -> tool/document query
+    -> focused child
+    -> long/resumable focused child
+    -> wide scan in batches
+    -> bounded parallel children when decomposition pays off
+    -> synthesis + verification
+```
+
+Wide work does **not** imply one child per candidate. A narrow question across a
+large candidate set may be answered by batched/tool operations in one trajectory,
+followed by selective deepening only for missing, ambiguous, or contradictory cases.
+Fan-out is adaptive and bounded; use it when independent subproblems, parallel
+latency, specialization, or context isolation justify the coordination cost.
+
 The user never has to choose a harness, agent topology, token budget, or processing
 tier. The interface may explain the strategy in plain language, such as “checking a
 document” or “comparing six candidates”, without exposing provider internals.
@@ -90,6 +135,10 @@ A child may report progress, contradictions, missing information, hypotheses, an
 requests for another perspective back to the Maestro. Initially, only the Maestro
 creates children; a child may recommend another trajectory but does not recursively
 create one.
+
+When a child needs user authority or information, it reports that need to the
+Maestro. The Maestro remains the single interlocutor and decides whether to answer
+from existing state, use another tool/trajectory, or ask the user.
 
 Resuming the same child conversation is preferred while its context remains valid
 and useful. The original history is richer than a summary and should not be discarded
@@ -112,13 +161,24 @@ relies on admitted findings, artifacts, and checkpoints rather than injecting an
 unbounded old transcript. Exact transcript retention and compaction thresholds are
 engineering-policy decisions still to be made.
 
+The Workspace owns the durable Investigation index. A conversation may expose the
+active/idle trajectories that belong to that conversation, but opening an old
+Investigation first opens its Investigation view; it does not silently wake an old
+provider agent. Continuing the work is an explicit Maestro decision to resume,
+fork at the harness level, or create a linked successor. A provider “fork” is a
+context-transport strategy, not a domain concept unless future evals justify
+promoting it.
+
 ## 5. Knowledge, evidence, and completion
 
 Conversation and child output are operational work state, not case truth. A child
-may propose a claim or update, but it cannot directly establish a durable finding,
-change candidate disposition, revise the Research Referential, or promote memory.
-The Maestro integrates the work and application-owned domain operations enforce the
-relevant admission rules.
+may propose a claim and may invoke a **restricted, audited capability operation** to
+register it when that operation can enforce the required source/provenance/admission
+invariants. This does not require a ritual second approval by the Maestro. The child
+never receives generic database authority and still cannot directly revise the
+Research Referential, change candidate disposition, promote memory, or bypass the
+owning capability's rules. The application, not the model hierarchy, is the final
+admission authority.
 
 The evidence path is:
 
@@ -140,14 +200,45 @@ when extraction permits, navigate to a verified file, page, fragment, or OCR/tex
 locator. The UI may use NotebookLM-like markers and hover previews, but must preserve
 the application's own identity, provenance, and verification semantics.
 
+A Research Finding is created when an assertion crosses the boundary from “useful
+for thinking” to something the system intends to rely on: comparison, a material
+answer, a decision, a report, or future reuse. A conversational answer need not
+become a Finding merely because it was useful in the moment.
+
+Finding provenance has two complementary directions:
+
+- **evidentiary provenance** — candidate/source/document/verified fragment (plus
+  page/block/OCR locator when available), which answers why the assertion is
+  supported; and
+- **investigative provenance** — Investigation and, when useful, trajectory,
+  checkpoint/successor lineage, which answers in what work/context the assertion
+  became a Finding and lets the user inspect the originating read-only history.
+
+Findings may be candidate-scoped, cross-candidate, or Workspace/capability-scoped.
+When later evidence or user objection changes the interpretation, preserve the old
+Finding and mark/link it as contested or superseded rather than rewriting history.
+Archiving an Investigation does not delete Findings already admitted to the owning
+Research Ledger.
+
 Unsupported but useful ideas remain visible as hypotheses, open questions, or fog
 inside the Investigation. They do not need to be discarded, but they cannot masquerade
 as admitted evidence. Raw hidden reasoning is neither stored nor displayed.
+
+Provisional hypotheses do not automatically leak into unrelated Maestro
+conversations. Other conversations receive canonical admitted state by default; if
+they explicitly resume the Investigation, they may receive its relevant checkpoint
+and available trajectory history.
 
 An Investigation can remain open or partially answered. A child finishing a turn is
 not completion. Completion requires the relevant verified research state, citations,
 limitations, Referential Revision, and outcome to be durably recorded according to
 the active capability's rules.
+
+Stopping/cancelling a concrete execution does not by itself cancel the Investigation
+or erase useful admitted work. Investigation lifecycle stays intentionally small;
+rich progress belongs to trajectory/checkpoint/activity projections rather than a
+large formal state machine. Short UI titles/status summaries may be derived by a
+cheap model without becoming domain truth.
 
 ## 6. Capability and harness boundaries
 
@@ -175,6 +266,30 @@ harness may be introduced only in one of two compatible forms:
 The product must never expose competing giant answers from independent harnesses.
 The Maestro produces one coherent response, and no adapter may weaken provenance,
 evidence verification, Workspace scope, or capability ownership.
+
+The accepted research precedents are concrete and intentionally asymmetric:
+
+| Reference | Concept reuse | Direct code reuse | Current role for #94 |
+| --- | --- | --- | --- |
+| **ReSum** | Very high | Low-medium | Primary precedent for semantic checkpoint/compaction; do not treat its stack-specific implementation as a tiny plug-in. |
+| **DeerFlow 2.0** | Very high | Medium | Strong precedent for adaptive fan-out, isolated contexts, batching and selective deepening; embedding the whole harness now would risk a competing orchestrator. |
+| **Hermes Agent** | High | Medium | Strong precedent for compression/delegation structures and behavioral tests. |
+| **Step-DeepResearch** | High | Low | Strong precedent for single-trajectory research, reflection/verification and batched wide work without mandatory multi-agent fan-out. |
+
+AGY therefore remains the only initial production orchestrator. The other projects
+inform mechanisms and future adapters; they do not become production dependencies
+until evals show a net gain behind the same application contract. See
+[`2026-09-12-long-research-harness-architecture-comparison.md`](../research/2026-09-12-long-research-harness-architecture-comparison.md)
+and [`deep_research_procurement_benchmarking.md`](../research/deep_research_procurement_benchmarking.md)
+for the underlying comparison.
+
+Reuse must preserve methodological identity. If code is copied/adapted, retain the
+applicable upstream license/copyright/notices and record what was reused. If only a
+method or design idea is borrowed, cite the project/paper in the architecture/research
+record. If adaptation materially changes the original methodology, give the strategy
+its own identity and evaluate it as such instead of continuing to label the result as
+the upstream harness. In the user's shorthand: do not mutate an apple into an orange
+and keep calling it the apple.
 
 Replaceability must be empirically testable. Each Investigation retains safe,
 provider-neutral execution metadata sufficient to compare strategies: selected
@@ -218,6 +333,11 @@ Opening a child shows a related, read-only activity/conversation panel with clea
 parent navigation, candidate/question identity, real status, and an agent list or
 equivalent discoverability mechanism. The main composer still talks to the Maestro,
 which may relay the instruction, replan, or start another trajectory.
+
+Discoverability has two levels: conversation UI may list that conversation's
+trajectories/agents, while the Workspace provides the durable Investigation index.
+This keeps provider agents session-local without making durable research disappear
+when the originating conversation is gone.
 
 Live activity exposes useful summaries, not raw provider payloads or hidden
 Chain-of-Thought. Status and provenance may not rely on color alone, and keyboard,
