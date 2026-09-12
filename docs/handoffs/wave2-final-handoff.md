@@ -8,9 +8,11 @@ This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were 
 
 For current work, read this handoff first and then follow only the canonical references it names. Historical plans, philosophy notes, research records and old unchecked checklists do not define the current implementation order.
 
-The accepted high-level plan for #94 is now captured in:
+The accepted #94 plan is now captured in:
 
-- [`deep_analysis_investigation.md`](../architecture/deep_analysis_investigation.md) — complete high-level behavior and deferred engineering decisions;
+- [`deep_analysis_investigation.md`](../architecture/deep_analysis_investigation.md) — complete high-level behavior;
+- [`deep_analysis_investigation_engineering_spec.md`](../architecture/deep_analysis_investigation_engineering_spec.md) — settled medium-level engineering contract;
+- [`deep_analysis_investigation_tickets.md`](../architecture/deep_analysis_investigation_tickets.md) — executable #147–#151 tracer-bullet order;
 - [ADR-006](../adr/ADR-006-subagent-architecture.md) — adaptive, resumable/replaceable child trajectories under one Maestro;
 - [ADR-016](../adr/ADR-016-workspace-first-adaptive-maestro-interaction.md) — Workspace-first adaptive UX, safe activity and steering;
 - [`maestro_workspace_intelligence.md`](../architecture/maestro_workspace_intelligence.md) — canonical integration with Referential, Dossier, ledgers, HITL and memory;
@@ -21,8 +23,8 @@ Do not reconstruct #94 from the July/August Deep Analysis drafts, the NotebookLM
 
 ## Current repository state
 
-- Last committed `main` / `origin/main` baseline before the current documentation pass: `bd094bb1c7d1689cab4648bae5a3cca4b34624d8`.
-- The local working tree contains the accepted #94 high-level architecture/UX documentation pass; it has not yet been committed or pushed.
+- The accepted #94 high-level architecture/UX pass is committed locally in `345d15d`.
+- The current engineering/audit pass is on `codex/issue-94-engineering-spec`; preserve the untracked raw `prompt agy.txt` reference capture and `.codex-remote-attachments/`.
 - PR #114 integrated Wave 2 into `main`.
 - PR #124 integrated the modular backend refactor (#115-#122).
 - PR #125 fixed the remaining cross-platform CI blocker from #108; #108 is closed.
@@ -52,9 +54,11 @@ Issues already closed after stabilization include #84, #87, #88, #95, #99, #110,
 The post-refactor decision supersedes the earlier sequencing recorded in this handoff:
 
 1. **Candidate Dossier is complete**, with the canonical focused candidate record and bounded projections consumed by `Focus Packet` and `obter_detalhes_candidato` integrated in PR #140.
-2. **#94 is the next feature. Its architectural and UX high-level decisions are complete.** Deep Analysis is an adaptive candidate-investigation intent coordinated through a durable `Investigation`; it may use bounded retrieval, resume an existing child, start a replacement/independent child, or widen across candidates. Maestro remains the sole root and evidence remains application-owned.
-3. **Next, perform the medium-level engineering plan for #94 before implementation.** Resolve persistence seams, lifecycle/state mapping, AGY conversation/trajectory mapping, checkpoint policy, prompts/skills, evidence admission, SSE/steering, responsive prototype, recovery, budgets and tests against the installed SDK and current code. Descend to low-level design only after those seams are verified. The issue is intentionally not labelled `ready-for-agent` yet.
-4. **#97 follows #94 as the final end-to-end Railway DEV validation/cutover test.** It is not a second Deep Analysis implementation issue. RAG, NotebookLM and external long-research harnesses remain replaceable future strategies unless separately selected and validated.
+2. **#94 is the active feature and both high-level and medium-level planning are complete.** Deep Analysis is an adaptive investigation intent coordinated through a durable `Investigation`; Maestro remains the sole root and evidence remains application-owned.
+3. **Implement #94 through #147–#151.** Start with #147. After it establishes the durable Investigation seam, #148 (adaptive child/runtime planning) and #149 (active-turn steering) may proceed in parallel. #150 consumes the resulting Investigation/trajectory projections. #151 is the final consolidated eval/cleanup/handoff ticket.
+4. **#97 follows #151/#94 as the final end-to-end Railway DEV validation/cutover test.** It is not a second Deep Analysis implementation issue. RAG (#62), NotebookLM (#63) and external long-research harnesses remain replaceable future strategies unless separately selected by evals.
+
+Backlog cleanup completed with this planning pass: #64 (old Document Intelligence PRD), #101 (parallel durable intent model) and #132 (ad-hoc investigation map) are superseded by #94; #62/#63/#100 are no longer `ready-for-agent`; old Benchmarking/ETP issues #5–#7 retain product ideas but must be re-specified against the current canonical architecture before implementation.
 
 #108 is complete and closed after PR #125.
 

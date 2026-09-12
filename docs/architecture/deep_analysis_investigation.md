@@ -6,6 +6,8 @@
 
 `tracking`: [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94)
 
+`engineering`: [`deep_analysis_investigation_engineering_spec.md`](deep_analysis_investigation_engineering_spec.md)
+
 This document defines the product and architectural behavior for candidate-focused
 investigation, child-agent collaboration, continuity, evidence admission, and user
 steering. It deliberately stops before database schemas, API payloads, prompts,
@@ -242,20 +244,14 @@ canonical ordering, delete data, or silently change a user decision.
 
 ## 9. Deferred engineering decisions
 
-The following are intentionally not decided by this high-level specification:
+This high-level specification intentionally does not own the implementation details
+below. The medium-level decisions that are now settled are recorded in
+[`deep_analysis_investigation_engineering_spec.md`](deep_analysis_investigation_engineering_spec.md);
+the remaining items stay deliberately empirical or prototype-driven:
 
-- persistence tables, aggregate boundaries, identifiers, lifecycle enums, and API/SSE
-  payloads;
-- exact relationship between provider conversation IDs, turns, Investigations, and
-  trajectory attempts;
-- transcript retention, inactivity policy, context budgets, compaction triggers, and
-  checkpoint versioning;
-- model routing, role hints, skills, prompts, parallelism, cancellation, retry, cost,
-  and rate limits;
 - the first Benchmarking ledger schema and coverage/completion policy;
 - exact citation-locator fallback order for native text, OCR, page images, and archive
   members;
-- precise immediate-versus-queued semantics at each safe boundary;
 - desktop/mobile wireframes, labels, dimensions, animations, and notification rules;
 - whether and when a specialized external research harness outperforms the initial
   AGY strategy, including the exact metrics and eval datasets used to decide.

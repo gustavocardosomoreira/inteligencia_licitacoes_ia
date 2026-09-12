@@ -1,0 +1,695 @@
+# Deep Analysis / Investigation engineering specification
+
+`date`: `2026-09-12`
+
+`status`: `ENGINEERING SPEC — READY FOR TICKETS`
+
+`tracking`: [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94)
+
+`high-level`: [`deep_analysis_investigation.md`](deep_analysis_investigation.md)
+
+`decisions`: [ADR-001](../adr/ADR-001-agent-platform-boundary.md),
+[ADR-005](../adr/ADR-005-deep-module-extraction-evidence-verification.md),
+[ADR-006](../adr/ADR-006-subagent-architecture.md),
+[ADR-007](../adr/ADR-007-hitl-aggregation-strategy.md),
+[ADR-008](../adr/ADR-008-ler-documento-strategy-dispatch.md),
+[ADR-010](../adr/ADR-010-revisioned-workspace-research-referential.md),
+[ADR-011](../adr/ADR-011-directory-focus-packet-context-assembly.md),
+[ADR-014](../adr/ADR-014-modular-backend-and-incremental-extraction.md),
+[ADR-015](../adr/ADR-015-workspace-knowledge-capture-and-memory-promotion.md), and
+[ADR-016](../adr/ADR-016-workspace-first-adaptive-maestro-interaction.md).
+
+This document translates the accepted product behavior into implementation seams,
+persistence ownership, lifecycle rules, provider mapping, steering, compaction,
+evidence admission and verification. It deliberately does **not** select RAG,
+NotebookLM or another long-research harness as the mandatory execution strategy,
+and it does not invent the future Benchmarking evidence ledger.
+
+## 1. Engineering outcome
+
+Implement `Investigation` as a Workspace-owned application module above the existing
+conversation/turn runtime. The module gives the Maestro durable continuity for a
+question while leaving three existing owners intact:
+
+- `WorkspaceConversation` owns the Maestro conversation and AGY storage identity;
+- `WorkspaceTurn` plus `WorkspaceTurnActivity` own execution lifecycle and the safe
+  live/activity projection;
+- capability modules own admitted evidence, findings, decisions and report state.
+
+`Investigation` therefore persists **why the work exists and how to resume it**. It
+does not persist a second transcript, a second evidence ledger, or a second agent
+runtime.
+
+The existing AGY `WorkspaceAgentRuntime` remains the initial harness behind
+`AgentProtocol`. The current static “Deep Analysis means start exactly one fixed
+child” behavior is a migration constraint, not the target architecture.
+
+## 2. Existing seams to reuse
+
+The implementation must deepen existing seams rather than layering replacements.
+
+| Existing seam | Reuse in #94 | Required change |
+| --- | --- | --- |
+| `WorkspaceConversation` | Durable Maestro conversation, SDK conversation ID and storage path | No ownership change |
+| conversation lease | Prevent concurrent root turns in the same conversation | Keep; steering must not acquire a second lease |
+| `WorkspaceTurn` | Durable root/child execution envelope | Add Investigation linkage through the Investigation module, not by making turns own research |
+| `WorkspaceTurnActivity` / `TurnActivityService` | Safe ordered UI/audit activity | Extend only with application-owned Investigation/trajectory references where needed |
+| `WorkspaceAgentRuntime` | AGY orchestration, tool loop, public trajectory hooks and provider persistence | Replace fixed Deep Analysis routing with adaptive Investigation planning and resumable/successor trajectory handling |
+| Candidate Dossier / Focus Packet | Bounded trusted candidate context | Add Investigation question/checkpoint context at runtime; do not duplicate Dossier assembly |
+| `ler_documento` | Bounded document retrieval strategy seam | Keep `full_context` as the only currently implemented strategy; future strategies remain adapters |
+| Price Research cases | Verified Price Observations and revisioned comparability/report state | Child work may invoke these domain operations, but may not bypass their admission rules |
+| HITL / `TurnControl` | Blocking Research Decision Requests and resumption of one live turn | Keep distinct from ordinary steering messages |
+| frontend `MaestroRuntimeAdapter` | conversation hydration, SSE, cancellation, activity and Deep Analysis-as-chat | Add durable active-turn steering and Investigation projections |
+| `ReasoningAccordion` | verified child trajectory activity and inspection entry point | Evolve into safe trajectory inspection; never render raw provider payloads/CoT |
+
+Deletion test: if the Investigation module disappeared, callers would have to
+reimplement cross-conversation continuity, revision binding, trajectory successor
+logic, checkpoint policy, conversation-deletion survival and artifact assembly.
+That is sufficient depth to justify the seam.
+
+## 3. Persistence ownership
+
+### 3.1 `WorkspaceInvestigation`
+
+Create one durable Workspace-owned record with at least:
+
+- application-owned UUID;
+- `workspace_id`;
+- immutable `referential_revision` captured when the Investigation starts, when a
+  confirmed revision exists;
+- primary capability at initiation (`pesquisa_precos`, future `benchmarking`, or a
+  capability-neutral/ad-hoc value when no ledger admission is requested yet);
+- original question/mission;
+- origin (`user_chat`, `candidate_action`, `maestro_autonomous`);
+- minimal lifecycle: `open`, `completed`, `cancelled`, `superseded`;
+- optional predecessor/successor Investigation link;
+- safe one-line `summary_line` for list/navigation UX;
+- timestamps and an optional completion reason.
+
+Do **not** mirror execution states such as `running`, `awaiting_input`, `failed` or
+`stopped` on this record. Those belong to turns/trajectories. An Investigation can
+remain open after a child failure, a cancelled turn, a closed browser or a pause of
+weeks.
+
+A material Research Referential revision never mutates the Investigation's revision
+in place. Work that must continue under the successor revision opens a successor
+Investigation linked to the historical one. Existing admitted outcomes remain
+reproducible under the revision that governed them.
+
+### 3.2 Candidate links
+
+Use a small association owned by the Investigation module to relate an Investigation
+to zero, one or many Workspace candidates. Candidate-free Investigations are valid
+for ad-hoc normative questions or Workspace-wide concerns. A candidate link is
+navigation/scope metadata; it does not transfer candidate ownership to the module.
+
+Document/item references may appear in the Investigation's bounded scope metadata,
+but must use canonical Dossier/Procurement/Price Research identities. Do not create
+a second document or item registry.
+
+### 3.3 Trajectory links
+
+Persist application-owned `InvestigationTrajectory` links independently from
+`WorkspaceTurn`. Each link records:
+
+- its Investigation;
+- the application trajectory identifier used in safe activity;
+- candidate focus when applicable;
+- purpose/role hint as descriptive metadata (for example investigate, verify,
+  critique or independent review), not as a rigid agent class;
+- the originating Maestro conversation and relevant root/child turn identifiers
+  while they still exist;
+- an internal opaque provider trajectory reference only when required for resume;
+- predecessor/successor relation and the reason for replacement;
+- whether direct provider resumption is currently available, checkpoint-only, or no
+  longer available;
+- first/last activity timestamps and safe evaluation metadata.
+
+The Investigation link survives deletion of the owning `WorkspaceConversation`.
+Conversation/turn foreign keys therefore use nullable/`SET NULL` semantics rather
+than cascading the Investigation record away. Provider-private identifiers never
+become public IDs.
+
+`WorkspaceTurn` remains the execution/audit record for concrete runs. Do not move
+turn status, activity sequencing or lease ownership into the Investigation tables.
+
+### 3.4 Semantic checkpoints
+
+Persist immutable `InvestigationCheckpoint` records. A checkpoint belongs to an
+Investigation and may point to the trajectory/conversation/turn that produced it,
+but those source references are nullable so the checkpoint survives deletion.
+
+The versioned payload contains only continuation-safe state:
+
+- mission/question and current scope;
+- current progress;
+- explicit decisions/constraints;
+- attempted paths worth not repeating;
+- open hypotheses and questions, clearly marked as unverified where applicable;
+- important canonical source references;
+- admitted Finding/evidence references already established;
+- next recommended steps;
+- known limitations.
+
+It does not contain hidden Chain-of-Thought, raw provider transcript dumps, secrets
+or unverified text presented as fact.
+
+Checkpoint reasons are operational metadata such as context pressure, explicit user
+request, trajectory replacement, conversation deletion, provider unavailability or
+handoff. The payload schema is versioned; checkpoints are not edited in place.
+
+### 3.5 No Research Artifact table in the first implementation
+
+`ResearchArtifact` is generated from the Investigation plus current admitted ledger
+state and provenance. It is not a second truth store. An implementation may later
+cache the projection only after measurement, keyed by Investigation/checkpoint and
+ledger/revision versions; the initial #94 implementation renders it on demand.
+
+## 4. Investigation module interface
+
+Create one application module, expected under `backend/app/investigation/`, with a
+small scoped interface. Names may follow repository conventions, but callers should
+need roughly these cases rather than a generic repository bag:
+
+```python
+class InvestigationCases:
+    def start(self, db, context, request) -> InvestigationSnapshot: ...
+    def get(self, db, context, workspace_id, investigation_id) -> InvestigationSnapshot: ...
+    def list_for_workspace(self, db, context, workspace_id, query) -> list[InvestigationSnapshot]: ...
+    def prepare_trajectory(self, db, context, request) -> TrajectoryPlan: ...
+    def checkpoint(self, db, context, request) -> InvestigationCheckpointView: ...
+    def finish(self, db, context, request) -> InvestigationSnapshot: ...
+    def research_artifact(self, db, context, workspace_id, investigation_id) -> ResearchArtifact: ...
+```
+
+`prepare_trajectory` hides candidate/Dossier context selection, prior trajectory
+availability, checkpoint selection, revision validation and successor bookkeeping.
+The Agent Runtime receives a ready bounded `TrajectoryPlan`; it must not reconstruct
+Investigation policy from database rows.
+
+Ordinary user steering remains a turn/runtime operation and is deliberately not a
+method on the Investigation aggregate. The steering record may reference an
+Investigation for attribution, but steering targets the active Maestro turn.
+
+All cases use the server-created `ExecutionContext` and revalidate Workspace scope.
+No network/model wait holds an ORM transaction open.
+
+## 5. Invocation, idempotency and revision binding
+
+### User paths
+
+- normal chat can open or continue an Investigation;
+- `@candidate` supplies explicit candidate scope to the visible user message;
+- the candidate **Deep analysis** action requires a question and submits the same
+  logical Maestro message/intent as chat;
+- an ad-hoc question may start candidate-free and acquire candidate/source links as
+  the investigation evolves.
+
+Button and chat paths must share one idempotent application command. A retry with the
+same idempotency key does not create a duplicate Investigation or duplicate visible
+user message.
+
+### Maestro paths
+
+The Maestro may autonomously start an Investigation while pursuing the confirmed
+Workspace objective. The action is visible in safe activity and receives the same
+revision/capability binding as user-started work.
+
+### Referential changes
+
+Before every new trajectory or capability admission, revalidate the Investigation's
+referential revision against the Workspace state. If a material successor revision is
+now active, do not silently reinterpret the old Investigation. The Maestro may:
+
+1. finish the old Investigation as historical if its question was resolved under the
+   old revision; or
+2. open a successor Investigation under the new revision, seeded from admissible
+   prior outcomes and a checkpoint.
+
+Changing active capability alone does not create a new Referential Revision and does
+not convert evidence between ledgers.
+
+## 6. Adaptive planning and trajectory policy
+
+Deep Analysis does not call a fixed `deep-document-analysis` path first. The Maestro
+receives a small strategy vocabulary and chooses the minimum sufficient action:
+
+1. answer from already-admitted/cached state when the question is already resolved;
+2. perform one bounded Dossier/document read for a narrow question;
+3. resume a useful existing trajectory when the provider can do so safely;
+4. start a successor/focused trajectory when context is unavailable, stale, polluted
+   or materially different;
+5. start an independent verifier/critic when a second perspective is justified;
+6. use bounded fan-out when the natural unit of work is “ask this question across
+   several candidates”; or
+7. invoke a compatible future research strategy through the harness seam.
+
+The current `_DeepAnalysisInference` behavior that forces `START_SUBAGENT` on the
+first decision must be removed. The current guard that hard-limits the parent to one
+child launch per turn becomes a configurable Investigation execution policy. Nested
+child creation remains disabled initially; children may recommend another trajectory
+and the Maestro decides.
+
+Budget/concurrency values are operational policy, not domain state. Centralize them
+in an `InvestigationExecutionPolicy` (parallel trajectory limit, fan-out batch size,
+tool/model/time/cost ceilings and retry policy) so evals can change defaults without
+a schema migration. The UI does not expose these knobs to ordinary users.
+
+## 7. Focus Packet and child context
+
+A new/follow-up child trajectory receives a bounded `TrajectoryPlan` composed from:
+
+- the Investigation question and explicit candidate/document scope;
+- the current canonical Candidate Dossier / Focus Packet;
+- the immutable Investigation Referential Revision;
+- relevant admitted findings/evidence and confirmed Workspace knowledge;
+- the latest semantic checkpoint when continuation requires one;
+- concise “do not redo” information from the checkpoint;
+- a purpose/role hint selected by the Maestro;
+- the capability-specific tool set and constraints.
+
+Do not inject the entire Workspace, every prior transcript or every candidate into a
+child. While an existing provider child conversation is healthy, resume its original
+history instead of replacing it with a summary; the new packet supplies only changed
+trusted context and the new question/instruction.
+
+Role hints are prompt/runtime metadata, not permanent agent species. The Maestro may
+use labels such as investigator, verifier, critic or synthesizer, or a more specific
+plain-language role. Behavior is defined by the mission, capabilities and tools, not
+the label.
+
+## 8. Provider continuation and successor trajectories
+
+The application distinguishes semantic continuity from provider-specific resume.
+
+### Same provider trajectory
+
+Prefer direct resume when the adapter can prove that the original child trajectory
+is resumable and its context remains useful. Keep using the original provider
+history; do not compact solely because another user turn begins.
+
+### Successor trajectory
+
+Create a linked successor when:
+
+- the installed provider cannot address/resume the original child independently;
+- the parent conversation was deleted;
+- provider storage is unavailable;
+- context quality/age makes reuse undesirable;
+- a material referential successor requires fresh work; or
+- the Maestro deliberately requests an independent perspective.
+
+Seed a successor with the latest checkpoint plus current trusted Workspace state and
+admitted evidence. The successor is not presented as the same physical agent; UI may
+show “continuação” / “nova perspectiva” through safe metadata.
+
+The currently pinned `google-antigravity==0.1.8` integration exposes public
+`START_SUBAGENT` launch behavior in this repository but no application-level
+addressable “send message to child trajectory X” operation. #94 must therefore keep
+the resume capability behind the provider adapter and support checkpoint-based
+successors as the reliable fallback instead of depending on private AGY storage
+details.
+
+## 9. Checkpoint and compaction policy
+
+Provider compaction and Investigation checkpointing are related but not identical.
+
+- Provider/harness compaction may preserve its own conversation continuity.
+- The application semantic checkpoint preserves provider-neutral work continuity.
+
+Generate or refresh a semantic checkpoint at meaningful boundaries, not after every
+thought:
+
+- provider/context pressure or a provider compaction boundary;
+- explicit user request to compact/handoff;
+- deliberate trajectory replacement;
+- before deleting a conversation that owns the only resumable trajectory for an
+  open Investigation;
+- recovery from provider/storage unavailability;
+- an explicit long-lived handoff boundary chosen by the runtime.
+
+Extended inactivity alone does not require a background timer in the first version.
+On later resume, policy may decide to create/refresh a checkpoint before continuing.
+
+Checkpoint summarization may use a cheaper configured summarization model. It is a
+bounded transformation, not a free-running agent: no tools, no hidden research, and a
+validated structured output. If summarization fails at a destructive boundary such
+as conversation deletion, create a minimum deterministic checkpoint from the
+Investigation question, safe activity, admitted outcomes and open application state
+so deletion never silently erases all continuation state.
+
+## 10. Evidence proposal and admission
+
+Child output is a proposal, not truth. A trajectory may return:
+
+- proposed claims;
+- canonical source/file references and exact evidence quotes when available;
+- candidate/item scope;
+- uncertainty/limitations;
+- open hypotheses/questions;
+- suggested capability operation.
+
+Admission follows the owning capability.
+
+### Pesquisa de Preços
+
+Use existing scoped Price Research operations. `extrair_tabela_de_precos` may remain
+available only insofar as it crosses the Price Research verification/admission seam
+and produces immutable Price Observations with the active revision and price basis.
+Existing `evidence_quote` and `evidence_locator` semantics remain authoritative.
+
+`salvar_analise` and legacy candidate JSON are working/compatibility analysis state,
+not a Research Ledger and not completion evidence. The new child capability set must
+not treat generic `salvar_analise` as a route to establish findings. Likewise,
+`comparar_candidato` output is advisory unless/until its capability-owned domain
+operation records a revisioned supported assessment.
+
+### Benchmarking
+
+#94 creates no placeholder Benchmarking ledger, dimension schema or fake Research
+Finding store. The Investigation architecture can carry a Benchmarking question and
+operational work, but durable Benchmarking admission becomes available only when the
+Benchmarking capability defines its ledger/coverage contract. Until then, the
+runtime may return a source-aware conversational result/hypothesis while explicitly
+reporting that no Benchmarking finding was admitted.
+
+### Synthetic claims
+
+A synthetic statement such as “four of six comparable references required a
+contractual guarantee” points to the four admitted source/evidence records that
+support the proposition. Artifact/UI markers project the capability's locator and
+quote/page/context metadata. #94 does not invent a competing universal citation
+store.
+
+## 11. Completion semantics
+
+A child final message never completes an Investigation by itself.
+
+The Maestro may mark an Investigation `completed` only after it can render a coherent
+Research Artifact/final response that records:
+
+- the question and scope actually investigated;
+- the governing Referential Revision;
+- admitted outcomes and their owning capability, where durable admission exists;
+- supporting source/evidence references;
+- material limitations and unresolved questions;
+- the completion reason.
+
+An Investigation may remain open after producing useful partial findings. “No
+sufficient evidence found” is a valid supported outcome when the searched scope and
+limitations are recorded; it is not equivalent to child/runtime failure.
+
+## 12. Active-turn steering
+
+### Invariant
+
+The composer remains usable while a Maestro turn is active. A new user message is
+addressed to the Maestro and must not attempt to acquire a second conversation lease.
+
+### Durable steering queue
+
+Add a durable ordered `WorkspaceTurnSteering` record (name may follow conventions)
+owned by the runtime/conversation layer, with:
+
+- workspace, conversation and active root `turn_id`;
+- optional Investigation attribution;
+- durable user-message identity and content;
+- monotonically ordered sequence;
+- idempotency key;
+- requested delivery policy (`auto` initially);
+- resolved delivery mode (`immediate`, `queued`, or promoted to a successor turn);
+- lifecycle timestamps/status.
+
+This is not research evidence and not an HITL checkpoint.
+
+The steering endpoint persists the user message/queue item immediately. The existing
+frontend whole-history save is transitional and must become idempotent with these
+server-owned messages so reload cannot lose or duplicate steering text.
+
+### Safe boundaries
+
+The runtime consumes steering in order at boundaries where it will not split a
+domain mutation or corrupt provider state, including:
+
+- before a new model/harness decision;
+- after a completed tool result;
+- after a child report/trajectory boundary;
+- after resolving a blocking HITL checkpoint;
+- before terminal synthesis/finalization.
+
+`immediate` means apply at the earliest interruptible boundary supported by the
+adapter. `queued` means preserve order until the current non-interruptible provider
+step reaches a safe boundary. If a message arrives after terminal finalization is no
+longer safely interceptable, promote it to the next normal Maestro turn rather than
+discarding it or returning 409.
+
+The initial AGY adapter need not mutate a model response mid-token. Provider-native
+steering may later implement an earlier safe boundary behind the same application
+contract.
+
+### SSE/activity
+
+Public events may report `steering_received`, `steering_applied` and safe queue state
+using application IDs. Do not emit raw provider steering payloads. The root final
+assistant response remains a distinct message from live activity.
+
+## 13. HITL versus steering
+
+Keep the existing ADR-007 distinction:
+
+- ordinary steering is non-blocking user direction;
+- a Research Decision Request/HITL checkpoint is used only when the investigation
+  cannot responsibly proceed without a material user decision.
+
+If a steering message answers the currently active HITL question, route it through
+the existing checkpoint acceptance path rather than creating two conflicting inputs.
+Otherwise queue it normally.
+
+## 14. Conversation deletion and retention
+
+Deleting a conversation may delete its UI chat projection, Workspace turns/activity
+and AGY storage as it does today. It must not delete:
+
+- Investigations;
+- semantic checkpoints;
+- admitted Price Research/Benchmarking outcomes;
+- Research Artifacts as reproducible projections;
+- Candidate Dossier facts;
+- Research Referential revisions;
+- confirmed Workspace memory.
+
+Before deleting an inactive conversation, the Investigation module identifies open
+Investigations whose only resumable trajectory depends on that conversation. For each
+one it persists a current semantic checkpoint (model-produced or deterministic
+fallback), marks the old trajectory checkpoint-only/unavailable, and only then allows
+provider storage cleanup.
+
+Active conversations continue to reject deletion while their lease is held.
+
+Cross-conversation queries use admitted findings/artifacts and Investigation
+snapshots first. They never inject an unlimited transcript from another conversation.
+If an old provider child remains directly resumable, the adapter may reuse it; if
+not, the current Maestro conversation creates a successor trajectory from checkpoint
++ trusted state.
+
+## 15. Failure, retry and cancellation
+
+- A transient provider/tool failure does not fail the Investigation.
+- Retry the same trajectory only when the adapter can do so without replaying a
+  non-idempotent completed operation.
+- Otherwise checkpoint what is known and start a linked successor.
+- Capability admission operations require idempotency keys/source identities so a
+  retry cannot duplicate Price Observations/findings.
+- Cancelling/stopping the active turn stops that execution but leaves the
+  Investigation `open` unless the user explicitly cancels the Investigation itself.
+- An independent verifier failure does not invalidate another trajectory's admitted
+  evidence; reconciliation reports the missing perspective.
+- Provider storage loss is surfaced as a continuation limitation and triggers the
+  checkpoint successor path, never silent restart “from zero”.
+
+## 16. Evaluation and harness observability
+
+Persist safe evaluation metadata on trajectory links or an equivalent application
+projection:
+
+- strategy/harness identifier and version;
+- model identifier when safe/available;
+- bounded target/scope count;
+- major trajectory/tool transitions;
+- steering count and delivery mode;
+- start/end, completion/failure/cancellation;
+- latency and provider-reported usage/cost when available;
+- proposed-claim count and admitted-evidence yield.
+
+This metadata is not case evidence and does not influence the Research Artifact as a
+fact source. It exists so RAG, NotebookLM, AGY-native children and future long-research
+harnesses can be compared empirically instead of promoted by assumption.
+
+## 17. Frontend interaction contract
+
+### Workspace shell
+
+The PNCP-like Candidate Browser remains the default Workspace surface. #94 adds
+Investigation affordances around it rather than replacing it with an agent dashboard.
+
+### During active work
+
+- `ChatComposer` remains editable and sendable while `isRunning` is true;
+- the adapter routes active-turn messages to the steering endpoint instead of opening
+  a competing `/chat/stream` request;
+- the user's message appears immediately with a small delivery state when useful;
+- live activity continues below/alongside the conversation;
+- the terminal assistant message appears when synthesis completes;
+- reversible Maestro view commands may filter/highlight/scroll/open candidates.
+
+The existing 409 overlap rule remains correct for a second **root turn**. It is no
+longer the user-facing behavior for a steering message sent to the already-active
+root turn.
+
+### Child/trajectory inspection
+
+The current child “Inspecionar” action opens a related read-only panel. Its source is
+the application's safe activity/message/checkpoint projection, not raw AGY storage.
+It shows at least:
+
+- Investigation question and candidate/scope;
+- role/purpose label;
+- active/completed/failed/stopped execution state derived from turns;
+- safe parent↔child messages/activity;
+- latest checkpoint/continuation status when relevant;
+- admitted findings/evidence links produced by that work;
+- breadcrumb/back navigation to the Maestro and an agent/trajectory list for
+  discoverability.
+
+The main composer remains addressed to the Maestro even while this panel is open.
+
+### Mobile
+
+Use one principal surface at a time: Candidate Browser, Maestro conversation,
+trajectory inspection, document/evidence or Research Artifact. Preserve a persistent
+back/status route instead of compressing all desktop panes. Exact breakpoints,
+animations and dock dimensions remain prototype decisions.
+
+## 18. Public transport/API shape
+
+Exact Pydantic names may follow current conventions. The implementation needs these
+application capabilities:
+
+- create/list/get an Investigation;
+- fetch a Research Artifact projection;
+- fetch trajectory/inspection projection for an Investigation;
+- submit ordered steering to an active root turn;
+- hydrate pending/applied steering with conversation history/activity;
+- explicitly cancel/finish an Investigation separately from stopping a turn.
+
+Existing chat/stream and activity endpoints remain the execution transport. Do not
+create a second “deep analysis stream”. Candidate-card Deep Analysis continues to
+enter through the ordinary Maestro conversation path.
+
+Every new endpoint uses `ExecutionContext`, Workspace authorization and public
+application identifiers. Provider conversation/trajectory IDs remain internal.
+
+## 19. Tests and eval scenarios
+
+### Module/integration tests
+
+- user chat, `@candidate` and candidate action create the same idempotent Investigation
+  semantics;
+- narrow document question can complete without a child;
+- multi-document task may create a child and links child turns to the Investigation;
+- a healthy trajectory is resumed when the adapter supports it;
+- unavailable/deleted trajectory creates a checkpoint-seeded successor;
+- two trajectories may examine the same candidate for an explicit independent-review
+  reason and remain distinguishable;
+- cross-candidate fan-out stays bounded and reconciles into one Maestro synthesis;
+- Investigation stays open across a stopped/failed turn;
+- Referential successor produces a successor Investigation instead of mutating the
+  old revision;
+- capability switch does not convert Price Research evidence;
+- child generic analysis cannot bypass capability evidence admission;
+- synthetic conclusion cites all supporting admitted sources;
+- conversation deletion preserves Investigation/checkpoint/ledger and removes only
+  conversation-owned state;
+- Research Artifact is reproducible from canonical state and contains explicit
+  limitations/open questions;
+- steering preserves order, survives reload and never opens a second lease;
+- late steering is promoted to a successor normal turn rather than rejected/lost;
+- blocking HITL and non-blocking steering remain distinct;
+- cancellation does not implicitly cancel the Investigation;
+- authorization prevents cross-Workspace Investigation/trajectory access.
+
+### Runtime/contract tests
+
+- packaged AGY public hooks still produce verified application trajectory identity;
+- accepted `START_SUBAGENT` launch that is omitted from the provider step stream still
+  materializes a child link/activity entry;
+- provider-private payloads, hidden CoT, secrets and raw tool arguments/results never
+  enter public inspection/checkpoints;
+- model/tool retries cannot duplicate admitted evidence;
+- provider storage loss follows the successor path;
+- concurrency policy is enforced without allowing nested children.
+
+### Product evals
+
+Maintain scenario evals that measure both routing and answer quality:
+
+1. one-document direct question — unnecessary child creation is a regression;
+2. long multi-document candidate question — insufficient shallow reading is a
+   regression;
+3. same question across several candidates — serial full reanalysis of every
+   candidate when bounded fan-out suffices is a regression;
+4. follow-up one week later — losing prior progress/evidence is a regression;
+5. independent verification — silently merging contradictory trajectories is a
+   regression;
+6. evidence claim — unsupported or misattributed source citation is a hard failure;
+7. user steering — ignoring a correction until after an avoidable long branch is a
+   regression;
+8. conversation deletion/restart — restarting “from zero” without indicating lost
+   provider continuity is a regression.
+
+These evals decide whether a future NotebookLM/RAG/long-research adapter earns a
+default role. Architecture alone does not grant preference.
+
+## 20. Migration sequence
+
+Implement #94 through reviewable tracer bullets, each leaving the product coherent:
+
+1. Add the Investigation module, persistence, candidate links, checkpoints and
+   conversation-deletion survival; expose read/create projections and tests.
+2. Connect Agent Runtime to adaptive trajectory planning, Focus Packets, public
+   trajectory linkage and capability-owned admission; remove forced one-child Deep
+   Analysis behavior and generic child write shortcuts.
+3. Implement durable ordered active-turn steering end-to-end and unlock the composer
+   without weakening the one-root-turn lease invariant.
+4. Complete read-only trajectory inspection, Research Artifact projection and
+   responsive Workspace interaction states.
+5. Run the consolidated #94 eval/contract suite, remove superseded Deep Analysis paths
+   and update handoff/docs before #97 performs the final Railway DEV cutover proof.
+
+Do not run #62 RAG, #63 NotebookLM or a new external research harness as a prerequisite
+for this sequence. They are optional future adapters evaluated after the core contract
+works.
+
+## 21. Explicit non-goals
+
+- no universal Research Engine;
+- no second evidence/finding store owned by Investigation;
+- no mandatory permanent agent per candidate;
+- no raw child Chain-of-Thought persistence/display;
+- no second concurrent root turn in the same conversation;
+- no fake Benchmarking ledger or completion policy;
+- no automatic promotion of child output into Experiential Memory;
+- no hard dependency on NotebookLM, local RAG or a specific long-research harness;
+- no replacement of the PNCP-like Candidate Browser as the Workspace home;
+- no production/Railway infrastructure mutation as part of engineering planning.
+
+## 22. Definition of ready for implementation
+
+#94 is ready to receive implementation tickets when:
+
+- the old issues that prescribe mandatory RAG/NotebookLM or one-child-per-candidate
+  behavior are marked historical/superseded or downgraded;
+- #94 links this engineering spec and its tracer-bullet tickets;
+- the handoff names those tickets and #97 as the post-#94 end-to-end gate;
+- tests/tickets preserve the existing runtime seams above rather than introducing a
+  parallel orchestrator.

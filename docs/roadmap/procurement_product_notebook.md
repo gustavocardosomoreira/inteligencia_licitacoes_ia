@@ -43,7 +43,11 @@ Este arquivo não substitui:
 - **DECIDIDO** — hipóteses úteis e linhas ainda nebulosas permanecem como estado vivo/fog da Investigation; não precisam ser descartadas nem promovidas prematuramente a Finding.
 - **DECIDIDO** — um harness futuro de long research só pode substituir a implementação atrás de `AgentProtocol` ou operar subordinado ao Maestro com saída normalizada. O usuário recebe uma síntese coerente, nunca respostas gigantes concorrentes, e nenhum harness reduz auditabilidade ou qualidade da evidência.
 - **DECIDIDO** — estratégias de investigação precisam ser comparáveis por metadados seguros e neutros: estratégia/versão, escopo, transições relevantes, steering, conclusão/falha, tempo/custo quando disponível e rendimento de evidência admitida. Essa telemetria serve a evals, não é evidência do caso nem raciocínio privado.
-- **PENDENTE** — definir no planejamento de engenharia persistência, IDs, estados, relação com conversas AGY, compactação, prompts/skills, modelos, custos, paralelismo, cancelamento e a primeira semântica de evidência de Benchmarking. Referências: ADR-006 e `docs/architecture/deep_analysis_investigation.md`.
+- **DECIDIDO** — a engenharia da #94 preserva três donos distintos: `Investigation` guarda missão/continuidade no Workspace; `WorkspaceConversation` + `WorkspaceTurn`/atividade guardam conversa e execução; cada capability continua dona de sua evidência. `Investigation` sobrevive à exclusão de conversa e referencia trajetórias/checkpoints sem duplicar transcript nem Research Ledger.
+- **DECIDIDO** — retomar a trajetória física do filho é uma otimização do adapter, não um requisito estrutural. Quando o harness não oferece retomada endereçável, a continuidade usa uma trajetória sucessora explicitamente ligada, inicializada por checkpoint semântico + estado confiável do Workspace. Isso evita depender de detalhes privados do AGY 0.1.8.
+- **DECIDIDO** — steering durante turno ativo não abre segundo turno nem segunda lease. A mensagem é persistida em fila ordenada do turno do Maestro e aplicada na primeira fronteira segura; mensagem que chega tarde demais é promovida ao próximo turno em vez de rejeitada/perdida. HITL bloqueador continua sendo mecanismo distinto.
+- **DECIDIDO** — RAG, NotebookLM e outros harnesses de long research permanecem estratégias futuras avaliáveis. Nenhum deles é pré-requisito nem default arquitetural; devem provar ganho por evals sem enfraquecer evidência, provenance ou o contrato de saída do app.
+- **PENDENTE** — a primeira semântica de evidência/coverage de Benchmarking continua pertencendo à capability futura; #94 não criará ledger fictício para preencher esse espaço. Referência: `docs/architecture/deep_analysis_investigation_engineering_spec.md`.
 
 ### Turno do Maestro, atividade ao vivo e steering
 
@@ -150,13 +154,13 @@ Este arquivo não substitui:
 
 ## 7. Trackers relacionados
 
-- [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94) — análise profunda por subagente, continuidade investigativa e steering do Maestro;
+- [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94) — Investigation/Deep Analysis adaptativa, continuidade investigativa e steering do Maestro; implementação em #147–#151;
 - [#126](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/126) — Learning Proposals e promoção de memória;
 - [#128](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/128) — mapa estatístico vivo;
 - [#129](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/129) — CATMAT/CATSER e interação com Maestro;
 - [#130](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/130) — descoberta progressiva além de 200.
 - [#131](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/131) — valores unitários e globais no módulo estatístico;
-- [#132](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/132) — investigação ad hoc durante a análise do Workspace.
+- [#132](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/132) — encerrada como absorvida pelo modelo geral de Investigation da #94; os casos concretos permanecem neste caderno.
 - [#133](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/133) — edição auditável de mensagens anteriores;
 - [#134](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/134) — busca instantânea em metadados enriquecidos;
 - [#135](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/135) — lixeira de Workspaces com retenção;
@@ -166,6 +170,7 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 ## 8. Registro de evolução
 
 - **2026-09-12** — concluído o planejamento arquitetural e de UX de alto nível da #94: Investigation durável, profundidade adaptativa, trajetórias retomáveis/substituíveis, checkpoint semântico, Research Artifact como projeção, admissão auditável, Maestro como único integrador e shell Workspace-first adaptativa. Detalhes de engenharia e protótipo permaneceram explicitamente abertos.
+- **2026-09-12** — concluído o planejamento de engenharia de médio nível da #94: ownership/persistência de Investigation, vínculo com conversas/turnos/trajectories, successor por checkpoint quando retomada física não existe, steering ordenado sem segunda lease, admissão por capability, deleção de conversa, falhas/retry e matriz de evals. O layout final e o ledger de Benchmarking permanecem intencionalmente abertos.
 - **2026-09-12** — confirmado que o navegador PNCP-like de contratações permanece como entrada padrão de todo Workspace e como superfície principal de navegação; filtros, destaques e scroll comandados pelo Maestro são projeções reversíveis, não decisões sobre candidatos.
 - **2026-09-12** — consolidada a UX de turno ativo: atividade segura em tempo real separada da resposta final, compositor ainda disponível e steering `immediate`/`queued` sempre endereçado ao Maestro, com detalhes de controle visual ainda sujeitos a protótipo.
 - **2026-09-12** — comparação com ChatGPT Work mostrou que o chat pode permanecer como fio de controle enquanto Workspace, fontes e artefatos ocupam a superfície focal; registrada uma shell adaptativa como hipótese a prototipar, não como layout já decidido.
