@@ -1,13 +1,46 @@
 # Frontend Architecture & PNCP Design System
 
 `date`: `2026-08-05`
+`updated`: `2026-09-12`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
-> **Canonical Technical Reference** detailing `@assistant-ui/react` runtime integration, client-side tool DOM event listeners, and PNCP Design System style tokens for **Inteligência de Licitações IA**.
+> **Canonical Technical Reference** for the target interaction invariants, the current
+> `@assistant-ui/react` integration baseline, client-side view commands, and PNCP
+> Design System tokens for **Inteligência de Licitações IA**. Where the implementation
+> baseline conflicts with the target section below or accepted ADRs, it is transitional.
 
 ---
 
-## 1. Full Frontend/Backend Architecture Diagram
+## 0. Target interaction architecture
+
+- The PNCP-like candidate browser is the default surface when a Workspace opens or
+  reopens. It remains a complete direct navigation surface for candidate cards,
+  expanded items, details, sources, and documents.
+- Maestro chat is the single logical dialogue and control thread, but it is visually
+  adaptive: Workspace content, Candidate Dossier, documents, maps, evidence, reports,
+  or research artifacts may be focal while chat is docked or expanded.
+- On mobile, one principal surface is shown at a time with persistent activity state
+  and a clear route between Workspace, Maestro, child activity, and focused content.
+- User messages, safe live activity, and the final assistant response are separate.
+  The composer remains usable during a running turn; steering is addressed to Maestro
+  and may be immediate or queued at a safe boundary.
+- Child trajectories are visible in related read-only panels with parent navigation,
+  candidate/question identity, and real lifecycle status. The user does not bypass
+  Maestro through a competing writable child channel.
+- Maestro-initiated filter, highlight, scroll, and open commands are visible,
+  explainable, and reversible view state. They do not mutate candidate disposition,
+  evidence eligibility, or persisted research state.
+- “Deep analysis” is a question-driven investigation intent. It does not prescribe a
+  fixed processing tier or unconditional child creation.
+- Safe activity never exposes provider-private payloads or hidden Chain-of-Thought.
+  Status cannot depend on color alone, and the adaptive shell must preserve keyboard,
+  focus, screen-reader, reduced-motion, and touch accessibility.
+
+Exact layout, breakpoints, labels, animations, and immediate/queued controls are
+deferred to an interaction prototype. See
+[`deep_analysis_investigation.md`](deep_analysis_investigation.md) and ADR-016.
+
+## 1. Current frontend/backend implementation topology
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────────┐
@@ -19,7 +52,7 @@
 │   │                                                                         │   │
 │   │  • Floating Command Bar (Rodapé Central - Layout Ideia 4)               │   │
 │   │  • Modal Glassmorphic de Checkpoint HITL (Pop-up Central)               │   │
-│   │  • Accordion <Reasoning> (Passos de pensamento do agente colapsados)    │   │
+│   │  • Timeline de atividade segura (sem Chain-of-Thought privado)          │   │
 │   │  • Respostas limpas com tabelas Markdown (sem JSON bruto)               │   │
 │   │  • Histórico de conversa hidratado (via GET/PUT /api/workspaces/id/chat)│   │
 │   │  • Client Tool Calls (Fire-and-Forget: destaque, filtros ao vivo, scroll)│   │
@@ -42,9 +75,9 @@
 │   │                                                                         │   │
 │   │  • MaestroAgentService (stream_run(), hitl_state_json, SQLiteSession)   │   │
 │   │  • RouterLLM (Tiers: maestro para Gemini Pro, worker para Gemini Flash) │   │
-│   │  • Auto-aprovação Silenciosa (Score >= 0.80 / MATCH 100%)               │   │
-│   │  • Tool HITL Agêntica (solicitar_decisao_usuario para < 80% ou escassez) │   │
-│   │  • NotebookLM & PyPDF Local Analysis Tools                              │   │
+│   │  • Investigações adaptativas e trajetórias filhas                       │   │
+│   │  • HITL apenas para decisões materiais de pesquisa                      │   │
+│   │  • Estratégias de documento normalizadas e verificáveis                 │   │
 │   └─────────────────────────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -57,7 +90,7 @@ The frontend adapter consumes generic `AgentEvent` values from the EventSource S
 
 - **`useExternalStoreRuntime`**: Binds `messages`, `isRunning`, `onNew: onNewMessage` to the Assistant UI runtime provider (`<AssistantRuntimeProvider runtime={runtime}>`).
 - **Status Objects**: Every message in state carries `status: { type: 'complete' }` (or `status: { type: 'in_progress' }` while streaming).
-- **Reasoning Accordion**: Thinking traces (`thought` / `raciocinio` events) are rendered in a collapsible `<Reasoning>` block.
+- **Safe Activity Projection**: current `thought` / `raciocinio` compatibility events must be normalized into display-safe progress summaries; raw hidden reasoning is never rendered or persisted as a user-facing explanation.
 - **Thread Persistence**: Conversation thread hydrated on workspace load via `GET /api/workspace/{id}/chat` and updated via `PUT /api/workspace/{id}/chat`.
 - **Stateless Resumption (`resumeCheckpoint`)**: Calls `POST /api/workspace/{id}/deep_analysis/resume` with user choice payloads to reconnect to the stream.
 
@@ -80,8 +113,8 @@ Tools called by the agent emit browser DOM events (`CustomEvent`) without blocki
 
 | Camada | Tecnologia | Responsabilidade |
 | :--- | :--- | :--- |
-| **Backend & Orquestração** | **`google.antigravity` SDK** | Roteamento de modelos (`RouterLLM`), gerenciamento de `thoughts`, `tool_calls`, `compaction_threshold` (50k tokens), `sdk_conversation_id`, auto-aprovação ($\ge 0.80$), ferramenta de HITL agêntico (`solicitar_decisao_usuario`), integração NotebookLM e cálculo estatístico do Art. 23. |
-| **Frontend & Interface** | **`@assistant-ui/react` (Full Mode)** | Renderização da janela de chat, layout Floating Command Bar + Modal Glassmorphic, auto-scroll sem overflow, accordion `<Reasoning>`, tabelas Markdown responsivas, botões HITL e Client Tool Calls no browser. |
+| **Backend & Orquestração** | **`google.antigravity` SDK** | Conversa do Maestro, planejamento e trajetórias filhas por trás de `AgentProtocol`; inferência via `RouterLLM`; ferramentas escopadas; checkpoints; steering; HITL material; atividade pública normalizada. Evidência e estado de pesquisa permanecem nos módulos da aplicação. |
+| **Frontend & Interface** | **`@assistant-ui/react` (Full Mode)** | Conversa e compositor do Maestro, atividade segura, resposta final, painéis relacionados, conteúdo focal responsivo, botões HITL e comandos reversíveis de apresentação. |
 
 ---
 
@@ -98,4 +131,4 @@ Tools called by the agent emit browser DOM events (`CustomEvent`) without blocki
 
 ### Candidate Cards (`CandidateCard.jsx`)
 - **Full Object Description**: Display complete, unclipped procurement object descriptions in continuous paragraph text with bold label headers (`Objeto:`).
-- **Interactive Tooltips**: Action buttons feature hover tooltips detailing precise functions (*"🔬 Executar Análise Profunda neste edital"*, *"Ver Detalhes do Edital e Links PNCP"*).
+- **Interactive Tooltips**: Action buttons describe their outcome (*“Investigar este candidato”*, *“Ver detalhes e fontes”*) without promising a fixed agent strategy. A candidate investigation action asks for the user's question before sending the visible instruction to Maestro.

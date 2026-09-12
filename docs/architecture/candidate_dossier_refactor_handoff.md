@@ -1,10 +1,18 @@
 # Candidate Dossier follow-up handoff
 
+`status`: `HISTORICAL — DELIVERED BY #127 / PR #140`
+
+> This document preserves the interface handoff produced by the earlier modular
+> refactor. It is not the current project handoff and does not describe remaining
+> Candidate Dossier work. Resume from
+> [`wave2-final-handoff.md`](../handoffs/wave2-final-handoff.md); the implemented
+> contract remains documented in [`candidate_dossier_spec.md`](candidate_dossier_spec.md).
+
 Tracker context: backend modular refactor #115, integration slice #122.
 
-This handoff describes interfaces made available by the modular refactor for the dedicated Candidate Dossier work. The product and implementation contract is now defined in [`candidate_dossier_spec.md`](candidate_dossier_spec.md) and tracked by [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127). This historical handoff does not itself expand `obter_detalhes_candidato`, add a dossier assembler/store, or update the final Waves handoff.
+This handoff describes interfaces made available by the modular refactor for the dedicated Candidate Dossier work. The product and implementation contract is now defined in [`candidate_dossier_spec.md`](candidate_dossier_spec.md) and was delivered by [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127) / PR #140. This historical handoff does not itself expand `obter_detalhes_candidato`, add a dossier assembler/store, or update the final Waves handoff.
 
-## Scope and identity available to the future Dossier
+## Scope and identity supplied to the implemented Dossier
 
 `ExecutionContext` carries origin, workspace scope and principal/audit identity. Workspace-owned operations should enter through the scoped Workspace cases and keep membership checks there rather than querying Workspace ORM models from a Dossier adapter. `WorkspaceCoreService`, `WorkspaceLifecycleCases`, `ConversationCases`, `CandidateDecisionCases`, `ResearchCohortCases` and `FrozenReportCases` expose the durable workspace/referential/candidate/decision boundaries established by #119-#121.
 
@@ -28,9 +36,9 @@ ADR-015 separates capability-owned Research Findings, Workspace-owned Learning P
 
 Agent Runtime continues to receive scoped callables plus `ScopedAgentRuntimeBinding`; it does not become the owner of Dossier persistence. Dossier tool adapters authorize through `ExecutionContext`, use short-lived persistence around remote/model waits, and call the Dossier/application owner rather than importing a central dispatcher.
 
-## Explicitly deferred
+## Scope that was deferred at the time
 
-The following were deferred by #115/#122 and are now specified for #127: canonical Dossier schema, assembler/composition rules, bounded projections, expansion of `obter_detalhes_candidato`, reconciliation with Focus Packet/tool response shapes, and the focused archive-manifest query. The Dossier has no dedicated knowledge write store: it composes the supported source, research, decision, and Workspace-knowledge interfaces. Final Waves handoff updates remain with the original conversation.
+The following were deferred by #115/#122 and were subsequently delivered by #127 / PR #140: canonical Dossier schema, assembler/composition rules, bounded projections, expansion of `obter_detalhes_candidato`, reconciliation with Focus Packet/tool response shapes, and the focused archive-manifest query. The Dossier has no dedicated knowledge write store: it composes the supported source, research, decision, and Workspace-knowledge interfaces. The current Waves status is maintained only in the final handoff linked above.
 
 ## Refactor completion evidence
 
@@ -38,4 +46,4 @@ The completed refactor is tracked by [GitHub #115](https://github.com/gustavocar
 
 Final local verification: backend `733 passed, 10 skipped`; focused post-review integration matrix `72 passed`; frontend Vitest `140 passed`; frontend lint and build succeeded. The final backend-only corrections did not modify frontend files. Alembic reports the single head `d2e3f4a5b620`, which removes the retired pre-triage-only target schema, and `git diff --check` passes.
 
-The single authorized #122 Spec/Standards subagent review found material gaps in deep-analysis entry scoping, direct Maestro persistence and bounded archive materialization; those findings were corrected. The final direct #115 integration review also closed the cached-archive byte-budget edge case. Benchmarking remains a disabled/unimplemented future capability, the authorization seam is not a full login/tenancy system, and Candidate Dossier/Waves expansion remains explicitly deferred as described above.
+The single authorized #122 Spec/Standards subagent review found material gaps in deep-analysis entry scoping, direct Maestro persistence and bounded archive materialization; those findings were corrected. The final direct #115 integration review also closed the cached-archive byte-budget edge case. Benchmarking remains a disabled/unimplemented future capability and the authorization seam is not a full login/tenancy system. Candidate Dossier expansion is no longer deferred: it was delivered by #127 / PR #140.

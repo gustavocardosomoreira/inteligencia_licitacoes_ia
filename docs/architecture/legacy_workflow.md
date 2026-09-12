@@ -1,6 +1,12 @@
-# Legacy Maestro Workflow Architecture (Procedural Pipeline)
+# Historical Legacy Maestro Workflow Architecture (Procedural Pipeline)
 
-> **Note**: This document captures the legacy procedural workflow implemented in `MaestroAgentService` prior to the refactor to the modern `google.antigravity` SDK Agent model. It serves as the baseline reference for the new "Pesquisa Completa" behavior.
+> [!WARNING]
+> **Status: HISTORICAL IMPLEMENTATION BASELINE.** This document captures retired
+> procedural behavior that existed before the AGY-based Maestro and modular backend.
+> It is retained only for regression archaeology. Auto-approval, fixed batches,
+> NotebookLM-first routing, legacy pre-triage, and the states below are not target
+> requirements. Resume current work from
+> [`../handoffs/wave2-final-handoff.md`](../handoffs/wave2-final-handoff.md).
 
 ## 1. Full Flow Diagram
 

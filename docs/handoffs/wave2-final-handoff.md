@@ -1,12 +1,28 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-09-11
+`updated`: 2026-09-12
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
 
+## Resume here
+
+For current work, read this handoff first and then follow only the canonical references it names. Historical plans, philosophy notes, research records and old unchecked checklists do not define the current implementation order.
+
+The accepted high-level plan for #94 is now captured in:
+
+- [`deep_analysis_investigation.md`](../architecture/deep_analysis_investigation.md) — complete high-level behavior and deferred engineering decisions;
+- [ADR-006](../adr/ADR-006-subagent-architecture.md) — adaptive, resumable/replaceable child trajectories under one Maestro;
+- [ADR-016](../adr/ADR-016-workspace-first-adaptive-maestro-interaction.md) — Workspace-first adaptive UX, safe activity and steering;
+- [`maestro_workspace_intelligence.md`](../architecture/maestro_workspace_intelligence.md) — canonical integration with Referential, Dossier, ledgers, HITL and memory;
+- [`CONTEXT.md`](../../CONTEXT.md) — canonical terminology;
+- [`procurement_product_notebook.md`](../roadmap/procurement_product_notebook.md) — dated practitioner knowledge and explicitly deferred questions.
+
+Do not reconstruct #94 from the July/August Deep Analysis drafts, the NotebookLM philosophy proposal, `PROJECT.md`, or the historical `planned_features.md` checklist.
+
 ## Current repository state
 
-- `main` and `origin/main`: `65b0d3256beca119705c9181d82cef2b7232dcd8` (structured PNCP observability, after the post-Wave integrations below).
+- Last committed `main` / `origin/main` baseline before the current documentation pass: `bd094bb1c7d1689cab4648bae5a3cca4b34624d8`.
+- The local working tree contains the accepted #94 high-level architecture/UX documentation pass; it has not yet been committed or pushed.
 - PR #114 integrated Wave 2 into `main`.
 - PR #124 integrated the modular backend refactor (#115-#122).
 - PR #125 fixed the remaining cross-platform CI blocker from #108; #108 is closed.
@@ -31,13 +47,14 @@ The final isolated Chromium validator run for cases 16–19 was GitHub Actions r
 
 Issues already closed after stabilization include #84, #87, #88, #95, #99, #110, #127, #136, and #137. #138 is also complete and closed after PR #142.
 
-## Recommended next order
+## Current next order
 
 The post-refactor decision supersedes the earlier sequencing recorded in this handoff:
 
 1. **Candidate Dossier is complete**, with the canonical focused candidate record and bounded projections consumed by `Focus Packet` and `obter_detalhes_candidato` integrated in PR #140.
-2. **Choose the next Wave/Deep Analysis step now that Candidate Dossier is complete.** The open candidates are #94 (Deep Analysis as an AGY child trajectory) and #97 (complete Railway AGY runtime verification/cutover). Do not treat the older `#94 -> #97 -> Dossier` ordering as current guidance.
-3. Before implementing #94, settle its product and persistence contract: focused candidate vs. batch scope, bounded local full-context engine, result ownership, and activation gate. RAG and NotebookLM remain future adapters, not implicit requirements.
+2. **#94 is the next feature. Its architectural and UX high-level decisions are complete.** Deep Analysis is an adaptive candidate-investigation intent coordinated through a durable `Investigation`; it may use bounded retrieval, resume an existing child, start a replacement/independent child, or widen across candidates. Maestro remains the sole root and evidence remains application-owned.
+3. **Next, perform the medium-level engineering plan for #94 before implementation.** Resolve persistence seams, lifecycle/state mapping, AGY conversation/trajectory mapping, checkpoint policy, prompts/skills, evidence admission, SSE/steering, responsive prototype, recovery, budgets and tests against the installed SDK and current code. Descend to low-level design only after those seams are verified. The issue is intentionally not labelled `ready-for-agent` yet.
+4. **#97 follows #94 as the final end-to-end Railway DEV validation/cutover test.** It is not a second Deep Analysis implementation issue. RAG, NotebookLM and external long-research harnesses remain replaceable future strategies unless separately selected and validated.
 
 #108 is complete and closed after PR #125.
 
@@ -138,7 +155,8 @@ When this area is changed again, tests should cover HATEOAS `itens`, actual item
 
 ## Current future queue
 
-- #94 / #97 — next Wave/Deep Analysis decision after Candidate Dossier; their sequencing and readiness must be explicitly settled.
+- #94 — current next feature; high-level plan complete, medium/low-level engineering plan and implementation pending.
+- #97 — end-to-end Railway DEV verification/cutover after #94, not a competing implementation track.
 - #111 — provider-aware reasoning effort / thinking level.
 - #112 — preserve independently expandable reasoning spans interleaved with tool calls and reload.
 

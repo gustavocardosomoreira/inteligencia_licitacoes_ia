@@ -14,6 +14,8 @@ The retired automatic light-LLM pre-triage, batch scoring and authoritative rera
 
 2026-09-09 amendment: the user explicitly removed the compatibility requirement for retired pre-triage persistence in the target application/database. #122 removes the pre-triage-only columns, projections and factories rather than preserving them as historical compatibility. Canonical `CandidateDecisionState` and revision-aware research artifacts remain the supported history model. Migration `d2e3f4a5b620` establishes the clean target schema without resetting development or production data; production remains immutable.
 
+2026-09-12 implementation note: wording above that calls Candidate Dossier “future” or “deferred” describes the boundary of the #115 refactor, not current product status. Candidate Dossier was subsequently implemented by #127 and merged through PR #140 without changing the ownership decision in this ADR.
+
 ## Considered options
 
 - Keeping `WorkspaceService` as the final implementation would preserve conflicting ownership and scattered policy; the final architecture therefore has no facade implementation.

@@ -1,0 +1,275 @@
+# Deep Analysis and Investigation Architecture
+
+`date`: `2026-09-12`
+
+`status`: `ACCEPTED HIGH-LEVEL SPEC`
+
+`tracking`: [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94)
+
+This document defines the product and architectural behavior for candidate-focused
+investigation, child-agent collaboration, continuity, evidence admission, and user
+steering. It deliberately stops before database schemas, API payloads, prompts,
+provider-specific events, model budgets, and exact visual composition.
+
+## 1. Outcome and user mental model
+
+The user works with one **Maestro** inside a Workspace. The Maestro may answer a
+bounded question directly, inspect one document, continue an existing child-agent
+trajectory, start a new trajectory, or widen the work across candidates. These are
+implementation strategies behind one coherent research experience, not separate
+products or modes the user must learn.
+
+**Deep analysis** is the user-facing intent to investigate a candidate carefully.
+It is not a fixed amount of computation and does not guarantee one child agent per
+candidate. The Maestro selects the minimum sufficient strategy and may deepen or
+widen it as evidence and open questions evolve.
+
+The familiar PNCP-like candidate browser remains the default surface when a
+Workspace is opened or reopened. It remains useful independently of the agent:
+the user can scan cards, expand items, open details and source documents, and
+navigate the candidate set. Chat, live activity, child inspection, documents, and
+research artifacts complement this surface rather than replacing it.
+
+## 2. Canonical concepts and ownership
+
+| Concept | Meaning and owner | It is not |
+| --- | --- | --- |
+| **Investigation** | Workspace-scoped, capability-aware line of inquiry centered on a question or subproblem. Agent Runtime coordinates its progress, open hypotheses, gaps, trajectory references, and links to durable outcomes. | A universal Research Engine or an evidence store. |
+| **Agent trajectory** | One provider-managed execution and conversational continuity attempt used to advance an Investigation. The Maestro owns topology and may resume or replace it. | Case truth, a permanent agent identity, or necessarily one-per-candidate. |
+| **Investigation checkpoint** | Compact continuation state: mission, progress, decisions, constraints, attempted paths, open questions, important sources, and next steps. | Evidence, a final answer, or private Chain-of-Thought. |
+| **Research Ledger** | Capability-owned canonical evidence, findings, citations, decisions, freshness, and completion state. | Conversation history or a shared generic research lifecycle. |
+| **Research artifact** | Human- and LLM-readable synthesis of an Investigation and its admitted ledger state: question, scope, sources, conclusions, evidence, limitations, and open questions. | A second source of truth or an unverified transcript dump. |
+| **Candidate Dossier** | Read-only canonical focused projection of candidate facts, documents, research state, decisions, freshness, and relevant confirmed Workspace knowledge. | A separate aggregate or write store. |
+| **Focus Packet** | Bounded context assembled from the Candidate Dossier, current question, active Referential Revision, and relevant admitted knowledge for a Maestro or child trajectory. | All Workspace data or the child's complete lifetime history. |
+
+An Investigation may concern one candidate, several candidates, one document, or a
+cross-candidate question. Candidate focus is an important link, not the identity of
+the work itself. This lets the same architecture support both “understand everything
+relevant about candidate @37” and “ask the same warranty question of the six most
+comparable candidates”.
+
+## 3. Invocation and adaptive planning
+
+An Investigation may start in either direction:
+
+- the Maestro autonomously opens or continues one while pursuing the confirmed
+  research objective; or
+- the user asks in chat, references a candidate with `@`, or invokes a candidate
+  action such as **Deep analysis** and supplies a question or prompt.
+
+All paths become visible user instructions to the Maestro and share the same
+auditable turn semantics. A card action is an ergonomic shortcut, not a hidden
+second command system.
+
+The Maestro plans adaptively:
+
+1. Use focused retrieval or one bounded document read when that is sufficient.
+2. Prefer a resumable candidate-focused child trajectory for long, multi-document,
+   or multi-step work that would pollute the Maestro's context.
+3. Widen through bounded fan-out, batches, or a compatible research strategy when
+   a question is naturally cross-candidate.
+4. Deepen only where uncertainty, contradiction, missing evidence, or user intent
+   justifies the additional work.
+
+The user never has to choose a harness, agent topology, token budget, or processing
+tier. The interface may explain the strategy in plain language, such as “checking a
+document” or “comparing six candidates”, without exposing provider internals.
+
+## 4. Child-agent collaboration and continuity
+
+The Maestro is always the root orchestrator and the user's primary interlocutor.
+A child may report progress, contradictions, missing information, hypotheses, and
+requests for another perspective back to the Maestro. Initially, only the Maestro
+creates children; a child may recommend another trajectory but does not recursively
+create one.
+
+Resuming the same child conversation is preferred while its context remains valid
+and useful. The original history is richer than a summary and should not be discarded
+merely because another turn begins. A new trajectory is nevertheless legitimate when:
+
+- an independent review or different expertise is useful;
+- the existing context is polluted, overlong, unavailable, or based on stale inputs;
+- the work has split into materially different questions; or
+- parallelism provides a clear benefit within policy and cost limits.
+
+Two trajectories may therefore examine the same candidate. They remain attributable
+to the same or related Investigations, and the Maestro reconciles their outputs; the
+application does not silently choose one conclusion or merge incompatible claims.
+
+At context pressure, explicit user request, extended inactivity, or a handoff
+boundary, the system may compact a trajectory into an Investigation checkpoint.
+If the original trajectory cannot be resumed, a successor receives the checkpoint
+plus current trusted Workspace state and relevant evidence. Cross-conversation reuse
+relies on admitted findings, artifacts, and checkpoints rather than injecting an
+unbounded old transcript. Exact transcript retention and compaction thresholds are
+engineering-policy decisions still to be made.
+
+## 5. Knowledge, evidence, and completion
+
+Conversation and child output are operational work state, not case truth. A child
+may propose a claim or update, but it cannot directly establish a durable finding,
+change candidate disposition, revise the Research Referential, or promote memory.
+The Maestro integrates the work and application-owned domain operations enforce the
+relevant admission rules.
+
+The evidence path is:
+
+```text
+question / concern
+        -> Investigation and one or more trajectories
+        -> proposed claims and source locators
+        -> deterministic/source-aware verification
+        -> capability-specific admission and Maestro synthesis
+        -> Research Ledger findings / decisions
+        -> Research artifact and final user response
+```
+
+Every admitted material claim must remain traceable to its source evidence and the
+active Research Referential revision. A synthetic claim may aggregate many sources,
+for example “four of six comparable references required a contractual guarantee”.
+Its citation markers must identify which four sources support the proposition and,
+when extraction permits, navigate to a verified file, page, fragment, or OCR/text
+locator. The UI may use NotebookLM-like markers and hover previews, but must preserve
+the application's own identity, provenance, and verification semantics.
+
+Unsupported but useful ideas remain visible as hypotheses, open questions, or fog
+inside the Investigation. They do not need to be discarded, but they cannot masquerade
+as admitted evidence. Raw hidden reasoning is neither stored nor displayed.
+
+An Investigation can remain open or partially answered. A child finishing a turn is
+not completion. Completion requires the relevant verified research state, citations,
+limitations, Referential Revision, and outcome to be durably recorded according to
+the active capability's rules.
+
+## 6. Capability and harness boundaries
+
+Investigations coordinate work without defining a universal evidence model.
+Pesquisa de Preços continues to own Price Observations, comparability, statistical
+eligibility, and frozen report samples. Benchmarking will own its future
+multidimensional findings and coverage semantics. Changing the active capability
+does not convert evidence from one ledger into the other.
+
+Shared Workspace state may inform either capability: the Research Referential,
+candidate and document facts, user decisions, admitted cross-candidate findings,
+and confirmed memory. A question typical of Benchmarking may arise during Pesquisa
+de Preços; the Maestro routes it to the appropriate capability rather than weakening
+the current capability's evidence contract. One Investigation may coordinate
+subquestions routed to different capabilities, but each admitted outcome retains its
+own capability and ledger semantics.
+
+AGY remains the initial root harness behind `AgentProtocol`. A future long-research
+harness may be introduced only in one of two compatible forms:
+
+- as a replacement implementation behind the same platform boundary; or
+- as a subordinate execution strategy invoked by the Maestro and normalized before
+  integration.
+
+The product must never expose competing giant answers from independent harnesses.
+The Maestro produces one coherent response, and no adapter may weaken provenance,
+evidence verification, Workspace scope, or capability ownership.
+
+Replaceability must be empirically testable. Each Investigation retains safe,
+provider-neutral execution metadata sufficient to compare strategies: selected
+strategy and version, bounded scope, major trajectory/tool transitions, user steering,
+completion/failure, latency and cost where available, and evidence-admission yield.
+This evaluation trace is neither research evidence nor private reasoning. Exact
+metrics and evaluation suites are deferred, but a harness cannot be integrated as an
+opaque path that prevents quality comparison.
+
+## 7. Interaction architecture
+
+### 7.1 Workspace-first adaptive shell
+
+- The Workspace Candidate Browser is the default/home surface.
+- The Maestro conversation is the single logical dialogue and control thread, but
+  need not always occupy the largest visual region.
+- Candidate details, documents, maps, evidence, reports, or research artifacts may
+  become the focal content while chat remains docked, collapsible, or expandable.
+- On mobile, show one principal surface at a time with persistent status and a clear
+  route back, instead of compressing multiple desktop columns.
+
+The exact desktop proportions, breakpoints, transitions, labels, and default dock
+position require a prototype; the ownership and navigation rules above do not.
+
+### 7.2 Active-turn collaboration
+
+The interface keeps three things distinct:
+
+1. **Messages** that direct the Maestro.
+2. **Live activity** that safely summarizes progress, tools, child attribution,
+   evidence counts, requests, and errors.
+3. **Final response** emitted as its own message when the turn reaches a terminal
+   state.
+
+The composer remains available while work is active. User messages are always
+addressed to the Maestro and can be applied immediately or queued for the next safe
+boundary. The exact default and control labels remain a prototype decision, but the
+system may not globally block steering while a long investigation runs.
+
+Opening a child shows a related, read-only activity/conversation panel with clear
+parent navigation, candidate/question identity, real status, and an agent list or
+equivalent discoverability mechanism. The main composer still talks to the Maestro,
+which may relay the instruction, replan, or start another trajectory.
+
+Live activity exposes useful summaries, not raw provider payloads or hidden
+Chain-of-Thought. Status and provenance may not rely on color alone, and keyboard,
+focus, screen-reader, reduced-motion, and touch-target behavior must survive the
+adaptive layout.
+
+### 7.3 Maestro control of the candidate browser
+
+The Maestro may visibly and reversibly filter the candidate browser, highlight a
+candidate, scroll it into view, or open a related projection. These are presentation
+commands. They never exclude a candidate, establish evidence eligibility, alter
+canonical ordering, delete data, or silently change a user decision.
+
+## 8. High-level invariants
+
+- One Maestro owns user dialogue, planning, child topology, and final synthesis.
+- Deep analysis is adaptive intent, not a fixed processing tier.
+- Investigation continuity and admitted knowledge survive individual model turns.
+- Agent conversations and checkpoints aid continuation but never become evidence by
+  themselves.
+- Capability ledgers remain the only owners of capability-specific findings.
+- Every material claim shown as established remains auditable to source evidence.
+- The familiar PNCP-like candidate browser remains the Workspace entry point.
+- Users can steer long-running work without losing completed useful work.
+- Child activity is inspectable without exposing private reasoning.
+- External harnesses speak one normalized application language and cannot bypass
+  evidence or ownership rules.
+- Investigation strategies remain observably comparable without making evaluation
+  metadata part of case truth.
+
+## 9. Deferred engineering decisions
+
+The following are intentionally not decided by this high-level specification:
+
+- persistence tables, aggregate boundaries, identifiers, lifecycle enums, and API/SSE
+  payloads;
+- exact relationship between provider conversation IDs, turns, Investigations, and
+  trajectory attempts;
+- transcript retention, inactivity policy, context budgets, compaction triggers, and
+  checkpoint versioning;
+- model routing, role hints, skills, prompts, parallelism, cancellation, retry, cost,
+  and rate limits;
+- the first Benchmarking ledger schema and coverage/completion policy;
+- exact citation-locator fallback order for native text, OCR, page images, and archive
+  members;
+- precise immediate-versus-queued semantics at each safe boundary;
+- desktop/mobile wireframes, labels, dimensions, animations, and notification rules;
+- whether and when a specialized external research harness outperforms the initial
+  AGY strategy, including the exact metrics and eval datasets used to decide.
+
+## 10. Compatibility map
+
+| Existing decision | Compatibility condition |
+| --- | --- |
+| ADR-001 AgentProtocol boundary | Provider and harness details remain behind the normalized platform contract. |
+| ADR-005/008 document intelligence | Bounded retrieval and deterministic evidence verification remain mandatory; routing depth is adaptive rather than a user-visible fixed mode. |
+| ADR-007 HITL | Ordinary steering remains non-blocking; only material Research Decision Requests block progress. |
+| ADR-009 AGY orchestration | AGY Maestro remains the initial orchestration owner; RouterLLM remains inference rather than a second orchestrator. |
+| ADR-010 Research Referential | Investigations and findings are scoped to immutable confirmed revisions. |
+| ADR-011 Candidate Dossier and Focus Packet | Focused contexts are projections from one canonical dossier, not parallel hydration paths. |
+| ADR-014 modular backend | Investigation coordinates work but does not become a generic Research Engine or own capability evidence. |
+| ADR-015 memory lifecycle | Findings, Learning Proposals, and confirmed Experiential Memory remain distinct. |
+| ADR-016 interaction architecture | Workspace-first navigation, adaptive chat, safe activity, and steering define the UX shell. |

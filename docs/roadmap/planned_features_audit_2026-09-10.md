@@ -2,6 +2,13 @@
 
 `data`: `2026-09-10`
 
+`status`: `HISTORICAL AUDIT SNAPSHOT`
+
+> This audit records where ideas stood on 2026-09-10; issue states and sequencing
+> have since changed. It is not a current backlog. Resume from
+> [`../handoffs/wave2-final-handoff.md`](../handoffs/wave2-final-handoff.md) and the
+> live tracker.
+
 `objetivo`: garantir que ideias antigas tenham um destino explícito sem tratar o arquivo
 histórico como spec ou backlog canônico.
 
@@ -47,4 +54,5 @@ A implementação deve seguir ADRs, specs e issues atuais.
 - [#135](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/135) — lixeira e retenção de Workspaces;
 - [#136](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/136) — observabilidade de requisições PNCP.
 
-Nenhuma dessas lacunas bloqueia a implementação do Candidate Dossier em #127.
+Historical note: Candidate Dossier (#127) and PNCP observability (#136) were later
+completed. Consult the current handoff for present sequencing.

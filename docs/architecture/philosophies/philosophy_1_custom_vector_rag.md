@@ -1,10 +1,13 @@
 # Architectural Intelligence Ideas
 
 > [!NOTE]
-> **Status:** Ideation / Pending Decision.
+> **Status:** HISTORICAL IDEATION / PENDING EVALUATION — NON-NORMATIVE.
 > The concepts outlined below (such as HelBERT, FAISS/Milvus, and structured validation) represent the "North Star" for a Deep Document Understanding architecture. These are **future ideas** and have not yet been implemented in the active pipeline or `INSTALL.md`.
 > - **FAISS/Milvus**: Undecided if it will run locally in-memory or as a hosted service.
 > - **HelBERT Filter**: Planned as a future feature that will run *locally*.
+> None of these technologies is a prerequisite or selected primary strategy for issue #94.
+> Consult [`../deep_analysis_investigation.md`](../deep_analysis_investigation.md) and the
+> [current handoff](../../handoffs/wave2-final-handoff.md) before turning an idea here into work.
 
 ---
 

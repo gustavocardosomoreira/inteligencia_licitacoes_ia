@@ -2,7 +2,9 @@
 
 `status`: `ACCEPTED`
 
-Every Maestro workspace turn runs through one main AGY agent, with deep document analysis represented as an AGY subagent trajectory. `RouterLLM` remains responsible for provider priority, fallback, circuit breaking, and telemetry; it is not a second orchestrator. The platform continues to consume only the agent-agnostic `AgentProtocol` and `AgentEventType` boundary from ADR-001.
+`updated`: `2026-09-12`
+
+Every Maestro workspace turn runs through one main AGY agent. Long, multi-step, or context-risking Investigations may use one or more AGY child trajectories, while bounded questions may remain in focused retrieval; this adaptive routing does not create another top-level orchestrator. `RouterLLM` remains responsible for provider priority, fallback, circuit breaking, and telemetry; it is not a second orchestrator. The platform continues to consume only the agent-agnostic `AgentProtocol` and `AgentEventType` boundary from ADR-001.
 
 The configured primary model remains the Maestro's orchestration model. Spawned subagents use lightweight models whenever their required capabilities permit, with escalation to a stronger model reserved for capability requirements or recovery after an inadequate attempt. RouterLLM applies this role-aware policy without taking ownership of orchestration.
 

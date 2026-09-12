@@ -152,10 +152,39 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > future model context. It is distinct from `domain:turnActivity`, which is a
 > durable UI/audit projection and is never fed back into the model context.
 
+> **`domain:investigation`** — Durable, Workspace-scoped and capability-aware line
+> of inquiry centered on a question or subproblem. It tracks progress, open hypotheses,
+> gaps, trajectory references and links to admitted outcomes without owning the
+> capability's evidence semantics.
+> _Avoid_: universal Research Engine, one record per model turn, evidence store.
+
+> **`domain:agentTrajectory`** — One provider-managed execution and conversational
+> continuity attempt used to advance an Investigation. The Maestro prefers resumption
+> while useful but may create a successor or independent trajectory for context,
+> specialization, verification or parallelism reasons.
+> _Avoid_: permanent candidate owner, case truth, mandatory one-agent-per-candidate.
+
+> **`domain:investigationCheckpoint`** — Compact continuation state for an
+> Investigation: mission, progress, decisions, constraints, attempted paths, open
+> questions, important sources and next steps. It can seed a successor trajectory
+> when full conversation context is unavailable.
+> _Avoid_: Research Finding, transcript dump, private Chain-of-Thought.
+
+> **`domain:turnSteering`** — User direction sent to the Maestro while a turn is
+> active. It is applied immediately when safe or queued for the next safe boundary,
+> preserving order and already-useful work.
+> _Avoid_: disabled composer, direct writable child channel, silent cancellation.
+
 > **`domain:workspaceDirectory`** — Compact, decision-useful representation of every
 > candidate and workspace-level statistics supplied to Maestro on each turn. It is rich
 > enough to support autonomous selection but excludes eager raw files and full item payloads.
 > _Avoid_: empty candidate index, full workspace dump.
+
+> **`domain:workspaceCandidateBrowser`** — Default PNCP-familiar browsing surface opened
+> with a Workspace, presenting its complete candidate set for card, item, detail, source,
+> and document navigation. Maestro filtering, highlighting, and scrolling are reversible
+> presentation state, never candidate disposition, evidence eligibility, or deletion.
+> _Avoid_: execution queue, chat replacement, implicit exclusion by filter.
 
 > **`domain:candidateDossier`** — Canonical focused record of one candidate, combining
 > its useful PNCP facts, items, file and archive awareness, evidence, analyses, decisions,
@@ -245,10 +274,11 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > about a single document (e.g. warranty, delivery deadlines) using full-context LLM calls.
 > Returns a concise `resumo_contextual` (1-3 sentences) designed to fit in working memory.
 
-> **`domain:iniciarAnaliseProfundaSubagente`** — Deep multi-file analysis tool that spawns
-> a dedicated SDK subagent per candidate. The subagent orchestrates micro-skills across
-> Edital, TR, Ata, and Contrato files (via NotebookLM or local fallback), emitting real-time
-> `thought` events via SSE to the UI `<Reasoning>` accordion.
+> **`domain:deepAnalysis`** — User-facing intent to investigate a candidate carefully,
+> initiated by Maestro or by a user question/button. Maestro adaptively chooses bounded
+> document retrieval, a resumed trajectory, a new candidate-focused trajectory, or
+> controlled cross-candidate work; the name does not define a fixed processing tier.
+> _Avoid_: hidden card command, unconditional child creation, permanent child per candidate.
 > See [ADR-006](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-006-subagent-architecture.md).
 
 > **`domain:compararCandidato`** — Domain tool that compares cached candidate extractions
@@ -278,6 +308,12 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > **`domain:researchLedger`** — Durable body of evidence, findings, decisions, citations,
 > freshness, and progress produced by one research capability in a Workspace.
 > _Avoid_: conversation history, universal Research Engine, Experiential Memory.
+
+> **`domain:researchArtifact`** — Human- and LLM-readable synthesis projected from an
+> Investigation and admitted Research Ledger state: question, scope, sources,
+> conclusions, evidence, limitations and open questions. It may organize several
+> findings but is not a second truth owner.
+> _Avoid_: unverified final answer, raw transcript, duplicate evidence store.
 
 > **`domain:researchFinding`** — Evidence-linked conclusion captured during research for
 > one candidate or across candidates, scoped to its capability and Referential Revision.

@@ -1,6 +1,7 @@
 # Domain Tools Catalog, Art. 23 & HITL Protocol
 
 `date`: `2026-08-26`
+`updated`: `2026-09-12`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 > **Canonical Technical Reference** detailing the Domain Tool Catalog (`tools.py`), dual-payload JSON schemas, Art. 23 market research protocol, and the Stateless Suspension HITL Protocol for **Inteligência de Licitações IA**.
@@ -14,7 +15,7 @@ The platform exposes the following canonical domain tools created via `create_do
 1. `extrair_tabela_de_precos(candidate_id: int, arquivo: str | int = None, price_basis: str = None, referential_revision: str = None) -> dict`: Extracts item/lot prices from a candidate document with `_verificar_evidencia` gating and appends only explicitly sourced, verified `PriceObservation` rows. A missing basis or confirmed revision leaves the result visible but does not create evidence.
 2. `comparar_candidato(candidate_id: int, criterios_atuais: dict = None, referential_revision: str = None) -> dict`: Compares candidate observations against the active referential and appends revisioned `PriceComparabilityAssessment` rows; private Chain-of-Thought is neither required nor persisted.
 3. `ler_documento(candidate_id: int, pergunta: str, arquivo: str | int = None, estrategia: str = "auto") -> dict`: Grounded single-file retrieval; `full_context` returns bounded source text to the extraction boundary and never a legacy model answer.
-4. `start_subagent(name="deep-document-analysis")`: AGY's single supported child trajectory for multi-file document analysis. It receives the bounded document/evidence tools and cannot start nested subagents.
+4. AGY child-trajectory capability (current compatibility profile `deep-document-analysis`): Maestro uses it adaptively for long or multi-step Investigations. A trajectory receives a bounded Focus Packet and document/evidence tools, may be resumed while useful, and cannot start nested children initially. More than one trajectory may advance an Investigation when Maestro explicitly needs replacement, specialization, independent verification, or bounded fan-out.
 5. `salvar_aprendizado(insight: str, categoria: str) -> dict`: Existing compatibility interface for Workspace learning persistence. Under ADR-015, arbitrary model text must first become a provenance-bearing Learning Proposal; only an explicit user confirmation promotes it to Experiential Memory. The direct append implementation remains transitional.
 6. `listar_candidatos(potencial, status) -> list[dict]`: Candidate summary dictionaries for workspace context, including independent decision dimensions; legacy candidate status remains compatibility metadata and is not a report-evidence count.
 7. `obter_detalhes_candidato(candidate_id) -> dict`: Full candidate metadata, PNCP line items, attachment files with `tipo_documento_nome`, and cached extractions.
@@ -124,21 +125,25 @@ sequenceDiagram
     Agent-->>UI: Transmite AgentEvent(MESSAGE / ARTIFACT / CONCLUIDO)
 ```
 
-1. **Learning curation is not a checkpoint**:
+1. **Ordinary steering is not a checkpoint**:
+   - The composer remains available during an active turn. New user direction is addressed to Maestro and is either applied immediately when safe or queued in order for the next safe boundary.
+   - Opening a child trajectory is inspectable/read-only; the user does not create a competing orchestration channel by writing directly to it.
+   - Steering, safe activity, and the final assistant message are distinct records.
+2. **Learning curation is not a checkpoint**:
    - Useful findings are persisted automatically in the capability-owned Research Ledger.
    - Pending Learning Proposals can be accepted, edited, rejected, or deferred from a persistent Workspace projection; optional user feedback is retained for a future Learning Curation Policy.
    - A dismissible proposal shown in chat does not suspend the run and is not a HITL checkpoint.
-2. **Research control uses HITL**:
+3. **Research control uses HITL**:
    - A Research Decision Request is tied to the current run and evidence state because its answer changes how research proceeds.
    - Expanding candidates, changing search terms, stopping below the usable sample, changing approach, and confirming a material Referential revision are representative decisions.
    - Resolved or expired requests leave audit history but do not remain as knowledge cards.
-3. **Supported lifecycle only**:
+4. **Supported lifecycle only**:
    - Application callers see generic checkpoint and outcome types, never AGY-specific interaction payloads.
    - The runtime may resume only through mechanisms verified in the installed AGY SDK.
-4. **No fabricated stateless resume**:
+5. **No fabricated stateless resume**:
    - A process restart must not silently convert an unsupported suspended interaction into a fresh conversation.
    - Unsupported restart recovery fails visibly and preserves the user's durable research state.
-5. **Safe-boundary cancellation and priority**:
+6. **Safe-boundary cancellation and priority**:
    - Cancellation settles the current runtime lifecycle and persists a stopped outcome.
    - Candidate reprioritization takes effect after the current safe candidate step; it is not a destructive interruption of evidence persistence.
 

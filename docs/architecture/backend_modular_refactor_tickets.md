@@ -2,7 +2,9 @@
 
 Parent: https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/115
 
-Status: PUBLISHED — approved by the user and published with native GitHub sub-issue/blocking relationships.
+Status: `COMPLETED / HISTORICAL TICKET BREAKDOWN` — #116–#122 are closed and the complete refactor was merged through PR #124.
+
+The checklist below preserves the original decomposition. Any remaining unchecked Markdown boxes are archival formatting, not open work and must not be resumed. Current status and sequencing live in [`wave2-final-handoff.md`](../handoffs/wave2-final-handoff.md).
 
 All slices use the integration branch codex/backend-modular-refactor. Preserve existing data, the temporary facade and supported contracts until callers migrate. Each slice must be verifiable through a supported entry point; directory-only moves do not complete a slice. The Candidate Dossier feature, Benchmarking implementation, full access control and final Wave handoff remain outside every ticket.
 

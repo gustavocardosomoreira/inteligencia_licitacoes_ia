@@ -1,8 +1,10 @@
 # Candidate Dossier: canonical focused candidate read model
 
-`status`: `READY FOR IMPLEMENTATION`
+`status`: `IMPLEMENTED`
 
 `date`: `2026-09-10`
+
+`implemented`: PR [#140](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/pull/140), commit `e7a362c`, merged through `53cfec5`
 
 `tracking`: [GitHub #127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127)
 
@@ -12,7 +14,9 @@
 
 ## Outcome
 
-The Candidate Dossier becomes the single canonical focused-read model for one candidate in a Workspace. It composes source facts, the active Research Referential, candidate decisions, capability-owned research state, and trusted Workspace knowledge without taking ownership of those records or creating a separate write store.
+The Candidate Dossier is the single canonical focused-read model for one candidate in a Workspace. It composes source facts, the active Research Referential, candidate decisions, capability-owned research state, and trusted Workspace knowledge without taking ownership of those records or creating a separate write store.
+
+The remaining imperative language and implementation sequence below preserve the accepted #127 contract and review evidence; they are not an open task list. Current work resumes from [`wave2-final-handoff.md`](../handoffs/wave2-final-handoff.md).
 
 The Focus Packet, the agent tool `obter_detalhes_candidato`, and the existing focused-candidate HTTP response are bounded projections of the same assembled Dossier. They may retain caller-appropriate response shapes, but they cannot disagree about candidate identity, facts, freshness, file identity, archive state, Referential Revision, research state, or partial failures.
 

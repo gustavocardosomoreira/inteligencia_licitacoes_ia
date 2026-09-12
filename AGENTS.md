@@ -27,3 +27,10 @@
 
 - Before product or domain design involving procurement practice, Pesquisa de Preços, Benchmarking, CATMAT/CATSER, statistical analysis, or Maestro behavior, read `CONTEXT.md`, the accepted ADRs, and `docs/roadmap/procurement_product_notebook.md`.
 - Capture newly supplied practitioner knowledge and product ideas in that notebook with an explicit status (`DECIDIDO`, `PRÁTICA`, `HIPÓTESE`, `IDEIA`, or `PENDENTE`) so the user does not have to repeat it in later conversations. Promote settled terminology to `CONTEXT.md` and hard-to-reverse decisions to an ADR/spec without treating the notebook itself as normative.
+
+## Documentation continuity
+
+- Resume current product work from `docs/handoffs/wave2-final-handoff.md`. It is the sole current handoff for implementation status, sequencing and the canonical documents to read next.
+- Use this authority order: the user's current instruction and current tracker; `CONTEXT.md` for terminology; accepted ADRs for hard-to-reverse decisions; active canonical specs in `docs/architecture/` for behavior; the handoff for current status/order; the product notebook for dated working knowledge. If two authoritative sources disagree, stop and reconcile or explicitly supersede one instead of silently choosing.
+- Treat `docs/architecture/historical/`, `docs/historical/`, `docs/roadmap/planned_features.md`, files explicitly marked `HISTORICAL`/`SUPERSEDED`, and dated research notes as context or evidence only. They never override an accepted ADR, active spec, current tracker, or the sole current handoff.
+- When a decision or implementation makes an active document stale, update its status, add a supersession pointer, or move it to historical scope in the same documentation change. Do not leave two documents presenting conflicting plans as current.

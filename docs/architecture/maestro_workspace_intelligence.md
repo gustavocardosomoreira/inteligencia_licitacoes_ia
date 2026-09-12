@@ -1,7 +1,7 @@
 # Maestro Workspace Intelligence and Research Flow
 
 `date`: `2026-08-26`
-`updated`: `2026-09-10`
+`updated`: `2026-09-12`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 This document defines how Maestro understands a workspace, collaborates with the user, selects candidate contratações, delegates document work, and produces auditable research. It complements the AGY runtime architecture: AGY owns the conversation and agent lifecycle, while application-owned research state remains durable outside chat history.
@@ -10,15 +10,16 @@ This document defines how Maestro understands a workspace, collaborates with the
 
 Maestro is the conversational orchestrator for one workspace. The application must give it enough structured awareness to act intelligently without injecting every item, file, extraction, and document into every turn.
 
-The workspace has five distinct kinds of durable knowledge and research state:
+The workspace has six distinct kinds of durable knowledge and research state:
 
 1. **Workspace directory and statistics** — compact awareness of all discovered candidates.
 2. **Research referential** — the confirmed, revisioned shared understanding of the research need and intent.
-3. **Candidate evidence and research ledger** — structured findings, citations, decisions, freshness, and cross-candidate progress.
-4. **Learning proposals** — non-blocking suggestions that supported findings may deserve reuse, awaiting later curation.
-5. **Experiential memory** — user-confirmed reusable patterns and organizational preferences, kept separate from case-specific decisions.
+3. **Investigations and checkpoints** — durable lines of inquiry and compact continuation state, without owning evidence semantics.
+4. **Candidate evidence and research ledger** — structured findings, citations, decisions, freshness, and cross-candidate progress.
+5. **Learning proposals** — non-blocking suggestions that supported findings may deserve reuse, awaiting later curation.
+6. **Experiential memory** — user-confirmed reusable patterns and organizational preferences, kept separate from case-specific decisions.
 
-AGY conversation history and safe turn activity are separate records. Conversation compaction must not delete workspace research state, and UI activity must never be replayed as model context.
+AGY conversation history, Investigation checkpoints, and safe turn activity are separate records. Full conversation history is preferred while valid; a checkpoint preserves enough semantic work state to continue when it is compacted or unavailable. Conversation compaction must not delete workspace research state, and UI activity must never be replayed as model context.
 
 ### 1.1 Knowledge capture, curation, and reuse
 
@@ -53,7 +54,7 @@ Pending Learning Proposals are supplied through a separate Workspace curation pr
 
 The `obter_detalhes_candidato` tool is another projection of the same Candidate Dossier. Its tool-oriented shape may differ from the Focus Packet, but its facts, freshness, file identities, archive state, and partial-failure semantics must agree.
 
-Heavy document reading happens inside focused tool calls or child trajectories. The parent Maestro receives compact structured findings and citations, not raw document text.
+Document work is routed adaptively. A bounded question may use focused retrieval; broad, multi-file, or context-risking work uses a child trajectory or another compatible bounded strategy. The parent Maestro receives compact proposed findings and source locators, not an eager replay of raw document text.
 
 ### Capacity evidence
 
@@ -126,13 +127,33 @@ CATMAT/CATSER is available through **Catalog-Assisted Discovery**, a positive-on
 
 ## 5. UI and agent interaction
 
-Reasoning actions in the UI are visible Maestro turns. A button such as **Deep analysis** sends the same user-visible instruction as chat plus a structured intent envelope containing workspace, intent, target candidates, options, idempotency key, and ephemeral client context.
+### 5.1 Investigations and adaptive execution
+
+An **Investigation** is a durable line of inquiry centered on a question or subproblem. It may focus one candidate, span several candidates, or pursue a cross-cutting concern. It records progress, open hypotheses, gaps, trajectory references and links to durable outcomes, but it does not replace a capability's Research Ledger.
+
+**Deep analysis** is a user-facing candidate-investigation intent, not a fixed processing tier. Maestro chooses the minimum sufficient strategy: bounded document retrieval, continuation of an existing child conversation, a new candidate-focused trajectory, or controlled cross-candidate work. The user may initiate it with a question through chat, an explicit `@candidate-id`, or a card action; Maestro may initiate it autonomously while pursuing the confirmed research objective.
+
+Resuming the same child is preferred while its context remains valid. A successor or second trajectory may examine the same candidate when an independent perspective, different expertise, stale/polluted context, or bounded parallelism justifies it. Only Maestro owns child topology initially; a child may ask Maestro for another trajectory but does not recursively create one.
+
+When full history should not or cannot be carried forward, an **Investigation checkpoint** preserves mission, progress, decisions, constraints, attempted paths, open questions, important sources, and next steps. A **Research artifact** projects the question, scope, admitted findings, evidence, limitations, and open questions for human and LLM use. Neither checkpoint nor artifact becomes a parallel evidence store. See [`deep_analysis_investigation.md`](deep_analysis_investigation.md) and ADR-006.
+
+### 5.2 Workspace-first shell and active turns
+
+Agentic actions in the UI are visible Maestro turns. A button such as **Deep analysis** requires a question and sends the same user-visible instruction as chat plus a structured intent envelope containing workspace, intent, target candidates, idempotency key, and ephemeral client context.
 
 Chat and buttons that express the same intent share one auditable run record and deduplicate retries. UI selection, filtering, and direct actions may supply ephemeral context to the next turn, but an explicit `@candidate-id` reference is durable and authoritative.
 
 Deterministic UI actions do not call Maestro: open/close a drawer, filter, sort, scroll, resize, follow a link, download a known artifact, edit a form field, or change a simple user disposition.
 
-Safe activity may show progress, tool status, child attribution, evidence counts, and outcomes. It must not expose raw tool arguments/results, provider payloads, secrets, signatures, or hidden chain-of-thought.
+The PNCP-like candidate browser remains the default surface when a Workspace is opened or reopened. Maestro may visibly filter it, highlight a candidate, scroll a card into view, or open a related projection. These effects are reversible presentation state and never alter candidate disposition, evidence eligibility, canonical discovery order, or persisted domain truth.
+
+Chat remains the single logical dialogue and control thread but need not always occupy the largest region. Candidate detail, documents, maps, evidence, reports, and research artifacts may become focal while chat is docked or expanded. Mobile presents one principal surface at a time with persistent progress and explicit return paths. Exact layout and labels remain subject to prototype; see ADR-016.
+
+During an active turn, the UI distinguishes user messages, safe live activity, and the final assistant response. Safe activity may show progress summaries, tool status, child attribution, evidence counts, requests, and errors. It must not expose raw tool arguments/results, provider payloads, secrets, signatures, or hidden chain-of-thought.
+
+The composer remains available while work runs. New messages are addressed to Maestro and may steer the current work immediately or wait in order for the next safe boundary. Opening a child shows a related read-only activity/conversation panel with clear parent navigation and real lifecycle state; the main composer still directs Maestro.
+
+### 5.3 User attention and decisions
 
 The UI keeps two kinds of user attention separate:
 
@@ -227,6 +248,10 @@ The following invariants apply:
 - Raw files and large item payloads remain external until needed.
 - Conversation deletion never deletes workspace research state.
 - Activity is observable but never becomes model replay context.
+- Investigation coordination never becomes a universal capability evidence model.
+- Deep analysis chooses depth adaptively and does not imply one permanent child per candidate.
+- The candidate browser remains the default Workspace entry point; Maestro view commands remain reversible presentation state.
+- Users can steer an active turn through Maestro while child activity remains inspectable and read-only.
 - User disposition, machine triage, analysis lifecycle, and report eligibility remain separate.
 - Evidence provenance is never overwritten by a derived value or directional objective.
 - Reports are reproducible from a frozen sample and versioned referential.
@@ -237,6 +262,6 @@ The following invariants apply:
 
 ## 10. Known implementation gaps
 
-The AGY/runtime, Workspace Core, revisioned Referential, candidate-decision, source-acquisition, and Price Observation foundations have been implemented incrementally. The dedicated Candidate Dossier assembler and its bounded projections are specified in [`candidate_dossier_spec.md`](candidate_dossier_spec.md) and tracked by [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127). Other remaining architecture work includes the future Benchmarking evidence model and the knowledge lifecycle defined by ADR-015 and tracked by [#126](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/126).
+The AGY/runtime, Workspace Core, revisioned Referential, candidate-decision, source-acquisition, Price Observation, and canonical Candidate Dossier foundations have been implemented incrementally. Candidate Dossier and its bounded projections are documented in [`candidate_dossier_spec.md`](candidate_dossier_spec.md) and were delivered by [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127) / PR #140. Adaptive Investigations, resumable child trajectories, checkpoints, active-turn steering, and the related UX are specified in [`deep_analysis_investigation.md`](deep_analysis_investigation.md) and tracked by [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94). Other remaining architecture work includes the future Benchmarking evidence model and the knowledge lifecycle defined by ADR-015 and tracked by [#126](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/126).
 
-Current memory persistence still appends model-provided text directly to a bounded Workspace JSON envelope. It has no durable Learning Proposal state, confirmation provenance, capability scope, source-finding relationship, or frontend curation projection. Some runtime contracts still describe Maestro instructions as Experiential Memory, and the older HITL aggregate implementation retains a fixed fifteen-candidate cap and retired synthetic-ranking concepts. These shapes are transitional implementation details, not the target domain model.
+Current memory persistence still appends model-provided text directly to a bounded Workspace JSON envelope. It has no durable Learning Proposal state, confirmation provenance, capability scope, source-finding relationship, or frontend curation projection. The current chat also blocks new messages during an active run and older UI/runtime contracts still expose fixed deep-analysis and `thought`-oriented shapes. Some runtime contracts still describe Maestro instructions as Experiential Memory, and the older HITL aggregate implementation retains a fixed fifteen-candidate cap and retired synthetic-ranking concepts. These shapes are transitional implementation details, not the target domain model.

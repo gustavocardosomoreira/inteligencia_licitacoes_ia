@@ -1,6 +1,7 @@
 # System Architecture & SDK Integration
 
 `date`: `2026-08-26`
+`updated`: `2026-09-12`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 > **Canonical Technical Reference** detailing the `google.antigravity` SDK 3-Layer architecture, multi-provider model routing, `AgentProtocol` seam, and end-to-end system execution pipeline for **Inteligência de Licitações IA**.
@@ -22,14 +23,15 @@ flowchart TB
         D --> G["Deterministic quick viability<br/>advisory metadata; never excludes candidates"]
     end
 
-    subgraph SDKAgent ["Phase 2: Agentic Deep Analysis (google.antigravity SDK)"]
+    subgraph SDKAgent ["Phase 2: Adaptive Agentic Investigation (google.antigravity SDK)"]
         G --> DIR["Complete compact Workspace Directory"]
         DIR --> I["🎯 Maestro Agent (AGY SDK)<br/>durable conversation + revisioned referential"]
         I --> FP["Focus Packet on @ reference, UI priority,<br/>or autonomous candidate choice"]
         FP --> H["Bounded document/archive processing"]
         I -->|Structured Extraction| EX["extrair_tabela_de_precos(alvo, arquivo)"]
-        I -->|Grounded Document Retrieval| LD["ler_documento(candidate_id, pergunta, arquivo)"]
-        I -->|Multi-file Deep Analysis| SA["AGY start_subagent(deep-document-analysis)"]
+        I --> INV["Investigation<br/>question, progress, gaps, outcomes"]
+        INV -->|Bounded grounded retrieval| LD["ler_documento(candidate_id, pergunta, arquivo)"]
+        INV -->|Long, multi-step, or context-risking work| SA["Resumable AGY child trajectory(s)"]
         I -->|Structured Comparison| CP["comparar_candidato(candidate_id)"]
         I -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
     end
@@ -59,7 +61,7 @@ flowchart TB
 
 ## 3. Multi-Provider Router Integration via `LocalOpenAIAgentConfig`
 
-The `google.antigravity` SDK includes built-in support for any OpenAI-compatible API backend via **`LocalOpenAIAgentConfig`**:
+The `google.antigravity` SDK includes built-in support for an OpenAI-compatible API backend via **`LocalOpenAIAgentConfig`**. The following is conceptual boundary pseudocode; exact iterators and configuration calls must be verified against the pinned SDK during engineering planning:
 
 ```python
 from google.antigravity import Agent, LocalOpenAIAgentConfig, CapabilitiesConfig
@@ -82,18 +84,17 @@ config = LocalOpenAIAgentConfig(
 async with Agent(config=config) as agent:
     response = await agent.chat("Execute a análise profunda dos melhores candidatos.")
     
-    # Direct pipe to @assistant-ui/react SSE stream
-    async for thought in response.thoughts:
-        yield {"type": "thought", "payload": {"thoughts": thought.text}}
-        
-    async for call in response.tool_calls:
-        yield {"type": "tool_call", "payload": {"name": call.name, "args": call.args}}
+    # Every provider event crosses an application-owned safety/normalization boundary.
+    async for provider_event in iter_supported_provider_events(response):
+        public_event = normalize_agent_event(provider_event)
+        if public_event is not None:
+            yield public_event
 ```
 
 ### Key Advantages:
 1. **Zero Vendor Lock-In**: Use Gemini, Claude, OpenAI, DeepSeek, or Grok dynamically via `RouterLLM`.
 2. **Full Agentic Loop**: Tool calls, tool returns, supported interaction states, safe provider reasoning summaries, and subagent delegation are handled natively by SDK Layer 2.
-3. **Pristine `@assistant-ui/react` Compatibility**: SDK event iterators map 1-to-1 with `@assistant-ui/react` stream requirements (`thought`, `tool_call`, `tool_result`, `checkpoint`, `message`, `artifact`, `error`).
+3. **Stable `@assistant-ui/react` Compatibility**: SDK events are normalized into the application-owned activity contract before reaching the UI; provider payloads do not map directly into public events.
 
 ---
 

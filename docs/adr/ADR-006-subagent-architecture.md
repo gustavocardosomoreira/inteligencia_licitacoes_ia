@@ -1,32 +1,98 @@
-# ADR-006: Subagent Architecture for Deep Document Analysis
+# ADR-006: Adaptive child trajectories for candidate investigation
+
+`status`: `ACCEPTED`
+
+`updated`: `2026-09-12`
 
 ## Context
 
-Complex procurements often bundle multiple lengthy documents (Edital, Termo de Referência, Ata de Registro de Preços, Contrato). Performing comprehensive multi-file semantic analysis, scope divergence checks, and cross-file reconciliation in a single LLM prompt blows out context limits and leads to degraded reasoning.
+Complex procurements often bundle long Editais, Terms of Reference, contracts,
+archives, and supporting documents. Comprehensive analysis can exceed the useful
+context of the main Maestro, but many candidate questions need only a bounded lookup.
+The product must preserve continuity for genuinely long investigations without
+forcing every question through one expensive fixed path.
 
-The Maestro orchestrator needs a mechanism to conduct multi-step deep document analysis on candidates without cluttering its top-level working memory.
+The earlier version of this ADR assumed one static `deep-document-analysis` child
+per selected candidate, settled with the parent turn. Product discovery for #94
+showed that those assumptions were too rigid: questions can be candidate-focused or
+cross-candidate, a useful child may need to be resumed later, and independent or
+specialized trajectories may occasionally examine the same candidate.
 
 ## Decision
 
-We configure AGY with one static `deep-document-analysis` child and expose it only through the SDK's supported `start_subagent` capability:
+1. **One root orchestrator**
+   - The AGY Maestro owns the user dialogue, investigation planning, child topology,
+     steering, and final synthesis.
+   - A child may request another perspective, but initially cannot create nested
+     children directly.
 
-1. **Subagent Execution Model**:
-   - The Maestro starts the child for the explicitly selected candidate's document suite.
-   - The child receives only the bounded document/evidence tools needed for deep analysis and cannot start nested subagents.
-   - It returns structured findings and limitations to the parent trajectory; durable price facts and comparability assessments are written by the domain tools.
+2. **Adaptive deep-analysis intent**
+   - “Deep analysis” is a user-facing intent to investigate a candidate, not a fixed
+     execution tier or a promise to create exactly one child.
+   - The Maestro selects bounded document retrieval, a resumed trajectory, a new
+     candidate-focused trajectory, or controlled cross-candidate fan-out according
+     to the question, uncertainty, context risk, and policy limits.
 
-2. **Dual-Engine Architecture (NotebookLM + Local Fallback)**:
-   - **AGY SDK Path**: The supported runtime owns the child trajectory and orchestrates the repository micro-skills over grounded source documents.
-   - NotebookLM remains an optional domain-tool strategy, not a second subagent lifecycle.
+3. **Durable Investigation, replaceable trajectories**
+   - The durable line of work is an Investigation centered on a question or
+     subproblem and linked to the relevant Workspace, capability, Referential
+     Revision, candidates, and outcomes.
+   - One or more provider-managed agent trajectories may advance it. Resuming the
+     same trajectory is preferred while useful; a successor or independent trajectory
+     is allowed when context, staleness, specialization, or verification justifies it.
+   - A compact Investigation checkpoint preserves mission, progress, constraints,
+     attempted paths, open questions, sources, and next steps when full conversational
+     context cannot be retained.
 
-3. **Persistent Subagent Lifecycle & Communication**:
-   - The child trajectory is attributed to its parent and settled with the parent turn. Nested child creation and cross-examiner trajectories are intentionally unsupported.
+4. **Application-owned truth**
+   - Child conversations, checkpoints, and final text do not own case truth.
+   - Children use bounded document/evidence tools and propose source-located claims.
+     Deterministic verification and the active research capability's domain operations
+     admit durable evidence and findings.
+   - The Candidate Dossier and Focus Packet provide consistent focused context; they
+     are not child-owned stores.
 
-4. **Real-time SSE Streaming**:
-   - Normalized AGY activity events stream through the platform contract with safe trajectory identifiers; provider-private tool payloads and hidden reasoning are not exposed.
+5. **One normalized activity and control contract**
+   - Parent and child progress use the same safe platform activity contract with
+     stable public attribution.
+   - User steering remains addressed to the Maestro and may be applied immediately or
+     queued at a safe boundary.
+   - Provider-private payloads, secrets, and hidden Chain-of-Thought are never exposed.
+
+6. **Harness independence**
+   - NotebookLM and future research harnesses are optional execution strategies, not
+     competing orchestration or evidence lifecycles.
+   - A future harness either replaces the implementation behind `AgentProtocol` or
+     runs beneath the Maestro and returns normalized, verifiable outputs.
+   - Strategy choice remains empirically comparable through safe provider-neutral
+     execution metadata; evaluation telemetry is not research evidence or private
+     reasoning.
+
+The complete behavior and ownership model is defined in
+[`deep_analysis_investigation.md`](../architecture/deep_analysis_investigation.md).
+
+## Considered alternatives
+
+- **One permanent child per candidate.** Rejected as a mandatory topology because
+  cross-candidate questions, fresh reviews, and context replacement require more
+  flexibility. Candidate-focused resumption remains the preferred common path.
+- **Settle every child with its parent turn.** Rejected because it discards useful
+  investigative continuity and makes repeated long-document analysis wasteful.
+- **Let child output mutate canonical state directly.** Rejected because agent text
+  is not verified evidence and cannot bypass capability ownership.
+- **Expose raw reasoning for transparency.** Rejected; safe progress, sources,
+  hypotheses, decisions, and outcomes provide inspectability without private
+  Chain-of-Thought.
 
 ## Consequences
 
-- Clear division of responsibility: Maestro handles macro-orchestration (candidate comparison, revisioned quorum calculations, Art. 23 reports); the child handles grounded micro-analysis over long document suites.
-- Real-time transparency: Users observe subagent reasoning as it happens rather than waiting for opaque batch operations.
-- Modular skill evolution: Subagent skills live as prompt templates in `backend/app/skills/` and can be upgraded independently of platform tool code.
+- The user experiences one coherent Maestro even when execution uses several
+  strategies or trajectories.
+- Candidate-focused child continuity is available without making an “eternal agent”
+  the owner of a candidate.
+- Investigation coordination must remain separate from Price Research and future
+  Benchmarking evidence semantics.
+- Persistence, IDs, provider conversation mapping, compaction thresholds, exact
+  prompts, and parallelism limits remain engineering decisions for #94.
+- The engineering design must preserve an evaluation seam so a new strategy is
+  adopted by measured quality rather than by changing the product contract.

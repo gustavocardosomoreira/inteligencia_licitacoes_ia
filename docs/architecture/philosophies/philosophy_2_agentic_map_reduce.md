@@ -1,8 +1,17 @@
-# Deep Document Understanding: Execution & Pipeline Decisions
+# Deep Document Understanding: Historical Map-Reduce Proposal
 
-> [!NOTE]
-> **Status:** Approved Architectural Decisions.
-> This document records the finalized design decisions made regarding the execution pipeline, Human-In-The-Loop (HITL) interruptions, and the GRAF Auditor pattern. These decisions serve as the blueprint for the upcoming implementation phases.
+> [!WARNING]
+> **Status:** HISTORICAL PROPOSAL — SUPERSEDED AS A FIXED PIPELINE.
+> This document preserves an earlier Map-Reduce/GRAF design exploration. It is not an
+> approved implementation blueprint and must not be used to impose mandatory criteria
+> approval, fixed chunking, synchronous pauses, `instructor`, or a particular worker/auditor
+> model topology. The current contract is adaptive investigation with evidence-owned truth,
+> resumable agent trajectories, live activity, and immediate/queued steering, as specified in
+> [`../deep_analysis_investigation.md`](../deep_analysis_investigation.md),
+> [`../../adr/ADR-006-subagent-architecture.md`](../../adr/ADR-006-subagent-architecture.md), and
+> [`../../adr/ADR-016-workspace-first-adaptive-maestro-interaction.md`](../../adr/ADR-016-workspace-first-adaptive-maestro-interaction.md).
+> Map-Reduce and worker/auditor patterns may still be evaluated later as replaceable execution
+> strategies behind that contract.
 
 ## 1. Initial Criteria Generation
 Before initiating the heavy Map-Reduce batch evaluation, the system must establish the evaluation criteria:
