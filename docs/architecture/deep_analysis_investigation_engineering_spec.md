@@ -8,6 +8,8 @@
 
 `high-level`: [`deep_analysis_investigation.md`](deep_analysis_investigation.md)
 
+`product E2E`: [`deep_analysis_investigation_e2e_scenarios.md`](deep_analysis_investigation_e2e_scenarios.md)
+
 `decisions`: [ADR-001](../adr/ADR-001-agent-platform-boundary.md),
 [ADR-005](../adr/ADR-005-deep-module-extraction-evidence-verification.md),
 [ADR-006](../adr/ADR-006-subagent-architecture.md),
@@ -646,6 +648,11 @@ Maintain scenario evals that measure both routing and answer quality:
    regression;
 8. conversation deletion/restart — restarting “from zero” without indicating lost
    provider continuity is a regression.
+
+These compact eval cases are grounded by the canonical procurement acceptance
+narratives in [`deep_analysis_investigation_e2e_scenarios.md`](deep_analysis_investigation_e2e_scenarios.md).
+Implementation/eval work must preserve the user-visible outcomes in those narratives,
+not merely satisfy the internal object lifecycle.
 
 These evals decide whether a future NotebookLM/RAG/long-research adapter earns a
 default role. Architecture alone does not grant preference.

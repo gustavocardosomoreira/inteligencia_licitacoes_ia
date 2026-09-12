@@ -8,10 +8,16 @@
 
 `engineering`: [`deep_analysis_investigation_engineering_spec.md`](deep_analysis_investigation_engineering_spec.md)
 
+`product E2E`: [`deep_analysis_investigation_e2e_scenarios.md`](deep_analysis_investigation_e2e_scenarios.md)
+
 This document defines the product and architectural behavior for candidate-focused
 investigation, child-agent collaboration, continuity, evidence admission, and user
 steering. It deliberately stops before database schemas, API payloads, prompts,
 provider-specific events, model budgets, and exact visual composition.
+
+The canonical end-to-end procurement scenarios that pressure-test this behavior are
+recorded in [`deep_analysis_investigation_e2e_scenarios.md`](deep_analysis_investigation_e2e_scenarios.md).
+They are acceptance narratives, not implementation examples.
 
 ## 1. Outcome and user mental model
 

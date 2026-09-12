@@ -6,6 +6,8 @@
 
 `engineering spec`: [`deep_analysis_investigation_engineering_spec.md`](deep_analysis_investigation_engineering_spec.md)
 
+`product E2E`: [`deep_analysis_investigation_e2e_scenarios.md`](deep_analysis_investigation_e2e_scenarios.md)
+
 This is the implementation order derived from the accepted engineering spec. Each
 ticket is a tracer bullet with a coherent product seam; none introduces a second
 top-level orchestrator or a universal Research Engine.
@@ -25,6 +27,10 @@ changes investigation/runtime planning, the other changes the active-turn intera
 transport. #150 should consume the application-owned Investigation/trajectory
 projections established by #147/#148 rather than inventing frontend-only identity.
 #151 is intentionally last.
+
+The #151 consolidation must execute/score the product E2E narratives in
+`deep_analysis_investigation_e2e_scenarios.md`, not only the lower-level runtime and
+persistence test matrix.
 
 ## Deferred on purpose
 
