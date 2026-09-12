@@ -82,6 +82,13 @@ available, the latest checkpoint when needed, admitted Findings/evidence, open
 questions, and current trusted Workspace context. Hypotheses, dead ends, and fog may
 exist in the trajectory/checkpoint without being promoted to case truth.
 
+The Investigation may externalize a plan, question tree, hypothesis map, or coverage
+map when complexity makes that useful. None is a mandatory form for simple work and
+none becomes case truth merely because an agent used it to organize the search.
+Deep, wide, multimodal-grounding, and synthesis patterns are internal execution
+strategies that may coexist inside one Investigation; they are not user-selected
+product modes.
+
 ## 3. Invocation and adaptive planning
 
 An Investigation may start in either direction:
@@ -128,6 +135,13 @@ The user never has to choose a harness, agent topology, token budget, or process
 tier. The interface may explain the strategy in plain language, such as “checking a
 document” or “comparing six candidates”, without exposing provider internals.
 
+A representative wide question illustrates the intended topology. If the user asks
+whether a service is commonly classified as a common service or an engineering
+service across roughly 200 candidates, the Maestro should first seek bounded evidence
+across the set. Clear cases can be handled in batches; only missing, ambiguous, or
+contradictory cases justify selective candidate-deep trajectories. Launching 200
+full child investigations is not the default interpretation of “wide”.
+
 ## 4. Child-agent collaboration and continuity
 
 The Maestro is always the root orchestrator and the user's primary interlocutor.
@@ -139,6 +153,13 @@ create one.
 When a child needs user authority or information, it reports that need to the
 Maestro. The Maestro remains the single interlocutor and decides whether to answer
 from existing state, use another tool/trajectory, or ask the user.
+
+Children normally collaborate through the Maestro and admitted shared state. One
+trajectory consumes another's Findings/evidence rather than forming an uncontrolled
+peer-to-peer conversation mesh. If exploratory context from another trajectory is
+material, the Maestro deliberately transfers or requests it and preserves
+attribution. This is an initial coordination policy, not a denial that the underlying
+harness may technically support peer messaging.
 
 Resuming the same child conversation is preferred while its context remains valid
 and useful. The original history is richer than a summary and should not be discarded
@@ -168,6 +189,12 @@ provider agent. Continuing the work is an explicit Maestro decision to resume,
 fork at the harness level, or create a linked successor. A provider “fork” is a
 context-transport strategy, not a domain concept unless future evals justify
 promoting it.
+
+The index uses progressive disclosure. Its compact view may show a cheap-model title
+or one-line summary, candidate/scope, origin conversation, last activity, and a small
+signal of open hypotheses or pending work. Provider IDs, token accounting, internal
+agent classes, and full hypothesis trees stay out of the default view. Exact fields
+and visual density remain prototype decisions.
 
 ## 5. Knowledge, evidence, and completion
 
@@ -199,6 +226,13 @@ Its citation markers must identify which four sources support the proposition an
 when extraction permits, navigate to a verified file, page, fragment, or OCR/text
 locator. The UI may use NotebookLM-like markers and hover previews, but must preserve
 the application's own identity, provenance, and verification semantics.
+
+The verified textual fragment/source-evidence identity is the primary citation
+anchor. Page number, OCR block, coordinates, archive member, thumbnail, or text offset
+are navigation aids retained when the extraction path can prove them; the model must
+not invent those locators. A source may support only part of a synthetic sentence,
+so support relationships remain granular rather than attaching a decorative citation
+to the whole answer.
 
 A Research Finding is created when an assertion crosses the boundary from “useful
 for thinking” to something the system intends to rely on: comparison, a material
@@ -239,6 +273,11 @@ or erase useful admitted work. Investigation lifecycle stays intentionally small
 rich progress belongs to trajectory/checkpoint/activity projections rather than a
 large formal state machine. Short UI titles/status summaries may be derived by a
 cheap model without becoming domain truth.
+
+Answering the initial question does not force irreversible closure when useful open
+questions remain. The Investigation may stay available, become inactive/dormant in
+the UI, or be explicitly archived. Historical Investigation count may grow with the
+Workspace; only active execution concurrency is bounded by operational policy.
 
 ## 6. Capability and harness boundaries
 
