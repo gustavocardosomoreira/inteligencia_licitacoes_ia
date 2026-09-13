@@ -168,7 +168,7 @@ Este arquivo não substitui:
 
 ## 7. Trackers relacionados
 
-- [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94) — Investigation/Deep Analysis adaptativa, continuidade investigativa e steering do Maestro; implementação em #147–#151;
+- [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94) — Investigation/Deep Analysis adaptativa, continuidade investigativa e steering do Maestro; implementação na trilha #147, #152, #148, #149, #153, #150 e #151;
 - [#126](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/126) — Learning Proposals e promoção de memória;
 - [#128](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/128) — mapa estatístico vivo;
 - [#129](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/129) — CATMAT/CATSER e interação com Maestro;

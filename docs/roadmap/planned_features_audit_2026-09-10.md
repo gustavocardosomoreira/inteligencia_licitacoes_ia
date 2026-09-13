@@ -21,8 +21,8 @@ A implementação deve seguir ADRs, specs e issues atuais.
 | Ideia histórica | Situação em 2026-09-10 | Destino atual |
 | --- | --- | --- |
 | Contexto e ferramentas do orquestrador | Absorvida pelo desenho atual | Workspace intelligence em #98, Workspace Directory/Focus Packet em #102 e Candidate Dossier em #127. Não recriar um saco global de métricas nem um catálogo especulativo de ferramentas. |
-| UI semelhante ao Antigravity, com atividade, ferramentas, reasoning e Markdown | Decomposta | Polimento e shell em #76/#77; atividade por turno em #93; reasoning em #110 e residual #112; interação adaptativa/steering em #94 (#147–#151). #101 foi absorvida por essa arquitetura. |
-| Deep Analysis / Análise Maestro | Rastreada | Arquitetura canônica em #94, implementada pela trilha #147–#151. A antiga #64 foi encerrada como superseded e não deve orientar implementação. |
+| UI semelhante ao Antigravity, com atividade, ferramentas, reasoning e Markdown | Decomposta | Polimento e shell em #76/#77; atividade por turno em #93; reasoning em #110 e residual #112; interação adaptativa/steering em #94 (trilha de sete tickets). #101 foi absorvida por essa arquitetura. |
+| Deep Analysis / Análise Maestro | Rastreada | Arquitetura canônica em #94, implementada pela trilha #147, #152, #148, #149, #153, #150 e #151. A antiga #64 foi encerrada como superseded e não deve orientar implementação. |
 | Editar e limpar histórico de chat | Parcialmente coberta | Criar/renomear/excluir conversas foi entregue em #92. A semântica auditável de editar mensagem anterior está em #133. |
 | Interface com múltiplas conversas | Entregue | #80 e #92. |
 | Valores brutos e outliers no relatório/módulo estatístico | Rastreada e redesenhada | Evidência em #99, mapa estatístico em #128 e separação unitário/global em #131. IQR e outros métodos são lentes investigativas; outlier não é exclusão automática. |

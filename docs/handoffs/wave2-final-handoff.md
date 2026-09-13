@@ -12,7 +12,7 @@ The accepted #94 plan is now captured in:
 
 - [`deep_analysis_investigation.md`](../architecture/deep_analysis_investigation.md) — complete high-level behavior;
 - [`deep_analysis_investigation_engineering_spec.md`](../architecture/deep_analysis_investigation_engineering_spec.md) — settled medium-level engineering contract;
-- [`deep_analysis_investigation_tickets.md`](../architecture/deep_analysis_investigation_tickets.md) — executable #147–#151 tracer-bullet order;
+- [`deep_analysis_investigation_tickets.md`](../architecture/deep_analysis_investigation_tickets.md) — executable seven-ticket tracer-bullet order;
 - [ADR-006](../adr/ADR-006-subagent-architecture.md) — adaptive, resumable/replaceable child trajectories under one Maestro;
 - [ADR-016](../adr/ADR-016-workspace-first-adaptive-maestro-interaction.md) — Workspace-first adaptive UX, safe activity and steering;
 - [`maestro_workspace_intelligence.md`](../architecture/maestro_workspace_intelligence.md) — canonical integration with Referential, Dossier, ledgers, HITL and memory;
@@ -26,9 +26,11 @@ exposed that some accepted high-level nuances were no longer active in reasoning
 original planning conversation was recovered from `conversa_planejamento.txt` and
 reconciled into `deep_analysis_investigation.md`. The user accepted that parent plan
 and two logic scenarios covering adaptive 200-candidate breadth/selective depth and
-incremental Workspace growth. The engineering spec and #147–#151 then completed the
-required post-recovery consistency pass. The high-level spec remains the mandatory
-parent; #147 may now start from the audited trail.
+incremental Workspace growth. The engineering spec then passed the Ask Matt
+`/to-spec` + `/to-tickets` readiness gate: user stories and traceability were made
+explicit, and the implementation trail was resized from five overloaded slices to
+seven agent-sized tracer bullets. The high-level spec remains the mandatory parent;
+#147 may now start from the audited trail.
 
 ## Current repository state
 
@@ -66,7 +68,7 @@ The post-refactor decision supersedes the earlier sequencing recorded in this ha
 
 1. **Candidate Dossier is complete**, with the canonical focused candidate record and bounded projections consumed by `Focus Packet` and `obter_detalhes_candidato` integrated in PR #140.
 2. **#94 is the active feature; its high-level plan and post-recovery engineering audit are accepted.** Deep Analysis is an adaptive investigation intent coordinated through a durable `Investigation`; Maestro remains the sole root and evidence remains application-owned.
-3. **Start with #147.** It establishes durable Investigation continuity, immutable candidate-population snapshots, trajectory links and semantic checkpoints. Continue through the audited #148–#151 order; #148 includes batch-before-fan-out and incremental Workspace-growth behavior.
+3. **Start with #147.** It establishes Investigation identity, immutable candidate-population snapshots, trajectory links and semantic checkpoints. Then work the frontier: #152 (conversation-deletion continuity), #148 (focused adaptive reads/children) and #149 (active-turn steering) are unlocked by #147; #153 follows #148 for wide batch/fan-out and Workspace growth; #150 follows the investigation/scope work for inspection/artifact UX; #151 is the consolidated cleanup/eval gate.
 4. **#97 follows #151/#94 as the final end-to-end Railway DEV validation/cutover test.** It is not a second Deep Analysis implementation issue. RAG (#62), NotebookLM (#63) and external long-research harnesses remain replaceable future strategies unless separately selected by evals.
 
 Backlog cleanup completed with this planning pass: #64 (old Document Intelligence PRD), #101 (parallel durable intent model) and #132 (ad-hoc investigation map) are superseded by #94; #62/#63/#100 are no longer `ready-for-agent`; old Benchmarking/ETP issues #5–#7 retain product ideas but must be re-specified against the current canonical architecture before implementation.
@@ -170,7 +172,7 @@ When this area is changed again, tests should cover HATEOAS `itens`, actual item
 
 ## Current future queue
 
-- #94 — active feature; recovered high-level plan and logic scenarios are accepted, the medium-level spec/tickets passed the post-recovery consistency audit, and #147 is the next implementation issue.
+- #94 — active feature; recovered high-level plan and logic scenarios are accepted, the engineering spec/tickets passed the Ask Matt readiness audit, and #147 is the next implementation issue in the seven-ticket trail.
 - #97 — end-to-end Railway DEV verification/cutover after #94, not a competing implementation track.
 - #111 — provider-aware reasoning effort / thinking level.
 - #112 — preserve independently expandable reasoning spans interleaved with tool calls and reload.

@@ -2,7 +2,7 @@
 
 `date`: `2026-09-12`
 
-`status`: `ENGINEERING SPEC — POST-RECOVERY AUDITED`
+`status`: `ENGINEERING SPEC — ASK-MATT AUDITED`
 
 `tracking`: [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94)
 
@@ -31,7 +31,98 @@ and it does not invent the future Benchmarking evidence ledger.
 > parent and two subsequent logic scenarios: adaptive breadth/selective depth across
 > 200 candidates, and incremental Workspace growth through another query/pagination.
 > This engineering spec was reconciled against those decisions. The parent remains
-> authoritative; implementation may now start from the audited #147–#151 trail.
+> authoritative; implementation may now start from the audited seven-ticket trail.
+
+## Problem Statement
+
+The product needs to investigate procurement candidates with very different shapes of
+work without making the user choose an execution tier or losing continuity when a
+conversation, provider trajectory or candidate population changes. The current fixed
+Deep Analysis path is too rigid: a simple document question, a long candidate review,
+and a focused question across hundreds of candidates should not all become the same
+one-child workflow.
+
+At the same time, investigation must remain auditable. Conversation history is useful
+continuation context, but it is not evidence. Durable conclusions must continue to be
+owned and admitted by the active capability, tied to verifiable sources, while the
+Investigation preserves mission, scope and resumable state.
+
+## Solution
+
+Introduce one Workspace-owned `Investigation` seam under the existing Maestro. The
+Maestro remains the only root orchestrator and adaptively chooses direct bounded read,
+batch/tool coverage, a resumable child trajectory, a checkpoint-seeded successor,
+independent verification or bounded selective fan-out. Cross-candidate answers bind to
+an immutable candidate-population snapshot, and later Workspace growth is assessed
+incrementally without rewriting the historical answer or the Research Referential.
+
+Users keep the PNCP-like Candidate Browser as the Workspace home, can guide an active
+Maestro turn through ordered steering, inspect child trajectories read-only, and open a
+Research Artifact synthesized from canonical Investigation scope plus capability-owned
+admitted evidence. RAG, NotebookLM and external long-research harnesses remain future
+replaceable strategies evaluated against the same contract.
+
+## User Stories
+
+1. As a procurement user, I want to ask a simple question about one document without
+   starting a heavy child workflow, so that quick doubts stay quick.
+2. As a procurement user, I want the Maestro to deepen automatically when several long
+   documents must be compared, so that I do not need to choose an execution mode.
+3. As a procurement user, I want a long investigation to resume from prior work, so
+   that the system does not reread the same material from zero.
+4. As a procurement user, I want the system to preserve what remains open, attempted
+   and worth checking next when context is compacted, so that continuity survives long
+   gaps and provider limits.
+5. As a procurement user, I want an investigation to survive deletion of its original
+   chat, so that durable research is not accidentally deleted with conversation UI.
+6. As a procurement user, I want a focused question to be asked across many candidates
+   efficiently, so that a 200-candidate Workspace does not create 200 deep agents by
+   default.
+7. As a procurement user, I want ambiguous candidates to receive more analysis than
+   obvious ones, so that processing depth follows the evidence actually needed.
+8. As a procurement user, I want one reconciled Maestro answer after parallel work, so
+   that independent workers do not leave me with competing giant answers.
+9. As a procurement user, I want the answer to state unresolved or contradictory
+   coverage, so that incomplete research is never presented as complete.
+10. As a procurement user, I want a later PNCP query or page to add new candidates to
+    the Workspace without silently changing an earlier aggregate conclusion, so that
+    historical results remain reproducible.
+11. As a procurement user, I want newly discovered candidates assessed first after
+    Workspace growth, so that old candidates are not needlessly reread.
+12. As a procurement user, I want the same Research Referential Revision preserved when
+    I merely widen candidate discovery, so that scope growth is not confused with a
+    material change in need.
+13. As a procurement user, I want to send guidance while the Maestro is still working,
+    so that I can correct direction without waiting for an avoidable long branch.
+14. As a procurement user, I want blocking HITL decisions to remain distinct from
+    ordinary steering, so that only decisions that truly require me stop the work.
+15. As a procurement user, I want to inspect what a child investigator did in a
+    read-only panel, so that I can understand progress without creating a second command
+    surface.
+16. As a procurement user, I want synthetic conclusions to navigate back to every
+    supporting source that can actually be verified, so that aggregated intelligence is
+    auditable.
+17. As a procurement user, I want the Candidate Browser to remain the default Workspace
+    surface, so that the application stays familiar while adding agentic investigation.
+18. As a product owner, I want future RAG, NotebookLM or research harness strategies to
+    plug into the same normalized contract and be compared by evals, so that the product
+    can evolve without fragmenting evidence or UX semantics.
+
+## Traceability to scenarios and implementation tickets
+
+| User stories | Canonical behavior / E2E focus | Delivery ticket |
+| --- | --- | --- |
+| 1–4 | direct read, adaptive depth, healthy resume, checkpoint/successor continuity | #147, #148 |
+| 5 | conversation deletion and restart continuity | #152 |
+| 6–9 | batch-before-fan-out, selective deepening, one Maestro synthesis, explicit coverage | #153 |
+| 10–12 | incremental Workspace growth, immutable historical population, Referential separation | #153 |
+| 13–14 | ordered active-turn steering and HITL separation | #149 |
+| 15–17 | safe trajectory inspection, Research Artifact, citations and Candidate Browser UX | #150 |
+| 18 | strategy observability, compatibility and consolidated eval gate | #151 |
+
+The full procurement narratives remain in
+[`deep_analysis_investigation_e2e_scenarios.md`](deep_analysis_investigation_e2e_scenarios.md).
+The table is a coverage index, not a replacement for those scenarios.
 
 ## 1. Engineering outcome
 
@@ -642,7 +733,7 @@ may follow conventions) called by the scoped conversation-deletion case after le
 validation and before deleting conversation-owned rows. The port implementation is
 owned by Investigation; Workspace Core does not import its ORM models or cases.
 
-The deletion transaction performs no model/network call. #147 uses the latest
+The deletion transaction performs no model/network call. #152 uses the latest
 existing semantic checkpoint when sufficient and otherwise writes a minimum
 deterministic fallback from canonical Investigation/scope/admitted references and
 safe application state. A richer cheap-model checkpoint may have been produced at an
@@ -864,18 +955,21 @@ default role. Architecture alone does not grant preference.
 
 Implement #94 through reviewable tracer bullets, each leaving the product coherent:
 
-1. Add the Investigation module, persistence, candidate links, immutable
-   candidate-population snapshots, checkpoints and conversation-deletion survival;
-   expose read/create/scope projections and tests.
-2. Connect Agent Runtime to adaptive batch/read/trajectory planning, Focus Packets,
-   incremental Workspace growth, public trajectory linkage and capability-owned
-   admission; remove forced one-child Deep Analysis behavior and generic child write
-   shortcuts.
-3. Implement durable ordered active-turn steering end-to-end and unlock the composer
+1. **#147:** add the Investigation module, persistence, candidate links, immutable
+   candidate-population snapshots, semantic checkpoints and read/create/scope
+   projections.
+2. **#152:** integrate conversation-deletion retention and checkpoint-seeded
+   continuation through the narrow injected retention port.
+3. **#148:** connect Agent Runtime to adaptive direct read/child trajectory planning,
+   Focus Packets, public trajectory linkage and capability-owned admission; remove
+   forced one-child Deep Analysis behavior and generic child write shortcuts.
+4. **#149:** implement durable ordered active-turn steering end-to-end and unlock the composer
    without weakening the one-root-turn lease invariant.
-4. Complete read-only trajectory inspection, Research Artifact projection and
+5. **#153:** add batch-before-fan-out coverage, bounded selective deepening and
+   incremental Workspace-growth assessment bound to immutable population snapshots.
+6. **#150:** complete read-only trajectory inspection, Research Artifact projection and
    responsive Workspace interaction states.
-5. Run the consolidated #94 eval/contract suite, remove superseded Deep Analysis paths
+7. **#151:** run the consolidated #94 eval/contract suite, remove superseded Deep Analysis paths
    and update handoff/docs before #97 performs the final Railway DEV cutover proof.
 
 Do not run #62 RAG, #63 NotebookLM or a new external research harness as a prerequisite
@@ -912,5 +1006,6 @@ Readiness conditions:
 - tests/tickets preserve the existing runtime seams above rather than introducing a
   parallel orchestrator.
 
-This synchronized spec/ticket/handoff update satisfies the readiness conditions.
-#147 is the first implementation issue.
+This synchronized spec/ticket/handoff update satisfies the readiness conditions only
+when the seven-ticket trail (#147, #152, #148, #149, #153, #150, #151) is reflected in
+the tracker and handoff. #147 is the first implementation issue.
