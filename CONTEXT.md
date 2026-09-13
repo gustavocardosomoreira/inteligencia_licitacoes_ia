@@ -186,6 +186,12 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > presentation state, never candidate disposition, evidence eligibility, or deletion.
 > _Avoid_: execution queue, chat replacement, implicit exclusion by filter.
 
+> **`domain:candidatePopulationSnapshot`** — Immutable scope reference to the exact
+> Workspace candidate population considered by a cross-candidate synthesis. It preserves
+> reproducibility when later queries or pagination grow the directory without owning
+> candidates, comparability, evidence, or the Research Referential.
+> _Avoid_: frozen Workspace, Research Cohort, report evidence sample, copied candidates.
+
 > **`domain:candidateDossier`** — Canonical focused record of one candidate, combining
 > its useful PNCP facts, items, file and archive awareness, evidence, analyses, decisions,
 > freshness, and relevant confirmed workspace knowledge. It is assembled as a read-only
@@ -221,6 +227,8 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > quorum. The agent crafts the query from its context (original search terms +
 > evaluation learnings). The tool searches PNCP, deduplicates against existing
 > candidates by `numero_controle_pncp`, and ingests new results into the workspace.
+> Explicit current user direction/UI expansion is already authorization; Maestro-originated
+> material expansion requires a Research Decision Request before the call.
 > See [ADR-004](file:///e:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/adr/ADR-004-buscar-pncp-side-effects.md).
 
 > **`domain:researchReferential`** — Workspace-owned, user-confirmed understanding of

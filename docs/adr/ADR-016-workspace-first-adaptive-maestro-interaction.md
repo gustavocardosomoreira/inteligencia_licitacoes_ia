@@ -19,7 +19,9 @@ answer and from canonical research evidence.
 
 1. The PNCP-like Workspace Candidate Browser remains the default surface when a
    Workspace is opened or reopened. Candidate cards, items, metadata, details,
-   sources, and documents remain directly navigable without requiring chat.
+   sources, and documents remain directly navigable without requiring chat. Later
+   deduplicated discoveries appear in the same browser; reversible recent/delta
+   lenses may expose them without changing candidate membership or disposition.
 2. Maestro chat is the single logical dialogue and control thread, but the visual
    shell is adaptive. Workspace content, a Candidate Dossier, document, map,
    evidence, report, or research artifact may occupy the focal region while chat is
@@ -38,6 +40,9 @@ answer and from canonical research evidence.
    never raw provider payloads, secrets, or hidden Chain-of-Thought. Status must remain
    understandable without color and across keyboard, screen-reader, reduced-motion,
    and touch interaction.
+7. Historical cross-candidate syntheses show the candidate population they actually
+   covered. Growing the Workspace may mark an older synthesis as scoped to an earlier
+   population, but never rewrites it to imply analysis of newly added candidates.
 
 Exact composition, labels, breakpoints, animation, and the default immediate/queued
 control are deferred to a prototype. Those choices may evolve without changing the

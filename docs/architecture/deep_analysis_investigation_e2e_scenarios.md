@@ -254,6 +254,65 @@ deleted.
 - injecting an unlimited historical transcript into a new conversation instead of
   using admitted state/checkpoints first.
 
+## Scenario 7 — the Workspace grows after a cross-candidate answer
+
+### User need
+
+After receiving a comparative answer over 200 candidates, the user adds another PNCP
+query with useful synonyms or explicitly loads more results from the existing query.
+The intent is to improve coverage of the same confirmed procurement need.
+
+### Visible product behavior
+
+1. Search results are deduplicated by canonical candidate identity. Existing cards do
+   not reappear; when provenance is available they can show that another query also
+   discovered them.
+2. New candidates enter the complete PNCP-like Candidate Browser. A reversible lens
+   may show “recently added” candidates without hiding or disposing the previous set.
+3. The earlier answer remains visible as a synthesis of its original
+   candidate-population snapshot. It is not rewritten to imply that it examined the
+   enlarged Workspace.
+4. While new candidates are pending, the UI distinguishes the current directory size
+   from the older answer's scope and reports that its synthesis is being updated.
+5. The Maestro assesses new candidates first, reuses earlier admitted evidence, and
+   deepens only new or newly material ambiguities. It does not reread every old
+   candidate merely because the denominator changed.
+6. The updated answer is tied to a successor population snapshot and may confirm,
+   weaken or reverse the earlier conclusion. Either way, both snapshots remain
+   attributable to the evidence and scope that produced them.
+
+### Referential, Investigation and authorization behavior
+
+- Search-query or pagination growth for the same need does not create a Research
+  Referential Revision.
+- When the expansion was requested specifically for the active cross-candidate
+  Investigation, its scope grows explicitly. Unrelated historical Investigations do
+  not silently absorb every new Workspace candidate.
+- A different analytical question may open a separate Investigation over the same
+  growing directory. A material change to the confirmed need follows ADR-010 and
+  requires an explicit successor Referential Revision.
+- A user's direct expansion request or UI action is already authorization for the
+  deduplicating ingestion. Maestro-originated material expansion uses the existing
+  Research Decision Request before `buscar_pncp`, never a redundant confirmation
+  after results have been acquired.
+
+### Coverage behavior
+
+The product does not present one undifferentiated “coverage” percentage. It keeps
+source acquisition, decisive support for the question, unresolved/contradictory
+cases, and capability-defined comparable-population coverage distinguishable. A
+larger denominator can temporarily reduce current coverage without erasing any
+completed trustworthy work.
+
+### Regression signals
+
+- duplicating the same PNCP candidate because two queries found it;
+- mutating the Research Referential merely because the user loaded another page;
+- making an answer over 200 candidates appear to cover 228 after expansion;
+- automatically reopening every historical Investigation when the Workspace grows;
+- rereading all old documents instead of incrementally assessing new/changed scope;
+- hiding a conclusion change or deleting the earlier scoped synthesis.
+
 ## Cross-scenario acceptance invariants
 
 The implementation is not product-complete merely because persistence and agent
@@ -279,6 +338,8 @@ calls work. Across all scenarios:
    parallel product experience.
 10. Failure/retry/cancellation must preserve trustworthy work and make lost provider
     continuity explicit.
+11. Workspace growth preserves deduplicated candidate identity and historical
+    population scope; aggregate answers never silently expand their claimed coverage.
 
 These narratives are acceptance inputs for #151 and for the final Railway DEV
 validation in #97. If an implementation makes one of them feel unnatural or forces

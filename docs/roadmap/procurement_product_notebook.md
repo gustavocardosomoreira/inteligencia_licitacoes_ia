@@ -141,6 +141,11 @@ Este arquivo não substitui:
 
 - **DECIDIDO** — 200 é o orçamento operacional inicial do app, não o tamanho da amostra auditável e não deve ser apresentado como mercado completo.
 - **DECIDIDO** — o default permanece 200 por enquanto.
+- **DECIDIDO** — o Workspace acumula a união deduplicada dos candidatos obtidos pela busca inicial, novas queries, paginação e outras vias autorizadas. Query é proveniência de descoberta, não identidade do Workspace.
+- **DECIDIDO** — ampliar candidatos ou keywords para a mesma necessidade não cria revisão do Research Referential. Uma pergunta analítica diferente pode abrir outra Investigation; somente mudança material confirmada da necessidade cria revisão sucessora.
+- **DECIDIDO** — sínteses transversais ficam vinculadas à população exata de candidatos que sustentou sua cobertura. Se o Workspace crescer, a síntese anterior permanece auditável no escopo antigo e uma atualização incremental preserva ambas em vez de reescrever a primeira.
+- **DECIDIDO** — crescimento não é propagado cegamente a toda Investigation histórica. Novos candidatos entram como escopo pendente quando a expansão serve àquela linha de investigação; nos demais casos, a população anterior permanece até expansão explícita.
+- **DECIDIDO** — após expansão, avaliar candidatos novos primeiro e reler antigos apenas por nova pergunta, evidência/freshness alterada ou revisão do referencial. Separar cobertura de aquisição, suporte decisivo e comparabilidade definida pela capability.
 - **IDEIA** — permitir expansão paginada por cursor/lotes, mantendo orçamentos independentes para descoberta, hidratação, documento e IA.
 - **IDEIA** — mostrar sempre a maturidade da cobertura, por exemplo: descobertos, persistidos, itens hidratados, sinais de preço, observações fundamentadas, avaliadas e elegíveis.
 - **IDEIA** — o Maestro recebe agregados, clusters, anomalias e candidatos focados; milhares de linhas não entram no prompt.
@@ -178,6 +183,7 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-09-12** — dois protótipos lógicos validaram a #94: pesquisa transversal começa por batch e aprofunda incertezas seletivamente; crescimento por nova query/paginação preserva o Research Referential, deduplica candidatos, vincula cada síntese a uma população imutável e atualiza cobertura incrementalmente sem reabrir toda Investigation histórica.
 - **2026-09-12** — concluído o planejamento arquitetural e de UX de alto nível da #94: Investigation durável, profundidade adaptativa, trajetórias retomáveis/substituíveis, checkpoint semântico, Research Artifact como projeção, admissão auditável, Maestro como único integrador e shell Workspace-first adaptativa. Detalhes de engenharia e protótipo permaneceram explicitamente abertos.
 - **2026-09-12** — concluído o planejamento de engenharia de médio nível da #94: ownership/persistência de Investigation, vínculo com conversas/turnos/trajectories, successor por checkpoint quando retomada física não existe, steering ordenado sem segunda lease, admissão por capability, deleção de conversa, falhas/retry e matriz de evals. O layout final e o ledger de Benchmarking permanecem intencionalmente abertos.
 - **2026-09-12** — confirmado que o navegador PNCP-like de contratações permanece como entrada padrão de todo Workspace e como superfície principal de navegação; filtros, destaques e scroll comandados pelo Maestro são projeções reversíveis, não decisões sobre candidatos.

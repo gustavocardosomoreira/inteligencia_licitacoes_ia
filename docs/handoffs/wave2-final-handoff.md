@@ -21,17 +21,20 @@ The accepted #94 plan is now captured in:
 
 Do not reconstruct #94 from the July/August Deep Analysis drafts, the NotebookLM philosophy proposal, `PROJECT.md`, or the historical `planned_features.md` checklist.
 
-**Recovery checkpoint (2026-09-12):** after an automatic context compaction exposed
-that some accepted high-level nuances were no longer active in reasoning, the
+**Recovery checkpoint cleared (2026-09-12):** after an automatic context compaction
+exposed that some accepted high-level nuances were no longer active in reasoning, the
 original planning conversation was recovered from `conversa_planejamento.txt` and
-reconciled back into `deep_analysis_investigation.md`. That high-level spec is the
-mandatory parent document. Do not start #147 from the engineering spec/tickets alone.
-The current engineering spec and #147–#151 must receive one post-recovery consistency
-pass after the user accepts this recovered high-level plan.
+reconciled into `deep_analysis_investigation.md`. The user accepted that parent plan
+and two logic scenarios covering adaptive 200-candidate breadth/selective depth and
+incremental Workspace growth. The engineering spec and #147–#151 then completed the
+required post-recovery consistency pass. The high-level spec remains the mandatory
+parent; #147 may now start from the audited trail.
 
 ## Current repository state
 
-- The accepted #94 high-level architecture/UX pass is committed locally in `345d15d`.
+- The accepted #94 high-level architecture/UX pass, recovery and scenario decisions
+  are committed on `codex/issue-94-engineering-spec`; throwaway prototype sources are
+  preserved separately on `codex/issue-94-scenario-prototype` (`713c206`, `eb983a0`).
 - The current engineering/audit pass is on `codex/issue-94-engineering-spec`; preserve the untracked raw `prompt agy.txt` reference capture and `.codex-remote-attachments/`.
 - PR #114 integrated Wave 2 into `main`.
 - PR #124 integrated the modular backend refactor (#115-#122).
@@ -62,8 +65,8 @@ Issues already closed after stabilization include #84, #87, #88, #95, #99, #110,
 The post-refactor decision supersedes the earlier sequencing recorded in this handoff:
 
 1. **Candidate Dossier is complete**, with the canonical focused candidate record and bounded projections consumed by `Focus Packet` and `obter_detalhes_candidato` integrated in PR #140.
-2. **#94 is the active feature; the high-level plan has been recovered/reconciled and awaits user acceptance.** Deep Analysis is an adaptive investigation intent coordinated through a durable `Investigation`; Maestro remains the sole root and evidence remains application-owned.
-3. **Do not start #147 yet.** First perform the post-recovery audit of the existing medium-level engineering spec and #147–#151 against the accepted high-level parent after the user confirms the recovery. Then implement the audited trail; #147 remains the intended first dependency unless that audit finds a material reason to change it.
+2. **#94 is the active feature; its high-level plan and post-recovery engineering audit are accepted.** Deep Analysis is an adaptive investigation intent coordinated through a durable `Investigation`; Maestro remains the sole root and evidence remains application-owned.
+3. **Start with #147.** It establishes durable Investigation continuity, immutable candidate-population snapshots, trajectory links and semantic checkpoints. Continue through the audited #148–#151 order; #148 includes batch-before-fan-out and incremental Workspace-growth behavior.
 4. **#97 follows #151/#94 as the final end-to-end Railway DEV validation/cutover test.** It is not a second Deep Analysis implementation issue. RAG (#62), NotebookLM (#63) and external long-research harnesses remain replaceable future strategies unless separately selected by evals.
 
 Backlog cleanup completed with this planning pass: #64 (old Document Intelligence PRD), #101 (parallel durable intent model) and #132 (ad-hoc investigation map) are superseded by #94; #62/#63/#100 are no longer `ready-for-agent`; old Benchmarking/ETP issues #5–#7 retain product ideas but must be re-specified against the current canonical architecture before implementation.
@@ -167,7 +170,7 @@ When this area is changed again, tests should cover HATEOAS `itens`, actual item
 
 ## Current future queue
 
-- #94 — current next feature; recovered high-level plan awaits user acceptance, then the existing medium-level engineering spec/tickets receive a consistency pass before implementation.
+- #94 — active feature; recovered high-level plan and logic scenarios are accepted, the medium-level spec/tickets passed the post-recovery consistency audit, and #147 is the next implementation issue.
 - #97 — end-to-end Railway DEV verification/cutover after #94, not a competing implementation track.
 - #111 — provider-aware reasoning effort / thinking level.
 - #112 — preserve independently expandable reasoning spans interleaved with tool calls and reload.

@@ -2,7 +2,7 @@
 
 `date`: `2026-09-12`
 
-`status`: `ENGINEERING SPEC — PAUSED FOR POST-RECOVERY AUDIT`
+`status`: `ENGINEERING SPEC — POST-RECOVERY AUDITED`
 
 `tracking`: [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94)
 
@@ -27,12 +27,11 @@ evidence admission and verification. It deliberately does **not** select RAG,
 NotebookLM or another long-research harness as the mandatory execution strategy,
 and it does not invent the future Benchmarking evidence ledger.
 
-> **Authority checkpoint (2026-09-12):** the original high-level planning
-> conversation was recovered after a context-compaction gap and reconciled into
-> `deep_analysis_investigation.md`. Do not start implementation from this engineering
-> spec until the user accepts that recovered parent plan and this document receives
-> one consistency audit against it. Existing medium-level content is preserved as the
-> audit candidate, not discarded or silently treated as current execution authority.
+> **Post-recovery audit (2026-09-12):** the user accepted the recovered high-level
+> parent and two subsequent logic scenarios: adaptive breadth/selective depth across
+> 200 candidates, and incremental Workspace growth through another query/pagination.
+> This engineering spec was reconciled against those decisions. The parent remains
+> authoritative; implementation may now start from the audited #147–#151 trail.
 
 ## 1. Engineering outcome
 
@@ -65,6 +64,8 @@ The implementation must deepen existing seams rather than layering replacements.
 | `WorkspaceTurnActivity` / `TurnActivityService` | Safe ordered UI/audit activity | Extend only with application-owned Investigation/trajectory references where needed |
 | `WorkspaceAgentRuntime` | AGY orchestration, tool loop, public trajectory hooks and provider persistence | Replace fixed Deep Analysis routing with adaptive Investigation planning and resumable/successor trajectory handling |
 | Candidate Dossier / Focus Packet | Bounded trusted candidate context | Add Investigation question/checkpoint context at runtime; do not duplicate Dossier assembly |
+| Procurement discovery / Workspace Core candidate membership | Search, canonical PNCP identity, deduplication and ingestion | Reuse the existing write path; Investigation records only the population scope it used and acquisition provenance made available to it, never a second candidate/discovery store |
+| `ConversationCases.delete` | Conversation-owned rows and AGY storage cleanup | Add a narrow injected retention preflight port; Workspace Core must not import Investigation models/cases |
 | `ler_documento` | Bounded document retrieval strategy seam | Keep `full_context` as the only currently implemented strategy; future strategies remain adapters |
 | Price Research cases | Verified Price Observations and revisioned comparability/report state | Child work may invoke these domain operations, but may not bypass their admission rules |
 | HITL / `TurnControl` | Blocking Research Decision Requests and resumption of one live turn | Keep distinct from ordinary steering messages |
@@ -112,11 +113,48 @@ to zero, one or many Workspace candidates. Candidate-free Investigations are val
 for ad-hoc normative questions or Workspace-wide concerns. A candidate link is
 navigation/scope metadata; it does not transfer candidate ownership to the module.
 
+These links represent the candidates ever made relevant to the Investigation; they
+are not sufficient by themselves to claim the population behind a historical
+cross-candidate synthesis. Exact historical scope is captured separately below.
+
 Document/item references may appear in the Investigation's bounded scope metadata,
 but must use canonical Dossier/Procurement/Price Research identities. Do not create
 a second document or item registry.
 
-### 3.3 Trajectory links
+### 3.3 Candidate-population snapshots
+
+Persist an immutable logical `InvestigationScopeSnapshot` whenever exact population
+matters: at the initial cross-candidate scope, after an explicit membership expansion,
+and before publishing or refreshing an aggregate synthesis. It records at least:
+
+- application-owned ID, Investigation and monotonically increasing scope sequence;
+- the immutable Research Referential Revision governing the Investigation;
+- the exact Workspace candidate membership considered by that scope, or an equally
+  reproducible append-only representation hidden by the module;
+- population count and a reason such as initial scope, new query, pagination/limit
+  expansion, explicit user selection or refreshed synthesis;
+- the acquisition/turn/steering reference that caused the change when available;
+- bounded discovery provenance supplied by the acquisition result, including the
+  query/page descriptor and returned/duplicate/new counts when known; and
+- timestamps plus the previous scope snapshot link.
+
+The snapshot owns neither candidates nor evidence. It does not decide comparability,
+eligibility or truth, and it is not a Research Cohort or frozen report sample. Those
+semantics remain capability-owned. Its purpose is to let a Research Artifact or
+answer say exactly which candidate population was in scope after the Workspace later
+grows.
+
+The interface exposes a complete immutable snapshot regardless of whether the
+implementation stores full membership rows, append-only deltas or a stable set
+fingerprint plus reconstructible membership. Callers and tests do not depend on that
+storage choice. A discovery that returns only existing candidates may record an
+attempt/checkpoint but does not create a false new candidate-population version.
+
+Workspace growth does not automatically mutate every open Investigation. The module
+records a new scope only when the expansion is explicitly attributed to that
+Investigation or a later Maestro plan elects to incorporate the new candidates.
+
+### 3.4 Trajectory links
 
 Persist application-owned `InvestigationTrajectory` links independently from
 `WorkspaceTurn`. Each link records:
@@ -142,7 +180,7 @@ become public IDs.
 `WorkspaceTurn` remains the execution/audit record for concrete runs. Do not move
 turn status, activity sequencing or lease ownership into the Investigation tables.
 
-### 3.4 Semantic checkpoints
+### 3.5 Semantic checkpoints
 
 Persist immutable `InvestigationCheckpoint` records. A checkpoint belongs to an
 Investigation and may point to the trajectory/conversation/turn that produced it,
@@ -151,6 +189,7 @@ but those source references are nullable so the checkpoint survives deletion.
 The versioned payload contains only continuation-safe state:
 
 - mission/question and current scope;
+- current candidate-population snapshot and changes since the previous synthesis;
 - current progress;
 - explicit decisions/constraints;
 - attempted paths worth not repeating;
@@ -167,12 +206,21 @@ Checkpoint reasons are operational metadata such as context pressure, explicit u
 request, trajectory replacement, conversation deletion, provider unavailability or
 handoff. The payload schema is versioned; checkpoints are not edited in place.
 
-### 3.5 No Research Artifact table in the first implementation
+### 3.6 No Research Artifact table in the first implementation
 
-`ResearchArtifact` is generated from the Investigation plus current admitted ledger
-state and provenance. It is not a second truth store. An implementation may later
-cache the projection only after measurement, keyed by Investigation/checkpoint and
-ledger/revision versions; the initial #94 implementation renders it on demand.
+`ResearchArtifact` is generated from the Investigation, the selected immutable
+candidate-population snapshot, and admitted ledger state/provenance. It is not a
+second truth store and must never substitute the current Workspace directory for the
+historical population that produced an earlier synthesis. An implementation may
+later cache the projection only after measurement, keyed by Investigation,
+scope/checkpoint and ledger/revision versions; the initial #94 implementation renders
+it on demand.
+
+Where no owning capability ledger exists yet, notably pre-#100 Benchmarking, a
+source-aware conversational synthesis remains conversation work plus clearly marked
+Investigation hypothesis/checkpoint state; deleting that conversation cannot promote
+it into canonical truth. The artifact explicitly reports that no durable capability
+Finding was admitted.
 
 ## 4. Investigation module interface
 
@@ -185,6 +233,7 @@ class InvestigationCases:
     def start(self, db, context, request) -> InvestigationSnapshot: ...
     def get(self, db, context, workspace_id, investigation_id) -> InvestigationSnapshot: ...
     def list_for_workspace(self, db, context, workspace_id, query) -> list[InvestigationSnapshot]: ...
+    def capture_scope(self, db, context, request) -> InvestigationScopeSnapshot: ...
     def prepare_trajectory(self, db, context, request) -> TrajectoryPlan: ...
     def checkpoint(self, db, context, request) -> InvestigationCheckpointView: ...
     def finish(self, db, context, request) -> InvestigationSnapshot: ...
@@ -196,12 +245,36 @@ availability, checkpoint selection, revision validation and successor bookkeepin
 The Agent Runtime receives a ready bounded `TrajectoryPlan`; it must not reconstruct
 Investigation policy from database rows.
 
+`capture_scope` accepts canonical Workspace candidate identities and optional
+acquisition provenance returned by existing Procurement/Workspace operations. It
+deduplicates membership, detects no-op expansions, links the predecessor snapshot and
+returns one immutable scope projection. It never performs PNCP search or candidate
+ingestion itself. This keeps the module deep: callers do not coordinate historical
+scope rows, set comparison and version bookkeeping.
+
 Ordinary user steering remains a turn/runtime operation and is deliberately not a
 method on the Investigation aggregate. The steering record may reference an
 Investigation for attribution, but steering targets the active Maestro turn.
 
 All cases use the server-created `ExecutionContext` and revalidate Workspace scope.
 No network/model wait holds an ORM transaction open.
+
+Dependency direction stays acyclic:
+
+```text
+HTTP / Agent Runtime
+        -> InvestigationCases
+              -> scoped Workspace reads + Candidate Dossier + capability ports
+        -> Workspace ConversationCases
+              -> injected ConversationRetentionPort
+                    <- Investigation retention adapter
+
+InvestigationCases -> TrajectoryPlan -> Agent Runtime provider adapter
+```
+
+Investigation never imports the concrete Agent Runtime, and Workspace Core never
+imports Investigation persistence. Production and in-memory test adapters exercise
+the retention port through the same deletion interface.
 
 ## 5. Invocation, idempotency and revision binding
 
@@ -238,6 +311,31 @@ now active, do not silently reinterpret the old Investigation. The Maestro may:
 Changing active capability alone does not create a new Referential Revision and does
 not convert evidence between ledgers.
 
+### Candidate discovery and scope growth
+
+Adding a search query, loading another page or increasing the result limit for the
+same confirmed need does not create a Referential successor. The existing
+Procurement/Workspace path searches, deduplicates by canonical PNCP identity and
+ingests candidates. Its result supplies enough application data for the relevant
+Investigation to capture a successor candidate-population snapshot without owning
+the acquisition itself.
+
+Authorization is decided before the write. A user's explicit chat instruction or UI
+action to expand is already authorization and must not trigger a redundant second
+HITL. A Maestro-originated material expansion uses the existing Research Decision
+Request before `buscar_pncp` as required by ADR-004/ADR-007.
+
+The relevant Investigation expands only when the request/plan attributes the new
+population to it. Other Investigations retain their prior snapshots. After growth,
+adaptive planning assesses new candidates first and reuses old candidate work unless
+freshness, changed evidence, another question or a Referential successor requires
+reanalysis.
+
+An earlier answer/artifact remains bound to its earlier scope snapshot. The current
+projection reports that a newer population exists rather than silently recalculating
+historical coverage. A later synthesis binds to a successor scope snapshot and may
+confirm, weaken or supersede the prior scoped conclusion without rewriting it.
+
 ## 6. Adaptive planning and trajectory policy
 
 Deep Analysis does not call a fixed `deep-document-analysis` path first. The Maestro
@@ -245,13 +343,24 @@ receives a small strategy vocabulary and chooses the minimum sufficient action:
 
 1. answer from already-admitted/cached state when the question is already resolved;
 2. perform one bounded Dossier/document read for a narrow question;
-3. resume a useful existing trajectory when the provider can do so safely;
-4. start a successor/focused trajectory when context is unavailable, stale, polluted
+3. perform a bounded batch/tool scan when the same narrow question spans many
+   candidates and does not yet justify isolated child contexts;
+4. resume a useful existing trajectory when the provider can do so safely;
+5. start a successor/focused trajectory when context is unavailable, stale, polluted
    or materially different;
-5. start an independent verifier/critic when a second perspective is justified;
-6. use bounded fan-out when the natural unit of work is “ask this question across
-   several candidates”; or
-7. invoke a compatible future research strategy through the harness seam.
+6. start an independent verifier/critic when a second perspective is justified;
+7. use bounded fan-out for unresolved, independent or context-isolated units of work
+   after cheaper coverage has been considered; or
+8. invoke a compatible future research strategy through the harness seam.
+
+Fan-out units are questions, ambiguities, verification tasks or candidate-deep
+contexts selected for a stated reason; they are not mechanically one child per
+candidate. Selection rationale and excluded/unresolved scope remain visible to the
+Maestro so a later synthesis cannot hide cherry-picking.
+
+The Maestro/harness may externalize a plan, question tree, hypothesis map or coverage
+map when complexity warrants it. These are optional provider-neutral work projections,
+not mandatory records for every Investigation and not admitted case truth.
 
 The current `_DeepAnalysisInference` behavior that forces `START_SUBAGENT` on the
 first decision must be removed. The current guard that hard-limits the parent to one
@@ -263,6 +372,11 @@ Budget/concurrency values are operational policy, not domain state. Centralize t
 in an `InvestigationExecutionPolicy` (parallel trajectory limit, fan-out batch size,
 tool/model/time/cost ceilings and retry policy) so evals can change defaults without
 a schema migration. The UI does not expose these knobs to ordinary users.
+
+Initial child coordination is hub-and-spoke through the Maestro and capability-owned
+admitted state. A child may request another perspective or return exploratory context;
+it does not form an uncontrolled peer mesh or consume another trajectory's private
+history directly.
 
 ## 7. Focus Packet and child context
 
@@ -276,6 +390,12 @@ A new/follow-up child trajectory receives a bounded `TrajectoryPlan` composed fr
 - concise “do not redo” information from the checkpoint;
 - a purpose/role hint selected by the Maestro;
 - the capability-specific tool set and constraints.
+
+A wide batch plan instead receives the compact `WorkspaceDirectory`, the selected
+candidate-population snapshot/delta and a bounded result contract. It does not expand
+all Candidate Dossiers into one prompt. When the Workspace has grown, the plan can
+target only candidates added since the preceding scope snapshot while retaining the
+prior aggregate/admitted state needed for synthesis.
 
 Do not inject the entire Workspace, every prior transcript or every candidate into a
 child. While an existing provider child conversation is healthy, resume its original
@@ -347,6 +467,11 @@ as conversation deletion, create a minimum deterministic checkpoint from the
 Investigation question, safe activity, admitted outcomes and open application state
 so deletion never silently erases all continuation state.
 
+Open hypotheses, dead ends and fog in a checkpoint are scoped to the Investigation.
+They are not injected into unrelated conversations as Workspace truth. A different
+conversation sees admitted capability state by default and receives exploratory
+checkpoint content only when it explicitly resumes or inspects that Investigation.
+
 ## 10. Evidence proposal and admission
 
 Child output is a proposal, not truth. A trajectory may return:
@@ -390,6 +515,12 @@ support the proposition. Artifact/UI markers project the capability's locator an
 quote/page/context metadata. #94 does not invent a competing universal citation
 store.
 
+The verified source-evidence identity and textual fragment are the primary anchors.
+Page, OCR block, coordinates, archive member, thumbnail and text offsets are auxiliary
+navigation locators retained only when the extraction path can prove them. A model
+must never invent a page or attach one decorative citation to a sentence whose
+components are supported by different sources.
+
 ## 11. Completion semantics
 
 A child final message never completes an Investigation by itself.
@@ -397,16 +528,28 @@ A child final message never completes an Investigation by itself.
 The Maestro may mark an Investigation `completed` only after it can render a coherent
 Research Artifact/final response that records:
 
-- the question and scope actually investigated;
+- the question and immutable candidate-population/scope snapshot actually
+  investigated;
 - the governing Referential Revision;
 - admitted outcomes and their owning capability, where durable admission exists;
 - supporting source/evidence references;
 - material limitations and unresolved questions;
 - the completion reason.
 
+For cross-candidate work, coverage is not one generic score. The artifact projects
+separate acquisition, decisive-support, contradiction/unresolved and
+capability-defined comparability coverage when those measures exist. Investigation
+stores the historical scope reference; the owning capability remains responsible for
+the semantics and calculation of its coverage.
+
 An Investigation may remain open after producing useful partial findings. “No
 sufficient evidence found” is a valid supported outcome when the searched scope and
 limitations are recorded; it is not equivalent to child/runtime failure.
+
+Publishing a useful answer does not force `completed`. The Investigation may remain
+`open` and appear inactive/dormant through a derived UI summary until resumed or
+explicitly archived; do not add a large lifecycle state machine to mirror every
+execution phase.
 
 ## 12. Active-turn steering
 
@@ -480,6 +623,7 @@ Deleting a conversation may delete its UI chat projection, Workspace turns/activ
 and AGY storage as it does today. It must not delete:
 
 - Investigations;
+- candidate-population snapshots;
 - semantic checkpoints;
 - admitted Price Research/Benchmarking outcomes;
 - Research Artifacts as reproducible projections;
@@ -493,10 +637,25 @@ one it persists a current semantic checkpoint (model-produced or deterministic
 fallback), marks the old trajectory checkpoint-only/unavailable, and only then allows
 provider storage cleanup.
 
+Integrate this through an injected `ConversationRetentionPort` (exact protocol name
+may follow conventions) called by the scoped conversation-deletion case after lease
+validation and before deleting conversation-owned rows. The port implementation is
+owned by Investigation; Workspace Core does not import its ORM models or cases.
+
+The deletion transaction performs no model/network call. #147 uses the latest
+existing semantic checkpoint when sufficient and otherwise writes a minimum
+deterministic fallback from canonical Investigation/scope/admitted references and
+safe application state. A richer cheap-model checkpoint may have been produced at an
+earlier runtime boundary, or may be refreshed later, but deletion never waits for it.
+The port revalidates Workspace/conversation scope in the same transaction so a failed
+preflight aborts deletion rather than leaving the Investigation dependent on removed
+storage.
+
 Active conversations continue to reject deletion while their lease is held.
 
-Cross-conversation queries use admitted findings/artifacts and Investigation
-snapshots first. They never inject an unlimited transcript from another conversation.
+Cross-conversation queries use admitted findings/artifacts, candidate-population
+snapshots and Investigation checkpoints first. They never inject an unlimited
+transcript from another conversation.
 If an old provider child remains directly resumable, the adapter may reuse it; if
 not, the current Maestro conversation creates a successor trajectory from checkpoint
 + trusted state.
@@ -534,12 +693,30 @@ This metadata is not case evidence and does not influence the Research Artifact 
 fact source. It exists so RAG, NotebookLM, AGY-native children and future long-research
 harnesses can be compared empirically instead of promoted by assumption.
 
+Any direct reuse from ReSum, DeerFlow, Hermes, Step-DeepResearch or another project
+must preserve the upstream license/notices and record the adapted strategy's origin.
+If behavior is materially changed, publish it under a distinct internal strategy
+identifier rather than presenting the modified method as the upstream project. One
+normalized Maestro result and the application's evidence contract remain mandatory
+regardless of implementation origin.
+
 ## 17. Frontend interaction contract
 
 ### Workspace shell
 
 The PNCP-like Candidate Browser remains the default Workspace surface. #94 adds
 Investigation affordances around it rather than replacing it with an agent dashboard.
+
+When discovery grows the directory, new deduplicated candidates appear in that same
+browser. A reversible “recently added” lens/highlight may expose the delta. Historical
+aggregate answers display their candidate-population snapshot/count; while an
+expanded scope is pending, the UI must not label the old synthesis as current for the
+larger directory.
+
+The Workspace Investigation index uses progressive disclosure: safe generated title
+or one-line summary, candidate/scope, origin conversation, last activity and a small
+open-work signal. Provider identifiers, token accounting and full hypothesis trees
+are not default-list content.
 
 ### During active work
 
@@ -585,6 +762,8 @@ Exact Pydantic names may follow current conventions. The implementation needs th
 application capabilities:
 
 - create/list/get an Investigation;
+- capture/list immutable candidate-population snapshots and attribute an explicit
+  discovery expansion to an Investigation;
 - fetch a Research Artifact projection;
 - fetch trajectory/inspection projection for an Investigation;
 - submit ordered steering to an active root turn;
@@ -611,6 +790,16 @@ application identifiers. Provider conversation/trajectory IDs remain internal.
 - two trajectories may examine the same candidate for an explicit independent-review
   reason and remain distinguishable;
 - cross-candidate fan-out stays bounded and reconciles into one Maestro synthesis;
+- a wide question considers bounded batch/tool coverage before candidate-deep fan-out
+  and records the rationale for selectively deepened units;
+- query/pagination growth deduplicates candidate identity, leaves the Referential
+  Revision unchanged and captures a successor candidate-population snapshot only for
+  the attributed Investigation;
+- a duplicate-only discovery attempt does not create a false population version;
+- a synthesis over the old population remains reproducible after Workspace growth,
+  while the refreshed synthesis binds to the successor population;
+- incremental planning assesses newly added candidates first and does not reread all
+  old candidates without a freshness/question/revision reason;
 - Investigation stays open across a stopped/failed turn;
 - Referential successor produces a successor Investigation instead of mutating the
   old revision;
@@ -619,6 +808,8 @@ application identifiers. Provider conversation/trajectory IDs remain internal.
 - synthetic conclusion cites all supporting admitted sources;
 - conversation deletion preserves Investigation/checkpoint/ledger and removes only
   conversation-owned state;
+- the injected conversation-retention port creates a deterministic fallback without
+  network/model I/O and aborts deletion atomically when preservation fails;
 - Research Artifact is reproducible from canonical state and contains explicit
   limitations/open questions;
 - steering preserves order, survives reload and never opens a second lease;
@@ -647,13 +838,18 @@ Maintain scenario evals that measure both routing and answer quality:
    regression;
 3. same question across several candidates — serial full reanalysis of every
    candidate when bounded fan-out suffices is a regression;
-4. follow-up one week later — losing prior progress/evidence is a regression;
-5. independent verification — silently merging contradictory trajectories is a
+4. same focused question across roughly 200 candidates — skipping cheap batch
+   coverage, hiding unresolved cases or launching one child per candidate is a
    regression;
-6. evidence claim — unsupported or misattributed source citation is a hard failure;
-7. user steering — ignoring a correction until after an avoidable long branch is a
+5. Workspace growth after a scoped answer — duplicate candidates, silently expanded
+   historical coverage or unconditional reanalysis of old candidates is a regression;
+6. follow-up one week later — losing prior progress/evidence is a regression;
+7. independent verification — silently merging contradictory trajectories is a
    regression;
-8. conversation deletion/restart — restarting “from zero” without indicating lost
+8. evidence claim — unsupported or misattributed source citation is a hard failure;
+9. user steering — ignoring a correction until after an avoidable long branch is a
+   regression;
+10. conversation deletion/restart — restarting “from zero” without indicating lost
    provider continuity is a regression.
 
 These compact eval cases are grounded by the canonical procurement acceptance
@@ -668,11 +864,13 @@ default role. Architecture alone does not grant preference.
 
 Implement #94 through reviewable tracer bullets, each leaving the product coherent:
 
-1. Add the Investigation module, persistence, candidate links, checkpoints and
-   conversation-deletion survival; expose read/create projections and tests.
-2. Connect Agent Runtime to adaptive trajectory planning, Focus Packets, public
-   trajectory linkage and capability-owned admission; remove forced one-child Deep
-   Analysis behavior and generic child write shortcuts.
+1. Add the Investigation module, persistence, candidate links, immutable
+   candidate-population snapshots, checkpoints and conversation-deletion survival;
+   expose read/create/scope projections and tests.
+2. Connect Agent Runtime to adaptive batch/read/trajectory planning, Focus Packets,
+   incremental Workspace growth, public trajectory linkage and capability-owned
+   admission; remove forced one-child Deep Analysis behavior and generic child write
+   shortcuts.
 3. Implement durable ordered active-turn steering end-to-end and unlock the composer
    without weakening the one-root-turn lease invariant.
 4. Complete read-only trajectory inspection, Research Artifact projection and
@@ -697,14 +895,15 @@ works.
 - no replacement of the PNCP-like Candidate Browser as the Workspace home;
 - no production/Railway infrastructure mutation as part of engineering planning.
 
-## 22. Post-recovery readiness gate
+## 22. Post-recovery readiness result
 
-The conditions below were the original readiness gate and remain useful, but the
-post-recovery hold at the top of this document now takes precedence. Before #147 may
-start, this engineering spec and its tickets must also be reconciled once against the
-user-accepted recovered high-level parent specification.
+The user accepted the recovered parent and the post-recovery consistency audit is
+complete. The two validated logic prototypes are preserved on the throwaway branch
+`codex/issue-94-scenario-prototype` (`713c206`, `eb983a0`); this specification captures
+their accepted decisions without merging the HTML shell into the implementation
+branch.
 
-The original gate required:
+Readiness conditions:
 
 - the old issues that prescribe mandatory RAG/NotebookLM or one-child-per-candidate
   behavior are marked historical/superseded or downgraded;
@@ -712,3 +911,6 @@ The original gate required:
 - the handoff names those tickets and #97 as the post-#94 end-to-end gate;
 - tests/tickets preserve the existing runtime seams above rather than introducing a
   parallel orchestrator.
+
+This synchronized spec/ticket/handoff update satisfies the readiness conditions.
+#147 is the first implementation issue.

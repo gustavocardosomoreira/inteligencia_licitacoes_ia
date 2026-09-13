@@ -39,6 +39,13 @@ Every Maestro turn receives a compact **Workspace Directory** containing the sam
 
 The directory is not an empty index. It gives Maestro broad situational awareness and enough information to choose where to look next. Full item lists, file contents, raw extraction payloads, and document text are not included for all candidates.
 
+The directory is the current deduplicated population, not the historical scope of
+every answer. Cross-candidate syntheses reference an immutable Candidate Population
+Snapshot so later query/pagination growth cannot silently enlarge their claimed
+coverage. Expanding discovery for the same confirmed need preserves the Research
+Referential, evaluates new candidates incrementally, and changes only an explicitly
+attributed Investigation; unrelated historical Investigations keep their prior scope.
+
 A **Candidate Dossier** is the canonical focused record for one candidate. It assembles useful PNCP facts, complete item data, unified contratação/ata/contrato file awareness, archive manifests, cached extractions, research state, freshness, and relevant workspace knowledge behind one interface. Every caller that needs focused candidate detail, including `obter_detalhes_candidato` and context assembly, consumes this dossier rather than fetching and merging a parallel representation.
 
 A **Focus Packet** is a bounded, decision-useful projection of the Candidate Dossier assembled when the user references a candidate, the UI selects or prioritizes one, or Maestro autonomously chooses one. It contains:

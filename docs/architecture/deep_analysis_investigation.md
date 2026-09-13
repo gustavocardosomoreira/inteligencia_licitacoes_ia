@@ -142,6 +142,46 @@ across the set. Clear cases can be handled in batches; only missing, ambiguous, 
 contradictory cases justify selective candidate-deep trajectories. Launching 200
 full child investigations is not the default interpretation of “wide”.
 
+### Workspace growth and candidate-population snapshots
+
+A Workspace accumulates a deduplicated union of candidates discovered by its initial
+search, later queries, pagination/limit expansion, catalog-assisted discovery, or
+other authorized acquisition paths. A query is discovery provenance, not the
+Workspace's identity, and the current operational default of 200 candidates is not a
+semantic ceiling.
+
+Candidate growth does not by itself create a Research Referential Revision. Adding a
+synonym or loading another result page normally preserves the confirmed need. Asking
+a different analytical question may create another Investigation under the same
+revision. Only a material change to the confirmed need follows the explicit
+Referential-successor lifecycle.
+
+Cross-candidate synthesis is bound to a **candidate-population snapshot**: the exact
+candidate scope that was available or deliberately selected, together with the
+coverage actually achieved. When the Workspace later grows, the earlier synthesis
+remains reproducible for its original population but no longer silently represents
+the expanded directory. A refreshed synthesis uses a new population snapshot and
+preserves the earlier one rather than rewriting it.
+
+Growth is applied to an Investigation deliberately, not broadcast to every historical
+line of inquiry. If the user or Maestro expanded discovery to answer an active
+Workspace-wide Investigation, the new candidates enter that Investigation as pending
+scope. If the Workspace grew for another purpose, an older Investigation keeps its
+prior population until the Maestro or user explicitly expands or links new work.
+
+After expansion, the normal path is incremental: deduplicate by canonical candidate
+identity, retain all earlier work, assess new candidates first, and revisit an old
+candidate only when changed evidence, freshness, a new question, or a Referential
+Revision justifies it. Coverage cannot be reduced to one misleading percentage. At a
+minimum, the product distinguishes source acquisition, decisive support for the
+question, and — when the owning capability defines it — coverage of the population
+considered genuinely comparable.
+
+If the user directly requests or invokes expansion, that instruction is already the
+authorization to ingest deduplicated results. If the Maestro proposes a material
+expansion autonomously, the existing Research Decision Request occurs before the
+write; the ingestion operation does not ask again afterward.
+
 ## 4. Child-agent collaboration and continuity
 
 The Maestro is always the root orchestrator and the user's primary interlocutor.
