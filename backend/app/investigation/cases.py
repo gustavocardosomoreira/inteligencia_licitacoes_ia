@@ -20,6 +20,7 @@ from .models import (
     InvestigationCheckpointView,
     InvestigationFinishRequest,
     InvestigationLifecycleStatus,
+    InvestigationOrigin,
     InvestigationScopeSnapshot,
     InvestigationSnapshot,
     InvestigationStartRequest,
@@ -27,6 +28,7 @@ from .models import (
     LinkInvestigationCandidatesRequest,
     LinkInvestigationTrajectoryRequest,
     ScopeAcquisitionProvenance,
+    TrajectoryContinuationStatus,
 )
 from .persistence import (
     InvestigationCandidateLink,
@@ -79,12 +81,119 @@ class InvestigationCases:
         )
         return latest.revision_id if latest is not None else None
 
+    def _require_current_revision(
+        self,
+        db: Session,
+        workspace_id: str,
+        investigation: WorkspaceInvestigation,
+    ) -> None:
+        workspace = self._workspace(db, workspace_id)
+        active_revision = self._active_revision(db, workspace)
+        if (
+            investigation.referential_revision is not None
+            and active_revision is not None
+            and investigation.referential_revision != active_revision
+        ):
+            raise ValueError(
+                "Investigation está vinculada a uma Referential Revision histórica; "
+                "abra uma Investigation sucessora"
+            )
+
     @staticmethod
     def _clean_required(value: str, label: str) -> str:
         clean = " ".join(str(value or "").split())
         if not clean:
             raise ValueError(f"{label} é obrigatório")
         return clean
+
+    @staticmethod
+    def _candidate_rows(
+        db: Session,
+        workspace_id: str,
+        candidate_ids: tuple[int, ...],
+    ) -> list[WorkspaceCandidate]:
+        normalized_ids = tuple(sorted(set(candidate_ids)))
+        if not normalized_ids:
+            return []
+        rows = (
+            db.query(WorkspaceCandidate)
+            .filter(
+                WorkspaceCandidate.workspace_id == workspace_id,
+                WorkspaceCandidate.id.in_(normalized_ids),
+            )
+            .order_by(WorkspaceCandidate.id.asc())
+            .all()
+        )
+        found_ids = {int(candidate.id) for candidate in rows}
+        missing = set(normalized_ids) - found_ids
+        if missing:
+            raise ValueError(
+                "Candidato não pertence ao workspace solicitado: "
+                + ", ".join(str(candidate_id) for candidate_id in sorted(missing))
+            )
+        return rows
+
+    @staticmethod
+    def _add_missing_candidate_links(
+        db: Session,
+        investigation_id: str,
+        candidates: list[WorkspaceCandidate],
+    ) -> None:
+        if not candidates:
+            return
+        candidate_ids = {int(candidate.id) for candidate in candidates}
+        linked_ids = {
+            int(candidate_id)
+            for (candidate_id,) in (
+                db.query(InvestigationCandidateLink.candidate_id)
+                .filter(
+                    InvestigationCandidateLink.investigation_id == investigation_id,
+                    InvestigationCandidateLink.candidate_id.in_(candidate_ids),
+                )
+                .all()
+            )
+        }
+        db.add_all(
+            [
+                InvestigationCandidateLink(
+                    investigation_id=investigation_id,
+                    candidate_id=candidate_id,
+                )
+                for candidate_id in sorted(candidate_ids - linked_ids)
+            ]
+        )
+
+    @staticmethod
+    def _runtime_turns(
+        db: Session,
+        workspace_id: str,
+        conversation_id: Optional[str],
+        turn_refs: tuple[tuple[str, Optional[str]], ...],
+    ) -> dict[str, WorkspaceTurn]:
+        if conversation_id is not None:
+            conversation = (
+                db.query(WorkspaceConversation.id)
+                .filter_by(id=conversation_id, workspace_id=workspace_id)
+                .first()
+            )
+            if conversation is None:
+                raise ValueError("Conversa não pertence ao workspace solicitado")
+
+        turns: dict[str, WorkspaceTurn] = {}
+        for label, turn_id in turn_refs:
+            if turn_id is None:
+                continue
+            turn = (
+                db.query(WorkspaceTurn)
+                .filter_by(id=turn_id, workspace_id=workspace_id)
+                .first()
+            )
+            if turn is None:
+                raise ValueError(f"{label} não pertence ao workspace solicitado")
+            if conversation_id is not None and turn.conversation_id != conversation_id:
+                raise ValueError(f"{label} não pertence à conversa informada")
+            turns[label] = turn
+        return turns
 
     def start(
         self,
@@ -131,6 +240,12 @@ class InvestigationCases:
             if predecessor.successor_investigation_id is not None:
                 raise ValueError("Investigation predecessora já possui Investigation sucessora")
 
+        candidates = self._candidate_rows(
+            db,
+            request.workspace_id,
+            request.candidate_ids,
+        )
+
         row = WorkspaceInvestigation(
             workspace_id=request.workspace_id,
             referential_revision=self._active_revision(db, workspace),
@@ -149,32 +264,7 @@ class InvestigationCases:
                 predecessor.status = InvestigationLifecycleStatus.SUPERSEDED.value
                 predecessor.completion_reason = "Referential Revision sucedida"
                 predecessor.completed_at = _utcnow()
-        candidate_ids = tuple(sorted(set(request.candidate_ids)))
-        if candidate_ids:
-            candidates = (
-                db.query(WorkspaceCandidate.id)
-                .filter(
-                    WorkspaceCandidate.workspace_id == request.workspace_id,
-                    WorkspaceCandidate.id.in_(candidate_ids),
-                )
-                .all()
-            )
-            existing_candidate_ids = {int(candidate_id) for (candidate_id,) in candidates}
-            missing = set(candidate_ids) - existing_candidate_ids
-            if missing:
-                raise ValueError(
-                    "Candidato não pertence ao workspace solicitado: "
-                    + ", ".join(str(candidate_id) for candidate_id in sorted(missing))
-                )
-            db.add_all(
-                [
-                    InvestigationCandidateLink(
-                        investigation_id=row.id,
-                        candidate_id=candidate_id,
-                    )
-                    for candidate_id in candidate_ids
-                ]
-            )
+        self._add_missing_candidate_links(db, row.id, candidates)
         db.commit()
         db.refresh(row)
         return self._snapshot(db, row)
@@ -269,42 +359,12 @@ class InvestigationCases:
         if investigation is None:
             raise ValueError(f"Investigation {request.investigation_id} não encontrada")
 
-        candidate_ids = tuple(sorted(set(request.candidate_ids)))
-        if candidate_ids:
-            candidates = (
-                db.query(WorkspaceCandidate.id)
-                .filter(
-                    WorkspaceCandidate.workspace_id == request.workspace_id,
-                    WorkspaceCandidate.id.in_(candidate_ids),
-                )
-                .all()
-            )
-            found_ids = {int(candidate_id) for (candidate_id,) in candidates}
-            missing = set(candidate_ids) - found_ids
-            if missing:
-                raise ValueError(
-                    "Candidato não pertence ao workspace solicitado: "
-                    + ", ".join(str(candidate_id) for candidate_id in sorted(missing))
-                )
-
-            linked_ids = {
-                int(candidate_id)
-                for (candidate_id,) in (
-                    db.query(InvestigationCandidateLink.candidate_id)
-                    .filter_by(investigation_id=investigation.id)
-                    .all()
-                )
-            }
-            db.add_all(
-                [
-                    InvestigationCandidateLink(
-                        investigation_id=investigation.id,
-                        candidate_id=candidate_id,
-                    )
-                    for candidate_id in candidate_ids
-                    if candidate_id not in linked_ids
-                ]
-            )
+        candidates = self._candidate_rows(
+            db,
+            request.workspace_id,
+            request.candidate_ids,
+        )
+        self._add_missing_candidate_links(db, investigation.id, candidates)
         db.commit()
         db.refresh(investigation)
         return self._snapshot(db, investigation)
@@ -329,37 +389,14 @@ class InvestigationCases:
         )
         if investigation is None:
             raise ValueError(f"Investigation {request.investigation_id} não encontrada")
-        workspace = self._workspace(db, request.workspace_id)
-        active_revision = self._active_revision(db, workspace)
-        if (
-            investigation.referential_revision is not None
-            and active_revision is not None
-            and investigation.referential_revision != active_revision
-        ):
-            raise ValueError(
-                "Investigation está vinculada a uma Referential Revision histórica; "
-                "abra uma Investigation sucessora"
-            )
+        self._require_current_revision(db, request.workspace_id, investigation)
 
-        candidate_ids = tuple(sorted(set(request.candidate_ids)))
-        candidates = []
-        if candidate_ids:
-            candidates = (
-                db.query(WorkspaceCandidate.id, WorkspaceCandidate.numero_controle_pncp)
-                .filter(
-                    WorkspaceCandidate.workspace_id == request.workspace_id,
-                    WorkspaceCandidate.id.in_(candidate_ids),
-                )
-                .order_by(WorkspaceCandidate.id.asc())
-                .all()
-            )
-            found_ids = {int(candidate_id) for candidate_id, _ in candidates}
-            missing = set(candidate_ids) - found_ids
-            if missing:
-                raise ValueError(
-                    "Candidato não pertence ao workspace solicitado: "
-                    + ", ".join(str(candidate_id) for candidate_id in sorted(missing))
-                )
+        candidates = self._candidate_rows(
+            db,
+            request.workspace_id,
+            request.candidate_ids,
+        )
+        candidate_ids = tuple(int(candidate.id) for candidate in candidates)
 
         latest = (
             db.query(InvestigationScopeSnapshotRow)
@@ -396,32 +433,14 @@ class InvestigationCases:
             [
                 InvestigationScopeMemberRow(
                     snapshot_id=row.id,
-                    candidate_id=int(candidate_id),
-                    canonical_candidate_key=str(candidate_key),
+                    candidate_id=int(candidate.id),
+                    canonical_candidate_key=str(candidate.numero_controle_pncp),
                     ordinal=ordinal,
                 )
-                for ordinal, (candidate_id, candidate_key) in enumerate(candidates, start=1)
+                for ordinal, candidate in enumerate(candidates, start=1)
             ]
         )
-
-        linked_ids = {
-            int(candidate_id)
-            for (candidate_id,) in (
-                db.query(InvestigationCandidateLink.candidate_id)
-                .filter_by(investigation_id=investigation.id)
-                .all()
-            )
-        }
-        db.add_all(
-            [
-                InvestigationCandidateLink(
-                    investigation_id=investigation.id,
-                    candidate_id=candidate_id,
-                )
-                for candidate_id in candidate_ids
-                if candidate_id not in linked_ids
-            ]
-        )
+        self._add_missing_candidate_links(db, investigation.id, candidates)
         db.commit()
         db.refresh(row)
         return self._scope_snapshot(db, row)
@@ -488,9 +507,19 @@ class InvestigationCases:
             )
             if scope is None:
                 raise ValueError("Scope snapshot não pertence à Investigation solicitada")
+        checkpoint_candidates = self._candidate_rows(
+            db,
+            request.workspace_id,
+            request.state.current_candidate_ids,
+        )
+        self._add_missing_candidate_links(
+            db,
+            investigation.id,
+            checkpoint_candidates,
+        )
         if request.trajectory_id is not None:
             trajectory = (
-                db.query(InvestigationTrajectoryRow.id)
+                db.query(InvestigationTrajectoryRow)
                 .filter_by(
                     id=request.trajectory_id,
                     investigation_id=investigation.id,
@@ -500,30 +529,29 @@ class InvestigationCases:
             )
             if trajectory is None:
                 raise ValueError("Trajectory não pertence à Investigation solicitada")
-        if request.conversation_id is not None:
-            conversation = (
-                db.query(WorkspaceConversation.id)
-                .filter_by(
-                    id=request.conversation_id,
-                    workspace_id=request.workspace_id,
-                )
-                .first()
-            )
-            if conversation is None:
-                raise ValueError("Conversa não pertence ao workspace solicitado")
-        if request.turn_id is not None:
-            turn = (
-                db.query(WorkspaceTurn)
-                .filter_by(id=request.turn_id, workspace_id=request.workspace_id)
-                .first()
-            )
-            if turn is None:
-                raise ValueError("Turn não pertence ao workspace solicitado")
             if (
                 request.conversation_id is not None
-                and turn.conversation_id != request.conversation_id
+                and trajectory.conversation_id is not None
+                and trajectory.conversation_id != request.conversation_id
             ):
-                raise ValueError("Turn não pertence à conversa informada")
+                raise ValueError("Trajectory não pertence à conversa informada")
+            trajectory_turn_ids = {
+                turn_id
+                for turn_id in (trajectory.root_turn_id, trajectory.child_turn_id)
+                if turn_id is not None
+            }
+            if (
+                request.turn_id is not None
+                and trajectory_turn_ids
+                and request.turn_id not in trajectory_turn_ids
+            ):
+                raise ValueError("Turn não pertence à Trajectory informada")
+        self._runtime_turns(
+            db,
+            request.workspace_id,
+            request.conversation_id,
+            (("Turn", request.turn_id),),
+        )
 
         latest = (
             db.query(InvestigationCheckpointRow)
@@ -605,6 +633,7 @@ class InvestigationCases:
         )
         if investigation is None:
             raise ValueError(f"Investigation {request.investigation_id} não encontrada")
+        self._require_current_revision(db, request.workspace_id, investigation)
 
         existing = db.query(InvestigationTrajectoryRow).filter_by(id=trajectory_id).first()
         if existing is not None:
@@ -616,49 +645,22 @@ class InvestigationCases:
             return self._trajectory_view(existing)
 
         if request.candidate_id is not None:
-            candidate = (
-                db.query(WorkspaceCandidate.id)
-                .filter_by(
-                    id=request.candidate_id,
-                    workspace_id=request.workspace_id,
-                )
-                .first()
+            candidates = self._candidate_rows(
+                db,
+                request.workspace_id,
+                (request.candidate_id,),
             )
-            if candidate is None:
-                raise ValueError("Candidato não pertence ao workspace solicitado")
+            self._add_missing_candidate_links(db, investigation.id, candidates)
 
-        if request.conversation_id is not None:
-            conversation = (
-                db.query(WorkspaceConversation.id)
-                .filter_by(
-                    id=request.conversation_id,
-                    workspace_id=request.workspace_id,
-                )
-                .first()
-            )
-            if conversation is None:
-                raise ValueError("Conversa não pertence ao workspace solicitado")
-
-        runtime_turns: dict[str, WorkspaceTurn] = {}
-        for label, turn_id in (
-            ("root turn", request.root_turn_id),
-            ("child turn", request.child_turn_id),
-        ):
-            if turn_id is None:
-                continue
-            turn = (
-                db.query(WorkspaceTurn)
-                .filter_by(id=turn_id, workspace_id=request.workspace_id)
-                .first()
-            )
-            if turn is None:
-                raise ValueError(f"{label} não pertence ao workspace solicitado")
-            if (
-                request.conversation_id is not None
-                and turn.conversation_id != request.conversation_id
-            ):
-                raise ValueError(f"{label} não pertence à conversa informada")
-            runtime_turns[label] = turn
+        runtime_turns = self._runtime_turns(
+            db,
+            request.workspace_id,
+            request.conversation_id,
+            (
+                ("root turn", request.root_turn_id),
+                ("child turn", request.child_turn_id),
+            ),
+        )
         if (
             request.root_turn_id is not None
             and request.child_turn_id is not None
@@ -754,7 +756,7 @@ class InvestigationCases:
             predecessor_trajectory_id=row.predecessor_trajectory_id,
             successor_trajectory_id=row.successor_trajectory_id,
             replacement_reason=row.replacement_reason,
-            continuation_status=row.continuation_status,
+            continuation_status=TrajectoryContinuationStatus(row.continuation_status),
             first_activity_at=row.first_activity_at,
             last_activity_at=row.last_activity_at,
         )
@@ -764,6 +766,7 @@ class InvestigationCases:
         payload = json.loads(row.payload_json)
         state_payload = dict(payload["state"])
         tuple_fields = (
+            "current_candidate_ids",
             "scope_changes",
             "progress",
             "decisions",
@@ -872,8 +875,8 @@ class InvestigationCases:
             referential_revision=row.referential_revision,
             primary_capability=row.primary_capability,
             mission=row.mission,
-            origin=row.origin,
-            status=row.status,
+            origin=InvestigationOrigin(row.origin),
+            status=InvestigationLifecycleStatus(row.status),
             summary_line=row.summary_line,
             candidate_ids=candidate_ids,
             predecessor_investigation_id=row.predecessor_investigation_id,

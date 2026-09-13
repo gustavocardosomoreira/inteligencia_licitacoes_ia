@@ -40,8 +40,8 @@ class InvestigationSnapshot:
     referential_revision: Optional[str]
     primary_capability: str
     mission: str
-    origin: str
-    status: str
+    origin: InvestigationOrigin
+    status: InvestigationLifecycleStatus
     summary_line: str
     candidate_ids: tuple[int, ...]
     predecessor_investigation_id: Optional[str]
@@ -106,6 +106,7 @@ class InvestigationScopeSnapshot:
 @dataclass(frozen=True)
 class CheckpointState:
     current_scope_snapshot_id: Optional[str] = None
+    current_candidate_ids: tuple[int, ...] = ()
     scope_changes: tuple[str, ...] = ()
     progress: tuple[str, ...] = ()
     decisions: tuple[str, ...] = ()
@@ -184,6 +185,6 @@ class InvestigationTrajectoryView:
     predecessor_trajectory_id: Optional[str]
     successor_trajectory_id: Optional[str]
     replacement_reason: Optional[str]
-    continuation_status: str
+    continuation_status: TrajectoryContinuationStatus
     first_activity_at: datetime
     last_activity_at: datetime

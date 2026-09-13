@@ -401,6 +401,54 @@ def test_semantic_checkpoints_are_versioned_immutable_continuation_state(databas
     assert persisted[0] == first
 
 
+def test_checkpoint_preserves_focused_candidate_scope_without_population_snapshot(database):
+    db = database()
+    _seed_workspace(db, "ws-147-checkpoint-focus")
+    db.add(
+        WorkspaceCandidate(
+            id=1492,
+            workspace_id="ws-147-checkpoint-focus",
+            numero_controle_pncp="pncp-149-2",
+        )
+    )
+    db.commit()
+    cases = InvestigationCases(PermitAllAuthorizationPolicy())
+    context = ExecutionContext.system("ws-147-checkpoint-focus", subject="test-147")
+    investigation = cases.start(
+        db,
+        context,
+        InvestigationStartRequest(
+            workspace_id="ws-147-checkpoint-focus",
+            mission="Investigar garantia do candidato",
+            origin=InvestigationOrigin.CANDIDATE_ACTION,
+            primary_capability="pesquisa_precos",
+            summary_line="Garantia do candidato",
+            candidate_ids=(1492,),
+        ),
+    )
+
+    checkpoint = cases.checkpoint(
+        db,
+        context,
+        CreateInvestigationCheckpointRequest(
+            workspace_id="ws-147-checkpoint-focus",
+            investigation_id=investigation.id,
+            reason="handoff",
+            state=CheckpointState(
+                current_candidate_ids=(1492,),
+                progress=("Edital localizado",),
+            ),
+        ),
+    )
+
+    assert checkpoint.state.current_scope_snapshot_id is None
+    assert checkpoint.state.current_candidate_ids == (1492,)
+    persisted = cases.list_checkpoints(
+        db, context, "ws-147-checkpoint-focus", investigation.id
+    )
+    assert persisted[0].state.current_candidate_ids == (1492,)
+
+
 def test_checkpoint_runtime_references_must_belong_to_the_same_conversation(database):
     db = database()
     _seed_workspace(db, "ws-147-checkpoint-refs")
@@ -451,6 +499,75 @@ def test_checkpoint_runtime_references_must_belong_to_the_same_conversation(data
                 reason="handoff",
                 conversation_id="checkpoint-conversation-a",
                 turn_id="checkpoint-turn-b",
+                state=CheckpointState(progress=("Estado seguro",)),
+            ),
+        )
+
+
+def test_checkpoint_runtime_references_must_match_the_linked_trajectory(database):
+    db = database()
+    _seed_workspace(db, "ws-147-checkpoint-trajectory")
+    db.add_all(
+        [
+            WorkspaceConversation(
+                id="checkpoint-trajectory-conversation-a",
+                workspace_id="ws-147-checkpoint-trajectory",
+                title="Conversa A",
+            ),
+            WorkspaceConversation(
+                id="checkpoint-trajectory-conversation-b",
+                workspace_id="ws-147-checkpoint-trajectory",
+                title="Conversa B",
+            ),
+        ]
+    )
+    db.add(
+        WorkspaceTurn(
+            id="checkpoint-trajectory-turn-b",
+            workspace_id="ws-147-checkpoint-trajectory",
+            conversation_id="checkpoint-trajectory-conversation-b",
+            outcome_status="completed",
+        )
+    )
+    db.commit()
+    cases = InvestigationCases(PermitAllAuthorizationPolicy())
+    context = ExecutionContext.system(
+        "ws-147-checkpoint-trajectory", subject="test-147"
+    )
+    investigation = cases.start(
+        db,
+        context,
+        InvestigationStartRequest(
+            workspace_id="ws-147-checkpoint-trajectory",
+            mission="Preservar a origem do checkpoint",
+            origin=InvestigationOrigin.USER_CHAT,
+            primary_capability="pesquisa_precos",
+            summary_line="Origem do checkpoint",
+        ),
+    )
+    trajectory = cases.link_trajectory(
+        db,
+        context,
+        LinkInvestigationTrajectoryRequest(
+            workspace_id="ws-147-checkpoint-trajectory",
+            investigation_id=investigation.id,
+            trajectory_id="checkpoint-trajectory-b",
+            purpose="investigate",
+            conversation_id="checkpoint-trajectory-conversation-b",
+            root_turn_id="checkpoint-trajectory-turn-b",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="Trajectory não pertence à conversa informada"):
+        cases.checkpoint(
+            db,
+            context,
+            CreateInvestigationCheckpointRequest(
+                workspace_id="ws-147-checkpoint-trajectory",
+                investigation_id=investigation.id,
+                reason="handoff",
+                trajectory_id=trajectory.id,
+                conversation_id="checkpoint-trajectory-conversation-a",
                 state=CheckpointState(progress=("Estado seguro",)),
             ),
         )
@@ -545,6 +662,51 @@ def test_trajectory_links_are_investigation_owned_and_keep_runtime_refs_optional
         "trajectory-public-147-b",
     ]
     assert trajectories[0].successor_trajectory_id == successor.id
+
+
+def test_candidate_focused_trajectory_accumulates_investigation_candidate_link(database):
+    db = database()
+    _seed_workspace(db, "ws-147-trajectory-candidate")
+    db.add(
+        WorkspaceCandidate(
+            id=1491,
+            workspace_id="ws-147-trajectory-candidate",
+            numero_controle_pncp="pncp-149-1",
+        )
+    )
+    db.commit()
+    cases = InvestigationCases(PermitAllAuthorizationPolicy())
+    context = ExecutionContext.system(
+        "ws-147-trajectory-candidate", subject="test-147"
+    )
+    investigation = cases.start(
+        db,
+        context,
+        InvestigationStartRequest(
+            workspace_id="ws-147-trajectory-candidate",
+            mission="Investigar candidato encontrado durante a pesquisa",
+            origin=InvestigationOrigin.USER_CHAT,
+            primary_capability="pesquisa_precos",
+            summary_line="Candidato encontrado",
+        ),
+    )
+
+    cases.link_trajectory(
+        db,
+        context,
+        LinkInvestigationTrajectoryRequest(
+            workspace_id="ws-147-trajectory-candidate",
+            investigation_id=investigation.id,
+            trajectory_id="trajectory-candidate-focus",
+            purpose="investigate",
+            candidate_id=1491,
+        ),
+    )
+
+    updated = cases.get(
+        db, context, "ws-147-trajectory-candidate", investigation.id
+    )
+    assert updated.candidate_ids == (1491,)
 
 
 def test_trajectory_lineage_cannot_overwrite_an_existing_successor(database):
@@ -823,6 +985,56 @@ def test_material_referential_revision_continues_through_successor_without_mutat
     assert finished.status == "completed"
     assert finished.completion_reason == "Escopo investigado e registrado"
     assert finished.completed_at is not None
+
+
+def test_historical_referential_revision_rejects_new_trajectory(database):
+    db = database()
+    _seed_workspace(db, "ws-147-historical-trajectory")
+    cases = InvestigationCases(PermitAllAuthorizationPolicy())
+    context = ExecutionContext.system(
+        "ws-147-historical-trajectory", subject="test-147"
+    )
+    investigation = cases.start(
+        db,
+        context,
+        InvestigationStartRequest(
+            workspace_id="ws-147-historical-trajectory",
+            mission="Investigar sob a revisão original",
+            origin=InvestigationOrigin.USER_CHAT,
+            primary_capability="pesquisa_precos",
+            summary_line="Revisão original",
+        ),
+    )
+    workspace = (
+        db.query(Workspace)
+        .filter_by(id="ws-147-historical-trajectory")
+        .one()
+    )
+    workspace.active_referential_revision = "rev-2"
+    db.add(
+        ResearchReferentialRevision(
+            workspace_id="ws-147-historical-trajectory",
+            revision_id="rev-2",
+            sequence=2,
+            descricao_necessidade="Necessidade materialmente revisada",
+            criterios_json=workspace.criterios_json,
+            confirmed_by="system:test",
+            confirmed_at=datetime.now(timezone.utc),
+        )
+    )
+    db.commit()
+
+    with pytest.raises(ValueError, match="Investigation sucessora"):
+        cases.link_trajectory(
+            db,
+            context,
+            LinkInvestigationTrajectoryRequest(
+                workspace_id="ws-147-historical-trajectory",
+                investigation_id=investigation.id,
+                trajectory_id="trajectory-historical-revision",
+                purpose="investigate",
+            ),
+        )
 
 
 def test_investigation_lineage_cannot_overwrite_an_existing_successor(database):
