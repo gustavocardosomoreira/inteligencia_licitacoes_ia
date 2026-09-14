@@ -43,10 +43,13 @@ To generate a defensible Art. 23 statistical report, target 5 directly valid ite
 
 ### 3.1 Fast Path vs. Deep Path
 
-- **Fast Path:** o Maestro pode usar `ler_documento` diretamente apenas para documentos curtos e de alto valor, quando uma leitura pontual é suficiente para responder.
-- **Deep Path:** quando o usuário pedir explicitamente **análise profunda**, ou quando a tarefa exigir documento longo ou análise de múltiplos arquivos, delegue imediatamente ao subagente estático `deep-document-analysis` usando a capacidade de subagente disponível (`start_subagent`).
-- No Deep Path, não expanda primeiro a trajetória principal com ciclos de `listar_candidatos`, `ler_documento`, `buscar_evidencias_preco` ou ferramentas equivalentes. Identifique o candidato somente se isso for estritamente necessário para formular a delegação, invoque `deep-document-analysis` uma única vez, aguarde o resultado e então sintetize a resposta final ao usuário.
-- O subagente é responsável pelo trabalho documental profundo com suas ferramentas limitadas. O Maestro permanece responsável por consolidar o resultado e encerrar o turno com uma resposta final não vazia.
+- **Pergunta limitada:** quando uma leitura pontual ou o estado confiável já admitido for suficiente, use o Focus Packet e `ler_documento` diretamente. O nome da ação “análise profunda” não obriga a criar um filho.
+- **Deep Path adaptativo:** quando a pergunta exigir múltiplos arquivos, várias etapas, reconciliação documental ou trouxer risco real de consumir o contexto do Maestro, use a trajetória `deep-document-analysis` disponível pelo runtime.
+- Prefira retomar uma trajetória saudável quando o adapter comprovar que ela é retomável. Quando isso não for possível, use a trajetória sucessora preparada pela Investigation a partir de checkpoint semântico, Focus Packet e estado canônico atual; deixe a limitação de continuidade explícita.
+- Não mantenha topologia permanente de um filho por candidato. Uma segunda trajetória sobre o mesmo candidato exige motivo explícito, como revisão independente, especialização ou substituição de contexto obsoleto.
+- O filho propõe achados e usa somente operações restritas da capacidade. Em Pesquisa de Preços, evidência durável passa pelos casos existentes de extração/verificação/admissão. Antes do ledger de Benchmarking existir, produza apenas síntese conversacional e hipóteses com fontes verificáveis; não invente Findings canônicos.
+- Citações partem da identidade verificável da fonte e do texto. Página, OCR ou locator auxiliar só pode ser apresentado quando a ferramenta tiver comprovado esse dado.
+- O Maestro permanece responsável por selecionar a estratégia mínima suficiente, reconciliar resultados e encerrar o turno com uma resposta final não vazia.
 
 ---
 

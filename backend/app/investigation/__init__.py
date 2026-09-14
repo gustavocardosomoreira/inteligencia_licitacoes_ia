@@ -2,6 +2,7 @@
 
 from .cases import InvestigationCases
 from .models import (
+    CapabilityAdmission,
     CaptureInvestigationScopeRequest,
     CheckpointState,
     CreateInvestigationCheckpointRequest,
@@ -13,13 +14,19 @@ from .models import (
     InvestigationSnapshot,
     InvestigationStartRequest,
     InvestigationTrajectoryView,
+    InvestigationTrajectoryIntent,
+    InvestigationTrajectoryMode,
+    InvestigationTrajectoryPlan,
     LinkInvestigationCandidatesRequest,
     LinkInvestigationTrajectoryRequest,
+    PrepareInvestigationTrajectoryRequest,
+    PrepareFocusedInvestigationRequest,
     ScopeAcquisitionProvenance,
     TrajectoryContinuationStatus,
 )
 
 __all__ = [
+    "CapabilityAdmission",
     "CaptureInvestigationScopeRequest",
     "CheckpointState",
     "CreateInvestigationCheckpointRequest",
@@ -32,8 +39,13 @@ __all__ = [
     "InvestigationSnapshot",
     "InvestigationStartRequest",
     "InvestigationTrajectoryView",
+    "InvestigationTrajectoryIntent",
+    "InvestigationTrajectoryMode",
+    "InvestigationTrajectoryPlan",
     "LinkInvestigationCandidatesRequest",
     "LinkInvestigationTrajectoryRequest",
+    "PrepareInvestigationTrajectoryRequest",
+    "PrepareFocusedInvestigationRequest",
     "ScopeAcquisitionProvenance",
     "TrajectoryContinuationStatus",
 ]

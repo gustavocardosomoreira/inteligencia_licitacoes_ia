@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Optional
+from typing import Any, Mapping, Optional
 
 
 class InvestigationOrigin(str, Enum):
@@ -152,6 +152,78 @@ class TrajectoryContinuationStatus(str, Enum):
     RESUMABLE = "resumable"
     CHECKPOINT_ONLY = "checkpoint_only"
     UNAVAILABLE = "unavailable"
+
+
+class InvestigationTrajectoryIntent(str, Enum):
+    """Provider-neutral intent selected by the Maestro for focused work."""
+
+    DIRECT_READ = "direct_read"
+    FOCUSED_CHILD = "focused_child"
+    INDEPENDENT_REVIEW = "independent_review"
+
+
+class InvestigationTrajectoryMode(str, Enum):
+    """Concrete continuation strategy prepared by the Investigation module."""
+
+    DIRECT_READ = "direct_read"
+    START = "start"
+    RESUME = "resume"
+    SUCCESSOR = "successor"
+    INDEPENDENT_REVIEW = "independent_review"
+
+
+class CapabilityAdmission(str, Enum):
+    """Durable-result boundary available to a focused child trajectory."""
+
+    PRICE_RESEARCH = "price_research"
+    CONVERSATIONAL_ONLY = "conversational_only"
+
+
+@dataclass(frozen=True)
+class PrepareInvestigationTrajectoryRequest:
+    workspace_id: str
+    investigation_id: str
+    question: str
+    candidate_id: Optional[int] = None
+    intent: InvestigationTrajectoryIntent = InvestigationTrajectoryIntent.FOCUSED_CHILD
+    purpose: str = "investigate"
+    new_trajectory_reason: Optional[str] = None
+    focus_packet: Optional[Mapping[str, Any]] = None
+
+
+@dataclass(frozen=True)
+class PrepareFocusedInvestigationRequest:
+    workspace_id: str
+    question: str
+    primary_capability: str
+    candidate_id: Optional[int]
+    intent: InvestigationTrajectoryIntent
+    purpose: str = "investigate"
+    investigation_id: Optional[str] = None
+    conversation_id: Optional[str] = None
+    idempotency_key: Optional[str] = None
+    new_trajectory_reason: Optional[str] = None
+    focus_packet: Optional[Mapping[str, Any]] = None
+    create_if_missing: bool = False
+
+
+@dataclass(frozen=True)
+class InvestigationTrajectoryPlan:
+    workspace_id: str
+    investigation_id: str
+    question: str
+    candidate_id: Optional[int]
+    purpose: str
+    mode: InvestigationTrajectoryMode
+    referential_revision: Optional[str]
+    focus_packet: Mapping[str, Any]
+    checkpoint: Optional[InvestigationCheckpointView]
+    trajectory_id: Optional[str] = None
+    provider_trajectory_ref: Optional[str] = None
+    predecessor_trajectory_id: Optional[str] = None
+    replacement_reason: Optional[str] = None
+    continuity_limitation: Optional[str] = None
+    capability_admission: CapabilityAdmission = CapabilityAdmission.CONVERSATIONAL_ONLY
 
 
 @dataclass(frozen=True)

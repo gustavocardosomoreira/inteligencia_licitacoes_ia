@@ -3048,7 +3048,7 @@ async def test_real_agy_explicit_deep_analysis_delegates_before_parent_tool_expa
 
 
 @pytest.mark.asyncio
-async def test_real_agy_explicit_deep_analysis_forces_only_first_parent_launch_decision(
+async def test_real_agy_explicit_deep_analysis_leaves_parent_strategy_choice_adaptive(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
@@ -3086,11 +3086,8 @@ async def test_real_agy_explicit_deep_analysis_forces_only_first_parent_launch_d
         _collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15
     )
 
-    assert router.parent_tool_choices[0] == {
-        "type": "function",
-        "function": {"name": "invoke_subagent"},
-    }
-    assert all(choice == "auto" for choice in router.parent_tool_choices[1:])
+    assert router.parent_tool_choices
+    assert all(choice == "auto" for choice in router.parent_tool_choices)
     assert router.decisions[0] == "invoke_subagent"
     assert any(
         event.event_type is AgentEventType.MESSAGE
@@ -3182,7 +3179,7 @@ class _ExpansionFirstDeepAnalysisRouter(_PromptDirectedDeepAnalysisRouter):
     "Faça análise profunda de um candidato promissor nesta conversa e apresente o resultado final com citações.",
     "Faça análise profunda de um candidato e mostre o progresso da trajetória filha.",
 ])
-async def test_real_agy_explicit_deep_analysis_blocks_parent_read_before_delegation(
+async def test_real_agy_explicit_deep_analysis_can_finish_with_bounded_parent_reads(
     tmp_path, monkeypatch, user_message
 ):
     monkeypatch.setattr("app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy"))
@@ -3207,18 +3204,20 @@ async def test_real_agy_explicit_deep_analysis_blocks_parent_read_before_delegat
     context.metadata["system_prompt"] = MaestroAgentService(router).build_system_prompt(context)
     events = await asyncio.wait_for(_collect(WorkspaceAgentRuntime(router).stream_run(context)), timeout=15)
 
-    assert any(
-        event.event_type is AgentEventType.MESSAGE
-        and event.payload.get("trajectory_kind") == "child"
-        and event.payload.get("parent_trajectory_id")
-        and "Achado: preço verificado" in event.payload.get("text", "")
+    assert router.parent_lookup_attempts == 3
+    assert sum(
+        1
         for event in events
-    ), "Deep analysis must return findings attributed to the child trajectory"
+        if event.event_type is AgentEventType.TOOL_CALL
+        and event.payload.get("tool_name") == "ler_documento"
+    ) == 2
     assert any(
         event.event_type is AgentEventType.MESSAGE
-        and "FINAL: análise profunda concluída" in event.payload.get("text", "")
+        and "PARENT_ONLY: continuing document research without a child"
+        in event.payload.get("text", "")
         for event in events
     )
+    assert not any(event.payload.get("trajectory_kind") == "child" for event in events)
 
 
 @pytest.mark.asyncio

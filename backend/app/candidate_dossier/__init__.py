@@ -15,6 +15,9 @@ from .models import (
     DossierSection,
     FocusPacket,
     SectionState,
+    focus_packet_candidate_id,
+    focus_packet_evidence_refs,
+    normalize_focus_packet,
 )
 
 __all__ = [
@@ -30,4 +33,7 @@ __all__ = [
     "ReferentialRevisionConflict",
     "SectionState",
     "SourceIdentityConflict",
+    "focus_packet_candidate_id",
+    "focus_packet_evidence_refs",
+    "normalize_focus_packet",
 ]

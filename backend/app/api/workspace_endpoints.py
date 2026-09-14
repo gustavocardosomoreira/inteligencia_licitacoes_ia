@@ -18,6 +18,8 @@ from app.candidate_dossier import (
     CandidateDossierCases,
     ProjectionBudgetExceeded,
     ReferentialRevisionConflict,
+    focus_packet_candidate_id,
+    normalize_focus_packet,
 )
 from app.price_research import PriceResearchCases
 from app.services.candidate_decision_service import CandidateDecisionService
@@ -933,6 +935,7 @@ class AgentTaskRequest(BaseModel):
 class WorkspaceChatRequest(BaseModel):
     candidate_id: Optional[int] = None
     autonomous_candidate_id: Optional[int] = None
+    investigation_id: Optional[str] = None
     message: str
     conversation_id: Optional[str] = None
     show_reasoning: bool = False
@@ -1233,6 +1236,7 @@ def _workspace_turn_context(
     context_service: Optional[WorkspaceContextService] = None,
     execution_context: Optional[ExecutionContext] = None,
     autonomous_candidate_id: Optional[int] = None,
+    investigation_id: Optional[str] = None,
 ):
     from app.domain.agent_contract import AgentInputContext
 
@@ -1241,6 +1245,10 @@ def _workspace_turn_context(
     except (TypeError, json.JSONDecodeError):
         criterios = {}
     metadata = {"conversation_id": conversation.id} if conversation else {}
+    if candidate_id is not None:
+        metadata["focused_candidate_id"] = int(candidate_id)
+    if investigation_id:
+        metadata["investigation_id"] = investigation_id
     if db is not None and context_service is not None:
         at_reference = _candidate_reference_from_message(message)
         workspace_context = context_service.build_workspace_turn_context(
@@ -1252,6 +1260,14 @@ def _workspace_turn_context(
             autonomous_candidate_id=autonomous_candidate_id,
         )
         metadata["workspace_context"] = workspace_context
+        focus_packet = normalize_focus_packet(workspace_context)
+        if focus_packet is not None:
+            packet_candidate_id = focus_packet_candidate_id(focus_packet)
+            if packet_candidate_id is not None:
+                metadata.setdefault("focused_candidate_id", packet_candidate_id)
+            packet_revision = focus_packet.get("active_referential_revision")
+            if packet_revision:
+                metadata["active_referential_revision"] = str(packet_revision)
     return AgentInputContext(
         workspace_id=ws.id,
         workspace_type=ws.modo_operacao or "pesquisa_precos",
@@ -1343,6 +1359,7 @@ async def workspace_chat(
         execution_context=execution_context,
         turn_id=turn_id,
         autonomous_candidate_id=req.autonomous_candidate_id,
+        investigation_id=req.investigation_id,
     )
     if db.in_transaction():
         db.rollback()
@@ -1471,6 +1488,7 @@ async def workspace_chat_stream(
         execution_context=execution_context,
         turn_id=turn_id,
         autonomous_candidate_id=req.autonomous_candidate_id,
+        investigation_id=req.investigation_id,
     )
     if db.in_transaction():
         db.rollback()

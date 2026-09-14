@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import tempfile
+from dataclasses import asdict, dataclass
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from datetime import datetime, timezone
@@ -17,7 +18,15 @@ from sqlalchemy.orm import Session, sessionmaker
 from google.antigravity import Agent, LocalOpenAIAgentConfig, CapabilitiesConfig
 from google.antigravity import types as agy_types
 
+from app.candidate_dossier import focus_packet_candidate_id, normalize_focus_packet
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext, AgentProtocol
+from app.investigation import (
+    CapabilityAdmission,
+    InvestigationCases,
+    InvestigationTrajectoryIntent,
+    InvestigationTrajectoryMode,
+    PrepareFocusedInvestigationRequest,
+)
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.domain.tools import create_domain_tools, create_scoped_domain_tools
 from app.llm.router import RouterLLM
@@ -59,9 +68,67 @@ DEEP_ANALYSIS_PLACEHOLDER_TEXT = (
     "documentos e subagentes é concluído. O chat normal continua disponível."
 )
 
+
+@dataclass(frozen=True)
+class InvestigationExecutionPolicy:
+    """Focused-trajectory launch budget; broad fan-out remains owned by #153."""
+
+    max_child_trajectories_per_turn: int = 1
+
+    def __post_init__(self) -> None:
+        if self.max_child_trajectories_per_turn < 1:
+            raise ValueError("max_child_trajectories_per_turn must be positive")
+
+
+class TrajectoryResumeUnavailable(RuntimeError):
+    """The provider adapter could not continue a trajectory it had advertised."""
+
+
+class InvestigationTrajectoryContinuationAdapter(Protocol):
+    def can_resume(self, provider_trajectory_ref: str) -> bool:
+        ...
+
+    async def resume(
+        self,
+        *,
+        provider_trajectory_ref: str,
+        context: AgentInputContext,
+        subagent: agy_types.SubagentConfig,
+    ) -> AsyncGenerator[AgentEvent, None]:
+        ...
+
+
+class AgyInvestigationTrajectoryContinuationAdapter:
+    """Pinned AGY 0.1.8 has no addressable app-level child resume primitive."""
+
+    def can_resume(self, provider_trajectory_ref: str) -> bool:
+        return False
+
+    async def resume(
+        self,
+        *,
+        provider_trajectory_ref: str,
+        context: AgentInputContext,
+        subagent: agy_types.SubagentConfig,
+    ) -> AsyncGenerator[AgentEvent, None]:
+        if False:  # pragma: no cover - keeps the method an async generator.
+            yield AgentEvent(AgentEventType.MESSAGE, {})
+        raise TrajectoryResumeUnavailable(
+            "O adapter AGY atual não oferece retomada endereçável de trajetória filha."
+        )
+
 _DEEP_ANALYSIS_REQUEST_RE = re.compile(
     r"\s*(?:por\s+favor[,;:]?\s+)?(?:fa[çc]a|execute|realize|inicie)"
     r"\s+(?:uma\s+)?an[áa]lise\s+profunda\b",
+    flags=re.IGNORECASE,
+)
+
+_FOCUSED_CHILD_CONTINUATION_RE = re.compile(
+    r"\b(?:continue|continuar|retome|retomar|prossiga|prosseguir|"
+    r"aprofunde|aprofundar|m[uú]ltiplos?\s+(?:documentos|arquivos)|"
+    r"todos\s+os\s+(?:documentos|arquivos)|"
+    r"(?:compare|comparar|reconcilie|reconciliar)[^.;\n]{0,80}"
+    r"(?:documentos|arquivos))\b",
     flags=re.IGNORECASE,
 )
 
@@ -90,6 +157,13 @@ def _requires_bridge_reasoning_fallback() -> bool:
 
 def _is_explicit_deep_analysis_request(message: Optional[str]) -> bool:
     return bool(_DEEP_ANALYSIS_REQUEST_RE.match(message or ""))
+
+
+def _requests_focused_child(message: Optional[str]) -> bool:
+    text = message or ""
+    return _is_explicit_deep_analysis_request(text) or bool(
+        _FOCUSED_CHILD_CONTINUATION_RE.search(text)
+    )
 
 
 def _explicit_tool_call_limits(
@@ -525,43 +599,6 @@ def default_agent_skills_path() -> str:
     return str((Path(__file__).resolve().parents[1] / "skills").resolve())
 
 
-class _DeepAnalysisInference:
-    """Agent-owned tool visibility for the pinned AGY shared tool registry.
-
-    AGY 0.1.8 registers child custom tools on the parent too. Limit the parent's
-    inference menu without changing the child menu, model output, or SDK loop.
-    Only the parent has invoke_subagent: nested children are disabled in config.
-    """
-
-    def __init__(self, router: Any, document_tool_names: set[str]):
-        self.router = router
-        self.document_tool_names = document_tool_names
-        self._initial_delegation_forced = False
-
-    def _options(self, options: Dict[str, Any]) -> Dict[str, Any]:
-        tools = options.get("tools") or []
-        if not any(tool.get("function", {}).get("name") == "invoke_subagent" for tool in tools):
-            return options
-        filtered = {**options, "tools": [
-            tool for tool in tools
-            if tool.get("function", {}).get("name") not in self.document_tool_names
-        ]}
-        if not self._initial_delegation_forced:
-            self._initial_delegation_forced = True
-            filtered["tool_choice"] = {
-                "type": "function",
-                "function": {"name": "invoke_subagent"},
-            }
-        return filtered
-
-    async def ainvoke(self, messages, **options):
-        return await self.router.ainvoke(messages, **self._options(options))
-
-    async def astream_raw(self, messages, **options):
-        async for chunk in self.router.astream_raw(messages, **self._options(options)):
-            yield chunk
-
-
 class WorkspaceAgentRuntime:
     """AGY-backed runtime for one workspace turn.
 
@@ -569,15 +606,48 @@ class WorkspaceAgentRuntime:
     process-private OpenAI transport used by AGY to reach ``RouterLLM``.
     """
 
-    def __init__(self, llm: RouterLLM, *, bridge_factory=RouterLLMBridge,
-                 agent_factory=Agent):
+    def __init__(
+        self,
+        llm: RouterLLM,
+        *,
+        bridge_factory=RouterLLMBridge,
+        agent_factory=Agent,
+        trajectory_continuation_adapter: Optional[
+            InvestigationTrajectoryContinuationAdapter
+        ] = None,
+        investigation_execution_policy: Optional[InvestigationExecutionPolicy] = None,
+    ):
         self.llm = llm
         self._bridge_factory = bridge_factory
         self._agent_factory = agent_factory
+        self._trajectory_continuation_adapter = (
+            trajectory_continuation_adapter
+            or AgyInvestigationTrajectoryContinuationAdapter()
+        )
+        self._investigation_execution_policy = (
+            investigation_execution_policy or InvestigationExecutionPolicy()
+        )
+
+    def can_resume_child_trajectory(self, provider_trajectory_ref: str) -> bool:
+        if not isinstance(provider_trajectory_ref, str) or not provider_trajectory_ref.strip():
+            return False
+        try:
+            return bool(
+                self._trajectory_continuation_adapter.can_resume(
+                    provider_trajectory_ref.strip()
+                )
+            )
+        except Exception:
+            return False
 
     @staticmethod
     def _deep_analysis_subagent(
         domain_tools: Optional[list[Any]] = None,
+        *,
+        trajectory_plan: Optional[Any] = None,
+        capability: Optional[str] = None,
+        question: Optional[str] = None,
+        workspace_context: Optional[Any] = None,
     ) -> agy_types.SubagentConfig:
         """Describe the one supported child trajectory to the AGY harness.
 
@@ -585,36 +655,107 @@ class WorkspaceAgentRuntime:
         has no subagent capability of its own, which keeps unsupported nested
         trajectories out of the public contract.
         """
+        plan_admission = getattr(trajectory_plan, "capability_admission", None)
+        if plan_admission is CapabilityAdmission.CONVERSATIONAL_ONLY:
+            resolved_capability = "benchmarking"
+        elif plan_admission is CapabilityAdmission.PRICE_RESEARCH:
+            resolved_capability = "pesquisa_precos"
+        else:
+            resolved_capability = str(capability or "").strip().lower()
         deep_tool_names = {
             "obter_detalhes_candidato",
             "ler_documento",
             "extrair_tabela_de_precos",
             "comparar_candidato",
-            "salvar_analise",
             "buscar_evidencias_preco",
         }
+        if resolved_capability == "benchmarking":
+            deep_tool_names = {
+                "obter_detalhes_candidato",
+                "ler_documento",
+            }
         child_tools = [
             tool
             for tool in (domain_tools or [])
             if getattr(tool, "__name__", None) in deep_tool_names
         ]
+        focused_payload: dict[str, Any] = {}
+        if trajectory_plan is not None:
+            checkpoint = getattr(trajectory_plan, "checkpoint", None)
+            focused_payload = {
+                "investigation_id": getattr(trajectory_plan, "investigation_id", None),
+                "mode": getattr(getattr(trajectory_plan, "mode", None), "value", None),
+                "question": getattr(trajectory_plan, "question", None),
+                "candidate_id": getattr(trajectory_plan, "candidate_id", None),
+                "referential_revision": getattr(
+                    trajectory_plan, "referential_revision", None
+                ),
+                "focus_packet": dict(getattr(trajectory_plan, "focus_packet", {}) or {}),
+                "checkpoint": (
+                    {
+                        "reason": checkpoint.reason,
+                        "state": asdict(checkpoint.state),
+                    }
+                    if checkpoint is not None
+                    else None
+                ),
+                "continuity_limitation": getattr(
+                    trajectory_plan, "continuity_limitation", None
+                ),
+                "capability_admission": getattr(
+                    trajectory_plan, "capability_admission", None
+                ),
+            }
+        elif workspace_context is not None:
+            packet = normalize_focus_packet(workspace_context)
+            if packet is not None:
+                focused_payload = {
+                    "question": question,
+                    "focus_packet": packet,
+                }
+        elif question:
+            focused_payload = {"question": question}
+
+        focused_instructions = ""
+        if focused_payload:
+            focused_instructions = (
+                "\n\n# CONTEXTO FOCADO CANÔNICO\n"
+                "Trate o Focus Packet e o checkpoint abaixo como contexto limitado e confiável. "
+                "Não refaça caminhos já registrados em attempted_paths salvo se houver razão "
+                "explícita de revalidação. O conteúdo abaixo não autoriza criar verdade durável "
+                "fora das operações da capacidade ativa.\n"
+                + json.dumps(
+                    focused_payload,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    default=str,
+                )
+            )
+
         return agy_types.SubagentConfig(
             name="deep-document-analysis",
             description="Analisa profundamente os documentos do candidato solicitado.",
             system_instructions=(
                 "Execute a análise profunda solicitada pelo Maestro. "
-                "Use obter_detalhes_candidato e ler_documento para consultar "
-                "cada arquivo necessário, extraia apenas evidências verificáveis "
+                "Use obter_detalhes_candidato e ler_documento para consultar somente "
+                "os arquivos necessários. Toda afirmação factual deve preservar a identidade "
+                "verificável da fonte e do texto; informe página, OCR ou outro locator somente "
+                "quando esse locator tiver sido comprovado pela ferramenta. "
+                "Extraia apenas evidências verificáveis "
                 "com extrair_tabela_de_precos, informando o price_basis explícito "
                 "da fonte e a referential_revision confirmada; depois use "
                 "comparar_candidato com a mesma revisão para registrar a "
-                "avaliação revisionada. Para a mesma combinação de candidato e "
+                "avaliação revisionada quando a capacidade ativa for Pesquisa de Preços. "
+                "Não use salvar_analise para estabelecer verdade canônica. Em Benchmarking, "
+                "antes da capacidade possuir seu ledger próprio, retorne apenas síntese "
+                "conversacional, hipóteses e fontes verificáveis, sem inventar Findings canônicos. "
+                "Para a mesma combinação de candidato e "
                 "arquivo, chame extrair_tabela_de_precos no máximo uma vez por "
                 "turno; se o resultado vier vazio, não verificado ou com erro, "
                 "registre a limitação e prossiga sem repetir a extração. Retorne "
                 "achados estruturados e limitações; "
                 "não inicie subagentes adicionais."
-            ),
+            ) + focused_instructions,
             capabilities=agy_types.SubagentCapabilities(enabled_tools=[]),
             tools=child_tools,
         )
@@ -753,6 +894,42 @@ class WorkspaceAgentRuntime:
                          persistence: Optional[Any] = None,
                          turn_control: Optional[TurnControl] = None) -> AsyncGenerator[AgentEvent, None]:
         tools = context.tools
+        trajectory_plan = context.metadata.get("investigation_trajectory_plan")
+        if (
+            trajectory_plan is not None
+            and getattr(trajectory_plan, "mode", None)
+            is InvestigationTrajectoryMode.RESUME
+        ):
+            provider_ref = str(
+                getattr(trajectory_plan, "provider_trajectory_ref", "") or ""
+            ).strip()
+            if not provider_ref or not self.can_resume_child_trajectory(provider_ref):
+                raise TrajectoryResumeUnavailable(
+                    "A trajetória deixou de ser retomável no adapter antes da execução."
+                )
+            subagent = self._deep_analysis_subagent(
+                tools,
+                trajectory_plan=trajectory_plan,
+                capability=context.workspace_type,
+                question=context.user_message,
+                workspace_context=context.metadata.get("workspace_context"),
+            )
+            try:
+                async for event in self._trajectory_continuation_adapter.resume(
+                    provider_trajectory_ref=provider_ref,
+                    context=context,
+                    subagent=subagent,
+                ):
+                    if not isinstance(event, AgentEvent):
+                        raise TrajectoryResumeUnavailable(
+                            "O adapter de continuidade retornou evento inválido."
+                        )
+                    yield event
+                return
+            except TrajectoryResumeUnavailable:
+                raise
+            except Exception as exc:
+                raise TrajectoryResumeUnavailable(str(exc)) from exc
         # Reuse completed extraction results within this turn. Rejecting a
         # duplicate in AGY's decision hook emits a technical denial as assistant
         # text and leaves the model without the result it is trying to recover.
@@ -811,22 +988,11 @@ class WorkspaceAgentRuntime:
         pending_subagent_launch = False
         child_trajectory_parents: dict[str, str] = {}
         subagent_launch_requested = False
+        subagent_launch_count = 0
         deep_analysis_enabled = context.metadata.get("deep_analysis_enabled", True) is not False
-        # Direct deep-analysis commands give the parent only candidate selection
-        # tools; document work belongs to the child. Other turns keep all tools.
-        explicit_deep_analysis = (
-            deep_analysis_enabled
-            and _is_explicit_deep_analysis_request(context.user_message)
-        )
-        inference = self.llm
-        if explicit_deep_analysis:
-            inference = _DeepAnalysisInference(self.llm, {
-                tool.__name__ for tool in tools
-                if getattr(tool, "__name__", None) not in {
-                    "listar_candidatos", "obter_detalhes_candidato",
-                }
-            })
-        bridge = self._bridge_factory(router=inference, model="router-maestro")
+        # The parent keeps document tools so it can satisfy bounded questions
+        # directly. The launch guard limits deeper work to one focused child.
+        bridge = self._bridge_factory(router=self.llm, model="router-maestro")
         emitted_bridge_reasoning_calls: set[int] = set()
         live_bridge_reasoning_calls: set[str] = set()
         live_bridge_events: asyncio.Queue[AgentEvent] = asyncio.Queue()
@@ -966,7 +1132,7 @@ class WorkspaceAgentRuntime:
             )
 
         async def guard_turn_tool_calls(tool_call: agy_types.ToolCall):
-            nonlocal subagent_launch_requested, pending_subagent_launch
+            nonlocal subagent_launch_requested, pending_subagent_launch, subagent_launch_count
 
             tool_name = getattr(
                 getattr(tool_call, "name", None),
@@ -991,16 +1157,20 @@ class WorkspaceAgentRuntime:
                 return agy_types.HookResult(allow=True)
             if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
                 return agy_types.HookResult(allow=True)
-            if subagent_launch_requested:
+            if (
+                subagent_launch_count
+                >= self._investigation_execution_policy.max_child_trajectories_per_turn
+            ):
                 return agy_types.HookResult(
                     allow=False,
                     message=(
                         "The deep-analysis subagent was already started in this turn. "
-                        "Use its completed result and finish the parent response without "
-                        "starting another subagent."
+                        "The focused-trajectory launch budget is already satisfied. "
+                        "Use the completed result and finish the parent response."
                     ),
                 )
             subagent_launch_requested = True
+            subagent_launch_count += 1
             # AGY 0.1.8 may omit the launch from receive_steps(). The public
             # decision hook still observes it before the child can execute.
             pending_subagent_launch = True
@@ -1301,7 +1471,19 @@ class WorkspaceAgentRuntime:
                         tools=tools,
                         local_tool_completion_callback=capture_local_tool_completion,
                         subagents=(
-                            [self._deep_analysis_subagent(tools)]
+                            [
+                                self._deep_analysis_subagent(
+                                    tools,
+                                    trajectory_plan=context.metadata.get(
+                                        "investigation_trajectory_plan"
+                                    ),
+                                    capability=context.workspace_type,
+                                    question=context.user_message,
+                                    workspace_context=context.metadata.get(
+                                        "workspace_context"
+                                    ),
+                                )
+                            ]
                             if deep_analysis_enabled
                             else []
                         ),
@@ -1811,6 +1993,157 @@ class MaestroAgentService:
 
         return SessionLocal
 
+    @staticmethod
+    def _focused_candidate_context(
+        context: AgentInputContext,
+    ) -> tuple[Optional[int], Optional[dict[str, Any]]]:
+        candidate_id = context.metadata.get("focused_candidate_id")
+        try:
+            candidate_id = int(candidate_id) if candidate_id is not None else None
+        except (TypeError, ValueError):
+            candidate_id = None
+
+        packet_payload = normalize_focus_packet(
+            context.metadata.get("workspace_context")
+        )
+        if candidate_id is None:
+            candidate_id = focus_packet_candidate_id(packet_payload)
+        return candidate_id, packet_payload
+
+    def _prepare_investigation_plan(
+        self,
+        session_factory: Callable[[], Session],
+        turn_context: ExecutionContext,
+        context: AgentInputContext,
+        *,
+        required: bool = False,
+        force_unresumable: bool = False,
+    ) -> Optional[Any]:
+        requested_id = str(context.metadata.get("investigation_id") or "").strip() or None
+        conversation_id = str(
+            context.metadata.get("conversation_id") or ""
+        ).strip() or None
+        if requested_id is None and conversation_id is None and not required:
+            return None
+        candidate_id, focus_packet = self._focused_candidate_context(context)
+        if force_unresumable:
+            # Rebuild the successor from current canonical Dossier/capability
+            # state after a provider resume fails mid-turn.
+            focus_packet = None
+        independent_reason = str(
+            context.metadata.get("independent_review_reason") or ""
+        ).strip()
+        if not independent_reason and re.search(
+            r"\b(?:revis[aã]o\s+independente|segunda\s+opini[aã]o)\b",
+            context.user_message or "",
+            flags=re.IGNORECASE,
+        ):
+            independent_reason = " ".join((context.user_message or "").split())[:240]
+
+        intent = (
+            InvestigationTrajectoryIntent.INDEPENDENT_REVIEW
+            if independent_reason
+            else (
+                InvestigationTrajectoryIntent.FOCUSED_CHILD
+                if required
+                or force_unresumable
+                or _requests_focused_child(context.user_message)
+                else InvestigationTrajectoryIntent.DIRECT_READ
+            )
+        )
+        resume_probe: Callable[[str], bool]
+        if force_unresumable:
+            resume_probe = lambda _provider_ref: False
+        else:
+            resume_probe = getattr(
+                self.runtime,
+                "can_resume_child_trajectory",
+                lambda _provider_ref: False,
+            )
+
+        with session_factory() as investigation_db:
+            cases = InvestigationCases(self._authorization_policy)
+            plan = cases.prepare_focused_trajectory(
+                investigation_db,
+                turn_context,
+                PrepareFocusedInvestigationRequest(
+                    workspace_id=context.workspace_id,
+                    investigation_id=requested_id,
+                    question=context.user_message
+                    or "Investigar a questão focada do workspace",
+                    primary_capability=context.workspace_type,
+                    candidate_id=candidate_id,
+                    intent=intent,
+                    purpose=(
+                        "independent_review"
+                        if intent is InvestigationTrajectoryIntent.INDEPENDENT_REVIEW
+                        else "investigate"
+                    ),
+                    conversation_id=conversation_id,
+                    idempotency_key=(
+                        f"turn:{context.metadata.get('turn_id')}:focused-investigation"
+                        if context.metadata.get("turn_id")
+                        else None
+                    ),
+                    new_trajectory_reason=independent_reason or None,
+                    focus_packet=focus_packet,
+                    create_if_missing=required,
+                ),
+                can_resume_provider_trajectory=resume_probe,
+                refresh_successor_checkpoint=force_unresumable,
+            )
+
+        if plan is None:
+            return None
+        context.metadata["investigation_id"] = plan.investigation_id
+        context.metadata["investigation_trajectory_plan"] = plan
+        return plan
+
+    def _register_investigation_children(
+        self,
+        session_factory: Callable[[], Session],
+        turn_context: ExecutionContext,
+        context: AgentInputContext,
+        plan: Optional[Any],
+    ) -> Optional[Any]:
+        root_turn_id = str(context.metadata.get("turn_id") or "").strip()
+        if not root_turn_id:
+            return plan
+        from app.db.workspace_models import WorkspaceTurn
+
+        with session_factory() as probe_db:
+            child_exists = (
+                probe_db.query(WorkspaceTurn.id)
+                .filter_by(
+                    workspace_id=context.workspace_id,
+                    parent_turn_id=root_turn_id,
+                    trajectory_kind="child",
+                )
+                .first()
+                is not None
+            )
+        if not child_exists:
+            return plan
+        if plan is None:
+            plan = self._prepare_investigation_plan(
+                session_factory,
+                turn_context,
+                context,
+                required=True,
+            )
+        if plan is None:
+            return None
+        with session_factory() as investigation_db:
+            cases = InvestigationCases(self._authorization_policy)
+            cases.register_runtime_children(
+                investigation_db,
+                turn_context,
+                plan,
+                root_turn_id=root_turn_id,
+                can_resume_provider_trajectory=self.runtime.can_resume_child_trajectory,
+            )
+        return plan
+
     def build_system_prompt(self, context: AgentInputContext) -> str:
         """Contrói o system prompt completo integrando o prompt modular com as instruções evoluídas do workspace."""
         skill_name = f"{context.workspace_type}_skill"
@@ -1959,22 +2292,47 @@ class MaestroAgentService:
                 context.metadata.get("conversation_id"),
             )
             system_prompt = self.build_system_prompt(context)
+            investigation_plan = self._prepare_investigation_plan(
+                session_factory,
+                turn_context,
+                context,
+            )
 
             history = context.chat_history or []
             if context.user_message:
                 history.append({"role": "user", "content": context.user_message})
 
-            try:
+            async def stream_runtime_once() -> AsyncGenerator[AgentEvent, None]:
                 runtime_context = context
                 runtime_context.metadata = dict(context.metadata)
                 runtime_context.metadata["system_prompt"] = system_prompt
                 runtime_context.metadata["deep_analysis_enabled"] = settings.DEEP_ANALYSIS_ENABLED
                 runtime_context.tools = domain_tools
-                async for event in self.runtime.stream_run(
+                async for runtime_event in self.runtime.stream_run(
                     runtime_context,
                     persistence=persistence,
                 ):
-                    yield event
+                    yield runtime_event
+
+            try:
+                try:
+                    async for event in stream_runtime_once():
+                        yield event
+                except TrajectoryResumeUnavailable:
+                    if (
+                        investigation_plan is None
+                        or investigation_plan.mode is not InvestigationTrajectoryMode.RESUME
+                    ):
+                        raise
+                    investigation_plan = self._prepare_investigation_plan(
+                        session_factory,
+                        turn_context,
+                        context,
+                        required=True,
+                        force_unresumable=True,
+                    )
+                    async for event in stream_runtime_once():
+                        yield event
 
             except HitlCheckpointInterrupt as hitl:
                 # Trata a interrupção HITL: salva o HitlState no banco e emite o evento CHECKPOINT
@@ -1994,6 +2352,13 @@ class MaestroAgentService:
                         "pergunta": hitl.pergunta,
                         "opcoes": hitl.opcoes
                     }
+                )
+            finally:
+                investigation_plan = self._register_investigation_children(
+                    session_factory,
+                    turn_context,
+                    context,
+                    investigation_plan,
                 )
 
         except Exception as e:
