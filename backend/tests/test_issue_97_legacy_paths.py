@@ -81,6 +81,9 @@ def test_maestro_injects_its_model_into_domain_tools(monkeypatch):
     """A turn's provider model is shared with tools instead of rebuilt."""
     model = object()
     captured = {}
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(bind=engine)
+    local_session_factory = sessionmaker(bind=engine, expire_on_commit=False)
 
     def fake_create_scoped_domain_tools(*_args, **kwargs):
         captured.update(kwargs)
@@ -90,7 +93,10 @@ def test_maestro_injects_its_model_into_domain_tools(monkeypatch):
         "app.services.maestro_agent.create_scoped_domain_tools",
         fake_create_scoped_domain_tools,
     )
-    service = MaestroAgentService(llm=model)
+    service = MaestroAgentService(
+        llm=model,
+        session_factory=local_session_factory,
+    )
 
     async def fake_runtime_stream(_context, **_kwargs):
         if False:  # preserve async-generator semantics without yielding data
