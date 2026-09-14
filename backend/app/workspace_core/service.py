@@ -718,6 +718,41 @@ class WorkspaceCoreService:
             .first()
         )
 
+    def _conversation_for_update(
+        self,
+        db: Session,
+        workspace_id: str,
+        conversation_id: Optional[str],
+        *,
+        create_default: bool = False,
+    ) -> Optional[WorkspaceConversation]:
+        """Lock the durable conversation row used to serialize lease/delete races."""
+        if conversation_id == "default":
+            conversation_id = None
+        if conversation_id is None:
+            if create_default:
+                conversation = self.ensure_default_conversation(db, workspace_id)
+                if conversation is None:
+                    return None
+                conversation_id = conversation.id
+            else:
+                return (
+                    db.query(WorkspaceConversation)
+                    .filter_by(workspace_id=workspace_id)
+                    .order_by(
+                        WorkspaceConversation.created_at.asc(),
+                        WorkspaceConversation.id.asc(),
+                    )
+                    .with_for_update()
+                    .first()
+                )
+        return (
+            db.query(WorkspaceConversation)
+            .filter_by(workspace_id=workspace_id, id=conversation_id)
+            .with_for_update()
+            .first()
+        )
+
     def agent_runtime_binding(
         self,
         db: Session,
@@ -843,12 +878,12 @@ class WorkspaceCoreService:
         ttl_seconds: int = 300,
     ) -> bool:
         """Atomically reserve one scoped conversation for an active turn."""
-        if conversation_id is None:
-            conversation = self.ensure_default_conversation(db, workspace_id)
-        else:
-            conversation = self.get_conversation(
-                db, workspace_id, conversation_id, create_default=False
-            )
+        conversation = self._conversation_for_update(
+            db,
+            workspace_id,
+            conversation_id,
+            create_default=conversation_id is None,
+        )
         if conversation is None:
             db.rollback()
             return False
@@ -915,16 +950,46 @@ class WorkspaceCoreService:
         ttl_seconds: int = 300,
         conversation_id: Optional[str] = None,
     ) -> bool:
-        query = db.query(WorkspaceConversationLease).filter_by(
+        lookup = db.query(WorkspaceConversationLease).filter_by(
             workspace_id=workspace_id,
             lease_token=lease_token,
         )
         if conversation_id is not None:
-            query = query.filter_by(conversation_id=conversation_id)
-        lease = query.first()
-        if lease is None:
+            lookup = lookup.filter_by(conversation_id=conversation_id)
+        candidate = lookup.first()
+        if candidate is None:
             return False
-        lease.expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+        conversation_id = candidate.conversation_id
+        conversation = self._conversation_for_update(
+            db,
+            workspace_id,
+            conversation_id,
+            create_default=False,
+        )
+        if conversation is None:
+            db.rollback()
+            return False
+        lease = (
+            db.query(WorkspaceConversationLease)
+            .filter_by(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                lease_token=lease_token,
+            )
+            .with_for_update()
+            .first()
+        )
+        if lease is None:
+            db.rollback()
+            return False
+        now = datetime.now(timezone.utc)
+        expires_at = lease.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= now:
+            db.rollback()
+            return False
+        lease.expires_at = now + timedelta(seconds=ttl_seconds)
         db.commit()
         return True
 
@@ -1135,16 +1200,27 @@ class WorkspaceCoreService:
                 exc,
             )
 
-    def delete_conversation(
+    def prepare_conversation_deletion(
         self, db: Session, workspace_id: str, conversation_id: str
-    ) -> Optional[Dict[str, Any]]:
-        conversation = self.get_conversation(
-            db, workspace_id, conversation_id, create_default=False
+    ) -> Optional[WorkspaceConversation]:
+        conversation = self._conversation_for_update(
+            db,
+            workspace_id,
+            conversation_id,
+            create_default=False,
         )
         if conversation is None:
             return None
         if self._conversation_lease_is_active(db, workspace_id, conversation):
             raise ValueError("Não é possível excluir uma conversa com turno ativo.")
+        return conversation
+
+    def delete_conversation(
+        self, db: Session, workspace_id: str, conversation_id: str
+    ) -> Optional[Dict[str, Any]]:
+        conversation = self.prepare_conversation_deletion(db, workspace_id, conversation_id)
+        if conversation is None:
+            return None
         deleted_id = conversation.id
         deleted_storage_path = conversation.sdk_storage_path
         conversations = (
