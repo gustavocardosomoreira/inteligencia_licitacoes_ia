@@ -21,7 +21,7 @@ from app.candidate_dossier import (
     focus_packet_candidate_id,
     normalize_focus_packet,
 )
-from app.investigation import InvestigationConversationRetention
+from app.investigation import InvestigationConversationRetention, InvestigationProjectionService
 from app.price_research import PriceResearchAdmittedStateAdapter, PriceResearchCases
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
@@ -236,6 +236,13 @@ def get_price_report_cases(
     )
 
 
+def get_investigation_projection_service(
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    price_research: PriceResearchCases = Depends(get_price_report_cases),
+) -> InvestigationProjectionService:
+    return InvestigationProjectionService(policy, price_research=price_research)
+
+
 def get_workspace_cases(
     core: WorkspaceCoreService = Depends(get_workspace_core),
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
@@ -292,6 +299,69 @@ def _raise_case_error(exc: Exception, *, not_found: bool = False) -> None:
     if isinstance(exc, ValueError):
         raise HTTPException(status_code=404 if not_found else 422, detail=str(exc)) from exc
     raise exc
+
+
+@router.get("/{workspace_id}/investigations", summary="Listar Investigations do Workspace")
+def list_investigations(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    projections: InvestigationProjectionService = Depends(get_investigation_projection_service),
+):
+    try:
+        return projections.list_investigations(
+            db,
+            context,
+            workspace_id=workspace_id,
+        )
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+
+
+@router.get(
+    "/{workspace_id}/investigation-trajectories/{trajectory_id}",
+    summary="Inspecionar trajetória de Investigation",
+)
+def inspect_investigation_trajectory(
+    workspace_id: str,
+    trajectory_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    projections: InvestigationProjectionService = Depends(get_investigation_projection_service),
+):
+    try:
+        return projections.trajectory_inspection_by_id(
+            db,
+            context,
+            workspace_id=workspace_id,
+            trajectory_id=trajectory_id,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=isinstance(exc, ValueError))
+
+
+@router.get(
+    "/{workspace_id}/investigations/{investigation_id}/artifact",
+    summary="Projetar Research Artifact read-only",
+)
+def get_investigation_research_artifact(
+    workspace_id: str,
+    investigation_id: str,
+    scope_snapshot_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    projections: InvestigationProjectionService = Depends(get_investigation_projection_service),
+):
+    try:
+        return projections.research_artifact(
+            db,
+            context,
+            workspace_id=workspace_id,
+            investigation_id=investigation_id,
+            scope_snapshot_id=scope_snapshot_id,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=isinstance(exc, ValueError))
 
 
 @router.post("", summary="Criar um novo Workspace")

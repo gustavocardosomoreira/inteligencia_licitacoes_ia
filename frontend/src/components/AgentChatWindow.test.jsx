@@ -413,14 +413,47 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     // Subagent modal is now visible
     expect(screen.getByTestId('subagent-inspector-modal')).toBeDefined();
     expect(screen.getAllByText(/Subagente 42/i).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText('ler_documento').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/ler_documento/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/Item 4.2 exige tração 4x4./i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)')).toBeDefined();
 
     // Click back button
     const backBtn = screen.getByText('Voltar ao Chat Principal');
     fireEvent.click(backBtn);
 
     expect(screen.queryByTestId('subagent-inspector-modal')).toBeNull();
+  });
+
+  it('keeps one principal mobile inspection surface with the Maestro composer available', () => {
+    window.innerWidth = 390;
+    mockAdapterState.activity = [{
+      id: 'activity-child-mobile',
+      turn_id: 'turn-mobile',
+      event_type: 'tool',
+      summary: 'Documento oficial lido no mobile.',
+      created_at: '2026-09-14T12:00:00Z',
+      status: 'completed',
+      trajectory_id: 'trajectory-mobile',
+      trajectory_kind: 'child',
+      trajectory_attribution: 'verified',
+      trajectory_label: 'Trajetória mobile',
+      metadata: { tool_name: 'ler_documento' },
+    }];
+    mockAdapterState.turns = [{
+      id: 'turn-mobile',
+      outcome_status: 'completed',
+      trajectory_id: 'trajectory-mobile',
+    }];
+    useWorkspaceStore.setState({ showThinking: true });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    fireEvent.click(screen.getByTitle('Abrir detalhes e transcript do subagente'));
+
+    expect(screen.getByTestId('active-chat-window').className).toContain('maestro-panel--mobile');
+    expect(screen.getByTestId('subagent-inspector-modal')).toBeDefined();
+    expect(screen.queryByRole('log')).toBeNull();
+    expect(screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)')).toBeDefined();
   });
 
   it('triggers cancelDeepAnalysis when Interromper button is clicked during processing', () => {

@@ -1,6 +1,7 @@
 """Durable Workspace-scoped Investigation application seam."""
 
 from .cases import InvestigationCases
+from .projection import InvestigationProjectionService
 from .retention import InvestigationConversationRetention
 from .models import (
     CapabilityAdmission,
@@ -39,6 +40,7 @@ __all__ = [
     "CheckpointState",
     "CreateInvestigationCheckpointRequest",
     "InvestigationCases",
+    "InvestigationProjectionService",
     "InvestigationConversationRetention",
     "InvestigationCheckpointView",
     "InvestigationFinishRequest",

@@ -1,6 +1,6 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-09-12
+`updated`: 2026-09-14
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
 
@@ -46,6 +46,11 @@ seven agent-sized tracer bullets. The high-level spec remains the mandatory pare
 - PR #144 integrated the synthetic AGY provider compatibility probe (#109), with the follow-up pacing correction from #145 in `e287167`.
 - PR #143 integrated structured PNCP observability (#136) in `65b0d325`.
 - The mobile experience (#137) was integrated directly from `d23b104` through merge `4601195`.
+- PR #154 integrated Investigation continuity across conversation deletion (#152).
+- PR #155 integrated focused adaptive Investigation reads and child trajectories (#148).
+- PR #156 integrated durable active-turn steering (#149).
+- #153 is implemented in `cd6f15d` and remains open in PR #157 pending integration.
+- #150 is implemented on `codex/issue-150-research-artifact-ux` and is pending review/merge.
 - New work should start from current `main`; the Candidate Dossier follow-up is complete and its dedicated branch is no longer needed.
 
 Wave 2 is already contained in `main`. There is no pending Wave 2 merge.
@@ -68,7 +73,7 @@ The post-refactor decision supersedes the earlier sequencing recorded in this ha
 
 1. **Candidate Dossier is complete**, with the canonical focused candidate record and bounded projections consumed by `Focus Packet` and `obter_detalhes_candidato` integrated in PR #140.
 2. **#94 is the active feature; its high-level plan and post-recovery engineering audit are accepted.** Deep Analysis is an adaptive investigation intent coordinated through a durable `Investigation`; Maestro remains the sole root and evidence remains application-owned.
-3. **#147 is merged; #152 is implemented on `codex/issue-152-conversation-retention` pending review/merge.** #152 adds the narrow conversation-retention preflight, deterministic checkpoint fallback and honest provider-history loss state without implementing adaptive child launch. After #152 lands, the remaining unlocked frontier is #148 (focused adaptive reads/children) and #149 (active-turn steering); #153 follows #148 for wide batch/fan-out and Workspace growth; #150 follows the investigation/scope work for inspection/artifact UX; #151 is the consolidated cleanup/eval gate.
+3. **#147, #148, #149 and #152 are merged.** #153 adds wide batch-before-fan-out coverage and incremental Workspace growth; it is implemented in `cd6f15d` and remains pending integration through PR #157. #150 builds on that state with safe read-only Investigation/trajectory projections, Research Artifact and responsive Candidate Browser interaction; it is implemented on `codex/issue-150-research-artifact-ux` and pending review/merge. #151 remains the consolidated cleanup/eval gate after #150 and #153 are integrated.
 4. **#97 follows #151/#94 as the final end-to-end Railway DEV validation/cutover test.** It is not a second Deep Analysis implementation issue. RAG (#62), NotebookLM (#63) and external long-research harnesses remain replaceable future strategies unless separately selected by evals.
 
 Backlog cleanup completed with this planning pass: #64 (old Document Intelligence PRD), #101 (parallel durable intent model) and #132 (ad-hoc investigation map) are superseded by #94; #62/#63/#100 are no longer `ready-for-agent`; old Benchmarking/ETP issues #5–#7 retain product ideas but must be re-specified against the current canonical architecture before implementation.
@@ -172,7 +177,7 @@ When this area is changed again, tests should cover HATEOAS `itens`, actual item
 
 ## Current future queue
 
-- #94 — active feature; recovered high-level plan and logic scenarios are accepted, the engineering spec/tickets passed the Ask Matt readiness audit, #147 is merged, and #152 is implemented on its review branch as the current ticket in the seven-ticket trail.
+- #94 — active feature; recovered high-level plan and logic scenarios are accepted, the engineering spec/tickets passed the Ask Matt readiness audit, #147/#148/#149/#152 are merged, #153 is pending integration in PR #157, #150 is pending review/merge on its implementation branch, and #151 remains the final consolidation ticket.
 - #97 — end-to-end Railway DEV verification/cutover after #94, not a competing implementation track.
 - #111 — provider-aware reasoning effort / thinking level.
 - #112 — preserve independently expandable reasoning spans interleaved with tool calls and reload.

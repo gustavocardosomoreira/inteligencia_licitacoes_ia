@@ -9,13 +9,14 @@ import CitationBadge from './CitationBadge';
 import { GroupedReasoning } from './ReasoningAccordion';
 import { DesktopPanelResizeHandle } from './DesktopPanelResizeHandle';
 import { MobilePanelResizeHandle } from './MobilePanelResizeHandle';
+import { InvestigationIndexPanel, ResearchArtifactPanel, TrajectoryInspectorPanel } from './InvestigationPanels';
 import { useDesktopPanelBounds } from './desktopPanelBounds';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import {
   Send, Loader2, Sparkles,
   CheckCircle2, AlertCircle,
-  X, Minimize2, PanelRight, Terminal, ArrowLeft,
-  HelpCircle, ListOrdered, Pencil, Trash2, Check
+  X, Minimize2, PanelRight,
+  HelpCircle, Pencil, Trash2, Check, Search
 } from 'lucide-react';
 import '../styles/reasoning.css';
 
@@ -172,128 +173,6 @@ function MessageMarkdown({ content }) {
       >
         {text}
       </ReactMarkdown>
-    </div>
-  );
-}
-
-/**
- * Subagent Inspector Modal (AGY 2.0 Sub-Chat / Rich Transcript Modal).
- */
-function SubagentInspector({ subagent, onClose }) {
-  if (!subagent) return null;
-
-  const thoughts = Array.isArray(subagent.thoughts) ? subagent.thoughts : [];
-  const trajectoryId = subagent.trajectory_id || subagent.subagent_id || 'indisponível';
-  const displayName = subagent.trajectory_label
-    || subagent.name
-    || (subagent.trajectory_id ? 'Trajetória filha' : `Subagente ${subagent.subagent_id || 'especializado'}`);
-  const statusLabels = {
-    running: 'Em execução',
-    completed: 'Concluído',
-    failed: 'Falhou',
-    stopped: 'Interrompido',
-    cancelled: 'Cancelado',
-    awaiting_input: 'Aguardando decisão',
-  };
-  const statusLabel = statusLabels[subagent.status] || 'Status não informado';
-
-  return (
-    <div
-      data-testid="subagent-inspector-modal"
-      style={{
-        position: 'absolute',
-        inset: 0,
-        backgroundColor: 'rgba(10, 15, 29, 0.97)',
-        backdropFilter: 'blur(16px)',
-        zIndex: 1150,
-        display: 'flex',
-        flexDirection: 'column',
-        padding: '14px',
-        color: '#ffffff',
-        animation: 'fadeIn 0.2s ease'
-      }}
-    >
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255, 255, 255, 0.12)', paddingBottom: '10px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <div style={{ width: '26px', height: '26px', borderRadius: '6px', backgroundColor: 'rgba(56, 189, 248, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Terminal size={15} color="#38bdf8" />
-          </div>
-          <div>
-            <div style={{ fontSize: '12.5px', fontWeight: '700', color: '#38bdf8' }}>
-              {displayName}
-            </div>
-            <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>
-              ID: <span style={{ fontFamily: 'var(--font-mono)' }}>{trajectoryId}</span> • Status: <span style={{ color: '#22c55e', fontWeight: '600' }}>{statusLabel}</span>
-            </div>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#94a3b8', fontSize: '10.5px' }}>
-            <ListOrdered size={12} /> Passos ({thoughts.length})
-          </div>
-
-          <button onClick={onClose} className="interactive-btn" aria-label="Fechar inspetor de subagente" style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '8px', minHeight: '36px', minWidth: '36px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <X size={16} />
-          </button>
-        </div>
-      </div>
-
-      {/* Content Body */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '12px 0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-        {thoughts.length > 0 ? (
-            thoughts.map((t, idx) => {
-              const item = typeof t === 'string' ? { text: t } : (t || {});
-              const textContent = typeof item.text === 'string' ? item.text : '';
-              const toolName = item.tool_name || 'atividade';
-
-              return (
-                <div
-                  key={idx}
-                  className="interactive-chip"
-                  style={{
-                    padding: '10px 12px',
-                    backgroundColor: 'rgba(255, 255, 255, 0.04)',
-                    borderRadius: '8px',
-                    borderLeft: '3px solid #0284c7',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '4px'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '10.5px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <span style={{ fontFamily: 'var(--font-mono)', fontWeight: '700', color: '#38bdf8' }}>
-                        Passo #{idx + 1}
-                      </span>
-                      <span style={{ padding: '1px 6px', borderRadius: '4px', backgroundColor: 'rgba(56, 189, 248, 0.15)', color: '#7dd3fc', fontFamily: 'var(--font-mono)' }}>
-                        {toolName}
-                      </span>
-                    </div>
-                    <span style={{ color: '#64748b' }}>{statusLabel}</span>
-                  </div>
-                  <div style={{ fontSize: '11.5px', color: '#e2e8f0', lineHeight: '1.45', marginTop: '2px' }}>
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{textContent}</ReactMarkdown>
-                  </div>
-                </div>
-              );
-            })
-          ) : (
-            <div className="interactive-chip" style={{ padding: '12px', backgroundColor: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', borderLeft: '3px solid #0284c7' }}>
-              <div style={{ fontSize: '11.5px', color: '#e2e8f0' }}>Nenhuma atividade detalhada disponível.</div>
-            </div>
-        )}
-      </div>
-
-      {/* Footer Back Button */}
-      <button
-        onClick={onClose}
-        className="codex-pill-btn interactive-btn"
-        style={{ padding: '8px', fontSize: '11.5px', backgroundColor: '#0284c7', color: '#fff', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-      >
-        <ArrowLeft size={13} /> Voltar ao Chat Principal
-      </button>
     </div>
   );
 }
@@ -781,6 +660,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const [layoutMode, setLayoutMode] = useState(displayMode || defaultChatLayout || 'floating');
   const [isMobile, setIsMobile] = useState(typeof window !== 'undefined' ? window.innerWidth < 768 : false);
   const [inspectingSubagent, setInspectingSubagent] = useState(null);
+  const [artifactInvestigationId, setArtifactInvestigationId] = useState(null);
+  const [isInvestigationIndexOpen, setIsInvestigationIndexOpen] = useState(false);
   const [isQuestionModalOpen, setIsQuestionModalOpen] = useState(false);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
@@ -869,8 +750,12 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        if (inspectingSubagent) {
+        if (artifactInvestigationId) {
+          setArtifactInvestigationId(null);
+        } else if (inspectingSubagent) {
           setInspectingSubagent(null);
+        } else if (isInvestigationIndexOpen) {
+          setIsInvestigationIndexOpen(false);
         } else if (isQuestionModalOpen) {
           setIsQuestionModalOpen(false);
         } else if (!isMinimized) {
@@ -880,7 +765,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [inspectingSubagent, isQuestionModalOpen, isMinimized]);
+  }, [artifactInvestigationId, inspectingSubagent, isInvestigationIndexOpen, isQuestionModalOpen, isMinimized]);
 
   const scrollToBottom = () => {
     if (typeof messagesEndRef.current?.scrollIntoView === 'function') {
@@ -1132,11 +1017,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           />
         )}
 
-        {/* Subagent Transcript Inspector Overlay */}
-        {inspectedSubagent && (
-          <SubagentInspector subagent={inspectedSubagent} onClose={() => setInspectingSubagent(null)} />
-        )}
-
         {/* AGY 2.0 Question Modal Dialog */}
         <AGYQuestionModal
           isOpen={isQuestionModalOpen}
@@ -1189,6 +1069,21 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           </div>
 
           <div className="maestro-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <button
+              type="button"
+              onClick={() => {
+                setInspectingSubagent(null);
+                setArtifactInvestigationId(null);
+                setIsInvestigationIndexOpen(true);
+              }}
+              className="interactive-btn"
+              style={{ background: 'none', border: '1px solid rgba(148, 163, 184, 0.25)', color: '#bae6fd', cursor: 'pointer', padding: '8px', minWidth: '44px', minHeight: '44px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              title="Abrir investigações"
+              aria-label="Abrir investigações"
+            >
+              <Search size={15} />
+            </button>
+
             {(isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando' || analysisStatus === 'checkpoint') && (
               <button
                 type="button"
@@ -1255,12 +1150,32 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         )}
 
         {/* Message Feed */}
-        <div
-          role="log"
-          aria-live="polite"
-          className="maestro-message-feed"
-          style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
-        >
+        {artifactInvestigationId ? (
+          <ResearchArtifactPanel
+            workspaceId={currentWorkspace.id}
+            investigationId={artifactInvestigationId}
+            onClose={() => setArtifactInvestigationId(null)}
+          />
+        ) : inspectedSubagent ? (
+          <TrajectoryInspectorPanel
+            workspaceId={currentWorkspace.id}
+            subagent={inspectedSubagent}
+            onClose={() => setInspectingSubagent(null)}
+            onOpenArtifact={(investigationId) => setArtifactInvestigationId(investigationId)}
+          />
+        ) : isInvestigationIndexOpen ? (
+          <InvestigationIndexPanel
+            workspaceId={currentWorkspace.id}
+            onClose={() => setIsInvestigationIndexOpen(false)}
+            onOpenArtifact={(investigationId) => setArtifactInvestigationId(investigationId)}
+          />
+        ) : (
+          <div
+            role="log"
+            aria-live="polite"
+            className="maestro-message-feed"
+            style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
+          >
           {analysisStatus === 'erro' && analysisMessage && (
             <div
               role="alert"
@@ -1442,8 +1357,9 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             </div>
           )}
 
-          <div ref={messagesEndRef} />
-        </div>
+            <div ref={messagesEndRef} />
+          </div>
+        )}
 
         {/* Input Composer */}
         <ChatComposer
