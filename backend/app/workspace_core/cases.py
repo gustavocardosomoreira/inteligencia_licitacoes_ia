@@ -17,7 +17,7 @@ from app.services.candidate_decision_service import CandidateDecisionService
 
 from .execution import AuthorizationPolicy, ExecutionContext
 from .referential import ReferentialRevisionService
-from .retention import ConversationRetentionPort, NoopConversationRetention
+from .retention import ConversationRetentionPort
 from .service import WorkspaceCoreService
 
 
@@ -371,11 +371,11 @@ class ConversationCases(_ScopedCases):
         self,
         service: WorkspaceCoreService,
         policy: AuthorizationPolicy,
-        retention: ConversationRetentionPort | None = None,
+        retention: ConversationRetentionPort,
     ) -> None:
         super().__init__(policy)
         self._service = service
-        self._retention = retention or NoopConversationRetention()
+        self._retention = retention
 
     def list(self, db: Session, context: ExecutionContext, workspace_id: str):
         self._authorize(context, action="conversation.list", workspace_id=workspace_id)

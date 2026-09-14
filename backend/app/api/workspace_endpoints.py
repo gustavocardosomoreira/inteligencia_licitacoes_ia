@@ -20,7 +20,7 @@ from app.candidate_dossier import (
     ReferentialRevisionConflict,
 )
 from app.investigation import InvestigationConversationRetention
-from app.price_research import PriceResearchCases
+from app.price_research import PriceResearchAdmittedStateAdapter, PriceResearchCases
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.services.price_evidence_service import PriceEvidenceService
@@ -243,7 +243,7 @@ def get_workspace_cases(
 
 
 def get_conversation_retention() -> ConversationRetentionPort:
-    return InvestigationConversationRetention()
+    return InvestigationConversationRetention(PriceResearchAdmittedStateAdapter())
 
 
 def get_conversation_cases(

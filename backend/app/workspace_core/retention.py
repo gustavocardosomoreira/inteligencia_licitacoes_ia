@@ -19,16 +19,3 @@ class ConversationRetentionPort(Protocol):
         workspace_id: str,
         conversation_id: str,
     ) -> None: ...
-
-
-class NoopConversationRetention:
-    """Compatibility adapter for callers that have no cross-conversation state owner."""
-
-    def preserve_before_delete(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        conversation_id: str,
-    ) -> None:
-        return None

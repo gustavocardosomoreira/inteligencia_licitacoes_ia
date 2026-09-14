@@ -33,6 +33,7 @@ from app.workspace_core import (
     WorkspaceLifecycleCases,
     WorkspaceCoreService,
 )
+from tests.conversation_fakes import AllowConversationDeletionRetention
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.pool import StaticPool
@@ -765,7 +766,11 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
         policy,
         ReferentialRevisionService(decisions),
     )
-    conversation_cases = ConversationCases(service, policy)
+    conversation_cases = ConversationCases(
+        service,
+        policy,
+        AllowConversationDeletionRetention(),
+    )
     request = Request(
         {
             "type": "http",

@@ -16,6 +16,7 @@ from app.db.workspace_models import (
     WorkspaceCandidate,
     WorkspaceConversation,
     WorkspaceTurn,
+    WorkspaceTurnActivity,
 )
 from app.investigation import (
     CaptureInvestigationScopeRequest,
@@ -32,6 +33,7 @@ from app.investigation.persistence import (
     InvestigationCheckpointRow,
     InvestigationScopeSnapshotRow,
 )
+from app.price_research import PriceResearchAdmittedStateAdapter
 from app.workspace_core import (
     ConversationCases,
     ExecutionContext,
@@ -154,6 +156,10 @@ def _seed_open_investigation(db, workspace_id: str):
     return context, investigations, investigation, scope, trajectory, conversation, evidence
 
 
+def _retention():
+    return InvestigationConversationRetention(PriceResearchAdmittedStateAdapter())
+
+
 def test_delete_preserves_open_investigation_with_deterministic_fallback(database):
     db = database()
     workspace_id = "ws-152-fallback"
@@ -169,7 +175,7 @@ def test_delete_preserves_open_investigation_with_deterministic_fallback(databas
     conversations = ConversationCases(
         WorkspaceCoreService(),
         PermitAllAuthorizationPolicy(),
-        InvestigationConversationRetention(),
+        _retention(),
     )
 
     result = conversations.delete(db, context, workspace_id, conversation.id)
@@ -185,7 +191,8 @@ def test_delete_preserves_open_investigation_with_deterministic_fallback(databas
     assert fallback.reason == "conversation_deletion"
     assert fallback.state.current_scope_snapshot_id == scope.id
     assert fallback.state.current_candidate_ids == (1521,)
-    assert fallback.state.admitted_evidence_refs == ()
+    assert fallback.state.admitted_evidence_refs == ("price-observation-152",)
+    assert fallback.state.important_source_refs == ("pncp:152",)
     assert any("provider" in limitation.lower() for limitation in fallback.state.limitations)
 
     trajectories = investigations.list_trajectories(db, context, workspace_id, investigation.id)
@@ -225,6 +232,7 @@ def test_delete_reuses_latest_sufficient_semantic_checkpoint(database):
                 current_scope_snapshot_id=scope.id,
                 current_candidate_ids=(1521,),
                 progress=("Edital principal verificado",),
+                important_source_refs=("pncp:152",),
                 admitted_evidence_refs=("price-observation-152",),
                 next_steps=("Verificar qualificação técnica",),
             ),
@@ -236,7 +244,7 @@ def test_delete_reuses_latest_sufficient_semantic_checkpoint(database):
     conversations = ConversationCases(
         WorkspaceCoreService(),
         PermitAllAuthorizationPolicy(),
-        InvestigationConversationRetention(),
+        _retention(),
     )
 
     conversations.delete(db, context, workspace_id, conversation.id)
@@ -247,6 +255,72 @@ def test_delete_reuses_latest_sufficient_semantic_checkpoint(database):
     assert checkpoints[0].state.admitted_evidence_refs == ("price-observation-152",)
     assert checkpoints[0].conversation_id is None
     assert checkpoints[0].turn_id is None
+
+
+def test_delete_refreshes_checkpoint_when_safe_activity_advanced_after_it(database):
+    db = database()
+    workspace_id = "ws-152-stale-checkpoint"
+    (
+        context,
+        investigations,
+        investigation,
+        scope,
+        _,
+        conversation,
+        _,
+    ) = _seed_open_investigation(db, workspace_id)
+    original = investigations.checkpoint(
+        db,
+        context,
+        CreateInvestigationCheckpointRequest(
+            workspace_id=workspace_id,
+            investigation_id=investigation.id,
+            reason="handoff",
+            state=CheckpointState(
+                current_scope_snapshot_id=scope.id,
+                current_candidate_ids=(1521,),
+                progress=("Edital localizado",),
+                admitted_evidence_refs=("price-observation-152",),
+                important_source_refs=("pncp:152",),
+            ),
+            trajectory_id="trajectory-152-origin",
+            conversation_id=conversation.id,
+            turn_id="turn-152-root",
+        ),
+    )
+    checkpoint_row = db.query(InvestigationCheckpointRow).filter_by(id=original.id).one()
+    checkpoint_row.created_at = datetime(2026, 9, 13, 12, 0, tzinfo=timezone.utc)
+    db.add(
+        WorkspaceTurnActivity(
+            workspace_id=workspace_id,
+            conversation_id=conversation.id,
+            turn_id="turn-152-root",
+            sequence=1,
+            step_id="progress:after-checkpoint",
+            event_type="progress",
+            status="completed",
+            summary="Qualificação técnica localizada no termo de referência.",
+            metadata_json="{}",
+            created_at=datetime(2026, 9, 13, 13, 0, tzinfo=timezone.utc),
+        )
+    )
+    db.commit()
+    conversations = ConversationCases(
+        WorkspaceCoreService(),
+        PermitAllAuthorizationPolicy(),
+        _retention(),
+    )
+
+    conversations.delete(db, context, workspace_id, conversation.id)
+
+    checkpoints = investigations.list_checkpoints(db, context, workspace_id, investigation.id)
+    assert len(checkpoints) == 2
+    refreshed = checkpoints[-1]
+    assert refreshed.reason == "conversation_deletion"
+    assert refreshed.state.progress == (
+        "Edital localizado",
+        "Qualificação técnica localizada no termo de referência.",
+    )
 
 
 def test_invalid_existing_checkpoint_falls_back_to_canonical_state(database):
@@ -283,7 +357,7 @@ def test_invalid_existing_checkpoint_falls_back_to_canonical_state(database):
     conversations = ConversationCases(
         WorkspaceCoreService(),
         PermitAllAuthorizationPolicy(),
-        InvestigationConversationRetention(),
+        _retention(),
     )
 
     conversations.delete(db, context, workspace_id, conversation.id)
@@ -363,7 +437,7 @@ def test_inconsistent_canonical_scope_aborts_real_retention_atomically(database)
     cases = ConversationCases(
         WorkspaceCoreService(),
         PermitAllAuthorizationPolicy(),
-        InvestigationConversationRetention(),
+        _retention(),
     )
 
     with pytest.raises(ValueError, match="Scope snapshot inconsistente"):
@@ -468,7 +542,7 @@ def test_preserved_checkpoint_allows_honest_linked_successor_later(database):
     conversations = ConversationCases(
         WorkspaceCoreService(),
         PermitAllAuthorizationPolicy(),
-        InvestigationConversationRetention(),
+        _retention(),
     )
     conversations.delete(db, context, workspace_id, conversation.id)
     checkpoint = investigations.list_checkpoints(db, context, workspace_id, investigation.id)[0]
@@ -519,3 +593,19 @@ def test_workspace_core_has_no_investigation_imports():
         if "app.investigation" in text or "..investigation" in text:
             offenders.append(source.name)
     assert offenders == []
+
+
+def test_conversation_cases_requires_retention_port():
+    with pytest.raises(TypeError):
+        ConversationCases(WorkspaceCoreService(), PermitAllAuthorizationPolicy())
+
+
+def test_investigation_retention_does_not_import_price_research_models():
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "app"
+        / "investigation"
+        / "retention.py"
+    ).read_text(encoding="utf-8")
+    assert "price_evidence_models" not in source
+    assert "PriceObservation" not in source

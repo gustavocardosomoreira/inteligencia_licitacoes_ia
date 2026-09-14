@@ -23,6 +23,7 @@ from app.workspace_core import (
     PermitAllAuthorizationPolicy,
     WorkspaceCoreService,
 )
+from tests.conversation_fakes import AllowConversationDeletionRetention
 
 
 @pytest.fixture
@@ -422,7 +423,11 @@ def test_service_rejects_delete_when_conversation_lease_is_active(db_session):
     db_session.commit()
 
     service = WorkspaceCoreService()
-    cases = ConversationCases(service, PermitAllAuthorizationPolicy())
+    cases = ConversationCases(
+        service,
+        PermitAllAuthorizationPolicy(),
+        AllowConversationDeletionRetention(),
+    )
     context = ExecutionContext.http(workspace.id)
     lease = acquire_workspace_lease(
         cases, context, db_session, workspace.id, conversation.id
