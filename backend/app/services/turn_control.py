@@ -48,6 +48,15 @@ class PendingTurnInput:
         }
 
 
+@dataclass(frozen=True)
+class PendingSteering:
+    """Process-local wake-up for one already durable steering record."""
+
+    id: str
+    sequence: int
+    content: str
+
+
 class TurnControl:
     """Own cancellation and live user input for one application turn."""
 
@@ -65,6 +74,10 @@ class TurnControl:
         self._answered_interactions: dict[_InteractionKey, _AnsweredInteraction] = {}
         self._last_answered_interaction_key: _InteractionKey | None = None
         self._interaction_call_counts: dict[_InteractionKey, int] = {}
+        self._steering_lock = asyncio.Lock()
+        self._pending_steering: dict[str, PendingSteering] = {}
+        self._seen_steering: set[str] = set()
+        self._steering_closed = False
 
     @property
     def pending_input(self) -> PendingTurnInput | None:
@@ -117,6 +130,37 @@ class TurnControl:
         self._response_ready.set()
         if self.cancel_requested:
             await self._cancel_response(response)
+
+    async def queue_steering(self, steering_id: str, sequence: int, content: str) -> bool:
+        """Wake the active runtime for a steering item already persisted by the app."""
+        async with self._steering_lock:
+            if self._steering_closed:
+                return False
+            if steering_id in self._seen_steering or steering_id in self._pending_steering:
+                return False
+            self._pending_steering[steering_id] = PendingSteering(
+                id=steering_id,
+                sequence=sequence,
+                content=content,
+            )
+            return True
+
+    async def drain_steering(self, *, close_if_empty: bool = False) -> list[PendingSteering]:
+        async with self._steering_lock:
+            items = sorted(self._pending_steering.values(), key=lambda item: item.sequence)
+            self._pending_steering.clear()
+            self._seen_steering.update(item.id for item in items)
+            if close_if_empty and not items:
+                self._steering_closed = True
+            return items
+
+    async def has_pending_steering(self) -> bool:
+        async with self._steering_lock:
+            return bool(self._pending_steering)
+
+    @property
+    def steering_closed(self) -> bool:
+        return self._steering_closed
 
     async def _cancel_response(self, response: Any) -> None:
         cancel = getattr(response, "cancel", None)

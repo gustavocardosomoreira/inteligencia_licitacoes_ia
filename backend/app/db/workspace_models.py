@@ -188,6 +188,14 @@ class WorkspaceCandidate(Base):
 
 class WorkspaceChat(Base):
     __tablename__ = "workspace_chats"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "conversation_id",
+            "client_message_id",
+            name="uq_workspace_chat_client_message",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
@@ -195,10 +203,11 @@ class WorkspaceChat(Base):
         String, ForeignKey("workspace_conversations.id"), nullable=True, index=True
     )
     candidate_id = Column(Integer, ForeignKey("workspace_candidates.id"), nullable=True)
-    turn_id = Column(String, ForeignKey("workspace_turns.id"), nullable=True, index=True)
     role = Column(String, nullable=False)               # "user", "assistant", "system"
     content = Column(Text, nullable=False)
     reasoning = Column(Text, nullable=True)
+    client_message_id = Column(String(160), nullable=True, index=True)
+    delivery_state = Column(String(32), nullable=True)
     # Nullable keeps legacy history valid while new assistant messages retain
     # the exact durable turn that owns their activity projection.
     turn_id = Column(String, ForeignKey("workspace_turns.id"), nullable=True, index=True)
@@ -240,6 +249,10 @@ class WorkspaceConversation(Base):
     activities = relationship(
         "WorkspaceTurnActivity", back_populates="conversation", cascade="all, delete-orphan",
         order_by="WorkspaceTurnActivity.sequence",
+    )
+    steering = relationship(
+        "WorkspaceTurnSteering", back_populates="conversation", cascade="all, delete-orphan",
+        order_by="WorkspaceTurnSteering.sequence",
     )
 
 
@@ -311,6 +324,57 @@ class WorkspaceTurn(Base):
         cascade="all, delete-orphan",
         order_by="WorkspaceTurnActivity.sequence",
     )
+
+
+class WorkspaceTurnSteering(Base):
+    """Durable ordered guidance addressed to one root Maestro turn."""
+
+    __tablename__ = "workspace_turn_steering"
+    __table_args__ = (
+        UniqueConstraint(
+            "conversation_id",
+            "idempotency_key",
+            name="uq_workspace_turn_steering_idempotency",
+        ),
+        UniqueConstraint(
+            "turn_id",
+            "sequence",
+            name="uq_workspace_turn_steering_sequence",
+        ),
+    )
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    workspace_id = Column(
+        String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id = Column(
+        String,
+        ForeignKey("workspace_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    turn_id = Column(
+        String, ForeignKey("workspace_turns.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    investigation_id = Column(String, nullable=True, index=True)
+    message_id = Column(
+        Integer, ForeignKey("workspace_chats.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    client_message_id = Column(String(160), nullable=False)
+    sequence = Column(Integer, nullable=False)
+    idempotency_key = Column(String(160), nullable=False)
+    requested_delivery_policy = Column(String(32), nullable=False, default="auto")
+    delivery_mode = Column(String(32), nullable=True)
+    status = Column(String(32), nullable=False, default="pending")
+    requested_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    applied_at = Column(DateTime(timezone=True), nullable=True)
+    promoted_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    conversation = relationship("WorkspaceConversation", back_populates="steering")
+    turn = relationship("WorkspaceTurn")
+    message = relationship("WorkspaceChat")
 
 
 class WorkspaceTurnActivity(Base):

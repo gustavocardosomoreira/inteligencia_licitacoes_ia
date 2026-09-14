@@ -36,7 +36,8 @@ _SAFE_RUNTIME_ERROR_MESSAGES = frozenset({
     "A conversa salva do agente é inválida e não pode ser retomada.",
 })
 _SAFE_ACTIVITY_EVENT_TYPES = frozenset({
-    "turn", "reasoning", "tool", "progress", "checkpoint", "artifact", "message", "error"
+    "turn", "reasoning", "tool", "progress", "checkpoint", "artifact", "message", "error",
+    "steering",
 })
 
 
@@ -129,6 +130,9 @@ def _safe_activity_metadata(metadata: Any) -> dict[str, Any]:
     checkpoint_id = _safe_identifier(metadata.get("checkpoint_id"), limit=200)
     if checkpoint_id:
         safe["checkpoint_id"] = checkpoint_id
+    steering_id = _safe_identifier(metadata.get("steering_id"), limit=160)
+    if steering_id:
+        safe["steering_id"] = steering_id
     if isinstance(metadata.get("options"), list):
         options = _safe_checkpoint_options(metadata["options"])
         if options:
@@ -166,6 +170,12 @@ def _safe_activity_summary(
         return "Um resultado estruturado está disponível."
     if event_type == "turn":
         return "Turn iniciado." if status == "running" else "Turn atualizado."
+    if event_type == "steering":
+        if status == "applied":
+            return "Orientação aplicada."
+        if status == "successor":
+            return "Orientação reservada para o próximo turno."
+        return "Orientação recebida."
     return "Resposta atualizada."
 
 
@@ -559,6 +569,39 @@ class TurnActivityService:
             conversation_id=conversation_id,
             subagent_id=target_subagent_id,
             occurred_at=event.timestamp,
+        )
+
+    def record_steering(
+        self,
+        workspace_id: str,
+        turn_id: str,
+        steering_id: str,
+        *,
+        status: str,
+        conversation_id: Optional[str] = None,
+    ) -> WorkspaceTurnActivity:
+        """Record only application-owned steering identity and delivery state."""
+        safe_status = status if status in {"received", "applied", "successor"} else "received"
+        safe_id = _safe_identifier(steering_id, limit=160)
+        if safe_id is None:
+            raise ValueError("steering_id inválido")
+        return self._append(
+            workspace_id,
+            turn_id,
+            {
+                "step_id": f"steering:{safe_id}:{safe_status}",
+                "event_type": "steering",
+                "status": safe_status,
+                "summary": (
+                    "Orientação recebida."
+                    if safe_status == "received"
+                    else "Orientação aplicada."
+                    if safe_status == "applied"
+                    else "Orientação reservada para o próximo turno."
+                ),
+                "metadata": {"steering_id": safe_id},
+            },
+            conversation_id=conversation_id,
         )
 
     def finish_turn(

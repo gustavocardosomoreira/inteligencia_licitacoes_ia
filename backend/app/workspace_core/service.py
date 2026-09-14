@@ -904,8 +904,22 @@ class WorkspaceCoreService:
             if existing_expiry.tzinfo is None:
                 existing_expiry = existing_expiry.replace(tzinfo=timezone.utc)
             if existing_expiry > now and lease.lease_token != lease_token:
-                db.rollback()
-                return False
+                leased_turn = (
+                    db.query(WorkspaceTurn)
+                    .filter_by(
+                        id=lease.lease_token,
+                        workspace_id=workspace_id,
+                        conversation_id=conversation_id,
+                    )
+                    .one_or_none()
+                )
+                if leased_turn is None or leased_turn.outcome_status in {
+                    "running",
+                    "awaiting_input",
+                    "waiting_for_input",
+                }:
+                    db.rollback()
+                    return False
             lease.lease_token = lease_token
             lease.acquired_at = now
             lease.expires_at = expires_at
@@ -1303,8 +1317,22 @@ class WorkspaceCoreService:
             default = self.get_conversation(db, workspace_id)
             if default is not None and conversation.id == default.id:
                 workspace.sdk_conversation_id = sdk_conversation_id
-        db.query(WorkspaceChat).filter_by(
-            workspace_id=workspace_id, conversation_id=conversation.id
+        # Server-owned user messages (active-turn steering and new root sends)
+        # have a durable client identity. Preserve and reconcile those rows so
+        # a late whole-history PUT cannot erase a message accepted earlier by
+        # the steering endpoint.
+        existing_identified = {
+            row.client_message_id: row
+            for row in db.query(WorkspaceChat).filter(
+                WorkspaceChat.workspace_id == workspace_id,
+                WorkspaceChat.conversation_id == conversation.id,
+                WorkspaceChat.client_message_id.is_not(None),
+            ).all()
+        }
+        db.query(WorkspaceChat).filter(
+            WorkspaceChat.workspace_id == workspace_id,
+            WorkspaceChat.conversation_id == conversation.id,
+            WorkspaceChat.client_message_id.is_(None),
         ).delete(synchronize_session="fetch")
         new_chats: list[WorkspaceChat] = []
         for message in messages:
@@ -1315,19 +1343,28 @@ class WorkspaceCoreService:
                     item, name, default
                 )
             role = getter("role")
-            chat = WorkspaceChat(
-                workspace_id=workspace_id,
-                conversation_id=conversation.id,
-                candidate_id=getter("candidate_id"),
-                turn_id=getter("turn_id"),
-                role=role,
-                content=getter("content"),
-                reasoning=getter("reasoning") if role == "assistant" else None,
-            )
-            db.add(chat)
+            client_message_id = getter("client_message_id")
+            chat = existing_identified.get(client_message_id) if client_message_id else None
+            if chat is None:
+                chat = WorkspaceChat(
+                    workspace_id=workspace_id,
+                    conversation_id=conversation.id,
+                    client_message_id=client_message_id,
+                )
+                db.add(chat)
+            chat.candidate_id = getter("candidate_id")
+            chat.turn_id = getter("turn_id") or chat.turn_id
+            chat.role = role
+            chat.content = getter("content")
+            chat.reasoning = getter("reasoning") if role == "assistant" else None
+            incoming_delivery = getter("delivery_state")
+            # Delivery state for a server-owned steering message is monotonic.
+            # A stale browser snapshot may still say ``pending`` after the
+            # runtime has already applied/promoted the message; never let that
+            # transitional PUT regress the authoritative server state.
+            if chat.delivery_state is None:
+                chat.delivery_state = incoming_delivery
             new_chats.append(chat)
         db.commit()
-        for chat in new_chats:
-            db.refresh(chat)
         db.refresh(workspace)
-        return new_chats
+        return self.get_workspace_chat_history(db, workspace_id, conversation.id)
