@@ -198,6 +198,65 @@ class FocusPacket:
         return math.ceil(self.prompt_size_bytes / 4)
 
 
+def normalize_focus_packet(value: Any) -> Optional[dict[str, Any]]:
+    """Return one canonical Focus Packet payload from supported projections."""
+    if value is None:
+        return None
+    packet = getattr(value, "focus_packet", None)
+    if packet is None and isinstance(value, Mapping):
+        packet = value.get("focus_packet")
+        if packet is None and "candidate" in value:
+            packet = value
+    if packet is None and isinstance(value, FocusPacket):
+        packet = value
+    if packet is not None and hasattr(packet, "to_dict"):
+        packet = packet.to_dict()
+    return dict(packet) if isinstance(packet, Mapping) else None
+
+
+def focus_packet_candidate_id(value: Any) -> Optional[int]:
+    payload = normalize_focus_packet(value)
+    candidate = payload.get("candidate") if payload is not None else None
+    if not isinstance(candidate, Mapping) or candidate.get("id") is None:
+        return None
+    try:
+        return int(candidate["id"])
+    except (TypeError, ValueError):
+        return None
+
+
+def focus_packet_evidence_refs(
+    value: Any,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Project canonical source and admitted-evidence identities from a packet."""
+    payload = normalize_focus_packet(value) or {}
+    evidence = payload.get("evidence", [])
+    source_refs = tuple(
+        dict.fromkeys(
+            str(item.get("source_identity"))
+            for item in evidence
+            if isinstance(item, Mapping) and item.get("source_identity")
+        )
+    )
+    admitted_refs = tuple(
+        dict.fromkeys(
+            str(
+                item.get("observation_id")
+                or item.get("finding_id")
+                or item.get("id")
+            )
+            for item in evidence
+            if isinstance(item, Mapping)
+            and (
+                item.get("observation_id")
+                or item.get("finding_id")
+                or item.get("id")
+            )
+        )
+    )
+    return source_refs, admitted_refs
+
+
 @dataclass(frozen=True)
 class CandidateDetailProjection:
     candidate: Mapping[str, Any]
