@@ -23,6 +23,10 @@
 - Do not split a single efficient command merely because it processes multiple inputs.
 - If the executor rejects a compound command, immediately retry using simple independent calls.
 
+## Subagent communication
+
+- When a subagent uses ChatGPT Web - High, ChatGPT Web - Medium, or ChatGPT Web - Instant, never interrupt its active turn. Do not send direct messages while it is running. If additional guidance is needed, queue the message for delivery after the current turn completes, or wait for the subagent to finish before sending anything. These models can be slow; elapsed time alone is not a reason to interrupt them.
+
 ## Domain continuity
 
 - Before product or domain design involving procurement practice, Pesquisa de Preços, Benchmarking, CATMAT/CATSER, statistical analysis, or Maestro behavior, read `CONTEXT.md`, the accepted ADRs, and `docs/roadmap/procurement_product_notebook.md`.
