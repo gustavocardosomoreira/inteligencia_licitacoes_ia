@@ -17,9 +17,8 @@ const SKILLS = [
  * @param {Function} handleSendMessage - Callback receiving submitted text
  * @param {Object} [draftRef] - Optional ref used to retain the draft while the shell is minimized
  * @param {boolean} isRunning - If the agent is currently streaming a response
- * @param {string} analysisStatus - Current deep analysis status
  */
-export default function ChatComposer({ handleSendMessage, isRunning, analysisStatus, draftRef }) {
+export default function ChatComposer({ handleSendMessage, isRunning, draftRef }) {
   const candidates = useWorkspaceStore(state => state.candidates) || [];
 
   const [draft, setDraftState] = useState(() => draftRef?.current || '');
@@ -103,7 +102,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, analysisSta
   const handleSubmit = (event) => {
     event.preventDefault();
     const submittedText = draft.trim();
-    if (!submittedText || isRunning || analysisStatus === 'analisando') return;
+    if (!submittedText) return;
 
     handleSendMessage(submittedText);
     setDraft('');
@@ -207,12 +206,11 @@ export default function ChatComposer({ handleSendMessage, isRunning, analysisSta
             outline: 'none',
             transition: 'border-color 0.15s ease, box-shadow 0.15s ease'
           }}
-          disabled={isRunning || analysisStatus === 'analisando'}
         />
         <button
           data-testid="chat-send"
           type="submit"
-          disabled={!draft.trim() || isRunning || analysisStatus === 'analisando'}
+          disabled={!draft.trim()}
           className="codex-pill-btn interactive-btn"
           aria-label="Enviar mensagem ao Maestro"
           style={{ padding: '7px 14px', fontSize: '12px', backgroundColor: '#0284c7', color: '#ffffff', border: 'none' }}

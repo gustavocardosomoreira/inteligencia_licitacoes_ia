@@ -20,8 +20,10 @@ import {
   completeWorkspaceChatSnapshot,
   buildCheckpointInputPayload,
 } from './MaestroRuntimeAdapter';
-import { renderHook, act, waitFor } from '@testing-library/react';
+import { renderHook, act, waitFor, cleanup } from '@testing-library/react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+
+afterEach(cleanup);
 
 describe('extractUserText - content serialization (regression: [object Object] bug)', () => {
   it('should extract text from a bare array of content parts', () => {
@@ -1411,7 +1413,13 @@ describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
     });
 
     expect(persistedBody.messages).toEqual([
-      { role: 'user', content: 'oi', reasoning: null, turn_id: 'turn-welcome' },
+      {
+        role: 'user',
+        content: 'oi',
+        reasoning: null,
+        turn_id: 'turn-welcome',
+        client_message_id: expect.stringMatching(/^user-/),
+      },
       { role: 'assistant', content: 'Olá de volta.', reasoning: null, turn_id: 'turn-welcome' },
     ]);
   });
@@ -1488,5 +1496,206 @@ describe('MaestroRuntimeAdapter - concurrent turn rejection (E2E-14)', () => {
       releaseWorkspaceA({ done: true, value: undefined });
     });
     await act(async () => { await Promise.all([sendA, sendB]); });
+  });
+});
+
+describe('MaestroRuntimeAdapter - durable active-turn steering (#149)', () => {
+  const runningTurn = {
+    id: 'turn-active-149',
+    workspace_id: 'ws-steering',
+    conversation_id: null,
+    outcome_status: 'running',
+  };
+
+  beforeEach(() => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-steering' },
+      conversationsLoadedForWorkspace: 'ws-steering',
+      showThinking: false,
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: [{
+          id: 'root-user',
+          role: 'user',
+          status: { type: 'complete' },
+          content: [{ type: 'text', text: 'Pesquise os preços.' }],
+          metadata: { custom: { turn_id: runningTurn.id } },
+        }],
+        thoughts: [],
+        activity: [],
+        turns: [runningTurn],
+        sdkConversationId: null,
+      }],
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('hydrates idempotent user identity and steering delivery state across reload', () => {
+    const hydrated = hydrateWorkspaceChatMessage({
+      id: 42,
+      role: 'user',
+      content: 'Priorize entrega em 30 dias.',
+      turn_id: runningTurn.id,
+      client_message_id: 'client-steering-149',
+      delivery_state: 'applied',
+    }, 0);
+
+    expect(hydrated.id).toBe('client-steering-149');
+    expect(hydrated.metadata.custom).toMatchObject({
+      turn_id: runningTurn.id,
+      client_message_id: 'client-steering-149',
+      delivery_state: 'applied',
+    });
+    expect(serializeWorkspaceChatMessage(hydrated)).toMatchObject({
+      client_message_id: 'client-steering-149',
+      delivery_state: 'applied',
+      turn_id: runningTurn.id,
+    });
+  });
+
+  it('hydrates steering activity using only safe application-owned fields', () => {
+    const hydrated = hydrateWorkspaceTurnActivity([{
+      id: 'activity-steering-1',
+      turn_id: runningTurn.id,
+      sequence: 5,
+      event_type: 'steering',
+      status: 'applied',
+      summary: 'provider text must be ignored',
+      metadata: {
+        steering_id: 'steering-safe-1',
+        provider_payload: { secret: 'do-not-project' },
+      },
+    }]);
+
+    expect(hydrated.activity).toHaveLength(1);
+    expect(hydrated.activity[0]).toMatchObject({
+      event_type: 'steering',
+      status: 'applied',
+      summary: 'Orientação aplicada.',
+      metadata: { steering_id: 'steering-safe-1' },
+    });
+    expect(JSON.stringify(hydrated)).not.toContain('do-not-project');
+  });
+
+  it('routes a message to steering while the root turn is active without opening another stream', async () => {
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [runningTurn] }) };
+      }
+      if (url === `http://test-api/workspace/ws-steering/turns/${runningTurn.id}/steering`
+        && options.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'steering-149',
+            turn_id: runningTurn.id,
+            sequence: 1,
+            status: 'pending',
+            delivery_mode: 'queued',
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-steering',
+      apiBase: 'http://test-api',
+    }));
+
+    await act(async () => {
+      await result.current.onNewMessage('Priorize prazo de entrega.');
+    });
+
+    const steeringWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
+      String(url).endsWith(`/turns/${runningTurn.id}/steering`) && options.method === 'POST'
+    ));
+    expect(steeringWrite).toBeTruthy();
+    const steeringBody = JSON.parse(steeringWrite[1].body);
+    expect(steeringBody.message).toBe('Priorize prazo de entrega.');
+    expect(steeringBody.client_message_id).toBe(steeringBody.idempotency_key);
+    expect(global.fetch.mock.calls.some(([url]) => String(url).endsWith('/chat/stream'))).toBe(false);
+
+    const thread = useWorkspaceStore.getState().threads[0];
+    expect(thread.messages.at(-1).metadata.custom.delivery_state).toBe('pending');
+    expect(thread.messages.filter((message) => message.role === 'assistant')).toHaveLength(0);
+  });
+
+  it('promotes late steering into a normal successor stream with the same user identity', async () => {
+    const terminalChunk = new TextEncoder().encode(
+      'event: message\r\ndata: {"turn_id":"turn-successor-149","text":"Resposta sucessora.","complete":true}\r\n\r\n'
+      + 'event: pipeline_step\r\ndata: {"turn_id":"turn-successor-149","step":"agent_run","status":"completed"}\r\n\r\n'
+    );
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [runningTurn] }) };
+      }
+      if (url === `http://test-api/workspace/ws-steering/turns/${runningTurn.id}/steering`
+        && options.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'steering-late-149',
+            turn_id: runningTurn.id,
+            sequence: 1,
+            status: 'promoted',
+            delivery_mode: 'successor',
+          }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: terminalChunk })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat' && options.method === 'PUT') {
+        return { ok: true, status: 200 };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-steering',
+      apiBase: 'http://test-api',
+    }));
+
+    await act(async () => {
+      await result.current.onNewMessage('Inclua também manutenção.');
+    });
+
+    const steeringWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
+      String(url).endsWith(`/turns/${runningTurn.id}/steering`) && options.method === 'POST'
+    ));
+    const rootWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
+      String(url).endsWith('/chat/stream') && options.method === 'POST'
+    ));
+    expect(rootWrite).toBeTruthy();
+    const steeringBody = JSON.parse(steeringWrite[1].body);
+    const rootBody = JSON.parse(rootWrite[1].body);
+    expect(rootBody.message).toBe(steeringBody.message);
+    expect(rootBody.client_message_id).toBe(steeringBody.client_message_id);
+
+    const thread = useWorkspaceStore.getState().threads[0];
+    expect(thread.messages.filter((message) => (
+      message.role === 'user' && extractUserText(message.content) === 'Inclua também manutenção.'
+    ))).toHaveLength(1);
+    expect(thread.messages.at(-1)).toMatchObject({ role: 'assistant' });
+    expect(extractUserText(thread.messages.at(-1).content)).toBe('Resposta sucessora.');
   });
 });

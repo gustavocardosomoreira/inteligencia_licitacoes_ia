@@ -63,4 +63,22 @@ describe('ChatComposer draft seam', () => {
 
     expect(shellRenderCount).toBe(1);
   });
+
+  it('remains editable and sendable while a Maestro turn is running', () => {
+    const onSubmit = vi.fn();
+    render(
+      <ChatComposer
+        handleSendMessage={onSubmit}
+        isRunning
+      />
+    );
+
+    const input = screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)');
+    expect(input.disabled).toBe(false);
+    fireEvent.change(input, { target: { value: 'priorize prazo de entrega' } });
+    fireEvent.submit(input.closest('form'));
+
+    expect(onSubmit).toHaveBeenCalledWith('priorize prazo de entrega');
+    expect(input.value).toBe('');
+  });
 });

@@ -38,6 +38,7 @@ from app.services.turn_activity import (
     serialize_turn,
 )
 from app.services.turn_control import turn_execution_registry
+from app.services.turn_steering import TurnSteeringService, serialize_steering
 from app.workspace_core import (
     AgentTurnCases,
     AuthorizationDenied,
@@ -139,10 +140,11 @@ class FreezeReportSampleRequest(BaseModel):
 class WorkspaceChatSchema(BaseModel):
     id: Optional[int] = None
     candidate_id: Optional[int] = None
-    turn_id: Optional[str] = None
     role: str
     content: str
     reasoning: Optional[str] = None
+    client_message_id: Optional[str] = Field(default=None, max_length=160)
+    delivery_state: Optional[str] = Field(default=None, max_length=32)
     turn_id: Optional[str] = Field(default=None, max_length=120)
     created_at: Optional[datetime] = None
 
@@ -946,6 +948,7 @@ class WorkspaceChatRequest(BaseModel):
     message: str
     conversation_id: Optional[str] = None
     show_reasoning: bool = False
+    client_message_id: Optional[str] = Field(default=None, min_length=1, max_length=160)
 
 
 _CANDIDATE_REFERENCE = re.compile(r"(?<![\w-])@(?:candidate-)?\d+\b", re.IGNORECASE)
@@ -971,6 +974,16 @@ class TurnInputRequest(BaseModel):
         return self.resposta if self.resposta is not None else self.freeform_response
 
 
+class TurnSteeringRequest(BaseModel):
+    """Durable user guidance addressed to an already active root turn."""
+
+    message: str = Field(..., min_length=1, max_length=20_000)
+    client_message_id: str = Field(..., min_length=1, max_length=160)
+    idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    investigation_id: Optional[str] = Field(default=None, max_length=160)
+    checkpoint_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+
+
 def _workspace_turn_or_404(
     cases: AgentTurnCases,
     db: Session,
@@ -982,6 +995,28 @@ def _workspace_turn_or_404(
     if turn is None:
         raise HTTPException(status_code=404, detail="Turn não encontrado")
     return turn
+
+
+def _promote_unapplied_steering(
+    db: Session,
+    workspace_id: str,
+    turn_id: str,
+    conversation_id: str | None,
+) -> list:
+    """Move any guidance that missed the last safe boundary to successor state."""
+    rows = TurnSteeringService(db).promote_pending(turn_id)
+    if not rows:
+        return []
+    activity = TurnActivityService(db)
+    for row in rows:
+        activity.record_steering(
+            workspace_id,
+            turn_id,
+            row.id,
+            status="successor",
+            conversation_id=conversation_id,
+        )
+    return rows
 
 
 def _restart_limited_detail() -> str:
@@ -1074,6 +1109,111 @@ async def answer_workspace_turn(
         return await _answer_workspace_turn(workspace_id, turn_id, req, db, context, cases)
     except AuthorizationDenied as exc:
         raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+
+
+@router.post("/{workspace_id}/turns/{turn_id}/steering", summary="Orientar um turno ativo")
+async def steer_workspace_turn(
+    workspace_id: str,
+    turn_id: str,
+    req: TurnSteeringRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: AgentTurnCases = Depends(get_agent_turn_cases),
+):
+    try:
+        turn = _workspace_turn_or_404(cases, db, context, workspace_id, turn_id)
+    except AuthorizationDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+
+    conversation_id = turn.get("conversation_id")
+    if not conversation_id:
+        raise HTTPException(status_code=409, detail="O turno não possui conversa durável associada.")
+
+    if req.checkpoint_id:
+        accepted = await _answer_workspace_turn(
+            workspace_id,
+            turn_id,
+            TurnInputRequest(
+                checkpoint_id=req.checkpoint_id,
+                freeform_response=req.message.strip(),
+            ),
+            db,
+            context,
+            cases,
+        )
+        return {
+            **accepted,
+            "delivery_mode": "hitl",
+            "checkpoint_id": req.checkpoint_id,
+        }
+
+    service = TurnSteeringService(db)
+    try:
+        steering = service.enqueue(
+            workspace_id,
+            conversation_id,
+            turn_id,
+            content=req.message.strip(),
+            client_message_id=req.client_message_id,
+            idempotency_key=req.idempotency_key or req.client_message_id,
+            investigation_id=req.investigation_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    activity = TurnActivityService(db)
+    if steering.status == "promoted":
+        activity.record_steering(
+            workspace_id,
+            turn_id,
+            steering.id,
+            status="successor",
+            conversation_id=conversation_id,
+        )
+        return serialize_steering(steering)
+    if steering.status == "applied":
+        return serialize_steering(steering)
+
+    activity.record_steering(
+        workspace_id,
+        turn_id,
+        steering.id,
+        status="received",
+        conversation_id=conversation_id,
+    )
+    control = turn_execution_registry.get(turn_id)
+    if control is None:
+        service.promote_pending(turn_id)
+        steering = next(
+            row for row in service.list_for_turn(turn_id) if row.id == steering.id
+        )
+        activity.record_steering(
+            workspace_id,
+            turn_id,
+            steering.id,
+            status="successor",
+            conversation_id=conversation_id,
+        )
+        return serialize_steering(steering)
+
+    queued = await control.queue_steering(
+        steering.id,
+        steering.sequence,
+        req.message.strip(),
+    )
+    if not queued and control.steering_closed:
+        service.promote_pending(turn_id, steering_ids=[steering.id])
+        steering = next(
+            row for row in service.list_for_turn(turn_id) if row.id == steering.id
+        )
+        activity.record_steering(
+            workspace_id,
+            turn_id,
+            steering.id,
+            status="successor",
+            conversation_id=conversation_id,
+        )
+    return serialize_steering(steering)
 
 
 # Short aliases keep the generic turn controls usable by older clients.
@@ -1229,6 +1369,12 @@ async def run_agent_task(
                 status=turn_status,
                 conversation_id=conversation_id,
             )
+            _promote_unapplied_steering(
+                activity_db,
+                workspace_id,
+                turn_id,
+                conversation_id,
+            )
         turn_execution_registry.unregister(turn_id)
         await lease.close()
 
@@ -1355,6 +1501,14 @@ async def workspace_chat(
             workspace_id,
             conversation_id=conversation_id,
         )
+        if req.client_message_id:
+            TurnSteeringService(activity_db).bind_root_message(
+                workspace_id,
+                conversation_id,
+                turn_id,
+                content=req.message.strip(),
+                client_message_id=req.client_message_id,
+            )
     turn_execution_registry.register(workspace_id, turn_id)
     agent_context = _workspace_turn_context(
         ws,
@@ -1424,6 +1578,12 @@ async def workspace_chat(
                 status=turn_status,
                 conversation_id=conversation_id,
             )
+            _promote_unapplied_steering(
+                activity_db,
+                workspace_id,
+                turn_id,
+                conversation_id,
+            )
         turn_execution_registry.unregister(turn_id)
         await lease.close()
 
@@ -1484,6 +1644,14 @@ async def workspace_chat_stream(
             workspace_id,
             conversation_id=conversation_id,
         )
+        if req.client_message_id:
+            TurnSteeringService(activity_db).bind_root_message(
+                workspace_id,
+                conversation_id,
+                turn_id,
+                content=req.message.strip(),
+                client_message_id=req.client_message_id,
+            )
     turn_execution_registry.register(workspace_id, turn_id)
     agent_context = _workspace_turn_context(
         ws,
@@ -1583,6 +1751,12 @@ async def workspace_chat_stream(
                     turn_id,
                     status=turn_status,
                     conversation_id=conversation_id,
+                )
+                _promote_unapplied_steering(
+                    activity_db,
+                    workspace_id,
+                    turn_id,
+                    conversation_id,
                 )
             turn_execution_registry.unregister(turn_id)
 

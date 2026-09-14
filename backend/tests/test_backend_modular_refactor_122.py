@@ -55,6 +55,7 @@ WORKSPACE_SUPPORTED_ROUTES = {
     "confirm_referential_successor",
     "cancel_workspace_turn",
     "answer_workspace_turn",
+    "steer_workspace_turn",
     "run_agent_task",
     "workspace_chat",
     "workspace_chat_stream",
