@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Any, Mapping, Optional
@@ -76,6 +76,15 @@ class ScopeAcquisitionProvenance:
     new_count: Optional[int] = None
 
 
+class InvestigationReassessmentReason(str, Enum):
+    """Explicit reasons that may justify revisiting already-covered candidates."""
+
+    DIFFERENT_QUESTION = "different_question"
+    EVIDENCE_CHANGED = "evidence_changed"
+    FRESHNESS = "freshness"
+    REFERENTIAL_REVISION = "referential_revision"
+
+
 @dataclass(frozen=True)
 class CaptureInvestigationScopeRequest:
     workspace_id: str
@@ -101,6 +110,76 @@ class InvestigationScopeSnapshot:
     acquisition: Optional[ScopeAcquisitionProvenance]
     previous_snapshot_id: Optional[str]
     created_at: datetime
+
+
+@dataclass(frozen=True)
+class PrepareWideInvestigationRequest:
+    workspace_id: str
+    investigation_id: str
+    question: str
+    scope_snapshot_id: Optional[str] = None
+    revisit_reasons: Mapping[int, InvestigationReassessmentReason] = field(
+        default_factory=dict
+    )
+
+
+@dataclass(frozen=True)
+class InvestigationWideCoveragePlan:
+    workspace_id: str
+    investigation_id: str
+    question: str
+    referential_revision: Optional[str]
+    scope_snapshot: InvestigationScopeSnapshot
+    previous_scope_snapshot_id: Optional[str]
+    new_candidate_ids: tuple[int, ...]
+    reusable_candidate_ids: tuple[int, ...]
+    candidate_ids_to_evaluate: tuple[int, ...]
+    revisit_reasons: Mapping[int, InvestigationReassessmentReason]
+    batch_before_selective_deepening: bool = True
+    coverage_states: tuple[str, ...] = (
+        "resolved",
+        "unresolved",
+        "excluded",
+        "contradictory",
+    )
+
+
+class WideCoverageDisposition(str, Enum):
+    RESOLVED = "resolved"
+    UNRESOLVED = "unresolved"
+    EXCLUDED = "excluded"
+    CONTRADICTORY = "contradictory"
+
+
+@dataclass(frozen=True)
+class WideCoverageUnitResult:
+    candidate_id: int
+    disposition: WideCoverageDisposition
+    note: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class RecordWideCoverageRequest:
+    workspace_id: str
+    investigation_id: str
+    scope_snapshot_id: str
+    results: tuple[WideCoverageUnitResult, ...]
+    deepening_reasons: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class InvestigationWideCoverageSummary:
+    workspace_id: str
+    investigation_id: str
+    scope_snapshot_id: str
+    population_count: int
+    resolved_candidate_ids: tuple[int, ...]
+    unresolved_candidate_ids: tuple[int, ...]
+    excluded_candidate_ids: tuple[int, ...]
+    contradictory_candidate_ids: tuple[int, ...]
+    incomplete: bool
+    has_contradictions: bool
+    checkpoint_id: str
 
 
 @dataclass(frozen=True)

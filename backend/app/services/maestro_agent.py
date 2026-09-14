@@ -71,13 +71,25 @@ DEEP_ANALYSIS_PLACEHOLDER_TEXT = (
 
 @dataclass(frozen=True)
 class InvestigationExecutionPolicy:
-    """Focused-trajectory launch budget; broad fan-out remains owned by #153."""
+    """Bound focused and selective wide child trajectories per Maestro turn."""
 
     max_child_trajectories_per_turn: int = 1
+    max_selective_child_trajectories_per_wide_turn: int = 4
 
     def __post_init__(self) -> None:
         if self.max_child_trajectories_per_turn < 1:
             raise ValueError("max_child_trajectories_per_turn must be positive")
+        if self.max_selective_child_trajectories_per_wide_turn < 1:
+            raise ValueError(
+                "max_selective_child_trajectories_per_wide_turn must be positive"
+            )
+
+    def child_trajectory_limit(self, *, wide_coverage_active: bool) -> int:
+        return (
+            self.max_selective_child_trajectories_per_wide_turn
+            if wide_coverage_active
+            else self.max_child_trajectories_per_turn
+        )
 
 
 class TrajectoryResumeUnavailable(RuntimeError):
@@ -1157,17 +1169,91 @@ class WorkspaceAgentRuntime:
                 return agy_types.HookResult(allow=True)
             if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
                 return agy_types.HookResult(allow=True)
-            if (
-                subagent_launch_count
-                >= self._investigation_execution_policy.max_child_trajectories_per_turn
-            ):
+            wide_plan = context.metadata.get("investigation_wide_coverage_plan")
+            wide_record = context.metadata.get("investigation_wide_coverage_record")
+            if wide_plan is not None and wide_record is None:
                 return agy_types.HookResult(
                     allow=False,
                     message=(
+                        "Complete and record bounded batch/tool coverage before starting "
+                        "selective child trajectories for this wide Investigation."
+                    ),
+                )
+            wide_deepening_binding: Optional[dict[str, str]] = None
+            if wide_plan is not None:
+                plan_scope = getattr(wide_plan, "scope_snapshot", None)
+                plan_scope_id = getattr(plan_scope, "id", None)
+                if (
+                    not isinstance(wide_record, dict)
+                    or not plan_scope_id
+                    or wide_record.get("scope_snapshot_id") != plan_scope_id
+                    or not wide_record.get("evaluated_candidate_ids")
+                ):
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            "Record batch/tool coverage for the current population snapshot "
+                            "before starting selective child trajectories."
+                        ),
+                    )
+                recorded_reasons = wide_record.get("deepening_reasons")
+                if not isinstance(recorded_reasons, dict):
+                    recorded_reasons = {}
+                accepted_deepening = context.metadata.setdefault(
+                    "investigation_wide_accepted_deepening", []
+                )
+                consumed_units = {
+                    str(item.get("unit"))
+                    for item in accepted_deepening
+                    if isinstance(item, dict) and item.get("unit")
+                }
+                wide_deepening_binding = next(
+                    (
+                        {"unit": str(unit), "reason": str(reason)}
+                        for unit, reason in recorded_reasons.items()
+                        if str(unit).strip()
+                        and str(reason).strip()
+                        and str(unit) not in consumed_units
+                    ),
+                    None,
+                )
+                if wide_deepening_binding is None:
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            "Every selective child needs one unconsumed recorded deepening "
+                            "reason from the reconciled batch coverage."
+                        ),
+                    )
+            child_limit = self._investigation_execution_policy.child_trajectory_limit(
+                wide_coverage_active=wide_plan is not None and wide_record is not None
+            )
+            if (
+                subagent_launch_count
+                >= child_limit
+            ):
+                if child_limit == self._investigation_execution_policy.max_child_trajectories_per_turn:
+                    denial_message = (
                         "The deep-analysis subagent was already started in this turn. "
                         "The focused-trajectory launch budget is already satisfied. "
                         "Use the completed result and finish the parent response."
-                    ),
+                    )
+                else:
+                    denial_message = (
+                        "The selective investigation trajectory budget is already satisfied "
+                        f"for this turn ({child_limit}). Use the completed results and finish "
+                        "the parent synthesis."
+                    )
+                return agy_types.HookResult(
+                    allow=False,
+                    message=denial_message,
+                )
+            if wide_deepening_binding is not None:
+                context.metadata["investigation_wide_accepted_deepening"].append(
+                    {
+                        "tool_call_id": str(getattr(tool_call, "id", "") or ""),
+                        **wide_deepening_binding,
+                    }
                 )
             subagent_launch_requested = True
             subagent_launch_count += 1
@@ -2206,6 +2292,28 @@ class MaestroAgentService:
                 f"{workspace_context}"
             )
 
+        system_parts.append(
+            "\n\n# INVESTIGAÇÃO TRANSVERSAL E CRESCIMENTO DE ESCOPO\n"
+            "Quando a mesma pergunta focada atravessar muitos candidatos, use "
+            "preparar_cobertura_investigacao antes de aprofundar casos individuais. "
+            "Comece pela cobertura em batch e pelas ferramentas já disponíveis sobre o "
+            "Workspace Directory; não crie um filho por candidato. Aprofunde somente "
+            "candidatos, documentos, ambiguidades ou subproblemas que continuem exigindo "
+            "trabalho adicional, e registre no pedido ao filho o motivo concreto do "
+            "aprofundamento. Preserve explicitamente casos não resolvidos, excluídos e "
+            "contraditórios. Depois do batch e antes de iniciar qualquer filho, use "
+            "registrar_cobertura_investigacao para registrar as unidades avaliadas, esses "
+            "estados e um motivo para cada aprofundamento seletivo. Depois dos filhos, use "
+            "registrar_cobertura_investigacao novamente para reconciliar os resultados contra "
+            "o mesmo snapshot. Reconcilie batches, ferramentas e trajetórias em uma única síntese do "
+            "Maestro, declare cobertura incompleta e contradições, e identifique o snapshot "
+            "imutável da população realmente considerada. Depois de expansão "
+            "atribuída, avalie primeiro candidate_ids_to_evaluate retornados pelo plano; "
+            "não releia candidatos reutilizáveis salvo different_question, evidence_changed, "
+            "freshness ou uma nova Referential Revision. Uma query/paginação para a mesma "
+            "necessidade amplia descoberta sem criar por si só uma Referential Revision."
+        )
+
         if not settings.DEEP_ANALYSIS_ENABLED:
             system_parts.append(
                 "\n\n# DISPONIBILIDADE TEMPORÁRIA\n"
@@ -2236,6 +2344,21 @@ class MaestroAgentService:
             principal=execution_context.principal,
             workspace_id=context.workspace_id,
         )
+
+        def publish_wide_plan(plan: Any) -> None:
+            # The tool and runtime share this turn-local metadata projection so
+            # policy can react after the Maestro deliberately activates wide
+            # coverage. Canonical state remains in Investigation snapshots.
+            context.metadata.pop("investigation_wide_coverage_record", None)
+            context.metadata.pop("investigation_wide_accepted_deepening", None)
+            context.metadata["investigation_wide_coverage_plan"] = plan
+
+        def publish_wide_coverage(record: Any) -> None:
+            context.metadata["investigation_wide_coverage_record"] = record
+
+        def publish_investigation_id(investigation_id: str) -> None:
+            context.metadata["investigation_id"] = investigation_id
+
         return create_scoped_domain_tools(
             session_factory,
             context.workspace_id,
@@ -2243,6 +2366,16 @@ class MaestroAgentService:
             referential_revision=referential_revision,
             execution_context=tool_context,
             authorization_policy=self._authorization_policy,
+            investigation_id=(
+                str(context.metadata.get("investigation_id") or "").strip() or None
+            ),
+            investigation_trigger_ref=(
+                str(context.metadata.get("turn_id") or "").strip() or None
+            ),
+            investigation_question=context.user_message,
+            investigation_wide_plan_callback=publish_wide_plan,
+            investigation_wide_coverage_callback=publish_wide_coverage,
+            investigation_id_callback=publish_investigation_id,
         )
 
     async def stream_run(
