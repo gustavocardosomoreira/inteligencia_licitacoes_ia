@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Query, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.workspace_endpoints import get_workspace_core
@@ -465,6 +465,59 @@ def test_lease_acquisition_rechecks_that_the_conversation_still_exists(db_sessio
         "late-turn",
         conversation.id,
     )
+
+
+def test_delete_preflight_and_lease_acquisition_serialize_on_conversation_row(
+    db_session, monkeypatch
+):
+    from app.db.workspace_models import Workspace, WorkspaceConversation
+
+    workspace = Workspace(
+        id="workspace-lease-row-lock",
+        descricao_necessidade="necessidade",
+        criterios_json=json.dumps({}),
+    )
+    conversation = WorkspaceConversation(
+        id="conversation-lease-row-lock",
+        workspace_id=workspace.id,
+        title="Conversa Principal",
+    )
+    db_session.add_all([workspace, conversation])
+    db_session.commit()
+
+    locked_entities = []
+    original_with_for_update = Query.with_for_update
+
+    def recording_with_for_update(query, *args, **kwargs):
+        locked_entities.extend(
+            description.get("entity") for description in query.column_descriptions
+        )
+        return original_with_for_update(query, *args, **kwargs)
+
+    monkeypatch.setattr(Query, "with_for_update", recording_with_for_update)
+    service = WorkspaceCoreService()
+
+    service.prepare_conversation_deletion(db_session, workspace.id, conversation.id)
+    assert WorkspaceConversation in locked_entities
+    db_session.rollback()
+
+    locked_entities.clear()
+    assert service.acquire_conversation_lease(
+        db_session,
+        workspace.id,
+        "turn-row-lock",
+        conversation.id,
+    )
+    assert WorkspaceConversation in locked_entities
+
+    locked_entities.clear()
+    assert service.renew_conversation_lease(
+        db_session,
+        workspace.id,
+        "turn-row-lock",
+        conversation_id=conversation.id,
+    )
+    assert WorkspaceConversation in locked_entities
 
 
 def test_delete_cleans_legacy_root_agy_files_preserves_artifacts_and_siblings(

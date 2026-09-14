@@ -19,7 +19,7 @@ class PriceResearchAdmittedStateAdapter:
         primary_capability: str,
         candidate_ids: tuple[int, ...],
     ) -> InvestigationAdmittedState:
-        if primary_capability != "pesquisa_precos" or not candidate_ids:
+        if not candidate_ids:
             return InvestigationAdmittedState()
         observations = (
             db.query(PriceObservation)

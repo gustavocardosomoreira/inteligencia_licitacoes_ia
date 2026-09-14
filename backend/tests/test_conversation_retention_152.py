@@ -56,7 +56,9 @@ def database(tmp_path):
         Base.metadata.drop_all(bind=engine)
 
 
-def _seed_open_investigation(db, workspace_id: str):
+def _seed_open_investigation(
+    db, workspace_id: str, *, primary_capability: str = "pesquisa_precos"
+):
     db.add(
         Workspace(
             id=workspace_id,
@@ -123,7 +125,7 @@ def _seed_open_investigation(db, workspace_id: str):
             workspace_id=workspace_id,
             mission="Investigar garantia e qualificação técnica",
             origin=InvestigationOrigin.USER_CHAT,
-            primary_capability="pesquisa_precos",
+            primary_capability=primary_capability,
             summary_line="Garantia e qualificação",
             candidate_ids=(candidate.id,),
         ),
@@ -207,6 +209,37 @@ def test_delete_preserves_open_investigation_with_deterministic_fallback(databas
     assert db.query(ResearchReferentialRevision).filter_by(workspace_id=workspace_id).count() == 1
     assert db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).count() == 1
     assert db.query(PriceObservation).filter_by(id=evidence.id).one().unit_price == 5000.0
+
+
+def test_delete_fallback_preserves_admitted_price_evidence_for_ad_hoc_investigation(database):
+    db = database()
+    workspace_id = "ws-152-ad-hoc-evidence"
+    (
+        context,
+        investigations,
+        investigation,
+        _,
+        _,
+        conversation,
+        _,
+    ) = _seed_open_investigation(
+        db,
+        workspace_id,
+        primary_capability="ad_hoc",
+    )
+    conversations = ConversationCases(
+        WorkspaceCoreService(),
+        PermitAllAuthorizationPolicy(),
+        _retention(),
+    )
+
+    conversations.delete(db, context, workspace_id, conversation.id)
+
+    fallback = investigations.list_checkpoints(
+        db, context, workspace_id, investigation.id
+    )[0]
+    assert fallback.state.admitted_evidence_refs == ("price-observation-152",)
+    assert fallback.state.important_source_refs == ("pncp:152",)
 
 
 def test_delete_reuses_latest_sufficient_semantic_checkpoint(database):
