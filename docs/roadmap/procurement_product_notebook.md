@@ -43,7 +43,11 @@ Este arquivo não substitui:
 - **DECIDIDO** — hipóteses úteis e linhas ainda nebulosas permanecem como estado vivo/fog da Investigation; não precisam ser descartadas nem promovidas prematuramente a Finding.
 - **DECIDIDO** — um harness futuro de long research só pode substituir a implementação atrás de `AgentProtocol` ou operar subordinado ao Maestro com saída normalizada. O usuário recebe uma síntese coerente, nunca respostas gigantes concorrentes, e nenhum harness reduz auditabilidade ou qualidade da evidência.
 - **DECIDIDO** — estratégias de investigação precisam ser comparáveis por metadados seguros e neutros: estratégia/versão, escopo, transições relevantes, steering, conclusão/falha, tempo/custo quando disponível e rendimento de evidência admitida. Essa telemetria serve a evals, não é evidência do caso nem raciocínio privado.
-- **PENDENTE** — definir no planejamento de engenharia persistência, IDs, estados, relação com conversas AGY, compactação, prompts/skills, modelos, custos, paralelismo, cancelamento e a primeira semântica de evidência de Benchmarking. Referências: ADR-006 e `docs/architecture/deep_analysis_investigation.md`.
+- **DECIDIDO** — a engenharia da #94 preserva três donos distintos: `Investigation` guarda missão/continuidade no Workspace; `WorkspaceConversation` + `WorkspaceTurn`/atividade guardam conversa e execução; cada capability continua dona de sua evidência. `Investigation` sobrevive à exclusão de conversa e referencia trajetórias/checkpoints sem duplicar transcript nem Research Ledger.
+- **DECIDIDO** — retomar a trajetória física do filho é uma otimização do adapter, não um requisito estrutural. Quando o harness não oferece retomada endereçável, a continuidade usa uma trajetória sucessora explicitamente ligada, inicializada por checkpoint semântico + estado confiável do Workspace. Isso evita depender de detalhes privados do AGY 0.1.8.
+- **DECIDIDO** — steering durante turno ativo não abre segundo turno nem segunda lease. A mensagem é persistida em fila ordenada do turno do Maestro e aplicada na primeira fronteira segura; mensagem que chega tarde demais é promovida ao próximo turno em vez de rejeitada/perdida. HITL bloqueador continua sendo mecanismo distinto.
+- **DECIDIDO** — RAG, NotebookLM e outros harnesses de long research permanecem estratégias futuras avaliáveis. Nenhum deles é pré-requisito nem default arquitetural; devem provar ganho por evals sem enfraquecer evidência, provenance ou o contrato de saída do app.
+- **PENDENTE** — a primeira semântica de evidência/coverage de Benchmarking continua pertencendo à capability futura; #94 não criará ledger fictício para preencher esse espaço. Referência: `docs/architecture/deep_analysis_investigation_engineering_spec.md`.
 
 ### Turno do Maestro, atividade ao vivo e steering
 
@@ -54,8 +58,17 @@ Este arquivo não substitui:
 - **DECIDIDO** — mesmo quando o painel somente leitura de um filho está aberto, o compositor continua endereçado ao Maestro. O Maestro pode incorporar a orientação, encaminhá-la ao filho adequado, replanejar ou iniciar outra trajetória.
 - **DECIDIDO** — o chat é o fio de diálogo e controle do Maestro, mas sua função não determina que ele ocupe sempre a maior área visual. Workspace, Candidate Dossier, documento, mapa, evidência ou relatório podem ser a superfície focal sem criar outra conversa ou outro dono da pesquisa.
 - **DECIDIDO** — adotar em alto nível uma shell adaptativa inspirada no ChatGPT Work: em desktop, o artefato ou Workspace ocupa a área principal e o chat pode permanecer lateral/inferior, expansível até se tornar a vista principal; em mobile, alternar entre vistas completas com estado e progresso persistentes em vez de comprimir duas colunas. A composição exata continua pendente de protótipo. Referências de interação: [ChatGPT Work](https://learn.chatgpt.com/docs/get-started-with-work), [visualização de artefatos](https://learn.chatgpt.com/docs/artifacts-viewer) e ADR-016.
+- **DECIDIDO** — a #94 será validada também por narrativas E2E de uso real em licitações, cobrindo pergunta simples de candidato, análise profunda de um candidato, pergunta transversal a vários candidatos, steering durante turno ativo, dúvida ad hoc surgida no processo e retomada dias depois/depois de apagar conversa. Essas narrativas são trava de produto contra uma implementação agent-centric que obrigue o usuário a pensar em harness, trajetória ou checkpoint. Referência: `docs/architecture/deep_analysis_investigation_e2e_scenarios.md`.
 - **PENDENTE** — validar em protótipo os rótulos, o default e a apresentação responsiva de envio imediato versus enfileirado. Recomendação atual: envio normal entra na fila durante trabalho ativo; “interromper e enviar agora” fica como ação secundária explícita. Tracker: #94.
 - **PENDENTE** — prototipar os estados chat focal, chat acoplado e conteúdo focal em desktop e mobile antes de fixar a composição visual da #94; a conversa e o estado de turno devem permanecer os mesmos ao trocar de apresentação.
+
+### Continuidade arquitetural da #94
+
+- **DECIDIDO** — `docs/architecture/deep_analysis_investigation.md` é o documento-pai obrigatório da #94. A regra central recuperada do grill é: **a Investigation é question-centric; a profundidade pode ser candidate-centric**. Uma implementação que parta apenas da engineering spec/tickets e não carregue ativamente esse documento está fora do processo decidido.
+- **DECIDIDO** — o continuum adaptativo inclui leitura focal, filho focado, filho longo/retomável, varredura ampla em batches, fan-out limitado quando a decomposição compensa e síntese/verificação. Trabalho amplo não implica um agente por candidato.
+- **DECIDIDO** — ReSum, DeerFlow, Hermes e Step-DeepResearch são precedentes concretos com graus diferentes de reuso; AGY continua o único orquestrador inicial. Reuso de código preserva avisos/licença; reuso conceitual é creditado; uma adaptação materialmente diferente recebe identidade própria em vez de manter indevidamente o nome do método original.
+- **DECIDIDO** — um filho pode registrar um Finding por operação restrita/auditada da capability quando os invariantes de evidência/proveniência são satisfeitos, sem ratificação ritual do Maestro. Isso não dá autoridade genérica de escrita ao filho nem permite contornar o Research Ledger dono.
+- **DECIDIDO** — Findings preservam proveniência externa e investigativa, podem ser contestados/superados sem reescrever o histórico e não desaparecem ao arquivar a Investigation. Hipóteses provisórias permanecem ligadas à Investigation e não vazam por padrão para conversas não relacionadas.
 
 ### Research Referential, Dossier e conhecimento
 
@@ -128,6 +141,11 @@ Este arquivo não substitui:
 
 - **DECIDIDO** — 200 é o orçamento operacional inicial do app, não o tamanho da amostra auditável e não deve ser apresentado como mercado completo.
 - **DECIDIDO** — o default permanece 200 por enquanto.
+- **DECIDIDO** — o Workspace acumula a união deduplicada dos candidatos obtidos pela busca inicial, novas queries, paginação e outras vias autorizadas. Query é proveniência de descoberta, não identidade do Workspace.
+- **DECIDIDO** — ampliar candidatos ou keywords para a mesma necessidade não cria revisão do Research Referential. Uma pergunta analítica diferente pode abrir outra Investigation; somente mudança material confirmada da necessidade cria revisão sucessora.
+- **DECIDIDO** — sínteses transversais ficam vinculadas à população exata de candidatos que sustentou sua cobertura. Se o Workspace crescer, a síntese anterior permanece auditável no escopo antigo e uma atualização incremental preserva ambas em vez de reescrever a primeira.
+- **DECIDIDO** — crescimento não é propagado cegamente a toda Investigation histórica. Novos candidatos entram como escopo pendente quando a expansão serve àquela linha de investigação; nos demais casos, a população anterior permanece até expansão explícita.
+- **DECIDIDO** — após expansão, avaliar candidatos novos primeiro e reler antigos apenas por nova pergunta, evidência/freshness alterada ou revisão do referencial. Separar cobertura de aquisição, suporte decisivo e comparabilidade definida pela capability.
 - **IDEIA** — permitir expansão paginada por cursor/lotes, mantendo orçamentos independentes para descoberta, hidratação, documento e IA.
 - **IDEIA** — mostrar sempre a maturidade da cobertura, por exemplo: descobertos, persistidos, itens hidratados, sinais de preço, observações fundamentadas, avaliadas e elegíveis.
 - **IDEIA** — o Maestro recebe agregados, clusters, anomalias e candidatos focados; milhares de linhas não entram no prompt.
@@ -150,13 +168,13 @@ Este arquivo não substitui:
 
 ## 7. Trackers relacionados
 
-- [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94) — análise profunda por subagente, continuidade investigativa e steering do Maestro;
+- [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94) — Investigation/Deep Analysis adaptativa, continuidade investigativa e steering do Maestro; implementação na trilha #147, #152, #148, #149, #153, #150 e #151;
 - [#126](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/126) — Learning Proposals e promoção de memória;
 - [#128](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/128) — mapa estatístico vivo;
 - [#129](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/129) — CATMAT/CATSER e interação com Maestro;
 - [#130](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/130) — descoberta progressiva além de 200.
 - [#131](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/131) — valores unitários e globais no módulo estatístico;
-- [#132](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/132) — investigação ad hoc durante a análise do Workspace.
+- [#132](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/132) — encerrada como absorvida pelo modelo geral de Investigation da #94; os casos concretos permanecem neste caderno.
 - [#133](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/133) — edição auditável de mensagens anteriores;
 - [#134](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/134) — busca instantânea em metadados enriquecidos;
 - [#135](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/135) — lixeira de Workspaces com retenção;
@@ -165,7 +183,9 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-09-12** — dois protótipos lógicos validaram a #94: pesquisa transversal começa por batch e aprofunda incertezas seletivamente; crescimento por nova query/paginação preserva o Research Referential, deduplica candidatos, vincula cada síntese a uma população imutável e atualiza cobertura incrementalmente sem reabrir toda Investigation histórica.
 - **2026-09-12** — concluído o planejamento arquitetural e de UX de alto nível da #94: Investigation durável, profundidade adaptativa, trajetórias retomáveis/substituíveis, checkpoint semântico, Research Artifact como projeção, admissão auditável, Maestro como único integrador e shell Workspace-first adaptativa. Detalhes de engenharia e protótipo permaneceram explicitamente abertos.
+- **2026-09-12** — concluído o planejamento de engenharia de médio nível da #94: ownership/persistência de Investigation, vínculo com conversas/turnos/trajectories, successor por checkpoint quando retomada física não existe, steering ordenado sem segunda lease, admissão por capability, deleção de conversa, falhas/retry e matriz de evals. O layout final e o ledger de Benchmarking permanecem intencionalmente abertos.
 - **2026-09-12** — confirmado que o navegador PNCP-like de contratações permanece como entrada padrão de todo Workspace e como superfície principal de navegação; filtros, destaques e scroll comandados pelo Maestro são projeções reversíveis, não decisões sobre candidatos.
 - **2026-09-12** — consolidada a UX de turno ativo: atividade segura em tempo real separada da resposta final, compositor ainda disponível e steering `immediate`/`queued` sempre endereçado ao Maestro, com detalhes de controle visual ainda sujeitos a protótipo.
 - **2026-09-12** — comparação com ChatGPT Work mostrou que o chat pode permanecer como fio de controle enquanto Workspace, fontes e artefatos ocupam a superfície focal; registrada uma shell adaptativa como hipótese a prototipar, não como layout já decidido.

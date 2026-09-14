@@ -21,8 +21,8 @@ A implementação deve seguir ADRs, specs e issues atuais.
 | Ideia histórica | Situação em 2026-09-10 | Destino atual |
 | --- | --- | --- |
 | Contexto e ferramentas do orquestrador | Absorvida pelo desenho atual | Workspace intelligence em #98, Workspace Directory/Focus Packet em #102 e Candidate Dossier em #127. Não recriar um saco global de métricas nem um catálogo especulativo de ferramentas. |
-| UI semelhante ao Antigravity, com atividade, ferramentas, reasoning e Markdown | Decomposta | Polimento e shell em #76/#77; atividade por turno em #93; reasoning em #110 e residual #112; ações duráveis em #101. |
-| Deep Analysis / Análise Maestro | Rastreada | Trajetória filha em #94 e sistema de inteligência documental em #64. |
+| UI semelhante ao Antigravity, com atividade, ferramentas, reasoning e Markdown | Decomposta | Polimento e shell em #76/#77; atividade por turno em #93; reasoning em #110 e residual #112; interação adaptativa/steering em #94 (trilha de sete tickets). #101 foi absorvida por essa arquitetura. |
+| Deep Analysis / Análise Maestro | Rastreada | Arquitetura canônica em #94, implementada pela trilha #147, #152, #148, #149, #153, #150 e #151. A antiga #64 foi encerrada como superseded e não deve orientar implementação. |
 | Editar e limpar histórico de chat | Parcialmente coberta | Criar/renomear/excluir conversas foi entregue em #92. A semântica auditável de editar mensagem anterior está em #133. |
 | Interface com múltiplas conversas | Entregue | #80 e #92. |
 | Valores brutos e outliers no relatório/módulo estatístico | Rastreada e redesenhada | Evidência em #99, mapa estatístico em #128 e separação unitário/global em #131. IQR e outros métodos são lentes investigativas; outlier não é exclusão automática. |
@@ -33,11 +33,11 @@ A implementação deve seguir ADRs, specs e issues atuais.
 | Framer Motion e microanimações | Absorvida | #76 e #77. A biblioteca específica não é requisito arquitetural. |
 | Simplificação de botões primários | Absorvida | #77 e sistema visual atual. |
 | Conversation nativa do AGY | Trilha parcialmente concluída | #90–#97; o cutover completo permanece em #97. |
-| Deep Research/ReAct agnóstico a modelo | Rastreada | #94 e #64. O Agent Runtime continua dono da orquestração. |
-| Benchmarking e ETP | Rastreada | #100 e trilha #4–#7. |
-| Memória e agrupamento de domínio/NotebookLM | Rastreada, com conceitos separados | Learning Proposals/Experiential Memory em #126; inteligência documental em #63/#64; clustering de domínio em #4. |
+| Deep Research/ReAct agnóstico a modelo | Rastreada como estratégia, não arquitetura paralela | #94 mantém o Agent Runtime/Maestro como dono da orquestração e permite futuros harnesses atrás do mesmo contrato. #64 foi superseded. |
+| Benchmarking e ETP | Rastreada, requer respec | #100 permanece como capability futura e precisa fechar ledger/coverage próprio; #5–#7 preservam ideias históricas de UX/ETP/perguntas, mas não são specs executáveis atuais. #4 foi encerrada como histórica. |
+| Memória e agrupamento de domínio/NotebookLM | Conceitos separados | Learning Proposals/Experiential Memory em #126. NotebookLM (#63) e RAG (#62) são estratégias futuras de retrieval a avaliar, não defaults. O antigo clustering #4 foi encerrado. |
 | Lixeira de Workspaces com retenção de 30 dias | Lacuna confirmada | Exploração registrada em #135. |
-| Nome do Maestro e dicas proativas | Ideia preservada, não priorizada | O comportamento proativo se relaciona a #7, #71, #101 e #126. A escolha de nome permanece uma decisão de produto neste documento; não justifica implementação isolada agora. |
+| Nome do Maestro e dicas proativas | Ideia preservada, não priorizada | O comportamento proativo se relaciona a #7, #71, #94 e #126; #101 foi absorvida por #94. A escolha de nome permanece uma decisão de produto neste documento; não justifica implementação isolada agora. |
 | Debug e perfil de requisições PNCP | Lacuna confirmada | Observabilidade registrada em #136. |
 | Migrar `RouterLLM` para LiteLLM Gateway/Proxy | Superada pela arquitetura aceita | ADR-009 mantém AGY como orquestrador e `RouterLLM` como dono do roteamento, usando bridge OpenAI-compatible privado. Não implementar a migração sem uma nova decisão arquitetural. |
 

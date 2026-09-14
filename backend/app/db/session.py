@@ -14,6 +14,7 @@ from app.db.models import Base
 import app.db.workspace_models  # noqa: F401 — register models with Base
 import app.db.candidate_decision_models  # noqa: F401 — register decision projections with Base
 import app.db.price_evidence_models  # noqa: F401 — register auditable price evidence with Base
+import app.investigation.persistence  # noqa: F401 — register durable Investigation state with Base
 from app.core.config import settings
 from app.db.database_url import sqlalchemy_database_url
 
