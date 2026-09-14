@@ -1135,9 +1135,9 @@ class WorkspaceCoreService:
                 exc,
             )
 
-    def delete_conversation(
+    def prepare_conversation_deletion(
         self, db: Session, workspace_id: str, conversation_id: str
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Optional[WorkspaceConversation]:
         conversation = self.get_conversation(
             db, workspace_id, conversation_id, create_default=False
         )
@@ -1145,6 +1145,14 @@ class WorkspaceCoreService:
             return None
         if self._conversation_lease_is_active(db, workspace_id, conversation):
             raise ValueError("Não é possível excluir uma conversa com turno ativo.")
+        return conversation
+
+    def delete_conversation(
+        self, db: Session, workspace_id: str, conversation_id: str
+    ) -> Optional[Dict[str, Any]]:
+        conversation = self.prepare_conversation_deletion(db, workspace_id, conversation_id)
+        if conversation is None:
+            return None
         deleted_id = conversation.id
         deleted_storage_path = conversation.sdk_storage_path
         conversations = (

@@ -19,6 +19,7 @@ from app.candidate_dossier import (
     ProjectionBudgetExceeded,
     ReferentialRevisionConflict,
 )
+from app.investigation import InvestigationConversationRetention
 from app.price_research import PriceResearchCases
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
@@ -41,6 +42,7 @@ from app.workspace_core import (
     AuthorizationPolicy,
     CandidateDecisionCases,
     ConversationCases,
+    ConversationRetentionPort,
     ExecutionContext,
     FrozenReportCases,
     ReferentialRevisionService,
@@ -240,11 +242,16 @@ def get_workspace_cases(
     return WorkspaceLifecycleCases(core, policy, referentials)
 
 
+def get_conversation_retention() -> ConversationRetentionPort:
+    return InvestigationConversationRetention()
+
+
 def get_conversation_cases(
     core: WorkspaceCoreService = Depends(get_workspace_core),
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    retention: ConversationRetentionPort = Depends(get_conversation_retention),
 ) -> ConversationCases:
-    return ConversationCases(core, policy)
+    return ConversationCases(core, policy, retention)
 
 
 def get_agent_turn_cases(
