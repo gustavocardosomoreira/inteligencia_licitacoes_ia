@@ -25,6 +25,7 @@
 
 ## Subagent communication and completion
 
+- When a subagent uses ChatGPT Web - High, ChatGPT Web - Medium, or ChatGPT Web - Instant, never interrupt its active turn. Do not send direct messages while it is running. If additional guidance is needed, queue the message for delivery after the current turn completes, or wait for the subagent to finish before sending anything. These models can be slow; elapsed time alone is not a reason to interrupt them.
 - Never interrupt a subagent with `send_input`. If additional input is necessary, send it only as a queued message (`interrupt=false` or omitted) so it is delivered after the current turn completes.
 - Treat a delivered final/completed subagent message or status as authoritative evidence that the turn finished. Once that final result has been received, do not call `wait_agent` again to decide whether the agent is still working.
 - An empty or timed-out `wait_agent` result means only that no new final status was returned during that polling interval. It must never override a final/completed result that was already delivered earlier in the conversation.
