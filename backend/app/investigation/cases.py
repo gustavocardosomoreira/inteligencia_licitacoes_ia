@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Any, Callable, Optional
 
 from sqlalchemy.orm import Session
@@ -55,6 +55,48 @@ from .persistence import (
     InvestigationTrajectoryRow,
     WorkspaceInvestigation,
 )
+
+
+@dataclass(frozen=True)
+class _WideCoverageProgressEntry:
+    """Typed codec for the checkpoint progress records owned by wide coverage."""
+
+    candidate_id: int
+    disposition: Optional[WideCoverageDisposition] = None
+    evaluated: bool = False
+    note: Optional[str] = None
+
+    @classmethod
+    def parse(cls, raw: str) -> Optional["_WideCoverageProgressEntry"]:
+        parts = str(raw).split(":", 4)
+        if len(parts) == 3 and parts[:2] == ["coverage", "evaluated"]:
+            try:
+                return cls(candidate_id=int(parts[2]), evaluated=True)
+            except (TypeError, ValueError):
+                return None
+        if len(parts) < 4 or parts[:2] != ["coverage", "candidate"]:
+            return None
+        try:
+            candidate_id = int(parts[2])
+            disposition = WideCoverageDisposition(parts[3])
+        except (TypeError, ValueError):
+            return None
+        return cls(
+            candidate_id=candidate_id,
+            disposition=disposition,
+            note=parts[4] if len(parts) == 5 and parts[4] else None,
+        )
+
+    def serialize(self) -> str:
+        if self.evaluated:
+            return f"coverage:evaluated:{self.candidate_id}"
+        if self.disposition is None:
+            raise ValueError("Coverage progress requires a disposition")
+        suffix = f":{self.note}" if self.note else ""
+        return (
+            f"coverage:candidate:{self.candidate_id}:"
+            f"{self.disposition.value}{suffix}"
+        )
 
 
 class InvestigationCases:
@@ -594,12 +636,40 @@ class InvestigationCases:
             if candidate_id not in previous_set
         )
 
+        evaluated_in_scope: set[int] = set()
+        reconciliation_rows = (
+            db.query(InvestigationCheckpointRow)
+            .filter_by(
+                investigation_id=investigation.id,
+                workspace_id=request.workspace_id,
+                reason="wide_coverage_reconciliation",
+            )
+            .order_by(InvestigationCheckpointRow.sequence.asc())
+            .all()
+        )
+        for checkpoint_row in reconciliation_rows:
+            checkpoint_state = self._checkpoint_view(checkpoint_row).state
+            if checkpoint_state.current_scope_snapshot_id != scope.id:
+                continue
+            for progress_item in checkpoint_state.progress:
+                entry = _WideCoverageProgressEntry.parse(progress_item)
+                if entry is None or not entry.evaluated:
+                    continue
+                if entry.candidate_id in current_set:
+                    evaluated_in_scope.add(entry.candidate_id)
+
+        pending_new_candidate_ids = tuple(
+            candidate_id
+            for candidate_id in new_candidate_ids
+            if candidate_id not in evaluated_in_scope
+        )
+
         revisit_reasons: dict[int, InvestigationReassessmentReason] = {}
         for raw_candidate_id, raw_reason in request.revisit_reasons.items():
             candidate_id = int(raw_candidate_id)
             if candidate_id not in current_set:
                 raise ValueError("Candidato para reavaliação não pertence ao scope selecionado")
-            if candidate_id not in previous_set:
+            if candidate_id not in previous_set and candidate_id not in evaluated_in_scope:
                 raise ValueError("Candidato novo não precisa de motivo de reavaliação")
             try:
                 reason = (
@@ -617,7 +687,7 @@ class InvestigationCases:
             if candidate_id in revisit_reasons
         )
         candidate_ids_to_evaluate = tuple(
-            dict.fromkeys((*new_candidate_ids, *revisit_ids))
+            dict.fromkeys((*pending_new_candidate_ids, *revisit_ids))
         )
         evaluation_set = set(candidate_ids_to_evaluate)
         reusable_candidate_ids = tuple(
@@ -711,19 +781,17 @@ class InvestigationCases:
             if checkpoint_state.current_scope_snapshot_id not in lineage_scope_ids:
                 continue
             for progress_item in checkpoint_state.progress:
-                parts = str(progress_item).split(":", 4)
-                if len(parts) < 4 or parts[:2] != ["coverage", "candidate"]:
+                entry = _WideCoverageProgressEntry.parse(progress_item)
+                if entry is None or entry.evaluated or entry.disposition is None:
                     continue
-                try:
-                    candidate_id = int(parts[2])
-                    disposition = WideCoverageDisposition(parts[3])
-                except (TypeError, ValueError):
+                if (
+                    entry.candidate_id not in scope_set
+                    or entry.candidate_id in dispositions
+                ):
                     continue
-                if candidate_id not in scope_set or candidate_id in dispositions:
-                    continue
-                dispositions[candidate_id] = disposition
-                if len(parts) == 5 and parts[4]:
-                    notes[candidate_id] = parts[4]
+                dispositions[entry.candidate_id] = entry.disposition
+                if entry.note:
+                    notes[entry.candidate_id] = entry.note
 
         result_candidate_ids: set[int] = set()
         for result in request.results:
@@ -768,13 +836,23 @@ class InvestigationCases:
 
         progress: list[str] = []
         for candidate_id in scope_ids:
+            if candidate_id in result_candidate_ids:
+                progress.append(
+                    _WideCoverageProgressEntry(
+                        candidate_id=candidate_id,
+                        evaluated=True,
+                    ).serialize()
+                )
             disposition = dispositions.get(
                 candidate_id, WideCoverageDisposition.UNRESOLVED
             )
             note = notes.get(candidate_id)
-            suffix = f":{note}" if note else ""
             progress.append(
-                f"coverage:candidate:{candidate_id}:{disposition.value}{suffix}"
+                _WideCoverageProgressEntry(
+                    candidate_id=candidate_id,
+                    disposition=disposition,
+                    note=note,
+                ).serialize()
             )
         decisions = tuple(
             f"deepening:{' '.join(str(unit).split())[:160]}:"

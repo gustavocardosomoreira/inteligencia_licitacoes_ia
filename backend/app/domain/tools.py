@@ -1134,13 +1134,15 @@ def create_domain_tools(
             )
             previous_scope = previous_scopes[-1] if previous_scopes else None
             previous_scope_id = previous_scope.id if previous_scope is not None else None
-            new_candidate_ids = tuple(
+            returned_candidate_ids = tuple(
                 int(candidate["candidate_id"])
-                for candidate in novos
+                for candidate in candidates
             )
             if previous_scope is not None:
                 population_ids = tuple(
-                    dict.fromkeys((*previous_scope.candidate_ids, *new_candidate_ids))
+                    dict.fromkeys(
+                        (*previous_scope.candidate_ids, *returned_candidate_ids)
+                    )
                 )
             else:
                 population_ids = tuple(
