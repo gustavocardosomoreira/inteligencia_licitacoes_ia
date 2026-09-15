@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from typing import Protocol
 
 from sqlalchemy.orm import Session
 
 from app.db.workspace_models import WorkspaceConversation, WorkspaceTurnActivity
 from app.workspace_core.execution import ExecutionContext
+from app.workspace_core.retention import AdmittedCapabilityStatePort
 
 from .models import InvestigationLifecycleStatus, TrajectoryContinuationStatus
 from .persistence import (
@@ -29,29 +28,10 @@ _PROVIDER_HISTORY_LIMITATION = (
 _PROVIDER_HISTORY_LOSS_REASON = "provider history unavailable after conversation deletion"
 
 
-@dataclass(frozen=True)
-class InvestigationAdmittedState:
-    admitted_evidence_refs: tuple[str, ...] = ()
-    important_source_refs: tuple[str, ...] = ()
-
-
-class InvestigationAdmittedStatePort(Protocol):
-    """Read capability-owned admitted state without exposing capability persistence."""
-
-    def read(
-        self,
-        db: Session,
-        *,
-        workspace_id: str,
-        primary_capability: str,
-        candidate_ids: tuple[int, ...],
-    ) -> InvestigationAdmittedState: ...
-
-
 class InvestigationConversationRetention:
     """Preserve Investigation continuity using only canonical local application state."""
 
-    def __init__(self, admitted_state: InvestigationAdmittedStatePort) -> None:
+    def __init__(self, admitted_state: AdmittedCapabilityStatePort) -> None:
         self._admitted_state = admitted_state
 
     def preserve_before_delete(

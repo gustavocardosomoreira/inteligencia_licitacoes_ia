@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from app.db.price_evidence_models import PriceObservation
-from app.investigation.retention import InvestigationAdmittedState
+from app.workspace_core.retention import AdmittedCapabilityState
 
 
 class PriceResearchAdmittedStateAdapter:
@@ -18,9 +18,9 @@ class PriceResearchAdmittedStateAdapter:
         workspace_id: str,
         primary_capability: str,
         candidate_ids: tuple[int, ...],
-    ) -> InvestigationAdmittedState:
+    ) -> AdmittedCapabilityState:
         if not candidate_ids:
-            return InvestigationAdmittedState()
+            return AdmittedCapabilityState()
         observations = (
             db.query(PriceObservation)
             .filter(
@@ -41,7 +41,7 @@ class PriceResearchAdmittedStateAdapter:
             source_ref = observation.source_reference or observation.source_identity
             if source_ref and source_ref not in source_refs:
                 source_refs.append(str(source_ref))
-        return InvestigationAdmittedState(
+        return AdmittedCapabilityState(
             admitted_evidence_refs=evidence_refs,
             important_source_refs=tuple(source_refs),
         )

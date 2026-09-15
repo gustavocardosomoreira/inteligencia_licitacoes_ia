@@ -2,6 +2,7 @@
 
 from .cases import InvestigationCases
 from .retention import InvestigationConversationRetention
+from .wide import WideExpansionResult, WideInvestigationCases
 from .models import (
     CapabilityAdmission,
     CaptureInvestigationScopeRequest,
@@ -40,6 +41,8 @@ __all__ = [
     "CreateInvestigationCheckpointRequest",
     "InvestigationCases",
     "InvestigationConversationRetention",
+    "WideExpansionResult",
+    "WideInvestigationCases",
     "InvestigationCheckpointView",
     "InvestigationFinishRequest",
     "InvestigationLifecycleStatus",

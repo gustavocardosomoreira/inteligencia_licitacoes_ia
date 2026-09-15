@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,7 +32,11 @@ from app.investigation import (
     WideCoverageDisposition,
     WideCoverageUnitResult,
 )
-from app.investigation.persistence import WorkspaceInvestigation
+from app.investigation.persistence import (
+    InvestigationCheckpointRow,
+    InvestigationScopeSnapshotRow,
+    WorkspaceInvestigation,
+)
 from app.domain.tools import create_domain_tools
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.services.maestro_agent import (
@@ -38,13 +44,52 @@ from app.services.maestro_agent import (
     MaestroAgentService,
     WorkspaceAgentRuntime,
 )
-from app.workspace_core import ExecutionContext, PermitAllAuthorizationPolicy
+from app.workspace_core import (
+    AuthorizationDenied,
+    ExecutionContext,
+    PermitAllAuthorizationPolicy,
+)
+
+
+class _DenyPolicy:
+    def __init__(self) -> None:
+        self.actions: list[str] = []
+
+    def authorize(self, _context, **kwargs) -> None:
+        self.actions.append(str(kwargs.get("action") or ""))
+        raise AuthorizationDenied(f"denied {kwargs.get('action')}")
 
 
 def test_domain_tools_cold_import_is_order_independent():
     backend_dir = Path(__file__).resolve().parents[1]
     result = subprocess.run(
         [sys.executable, "-c", "from app.domain.tools import create_domain_tools"],
+        cwd=backend_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "statement",
+    (
+        (
+            "from app.price_research import PriceResearchAdmittedStateAdapter, PriceResearchCases; "
+            "from app.investigation import InvestigationConversationRetention"
+        ),
+        (
+            "from app.investigation import InvestigationConversationRetention; "
+            "from app.price_research import PriceResearchAdmittedStateAdapter, PriceResearchCases"
+        ),
+    ),
+)
+def test_price_research_public_exports_are_cold_import_order_independent(statement):
+    backend_dir = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-c", statement],
         cwd=backend_dir,
         capture_output=True,
         text=True,
@@ -182,12 +227,23 @@ def test_wide_plan_does_not_reassess_same_scope_delta_after_coverage(database):
     _seed(db)
     cases, context, investigation, _first, second = _open_with_two_scopes(db)
 
+    initial_plan = cases.prepare_wide_coverage(
+        db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Como estes serviços foram enquadrados?",
+        ),
+    )
+
     cases.record_wide_coverage(
         db,
         context,
         RecordWideCoverageRequest(
             workspace_id="ws-153",
             investigation_id=investigation.id,
+            plan_token=initial_plan.plan_token,
             scope_snapshot_id=second.id,
             results=(
                 WideCoverageUnitResult(1534, WideCoverageDisposition.RESOLVED),
@@ -680,6 +736,7 @@ async def test_maestro_can_activate_wide_plan_through_investigation_tool(databas
             )
             self.live_plan = context.metadata.get("investigation_wide_coverage_plan")
             self.coverage_result = tools["registrar_cobertura_investigacao"](
+                self.tool_result["plan_token"],
                 self.tool_result["scope_snapshot_id"],
                 [
                     {"candidate_id": candidate_id, "disposition": "resolved"}
@@ -774,6 +831,7 @@ async def test_new_wide_chat_can_open_investigation_lazily_before_any_child(data
             )
             self.investigation_id = context.metadata.get("investigation_id")
             self.recorded = tools["registrar_cobertura_investigacao"](
+                self.prepared["plan_token"],
                 self.prepared["scope_snapshot_id"],
                 [
                     {"candidate_id": candidate_id, "disposition": "resolved"}
@@ -861,6 +919,7 @@ def test_wide_coverage_request_requires_explicit_deepening_reason_declaration():
         RecordWideCoverageRequest(
             workspace_id="ws-153",
             investigation_id="investigation-153",
+            plan_token="plan-153",
             scope_snapshot_id="scope-153",
             results=(),
         )
@@ -913,7 +972,10 @@ async def test_wide_prepare_alone_does_not_unlock_selective_child_fanout():
                     agy_types.ToolCall(
                         name=agy_types.BuiltinTools.START_SUBAGENT.value,
                         id="wide-child-before-batch",
-                        args={"TypeName": "deep-document-analysis"},
+                        args={
+                            "TypeName": "deep-document-analysis",
+                            "Role": "candidate:1532",
+                        },
                     )
                 )
             )
@@ -941,7 +1003,7 @@ async def test_wide_prepare_alone_does_not_unlock_selective_child_fanout():
 
 
 @pytest.mark.asyncio
-async def test_each_accepted_selective_child_consumes_one_recorded_deepening_reason():
+async def test_selective_child_binds_requested_unit_reason_and_reconciled_state():
     decisions = []
 
     class _Bridge:
@@ -982,13 +1044,22 @@ async def test_each_accepted_selective_child_consumes_one_recorded_deepening_rea
             return None
 
         async def chat(self, _prompt):
-            for call_id in ("wide-child-1", "wide-child-2"):
+            calls = (
+                ("wide-child-mismatched", "candidate:1533"),
+                ("wide-child-resolved", "candidate:1531"),
+                ("wide-child-match", "candidate:1532"),
+                ("wide-child-reused", "candidate:1532"),
+            )
+            for call_id, unit in calls:
                 decisions.append(
                     await self.config.hooks[0](
                         agy_types.ToolCall(
                             name=agy_types.BuiltinTools.START_SUBAGENT.value,
                             id=call_id,
-                            args={"TypeName": "deep-document-analysis"},
+                            args={
+                                "TypeName": "deep-document-analysis",
+                                "Role": unit,
+                            },
                         )
                     )
                 )
@@ -1003,13 +1074,22 @@ async def test_each_accepted_selective_child_consumes_one_recorded_deepening_rea
         user_message="Aprofunde apenas a contradição encontrada.",
         metadata={
             "investigation_wide_coverage_plan": SimpleNamespace(
-                scope_snapshot=SimpleNamespace(id="scope-153")
+                scope_snapshot=SimpleNamespace(
+                    id="scope-153",
+                    candidate_ids=(1531, 1532, 1533),
+                )
             ),
             "investigation_wide_coverage_record": {
                 "scope_snapshot_id": "scope-153",
                 "checkpoint_id": "checkpoint-153",
-                "evaluated_candidate_ids": [1532],
+                "evaluated_candidate_ids": [1531, 1532, 1533],
+                "dispositions": {
+                    "1531": "resolved",
+                    "1532": "contradictory",
+                    "1533": "unresolved",
+                },
                 "deepening_reasons": {
+                    "candidate:1531": "stale reason that must not deepen a resolved unit",
                     "candidate:1532": "contradiction after batch coverage"
                 },
             },
@@ -1027,11 +1107,13 @@ async def test_each_accepted_selective_child_consumes_one_recorded_deepening_rea
 
     _events = [event async for event in runtime.stream_run(context)]
 
-    assert [decision.allow for decision in decisions] == [True, False]
-    assert "motivo" in decisions[1].message.lower() or "reason" in decisions[1].message.lower()
+    assert [decision.allow for decision in decisions] == [False, False, True, False]
+    assert "reason" in decisions[0].message.lower()
+    assert "unresolved" in decisions[1].message.lower() or "contradictory" in decisions[1].message.lower()
+    assert "reason" in decisions[3].message.lower()
     assert context.metadata["investigation_wide_accepted_deepening"] == [
         {
-            "tool_call_id": "wide-child-1",
+            "tool_call_id": "wide-child-match",
             "unit": "candidate:1532",
             "reason": "contradiction after batch coverage",
         }
@@ -1064,6 +1146,16 @@ def test_wide_reconciliation_preserves_incomplete_excluded_and_contradictory_uni
             reason="initial_wide_scope",
         ),
     )
+    plan = cases.prepare_wide_coverage(
+        db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Comparar enquadramento",
+            scope_snapshot_id=scope.id,
+        ),
+    )
 
     summary = cases.record_wide_coverage(
         db,
@@ -1071,6 +1163,7 @@ def test_wide_reconciliation_preserves_incomplete_excluded_and_contradictory_uni
         RecordWideCoverageRequest(
             workspace_id="ws-153",
             investigation_id=investigation.id,
+            plan_token=plan.plan_token,
             scope_snapshot_id=scope.id,
             results=(
                 WideCoverageUnitResult(1531, WideCoverageDisposition.RESOLVED),
@@ -1111,12 +1204,24 @@ def test_incremental_wide_reconciliation_preserves_prior_scope_states(database):
     _seed(db)
     cases, context, investigation, first, second = _open_with_two_scopes(db)
 
+    first_plan = cases.prepare_wide_coverage(
+        db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Comparar enquadramento",
+            scope_snapshot_id=first.id,
+        ),
+    )
+
     cases.record_wide_coverage(
         db,
         context,
         RecordWideCoverageRequest(
             workspace_id="ws-153",
             investigation_id=investigation.id,
+            plan_token=first_plan.plan_token,
             scope_snapshot_id=first.id,
             results=(
                 WideCoverageUnitResult(1531, WideCoverageDisposition.RESOLVED),
@@ -1127,12 +1232,27 @@ def test_incremental_wide_reconciliation_preserves_prior_scope_states(database):
         ),
     )
 
+    second_plan = cases.prepare_wide_coverage(
+        db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Comparar enquadramento",
+            scope_snapshot_id=second.id,
+            revisit_reasons={
+                1531: InvestigationReassessmentReason.EVIDENCE_CHANGED,
+            },
+        ),
+    )
+
     summary = cases.record_wide_coverage(
         db,
         context,
         RecordWideCoverageRequest(
             workspace_id="ws-153",
             investigation_id=investigation.id,
+            plan_token=second_plan.plan_token,
             scope_snapshot_id=second.id,
             results=(
                 WideCoverageUnitResult(
@@ -1151,3 +1271,287 @@ def test_incremental_wide_reconciliation_preserves_prior_scope_states(database):
     assert summary.excluded_candidate_ids == (1532,)
     assert summary.contradictory_candidate_ids == (1531, 1533)
     assert summary.unresolved_candidate_ids == (1535,)
+
+
+def test_incremental_wide_reconciliation_rejects_historical_overwrite_without_revisit_reason(
+    database,
+):
+    db = database()
+    _seed(db)
+    cases, context, investigation, first, second = _open_with_two_scopes(db)
+
+    first_plan = cases.prepare_wide_coverage(
+        db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Comparar enquadramento",
+            scope_snapshot_id=first.id,
+        ),
+    )
+    cases.record_wide_coverage(
+        db,
+        context,
+        RecordWideCoverageRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            plan_token=first_plan.plan_token,
+            scope_snapshot_id=first.id,
+            results=(
+                WideCoverageUnitResult(1531, WideCoverageDisposition.RESOLVED),
+                WideCoverageUnitResult(1532, WideCoverageDisposition.EXCLUDED),
+                WideCoverageUnitResult(1533, WideCoverageDisposition.CONTRADICTORY),
+            ),
+            deepening_reasons={},
+        ),
+    )
+
+    incremental_plan = cases.prepare_wide_coverage(
+        db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Comparar enquadramento",
+            scope_snapshot_id=second.id,
+        ),
+    )
+    checkpoint_count = db.query(InvestigationCheckpointRow).count()
+
+    with pytest.raises(ValueError, match="autorizado pelo plano"):
+        cases.record_wide_coverage(
+            db,
+            context,
+            RecordWideCoverageRequest(
+                workspace_id="ws-153",
+                investigation_id=investigation.id,
+                plan_token=incremental_plan.plan_token,
+                scope_snapshot_id=second.id,
+                results=(
+                    WideCoverageUnitResult(
+                        1531, WideCoverageDisposition.CONTRADICTORY
+                    ),
+                ),
+                deepening_reasons={"candidate:1531": "unsupported historical overwrite"},
+            ),
+        )
+
+    assert db.query(InvestigationCheckpointRow).count() == checkpoint_count
+    valid_summary = cases.record_wide_coverage(
+        db,
+        context,
+        RecordWideCoverageRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            plan_token=incremental_plan.plan_token,
+            scope_snapshot_id=second.id,
+            results=(WideCoverageUnitResult(1534, WideCoverageDisposition.RESOLVED),),
+            deepening_reasons={},
+        ),
+    )
+    assert 1531 in valid_summary.resolved_candidate_ids
+    assert 1531 not in valid_summary.contradictory_candidate_ids
+
+
+def test_wide_plan_token_cannot_be_replayed_to_overwrite_newly_historical_result(database):
+    db = database()
+    _seed(db)
+    cases, context, investigation, _first, second = _open_with_two_scopes(db)
+    plan = cases.prepare_wide_coverage(
+        db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Comparar enquadramento",
+            scope_snapshot_id=second.id,
+        ),
+    )
+    cases.record_wide_coverage(
+        db,
+        context,
+        RecordWideCoverageRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            plan_token=plan.plan_token,
+            scope_snapshot_id=second.id,
+            results=(WideCoverageUnitResult(1534, WideCoverageDisposition.RESOLVED),),
+            deepening_reasons={},
+        ),
+    )
+    checkpoint_count = db.query(InvestigationCheckpointRow).count()
+
+    with pytest.raises(ValueError, match="histórico exige motivo explícito"):
+        cases.record_wide_coverage(
+            db,
+            context,
+            RecordWideCoverageRequest(
+                workspace_id="ws-153",
+                investigation_id=investigation.id,
+                plan_token=plan.plan_token,
+                scope_snapshot_id=second.id,
+                results=(
+                    WideCoverageUnitResult(
+                        1534, WideCoverageDisposition.CONTRADICTORY
+                    ),
+                ),
+                deepening_reasons={"candidate:1534": "replayed stale plan"},
+            ),
+        )
+
+    assert db.query(InvestigationCheckpointRow).count() == checkpoint_count
+
+
+def test_wide_authorization_denials_leave_scope_checkpoint_and_ingestion_untouched(database):
+    db = database()
+    _seed(db)
+    _cases, context, investigation, _first, second = _open_with_two_scopes(db)
+    deny = _DenyPolicy()
+    denied_cases = InvestigationCases(deny)
+    initial_scope_count = db.query(InvestigationScopeSnapshotRow).count()
+    initial_checkpoint_count = db.query(InvestigationCheckpointRow).count()
+    initial_candidate_count = db.query(WorkspaceCandidate).count()
+
+    with pytest.raises(AuthorizationDenied):
+        denied_cases.prepare_wide_coverage(
+            db,
+            context,
+            PrepareWideInvestigationRequest(
+                workspace_id="ws-153",
+                investigation_id=investigation.id,
+                question="Negada antes de ler estado",
+            ),
+        )
+    assert deny.actions[-1] == "investigation.wide_coverage.prepare"
+    assert db.query(InvestigationScopeSnapshotRow).count() == initial_scope_count
+    assert db.query(InvestigationCheckpointRow).count() == initial_checkpoint_count
+
+    with pytest.raises(AuthorizationDenied):
+        denied_cases.record_wide_coverage(
+            db,
+            context,
+            RecordWideCoverageRequest(
+                workspace_id="ws-153",
+                investigation_id=investigation.id,
+                plan_token="denied-plan",
+                scope_snapshot_id=second.id,
+                results=(),
+                deepening_reasons={},
+            ),
+        )
+    assert deny.actions[-1] == "investigation.wide_coverage.record"
+    assert db.query(InvestigationScopeSnapshotRow).count() == initial_scope_count
+    assert db.query(InvestigationCheckpointRow).count() == initial_checkpoint_count
+
+    tools = {
+        tool.__name__: tool
+        for tool in create_domain_tools(
+            db=db,
+            workspace_id="ws-153",
+            authorization_policy=deny,
+            investigation_id=investigation.id,
+            investigation_question="Expandir população",
+        )
+    }
+    with patch(
+        "app.domain.tools.ProcurementDiscovery.search_contracts",
+        side_effect=AssertionError("network acquisition must not run after denial"),
+    ) as search:
+        with pytest.raises(AuthorizationDenied):
+            tools["buscar_pncp"]("serviço técnico")
+    search.assert_not_called()
+    assert db.query(WorkspaceCandidate).count() == initial_candidate_count
+    assert db.query(InvestigationScopeSnapshotRow).count() == initial_scope_count
+    assert db.query(InvestigationCheckpointRow).count() == initial_checkpoint_count
+
+
+def test_concurrent_wide_reconciliations_serialize_before_read_merge_checkpoint(database):
+    seed_db = database()
+    _seed(seed_db)
+    cases, context, investigation, _first, second = _open_with_two_scopes(seed_db)
+    first_plan = cases.prepare_wide_coverage(
+        seed_db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Comparar concorrência",
+            scope_snapshot_id=second.id,
+        ),
+    )
+    second_plan = cases.prepare_wide_coverage(
+        seed_db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Comparar concorrência",
+            scope_snapshot_id=second.id,
+        ),
+    )
+    seed_db.close()
+
+    original_checkpoint = cases.checkpoint
+    first_at_checkpoint = threading.Event()
+    release_first = threading.Event()
+    checkpoint_threads: list[str] = []
+    checkpoint_threads_lock = threading.Lock()
+
+    def delayed_checkpoint(db, call_context, request):
+        if request.reason == "wide_coverage_reconciliation":
+            thread_name = threading.current_thread().name
+            with checkpoint_threads_lock:
+                checkpoint_threads.append(thread_name)
+            if thread_name == "wide-first":
+                first_at_checkpoint.set()
+                assert release_first.wait(5)
+        return original_checkpoint(db, call_context, request)
+
+    cases.checkpoint = delayed_checkpoint
+    errors: dict[str, BaseException] = {}
+
+    def reconcile(name: str, plan_token: str, disposition: WideCoverageDisposition):
+        db = database()
+        try:
+            cases.record_wide_coverage(
+                db,
+                context,
+                RecordWideCoverageRequest(
+                    workspace_id="ws-153",
+                    investigation_id=investigation.id,
+                    plan_token=plan_token,
+                    scope_snapshot_id=second.id,
+                    results=(WideCoverageUnitResult(1534, disposition),),
+                    deepening_reasons={},
+                ),
+            )
+        except BaseException as exc:  # captured for assertion in the parent thread
+            errors[name] = exc
+        finally:
+            db.close()
+
+    first_thread = threading.Thread(
+        target=reconcile,
+        args=("first", first_plan.plan_token, WideCoverageDisposition.RESOLVED),
+        name="wide-first",
+    )
+    second_thread = threading.Thread(
+        target=reconcile,
+        args=("second", second_plan.plan_token, WideCoverageDisposition.CONTRADICTORY),
+        name="wide-second",
+    )
+    first_thread.start()
+    assert first_at_checkpoint.wait(5)
+    second_thread.start()
+    time.sleep(0.2)
+    assert checkpoint_threads == ["wide-first"]
+    release_first.set()
+    first_thread.join(5)
+    second_thread.join(5)
+
+    assert not first_thread.is_alive()
+    assert not second_thread.is_alive()
+    assert "first" not in errors
+    assert isinstance(errors.get("second"), ValueError)
+    assert "histórico exige motivo explícito" in str(errors["second"])

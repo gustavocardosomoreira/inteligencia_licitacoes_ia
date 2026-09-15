@@ -125,6 +125,7 @@ class PrepareWideInvestigationRequest:
 
 @dataclass(frozen=True)
 class InvestigationWideCoveragePlan:
+    plan_token: str
     workspace_id: str
     investigation_id: str
     question: str
@@ -162,6 +163,7 @@ class WideCoverageUnitResult:
 class RecordWideCoverageRequest:
     workspace_id: str
     investigation_id: str
+    plan_token: str
     scope_snapshot_id: str
     results: tuple[WideCoverageUnitResult, ...]
     deepening_reasons: Mapping[str, str]

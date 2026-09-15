@@ -181,9 +181,7 @@ def create_domain_tools(
     investigation_id: Optional[str] = None,
     investigation_trigger_ref: Optional[str] = None,
     investigation_question: Optional[str] = None,
-    investigation_wide_plan_callback: Optional[Callable[[Any], None]] = None,
-    investigation_wide_coverage_callback: Optional[Callable[[Any], None]] = None,
-    investigation_id_callback: Optional[Callable[[str], None]] = None,
+    investigation_event_callback: Optional[Callable[[str, Any], None]] = None,
 ) -> List[Any]:
     """
     Factory that returns domain tools bound to a specific database session and workspace_id.
@@ -243,98 +241,39 @@ def create_domain_tools(
     document_extraction_cache: Dict[tuple[int, str, str], Dict[str, Any]] = {}
     current_investigation_id = str(investigation_id or "").strip() or None
 
+    from app.investigation import InvestigationCases, WideInvestigationCases
+
+    investigation_cases = InvestigationCases(policy)
+    wide_investigation_cases = WideInvestigationCases(
+        investigation_cases,
+        workspace_cases,
+    )
+
+    def _publish_investigation_event(kind: str, payload: Any) -> None:
+        if investigation_event_callback is not None:
+            investigation_event_callback(kind, payload)
+
     def _prepare_wide_investigation_plan(
         question: str,
         revisit_reasons: Optional[Dict[str, str]] = None,
     ) -> Any:
         nonlocal current_investigation_id
-
-        from app.investigation import (
-            CaptureInvestigationScopeRequest,
-            InvestigationCases,
-            InvestigationOrigin,
-            InvestigationStartRequest,
-            PrepareWideInvestigationRequest,
-        )
-
-        investigation_cases = InvestigationCases(policy)
-        if current_investigation_id is None:
-            workspace = workspace_cases.get(
-                db,
-                tool_context,
-                workspace_id,
-            )
-            if workspace is None:
-                raise ValueError("Workspace não encontrado para Investigation ampla")
-            clean_question = " ".join(str(question or "").split())
-            if not clean_question:
-                raise ValueError("Cobertura ampla exige uma pergunta")
-            investigation = investigation_cases.start(
-                db,
-                tool_context,
-                InvestigationStartRequest(
-                    workspace_id=workspace_id,
-                    mission=clean_question,
-                    origin=InvestigationOrigin.USER_CHAT,
-                    primary_capability=(
-                        str(getattr(workspace, "modo_operacao", None) or "pesquisa_precos")
-                    ),
-                    summary_line=clean_question[:240],
-                    idempotency_key=(
-                        f"{investigation_trigger_ref}:wide-investigation"
-                        if str(investigation_trigger_ref or "").strip()
-                        else None
-                    ),
-                ),
-            )
-            current_investigation_id = investigation.id
-            if investigation_id_callback is not None:
-                investigation_id_callback(investigation.id)
-
-        attributed_investigation_id = current_investigation_id
-        scopes = investigation_cases.list_scopes(
+        plan = wide_investigation_cases.prepare_for_workspace(
             db,
             tool_context,
             workspace_id,
-            attributed_investigation_id,
+            question=question,
+            investigation_id=current_investigation_id,
+            trigger_ref=investigation_trigger_ref,
+            revisit_reasons={
+                int(candidate_id): reason
+                for candidate_id, reason in (revisit_reasons or {}).items()
+            },
         )
-        if not scopes:
-            population_ids = tuple(
-                int(candidate.id)
-                for candidate in workspace_cases.list_candidates(
-                    db,
-                    tool_context,
-                    workspace_id,
-                    limit=100_000,
-                )
-            )
-            investigation_cases.capture_scope(
-                db,
-                tool_context,
-                CaptureInvestigationScopeRequest(
-                    workspace_id=workspace_id,
-                    investigation_id=attributed_investigation_id,
-                    candidate_ids=population_ids,
-                    reason="initial_wide_scope",
-                    trigger_ref=investigation_trigger_ref,
-                ),
-            )
-
-        plan = investigation_cases.prepare_wide_coverage(
-            db,
-            tool_context,
-            PrepareWideInvestigationRequest(
-                workspace_id=workspace_id,
-                investigation_id=attributed_investigation_id,
-                question=question,
-                revisit_reasons={
-                    int(candidate_id): reason
-                    for candidate_id, reason in (revisit_reasons or {}).items()
-                },
-            ),
-        )
-        if investigation_wide_plan_callback is not None:
-            investigation_wide_plan_callback(plan)
+        if current_investigation_id != plan.investigation_id:
+            current_investigation_id = plan.investigation_id
+            _publish_investigation_event("investigation_id", plan.investigation_id)
+        _publish_investigation_event("wide_plan", plan)
         return plan
 
     def preparar_cobertura_investigacao(
@@ -351,6 +290,7 @@ def create_domain_tools(
         plan = _prepare_wide_investigation_plan(pergunta, reavaliacoes)
         return {
             "investigation_id": plan.investigation_id,
+            "plan_token": plan.plan_token,
             "scope_snapshot_id": plan.scope_snapshot.id,
             "scope_sequence": plan.scope_snapshot.sequence,
             "population_count": plan.scope_snapshot.population_count,
@@ -368,6 +308,7 @@ def create_domain_tools(
         }
 
     def registrar_cobertura_investigacao(
+        plan_token: str,
         scope_snapshot_id: str,
         resultados: List[Dict[str, Any]],
         motivos_aprofundamento: Optional[Dict[str, str]] = None,
@@ -382,7 +323,6 @@ def create_domain_tools(
             raise ValueError("Reconciliação ampla exige uma Investigation atribuída")
 
         from app.investigation import (
-            InvestigationCases,
             RecordWideCoverageRequest,
             WideCoverageDisposition,
             WideCoverageUnitResult,
@@ -404,30 +344,39 @@ def create_domain_tools(
             for unit, reason in (motivos_aprofundamento or {}).items()
             if str(unit).strip() and str(reason).strip()
         }
-        summary = InvestigationCases(policy).record_wide_coverage(
+        summary = wide_investigation_cases.record(
             db,
             tool_context,
             RecordWideCoverageRequest(
                 workspace_id=workspace_id,
                 investigation_id=attributed_investigation_id,
+                plan_token=str(plan_token),
                 scope_snapshot_id=str(scope_snapshot_id),
                 results=tuple(units),
                 deepening_reasons=deepening_reasons,
             ),
         )
-        if investigation_wide_coverage_callback is not None:
-            investigation_wide_coverage_callback(
-                {
-                    "scope_snapshot_id": summary.scope_snapshot_id,
-                    "checkpoint_id": summary.checkpoint_id,
-                    "evaluated_candidate_ids": [
-                        int(unit.candidate_id) for unit in units
-                    ],
-                    "deepening_reasons": deepening_reasons,
-                }
-            )
+        dispositions = {
+            **{str(candidate_id): "resolved" for candidate_id in summary.resolved_candidate_ids},
+            **{str(candidate_id): "unresolved" for candidate_id in summary.unresolved_candidate_ids},
+            **{str(candidate_id): "excluded" for candidate_id in summary.excluded_candidate_ids},
+            **{
+                str(candidate_id): "contradictory"
+                for candidate_id in summary.contradictory_candidate_ids
+            },
+        }
+        coverage_record = {
+            "plan_token": str(plan_token),
+            "scope_snapshot_id": summary.scope_snapshot_id,
+            "checkpoint_id": summary.checkpoint_id,
+            "evaluated_candidate_ids": [int(unit.candidate_id) for unit in units],
+            "dispositions": dispositions,
+            "deepening_reasons": deepening_reasons,
+        }
+        _publish_investigation_event("wide_coverage", coverage_record)
         return {
             "investigation_id": summary.investigation_id,
+            "plan_token": str(plan_token),
             "scope_snapshot_id": summary.scope_snapshot_id,
             "population_count": summary.population_count,
             "resolved_candidate_ids": list(summary.resolved_candidate_ids),
@@ -437,6 +386,9 @@ def create_domain_tools(
             "incomplete": summary.incomplete,
             "has_contradictions": summary.has_contradictions,
             "checkpoint_id": summary.checkpoint_id,
+            "evaluated_candidate_ids": coverage_record["evaluated_candidate_ids"],
+            "dispositions": coverage_record["dispositions"],
+            "deepening_reasons": deepening_reasons,
         }
 
     memory_categories = {
@@ -1119,63 +1071,26 @@ def create_domain_tools(
             # Procurement owns search/dedup/ingestion.  The domain-tool adapter
             # attributes the resulting Workspace population to Investigation
             # only after that canonical write path has completed.
-            from app.investigation import (
-                CaptureInvestigationScopeRequest,
-                InvestigationCases,
-                PrepareWideInvestigationRequest,
-                ScopeAcquisitionProvenance,
-            )
-            investigation_cases = InvestigationCases(policy)
-            previous_scopes = investigation_cases.list_scopes(
-                db,
-                tool_context,
-                workspace_id,
-                attributed_investigation_id,
-            )
-            previous_scope = previous_scopes[-1] if previous_scopes else None
-            previous_scope_id = previous_scope.id if previous_scope is not None else None
             returned_candidate_ids = tuple(
                 int(candidate["candidate_id"])
                 for candidate in candidates
             )
-            if previous_scope is not None:
-                population_ids = tuple(
-                    dict.fromkeys(
-                        (*previous_scope.candidate_ids, *returned_candidate_ids)
-                    )
-                )
-            else:
-                population_ids = tuple(
-                    int(candidate.id)
-                    for candidate in workspace_cases.list_candidates(
-                        db,
-                        tool_context,
-                        workspace_id,
-                        limit=100_000,
-                    )
-                )
-            scope = investigation_cases.capture_scope(
+            expansion = wide_investigation_cases.capture_discovery_expansion(
                 db,
                 tool_context,
-                CaptureInvestigationScopeRequest(
-                    workspace_id=workspace_id,
-                    investigation_id=attributed_investigation_id,
-                    candidate_ids=population_ids,
-                    reason=(
-                        "pagination_expansion" if pagina > 1 else "query_expansion"
-                    ),
-                    trigger_ref=investigation_trigger_ref,
-                    acquisition=ScopeAcquisitionProvenance(
-                        query=query,
-                        page_descriptor=(
-                            f"page={pagina};page_size={tamanho_pagina}"
-                        ),
-                        returned_count=len(candidates),
-                        duplicate_count=duplicates,
-                        new_count=len(novos),
-                    ),
-                ),
+                workspace_id,
+                investigation_id=attributed_investigation_id,
+                returned_candidate_ids=returned_candidate_ids,
+                query=query,
+                page=pagina,
+                page_size=tamanho_pagina,
+                duplicate_count=duplicates,
+                new_count=len(novos),
+                trigger_ref=investigation_trigger_ref,
+                question=investigation_question,
             )
+            scope = expansion.scope
+            previous_scope_id = expansion.previous_scope_snapshot_id
             response.update(
                 {
                     "investigation_scope_changed": scope.id != previous_scope_id,
@@ -1184,18 +1099,10 @@ def create_domain_tools(
                     "investigation_scope_sequence": scope.sequence,
                 }
             )
-            if investigation_question:
-                updated_plan = investigation_cases.prepare_wide_coverage(
-                    db,
-                    tool_context,
-                    PrepareWideInvestigationRequest(
-                        workspace_id=workspace_id,
-                        investigation_id=attributed_investigation_id,
-                        question=investigation_question,
-                    ),
-                )
-                if investigation_wide_plan_callback is not None:
-                    investigation_wide_plan_callback(updated_plan)
+            if expansion.plan is not None:
+                updated_plan = expansion.plan
+                _publish_investigation_event("wide_plan", updated_plan)
+                response["plan_token"] = updated_plan.plan_token
                 response["candidate_ids_to_evaluate"] = list(
                     updated_plan.candidate_ids_to_evaluate
                 )
@@ -1619,9 +1526,7 @@ def create_scoped_domain_tools(
     investigation_id: Optional[str] = None,
     investigation_trigger_ref: Optional[str] = None,
     investigation_question: Optional[str] = None,
-    investigation_wide_plan_callback: Optional[Callable[[Any], None]] = None,
-    investigation_wide_coverage_callback: Optional[Callable[[Any], None]] = None,
-    investigation_id_callback: Optional[Callable[[str], None]] = None,
+    investigation_event_callback: Optional[Callable[[str, Any], None]] = None,
 ) -> List[Any]:
     """Return AGY callables whose every invocation owns one short ORM session.
 
@@ -1640,10 +1545,11 @@ def create_scoped_domain_tools(
         "id": str(investigation_id or "").strip() or None,
     }
 
-    def update_investigation_id(value: str) -> None:
-        investigation_state["id"] = str(value).strip() or None
-        if investigation_id_callback is not None and investigation_state["id"] is not None:
-            investigation_id_callback(investigation_state["id"])
+    def publish_investigation_event(kind: str, payload: Any) -> None:
+        if kind == "investigation_id":
+            investigation_state["id"] = str(payload).strip() or None
+        if investigation_event_callback is not None:
+            investigation_event_callback(kind, payload)
 
     prototype_session = session_factory()
     try:
@@ -1657,9 +1563,7 @@ def create_scoped_domain_tools(
             investigation_id=investigation_state["id"],
             investigation_trigger_ref=investigation_trigger_ref,
             investigation_question=investigation_question,
-            investigation_wide_plan_callback=investigation_wide_plan_callback,
-            investigation_wide_coverage_callback=investigation_wide_coverage_callback,
-            investigation_id_callback=update_investigation_id,
+            investigation_event_callback=publish_investigation_event,
         )
         tool_names = [
             name
@@ -1696,9 +1600,7 @@ def create_scoped_domain_tools(
                     investigation_id=investigation_state["id"],
                     investigation_trigger_ref=investigation_trigger_ref,
                     investigation_question=investigation_question,
-                    investigation_wide_plan_callback=investigation_wide_plan_callback,
-                    investigation_wide_coverage_callback=investigation_wide_coverage_callback,
-                    investigation_id_callback=update_investigation_id,
+                    investigation_event_callback=publish_investigation_event,
                 )
                 target = next(
                     (

@@ -14,7 +14,11 @@ from .execution import (
     Principal,
 )
 from .referential import ReferentialRevisionService
-from .retention import ConversationRetentionPort
+from .retention import (
+    AdmittedCapabilityState,
+    AdmittedCapabilityStatePort,
+    ConversationRetentionPort,
+)
 from .service import WorkspaceCoreService
 from .cases import (
     AgentTurnCases,
@@ -28,6 +32,8 @@ from .cases import (
 
 __all__ = [
     "AgentTurnCases",
+    "AdmittedCapabilityState",
+    "AdmittedCapabilityStatePort",
     "BackgroundCases",
     "AuthorizationDenied",
     "AuthorizationPolicy",

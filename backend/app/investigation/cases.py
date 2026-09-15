@@ -6,6 +6,7 @@ import json
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Optional
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.candidate_dossier import (
@@ -99,6 +100,41 @@ class _WideCoverageProgressEntry:
         )
 
 
+@dataclass(frozen=True)
+class _WideCoverageAuthorizationEntry:
+    """Persisted authority for one unit in a prepared wide-coverage plan."""
+
+    candidate_id: int
+    revisit_reason: Optional[InvestigationReassessmentReason] = None
+
+    @classmethod
+    def parse(cls, raw: str) -> Optional["_WideCoverageAuthorizationEntry"]:
+        parts = str(raw).split(":", 4)
+        if len(parts) < 4 or parts[:2] != ["coverage", "authorized"]:
+            return None
+        try:
+            candidate_id = int(parts[2])
+        except (TypeError, ValueError):
+            return None
+        if parts[3] == "new" and len(parts) == 4:
+            return cls(candidate_id=candidate_id)
+        if parts[3] != "revisit" or len(parts) != 5:
+            return None
+        try:
+            reason = InvestigationReassessmentReason(parts[4])
+        except ValueError:
+            return None
+        return cls(candidate_id=candidate_id, revisit_reason=reason)
+
+    def serialize(self) -> str:
+        if self.revisit_reason is None:
+            return f"coverage:authorized:{self.candidate_id}:new"
+        return (
+            f"coverage:authorized:{self.candidate_id}:revisit:"
+            f"{self.revisit_reason.value}"
+        )
+
+
 class InvestigationCases:
     def __init__(self, policy: AuthorizationPolicy, *, dossier_cases: Any = None) -> None:
         self._policy = policy
@@ -120,6 +156,29 @@ class InvestigationCases:
             workspace_id=workspace_id,
             resource_kind="investigation" if investigation_id else None,
             resource_id=investigation_id,
+        )
+
+    @staticmethod
+    def _lock_investigation_for_write(
+        db: Session,
+        workspace_id: str,
+        investigation_id: str,
+    ) -> Optional[WorkspaceInvestigation]:
+        """Serialize Investigation read/merge/write work for the current transaction.
+
+        Production databases use a row lock. SQLite ignores ``FOR UPDATE``, so tests
+        and local SQLite deployments acquire the database write reservation before
+        reading reconciliation state. The caller keeps the transaction open through
+        the checkpoint commit.
+        """
+        bind = db.get_bind()
+        if bind.dialect.name == "sqlite" and not db.in_transaction():
+            db.execute(text("BEGIN IMMEDIATE"))
+        return (
+            db.query(WorkspaceInvestigation)
+            .filter_by(id=investigation_id, workspace_id=workspace_id)
+            .with_for_update()
+            .first()
         )
 
     @staticmethod
@@ -594,13 +653,10 @@ class InvestigationCases:
             workspace_id=request.workspace_id,
             investigation_id=request.investigation_id,
         )
-        investigation = (
-            db.query(WorkspaceInvestigation)
-            .filter_by(
-                id=request.investigation_id,
-                workspace_id=request.workspace_id,
-            )
-            .first()
+        investigation = self._lock_investigation_for_write(
+            db,
+            request.workspace_id,
+            request.investigation_id,
         )
         if investigation is None:
             raise ValueError(f"Investigation {request.investigation_id} não encontrada")
@@ -696,7 +752,34 @@ class InvestigationCases:
             if candidate_id not in evaluation_set
         )
 
+        authorization_progress = tuple(
+            _WideCoverageAuthorizationEntry(
+                candidate_id=candidate_id,
+                revisit_reason=revisit_reasons.get(candidate_id),
+            ).serialize()
+            for candidate_id in candidate_ids_to_evaluate
+        )
+        plan_checkpoint = self.checkpoint(
+            db,
+            context,
+            CreateInvestigationCheckpointRequest(
+                workspace_id=request.workspace_id,
+                investigation_id=investigation.id,
+                reason="wide_coverage_plan",
+                state=CheckpointState(
+                    current_scope_snapshot_id=scope.id,
+                    current_candidate_ids=current_ids,
+                    progress=authorization_progress,
+                    decisions=(f"wide_question:{question}",),
+                    next_steps=(
+                        "Executar cobertura em lote somente para as unidades autorizadas.",
+                    ),
+                ),
+            ),
+        )
+
         return InvestigationWideCoveragePlan(
+            plan_token=plan_checkpoint.id,
             workspace_id=request.workspace_id,
             investigation_id=investigation.id,
             question=question,
@@ -722,13 +805,10 @@ class InvestigationCases:
             workspace_id=request.workspace_id,
             investigation_id=request.investigation_id,
         )
-        investigation = (
-            db.query(WorkspaceInvestigation)
-            .filter_by(
-                id=request.investigation_id,
-                workspace_id=request.workspace_id,
-            )
-            .first()
+        investigation = self._lock_investigation_for_write(
+            db,
+            request.workspace_id,
+            request.investigation_id,
         )
         if investigation is None:
             raise ValueError(f"Investigation {request.investigation_id} não encontrada")
@@ -747,6 +827,28 @@ class InvestigationCases:
         scope = self._scope_snapshot(db, scope_row)
         scope_ids = scope.candidate_ids
         scope_set = set(scope_ids)
+
+        plan_token = self._clean_required(request.plan_token, "wide coverage plan token")
+        plan_row = (
+            db.query(InvestigationCheckpointRow)
+            .filter_by(
+                id=plan_token,
+                investigation_id=investigation.id,
+                workspace_id=request.workspace_id,
+                reason="wide_coverage_plan",
+            )
+            .first()
+        )
+        if plan_row is None:
+            raise ValueError("Plano de cobertura amplo ausente ou não autorizado")
+        plan_state = self._checkpoint_view(plan_row).state
+        if plan_state.current_scope_snapshot_id != scope.id:
+            raise ValueError("Plano de cobertura não pertence ao scope informado")
+        authorized_units: dict[int, _WideCoverageAuthorizationEntry] = {}
+        for progress_item in plan_state.progress:
+            entry = _WideCoverageAuthorizationEntry.parse(progress_item)
+            if entry is not None:
+                authorized_units[entry.candidate_id] = entry
 
         lineage_scope_ids: set[str] = set()
         lineage_row: Optional[InvestigationScopeSnapshotRow] = scope_row
@@ -798,6 +900,15 @@ class InvestigationCases:
             candidate_id = int(result.candidate_id)
             if candidate_id not in scope_set:
                 raise ValueError("Resultado de cobertura referencia candidato fora do scope")
+            authorization = authorized_units.get(candidate_id)
+            if authorization is None:
+                raise ValueError(
+                    "Resultado de cobertura não foi autorizado pelo plano persistido"
+                )
+            if candidate_id in dispositions and authorization.revisit_reason is None:
+                raise ValueError(
+                    "Resultado histórico exige motivo explícito de reavaliação no plano"
+                )
             if candidate_id in result_candidate_ids:
                 raise ValueError("Resultado de cobertura duplicado para o mesmo candidato")
             result_candidate_ids.add(candidate_id)

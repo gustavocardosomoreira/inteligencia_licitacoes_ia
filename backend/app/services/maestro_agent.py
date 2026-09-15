@@ -1199,6 +1199,61 @@ class WorkspaceAgentRuntime:
                 recorded_reasons = wide_record.get("deepening_reasons")
                 if not isinstance(recorded_reasons, dict):
                     recorded_reasons = {}
+                tool_args = getattr(tool_call, "args", None)
+                if not isinstance(tool_args, dict):
+                    tool_args = {}
+                # AGY's public START_SUBAGENT schema already exposes Role.
+                # In selective-wide mode that field is the structured unit binding.
+                requested_unit = " ".join(str(tool_args.get("Role") or "").split())
+                if not requested_unit:
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            "Selective wide children must bind START_SUBAGENT Role as "
+                            "candidate:<id> matching the reconciled coverage record."
+                        ),
+                    )
+                unit_kind, separator, raw_candidate_id = requested_unit.partition(":")
+                try:
+                    requested_candidate_id = int(raw_candidate_id)
+                except (TypeError, ValueError):
+                    requested_candidate_id = None
+                if (
+                    unit_kind != "candidate"
+                    or separator != ":"
+                    or requested_candidate_id is None
+                    or requested_candidate_id <= 0
+                ):
+                    return agy_types.HookResult(
+                        allow=False,
+                        message="START_SUBAGENT Role must use candidate:<positive-id>.",
+                    )
+                scope_candidate_ids = {
+                    int(candidate_id)
+                    for candidate_id in (getattr(plan_scope, "candidate_ids", ()) or ())
+                }
+                if scope_candidate_ids and requested_candidate_id not in scope_candidate_ids:
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            "Requested START_SUBAGENT Role is outside the current wide-coverage "
+                            "snapshot."
+                        ),
+                    )
+                recorded_dispositions = wide_record.get("dispositions")
+                if not isinstance(recorded_dispositions, dict):
+                    recorded_dispositions = {}
+                requested_disposition = str(
+                    recorded_dispositions.get(str(requested_candidate_id), "")
+                ).strip()
+                if requested_disposition not in {"unresolved", "contradictory"}:
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            "Selective deepening is allowed only for a reconciled unresolved "
+                            "or contradictory candidate."
+                        ),
+                    )
                 accepted_deepening = context.metadata.setdefault(
                     "investigation_wide_accepted_deepening", []
                 )
@@ -1207,24 +1262,19 @@ class WorkspaceAgentRuntime:
                     for item in accepted_deepening
                     if isinstance(item, dict) and item.get("unit")
                 }
-                wide_deepening_binding = next(
-                    (
-                        {"unit": str(unit), "reason": str(reason)}
-                        for unit, reason in recorded_reasons.items()
-                        if str(unit).strip()
-                        and str(reason).strip()
-                        and str(unit) not in consumed_units
-                    ),
-                    None,
-                )
-                if wide_deepening_binding is None:
+                matching_reason = str(recorded_reasons.get(requested_unit) or "").strip()
+                if not matching_reason or requested_unit in consumed_units:
                     return agy_types.HookResult(
                         allow=False,
                         message=(
-                            "Every selective child needs one unconsumed recorded deepening "
-                            "reason from the reconciled batch coverage."
+                            "The requested START_SUBAGENT Role needs its own unconsumed recorded "
+                            "deepening reason from reconciled batch coverage."
                         ),
                     )
+                wide_deepening_binding = {
+                    "unit": requested_unit,
+                    "reason": matching_reason,
+                }
             child_limit = self._investigation_execution_policy.child_trajectory_limit(
                 wide_coverage_active=wide_plan is not None and wide_record is not None
             )
@@ -2300,7 +2350,9 @@ class MaestroAgentService:
             "Workspace Directory; não crie um filho por candidato. Aprofunde somente "
             "candidatos, documentos, ambiguidades ou subproblemas que continuem exigindo "
             "trabalho adicional, e registre no pedido ao filho o motivo concreto do "
-            "aprofundamento. Preserve explicitamente casos não resolvidos, excluídos e "
+            "aprofundamento. Para cada START_SUBAGENT seletivo, use o argumento estruturado "
+            "Role='candidate:<id>' correspondente ao motivo "
+            "registrado. Preserve explicitamente casos não resolvidos, excluídos e "
             "contraditórios. Depois do batch e antes de iniciar qualquer filho, use "
             "registrar_cobertura_investigacao para registrar as unidades avaliadas, esses "
             "estados e um motivo para cada aprofundamento seletivo. Depois dos filhos, use "
@@ -2345,19 +2397,17 @@ class MaestroAgentService:
             workspace_id=context.workspace_id,
         )
 
-        def publish_wide_plan(plan: Any) -> None:
-            # The tool and runtime share this turn-local metadata projection so
-            # policy can react after the Maestro deliberately activates wide
-            # coverage. Canonical state remains in Investigation snapshots.
-            context.metadata.pop("investigation_wide_coverage_record", None)
-            context.metadata.pop("investigation_wide_accepted_deepening", None)
-            context.metadata["investigation_wide_coverage_plan"] = plan
-
-        def publish_wide_coverage(record: Any) -> None:
-            context.metadata["investigation_wide_coverage_record"] = record
-
-        def publish_investigation_id(investigation_id: str) -> None:
-            context.metadata["investigation_id"] = investigation_id
+        def publish_investigation_event(kind: str, payload: Any) -> None:
+            # The adapter publishes only a turn-local projection. Canonical
+            # Investigation state remains in persisted scopes/checkpoints.
+            if kind == "wide_plan":
+                context.metadata.pop("investigation_wide_coverage_record", None)
+                context.metadata.pop("investigation_wide_accepted_deepening", None)
+                context.metadata["investigation_wide_coverage_plan"] = payload
+            elif kind == "wide_coverage":
+                context.metadata["investigation_wide_coverage_record"] = payload
+            elif kind == "investigation_id":
+                context.metadata["investigation_id"] = str(payload)
 
         return create_scoped_domain_tools(
             session_factory,
@@ -2373,9 +2423,7 @@ class MaestroAgentService:
                 str(context.metadata.get("turn_id") or "").strip() or None
             ),
             investigation_question=context.user_message,
-            investigation_wide_plan_callback=publish_wide_plan,
-            investigation_wide_coverage_callback=publish_wide_coverage,
-            investigation_id_callback=publish_investigation_id,
+            investigation_event_callback=publish_investigation_event,
         )
 
     async def stream_run(
