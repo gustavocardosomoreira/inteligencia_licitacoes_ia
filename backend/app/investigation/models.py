@@ -152,6 +152,48 @@ class WideCoverageDisposition(str, Enum):
 
 
 @dataclass(frozen=True)
+class WideCoverageProgressEntry:
+    """Typed codec for wide-coverage checkpoint progress records."""
+
+    candidate_id: int
+    disposition: Optional[WideCoverageDisposition] = None
+    evaluated: bool = False
+    note: Optional[str] = None
+
+    @classmethod
+    def parse(cls, raw: str) -> Optional["WideCoverageProgressEntry"]:
+        parts = str(raw).split(":", 4)
+        if len(parts) == 3 and parts[:2] == ["coverage", "evaluated"]:
+            try:
+                return cls(candidate_id=int(parts[2]), evaluated=True)
+            except (TypeError, ValueError):
+                return None
+        if len(parts) < 4 or parts[:2] != ["coverage", "candidate"]:
+            return None
+        try:
+            candidate_id = int(parts[2])
+            disposition = WideCoverageDisposition(parts[3])
+        except (TypeError, ValueError):
+            return None
+        return cls(
+            candidate_id=candidate_id,
+            disposition=disposition,
+            note=parts[4] if len(parts) == 5 and parts[4] else None,
+        )
+
+    def serialize(self) -> str:
+        if self.evaluated:
+            return f"coverage:evaluated:{self.candidate_id}"
+        if self.disposition is None:
+            raise ValueError("Coverage progress requires a disposition")
+        suffix = f":{self.note}" if self.note else ""
+        return (
+            f"coverage:candidate:{self.candidate_id}:"
+            f"{self.disposition.value}{suffix}"
+        )
+
+
+@dataclass(frozen=True)
 class WideCoverageUnitResult:
     candidate_id: int
     disposition: WideCoverageDisposition

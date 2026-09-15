@@ -163,6 +163,34 @@ function EvidenceList({ evidence }) {
   );
 }
 
+function ConclusionList({ conclusions, evidence, empty = 'Nenhuma conclusão canônica registrada.' }) {
+  const items = Array.isArray(conclusions) ? conclusions.filter(Boolean) : [];
+  const supportingEvidence = Array.isArray(evidence) ? evidence : [];
+
+  if (items.length === 0) {
+    return <div style={{ color: '#94a3b8', fontSize: '12px' }}>{empty}</div>;
+  }
+
+  return (
+    <ol style={{ margin: '6px 0 0', paddingLeft: '18px', fontSize: '12px', lineHeight: 1.55 }}>
+      {items.map((conclusion, index) => (
+        <li key={`${String(conclusion)}-${index}`}>
+          <div>{String(conclusion)}</div>
+          {supportingEvidence.length > 0 && (
+            <div
+              aria-label={`Evidências de suporte da conclusão ${index + 1}`}
+              style={{ marginTop: '7px' }}
+            >
+              <div style={{ color: '#94a3b8', fontSize: '11px' }}>Evidências admitidas que sustentam esta conclusão</div>
+              <EvidenceList evidence={supportingEvidence} />
+            </div>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function PanelHeader({ icon, title, subtitle, onClose, closeLabel }) {
   return (
     <header style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: '12px' }}>
@@ -187,13 +215,7 @@ export function TrajectoryInspectorPanel({ workspaceId, subagent, onClose, onOpe
     ? `${API_BASE}/workspace/${workspaceId}/investigation-trajectories/${encodeURIComponent(trajectoryId)}`
     : null;
   const { loading, data, error } = useProjection(url);
-  const fallbackThoughts = Array.isArray(subagent?.thoughts) ? subagent.thoughts : [];
-  const activity = data?.activity || fallbackThoughts.map((item, index) => ({
-    id: item?.id || `fallback-${index}`,
-    summary: typeof item === 'string' ? item : item?.text,
-    status: subagent?.status,
-    tool_name: typeof item === 'string' ? null : item?.tool_name,
-  }));
+  const activity = Array.isArray(data?.activity) ? data.activity : [];
   const status = data?.status || subagent?.status || 'unavailable';
   const scope = data?.scope;
 
@@ -216,7 +238,7 @@ export function TrajectoryInspectorPanel({ workspaceId, subagent, onClose, onOpe
       {loading && <div role="status" style={{ fontSize: '12px', color: '#94a3b8' }}>Carregando estado canônico…</div>}
       {error && (
         <div role="alert" style={{ ...sectionStyle, borderColor: 'rgba(251, 191, 36, 0.45)', color: '#fde68a', marginBottom: '10px' }}>
-          Estado canônico indisponível: {error.message}. Exibindo apenas atividade segura já hidratada.
+          Estado canônico indisponível: {error.message}. A atividade permanecerá oculta até a projeção segura estar disponível.
         </div>
       )}
 
@@ -244,7 +266,11 @@ export function TrajectoryInspectorPanel({ workspaceId, subagent, onClose, onOpe
 
         <section style={sectionStyle} aria-label="Atividade segura">
           <strong style={{ fontSize: '12px', color: '#f8fafc' }}>Atividade segura</strong>
-          {activity.length > 0 ? (
+          {loading ? (
+            <div style={{ marginTop: '6px', color: '#94a3b8', fontSize: '12px' }}>Carregando atividade canônica…</div>
+          ) : error ? (
+            <div style={{ marginTop: '6px', color: '#94a3b8', fontSize: '12px' }}>Atividade segura indisponível.</div>
+          ) : activity.length > 0 ? (
             <ol style={{ margin: '8px 0 0', paddingLeft: '20px', fontSize: '12px', lineHeight: 1.55 }}>
               {activity.map((item) => (
                 <li key={item.id}>
@@ -411,16 +437,14 @@ export function ResearchArtifactPanel({ workspaceId, investigationId, onClose, s
                   </div>
                   <div style={{ marginTop: '5px', fontSize: '12px' }}><CoverageSummary coverage={item.coverage} /></div>
                   <div style={{ marginTop: '7px', fontSize: '11px', color: '#94a3b8' }}>Conclusões desta síntese</div>
-                  <SmallList items={item.conclusions} empty="Nenhuma conclusão canônica registrada para este scope." />
+                  <ConclusionList
+                    conclusions={item.conclusions}
+                    evidence={item.admitted_evidence}
+                    empty="Nenhuma conclusão canônica registrada para este scope."
+                  />
                   {(item.important_source_refs?.length || 0) > 0 && (
                     <div style={{ marginTop: '7px', fontSize: '11px', color: '#94a3b8' }}>
                       Fontes desta síntese: {item.important_source_refs.join(', ')}
-                    </div>
-                  )}
-                  {(item.admitted_evidence?.length || 0) > 0 && (
-                    <div style={{ marginTop: '8px' }}>
-                      <div style={{ fontSize: '11px', color: '#94a3b8' }}>Evidência admitida desta síntese</div>
-                      <EvidenceList evidence={item.admitted_evidence} />
                     </div>
                   )}
                 </article>
@@ -447,7 +471,7 @@ export function ResearchArtifactPanel({ workspaceId, investigationId, onClose, s
 
           <section style={sectionStyle} aria-label="Conclusões">
             <strong style={{ fontSize: '12px', color: '#f8fafc' }}>Conclusões selecionadas</strong>
-            <SmallList items={data.conclusions} empty="Nenhuma conclusão canônica registrada." />
+            <ConclusionList conclusions={data.conclusions} evidence={data.admitted_evidence} />
           </section>
 
           <section style={sectionStyle} aria-label="Evidência admitida">

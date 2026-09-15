@@ -377,7 +377,25 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.queryByText('Pergunta já respondida')).toBeNull();
   });
 
-  it('opens and closes the rich Subagent Inspector modal with timeline steps', () => {
+  it('opens and closes the rich Subagent Inspector modal with canonical safe activity', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        investigation_id: 'investigation-42',
+        question: 'Subagente 42',
+        status: 'completed',
+        trajectory: { id: '42' },
+        continuation: { status: 'resumable', next_steps: [], limitations: [] },
+        activity: [{
+          id: 'activity-child-1',
+          tool_name: 'ler_documento',
+          summary: 'Item 4.2 exige tração 4x4.',
+          status: 'completed',
+        }],
+        admitted_evidence: [],
+      }),
+    });
     mockAdapterState.activity = [{
       id: 'activity-child-1',
       turn_id: 'turn-1',
@@ -401,27 +419,34 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       showThinking: true
     });
 
-    render(<AgentChatWindow isOpen={true} />);
-    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    try {
+      render(<AgentChatWindow isOpen={true} />);
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
-    // Subagent inspect button in accordion
-    const inspectBtn = screen.getByTitle('Abrir detalhes e transcript do subagente');
-    expect(inspectBtn).toBeDefined();
+      // Subagent inspect button in accordion
+      const inspectBtn = screen.getByTitle('Abrir detalhes e transcript do subagente');
+      expect(inspectBtn).toBeDefined();
 
-    fireEvent.click(inspectBtn);
+      fireEvent.click(inspectBtn);
 
-    // Subagent modal is now visible
-    expect(screen.getByTestId('subagent-inspector-modal')).toBeDefined();
-    expect(screen.getAllByText(/Subagente 42/i).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText(/ler_documento/i).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText(/Item 4.2 exige tração 4x4./i).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)')).toBeDefined();
+      // Subagent modal is now visible and hydrates only from the safe projection.
+      expect(screen.getByTestId('subagent-inspector-modal')).toBeDefined();
+      expect(screen.getAllByText(/Subagente 42/i).length).toBeGreaterThanOrEqual(1);
+      expect((await screen.findAllByText(/ler_documento/i)).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText(/Item 4.2 exige tração 4x4./i).length).toBeGreaterThanOrEqual(1);
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/workspace/ws-123/investigation-trajectories/42',
+      );
+      expect(screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)')).toBeDefined();
 
-    // Click back button
-    const backBtn = screen.getByText('Voltar ao Chat Principal');
-    fireEvent.click(backBtn);
+      // Click back button
+      const backBtn = screen.getByText('Voltar ao Chat Principal');
+      fireEvent.click(backBtn);
 
-    expect(screen.queryByTestId('subagent-inspector-modal')).toBeNull();
+      expect(screen.queryByTestId('subagent-inspector-modal')).toBeNull();
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 
   it('keeps one principal mobile inspection surface with the Maestro composer available', () => {

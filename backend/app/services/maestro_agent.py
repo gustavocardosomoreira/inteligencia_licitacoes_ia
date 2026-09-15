@@ -25,10 +25,16 @@ from app.investigation import (
     InvestigationCases,
     InvestigationTrajectoryIntent,
     InvestigationTrajectoryMode,
+    InvestigationWideCoveragePlan,
     PrepareFocusedInvestigationRequest,
 )
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
-from app.domain.tools import create_domain_tools, create_scoped_domain_tools
+from app.domain.tools import (
+    InvestigationToolContext,
+    InvestigationWideCoverageRecord,
+    create_domain_tools,
+    create_scoped_domain_tools,
+)
 from app.llm.router import RouterLLM
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
@@ -2345,7 +2351,7 @@ class MaestroAgentService:
             workspace_id=context.workspace_id,
         )
 
-        def publish_wide_plan(plan: Any) -> None:
+        def publish_wide_plan(plan: InvestigationWideCoveragePlan) -> None:
             # The tool and runtime share this turn-local metadata projection so
             # policy can react after the Maestro deliberately activates wide
             # coverage. Canonical state remains in Investigation snapshots.
@@ -2353,7 +2359,7 @@ class MaestroAgentService:
             context.metadata.pop("investigation_wide_accepted_deepening", None)
             context.metadata["investigation_wide_coverage_plan"] = plan
 
-        def publish_wide_coverage(record: Any) -> None:
+        def publish_wide_coverage(record: InvestigationWideCoverageRecord) -> None:
             context.metadata["investigation_wide_coverage_record"] = record
 
         def publish_investigation_id(investigation_id: str) -> None:
@@ -2366,16 +2372,18 @@ class MaestroAgentService:
             referential_revision=referential_revision,
             execution_context=tool_context,
             authorization_policy=self._authorization_policy,
-            investigation_id=(
-                str(context.metadata.get("investigation_id") or "").strip() or None
+            investigation_context=InvestigationToolContext(
+                investigation_id=(
+                    str(context.metadata.get("investigation_id") or "").strip() or None
+                ),
+                trigger_ref=(
+                    str(context.metadata.get("turn_id") or "").strip() or None
+                ),
+                question=context.user_message,
+                wide_plan_callback=publish_wide_plan,
+                wide_coverage_callback=publish_wide_coverage,
+                investigation_id_callback=publish_investigation_id,
             ),
-            investigation_trigger_ref=(
-                str(context.metadata.get("turn_id") or "").strip() or None
-            ),
-            investigation_question=context.user_message,
-            investigation_wide_plan_callback=publish_wide_plan,
-            investigation_wide_coverage_callback=publish_wide_coverage,
-            investigation_id_callback=publish_investigation_id,
         )
 
     async def stream_run(

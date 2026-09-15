@@ -17,7 +17,11 @@ from app.services.turn_activity import TurnActivityService, serialize_activity, 
 from app.workspace_core.execution import AuthorizationPolicy, ExecutionContext
 
 from .cases import InvestigationCases
-from .models import InvestigationCheckpointView, InvestigationScopeSnapshot
+from .models import (
+    InvestigationCheckpointView,
+    InvestigationScopeSnapshot,
+    WideCoverageProgressEntry,
+)
 
 
 _BENCHMARKING_NOTICE = (
@@ -74,16 +78,10 @@ class InvestigationProjectionService:
         dispositions: dict[int, str] = {}
         if checkpoint is not None:
             for progress_item in checkpoint.state.progress:
-                parts = str(progress_item).split(":", 4)
-                if len(parts) < 4 or parts[:2] != ["coverage", "candidate"]:
+                entry = WideCoverageProgressEntry.parse(progress_item)
+                if entry is None or entry.evaluated or entry.disposition is None:
                     continue
-                try:
-                    candidate_id = int(parts[2])
-                except (TypeError, ValueError):
-                    continue
-                disposition = parts[3]
-                if disposition in {"resolved", "unresolved", "excluded", "contradictory"}:
-                    dispositions[candidate_id] = disposition
+                dispositions[entry.candidate_id] = entry.disposition.value
 
         result = {
             "resolved": [],
@@ -127,41 +125,55 @@ class InvestigationProjectionService:
         workspace_id: str,
         candidate_ids: tuple[int, ...],
         admitted_ids: Optional[set[str]] = None,
+        referential_revision: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         if self._price_research is None or not candidate_ids:
             return []
+        candidate_id_set = set(candidate_ids)
         evidence: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for candidate_id in candidate_ids:
-            observations = self._price_research.list_observations(
-                db,
-                context,
-                workspace_id,
-                candidate_id=candidate_id,
+        observations = self._price_research.list_observations(
+            db,
+            context,
+            workspace_id,
+        )
+        for observation in observations:
+            try:
+                candidate_id = int(observation.get("candidate_id"))
+            except (TypeError, ValueError):
+                continue
+            if candidate_id not in candidate_id_set:
+                continue
+            observation_id = str(observation.get("id") or "").strip()
+            if not observation_id or observation_id in seen:
+                continue
+            if admitted_ids is not None and observation_id not in admitted_ids:
+                continue
+            if observation.get("verification_state") != "verified":
+                continue
+            observation_revision = observation.get("referential_revision") or observation.get(
+                "discovery_referential_revision"
             )
-            for observation in observations:
-                observation_id = str(observation.get("id") or "").strip()
-                if not observation_id or observation_id in seen:
-                    continue
-                if admitted_ids is not None and observation_id not in admitted_ids:
-                    continue
-                if observation.get("verification_state") != "verified":
-                    continue
-                seen.add(observation_id)
-                item = {
-                    "id": observation_id,
-                    "candidate_id": int(observation.get("candidate_id") or candidate_id),
-                    "source_reference": observation.get("source_reference")
-                    or observation.get("source_identity"),
-                    "source_url": observation.get("source_url"),
-                    "source_document_name": observation.get("source_document_name"),
-                    "quote": observation.get("evidence_quote"),
-                    "locator": observation.get("evidence_locator"),
-                }
-                # Page is exposed only when the capability actually persisted it.
-                if observation.get("evidence_page") is not None:
-                    item["page"] = observation.get("evidence_page")
-                evidence.append(item)
+            if (
+                referential_revision is not None
+                and observation_revision != referential_revision
+            ):
+                continue
+            seen.add(observation_id)
+            item = {
+                "id": observation_id,
+                "candidate_id": candidate_id,
+                "source_reference": observation.get("source_reference")
+                or observation.get("source_identity"),
+                "source_url": observation.get("source_url"),
+                "source_document_name": observation.get("source_document_name"),
+                "quote": observation.get("evidence_quote"),
+                "locator": observation.get("evidence_locator"),
+            }
+            # Page is exposed only when the capability actually persisted it.
+            if observation.get("evidence_page") is not None:
+                item["page"] = observation.get("evidence_page")
+            evidence.append(item)
         return evidence
 
     def trajectory_inspection(
@@ -237,6 +249,9 @@ class InvestigationProjectionService:
             workspace_id=workspace_id,
             candidate_ids=tuple(evidence_candidates),
             admitted_ids=admitted_ids,
+            referential_revision=(
+                scope.referential_revision if scope is not None else investigation.referential_revision
+            ),
         )
 
         return {
@@ -381,6 +396,7 @@ class InvestigationProjectionService:
                     workspace_id=workspace_id,
                     candidate_ids=scope.candidate_ids,
                     admitted_ids=admitted_ids,
+                    referential_revision=scope.referential_revision,
                 )
                 if investigation.primary_capability == "pesquisa_precos" and admitted_ids
                 else []
@@ -436,14 +452,26 @@ class InvestigationProjectionService:
         evidence_candidate_ids = (
             selected_scope.candidate_ids if selected_scope is not None else investigation.candidate_ids
         )
+        selected_admitted_ids = (
+            set(selected_synthesis["admitted_evidence_refs"])
+            if selected_synthesis is not None
+            else set()
+        )
         admitted_evidence = (
             self._verified_evidence(
                 db,
                 context,
                 workspace_id=workspace_id,
                 candidate_ids=tuple(evidence_candidate_ids),
+                admitted_ids=selected_admitted_ids,
+                referential_revision=(
+                    selected_scope.referential_revision
+                    if selected_scope is not None
+                    else investigation.referential_revision
+                ),
             )
             if investigation.primary_capability == "pesquisa_precos"
+            and selected_admitted_ids
             else []
         )
         sources: list[str] = []

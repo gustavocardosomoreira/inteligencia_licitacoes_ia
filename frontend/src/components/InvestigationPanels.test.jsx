@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { InvestigationIndexPanel, ResearchArtifactPanel, TrajectoryInspectorPanel } from './InvestigationPanels';
 
@@ -95,6 +95,30 @@ describe('Investigation read-only surfaces (#150)', () => {
     window.removeEventListener('maestro:evidence_locator', onLocator);
   });
 
+  it('never falls back to subagent thoughts when the safe projection is unavailable', async () => {
+    fetch.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      json: async () => ({ detail: 'Projeção indisponível' }),
+    });
+
+    render(
+      <TrajectoryInspectorPanel
+        workspaceId="ws-150"
+        subagent={{
+          trajectory_id: 'trajectory-public-150',
+          status: 'running',
+          thoughts: ['PRIVATE PROVIDER REASONING MUST NEVER RENDER'],
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Projeção indisponível');
+    expect(screen.getByText('Atividade segura indisponível.')).toBeDefined();
+    expect(screen.queryByText('PRIVATE PROVIDER REASONING MUST NEVER RENDER')).toBeNull();
+  });
+
   it('keeps historical and refreshed populations visible without inventing locators', async () => {
     fetch.mockResolvedValueOnce({
       ok: true,
@@ -102,7 +126,7 @@ describe('Investigation read-only surfaces (#150)', () => {
         investigation_id: 'investigation-150',
         question: 'Qual a cobertura da pesquisa?',
         selected_scope_id: 'scope-refreshed',
-        sources: ['PNCP-150'],
+        sources: ['PNCP-150', 'PNCP-151'],
         syntheses: [
           {
             scope: { id: 'scope-historical', population_count: 1, candidate_ids: [1501] },
@@ -143,13 +167,22 @@ describe('Investigation read-only surfaces (#150)', () => {
           source_url: 'https://pncp.gov.br/app/editais/150',
           quote: 'Trecho verificado sem página persistida.',
           locator: 'document:edital.pdf',
+        }, {
+          id: 'observation-second-source',
+          candidate_id: 1502,
+          source_reference: 'PNCP-151',
+          source_url: 'https://pncp.gov.br/app/editais/151',
+          quote: 'Segundo trecho admitido que sustenta a mesma conclusão.',
+          locator: 'document:anexo.pdf#item=garantia',
         }],
         benchmarking_notice: 'Nenhum Benchmarking Finding canônico foi admitido; a síntese permanece conversacional.',
       }),
     });
 
     const onRecentlyAdded = vi.fn();
+    const onLocator = vi.fn();
     window.addEventListener('maestro:recently_added_candidates', onRecentlyAdded);
+    window.addEventListener('maestro:evidence_locator', onLocator);
     render(
       <ResearchArtifactPanel
         workspaceId="ws-150"
@@ -167,7 +200,24 @@ describe('Investigation read-only surfaces (#150)', () => {
     expect(screen.getAllByText('Síntese refreshed').length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: /document:edital\.pdf#item=garantia/i })).toBeDefined();
     expect(screen.getByText(/Nenhum Benchmarking Finding canônico foi admitido/)).toBeDefined();
-    expect(screen.getByRole('button', { name: /^Abrir evidência document:edital\.pdf$/i })).toBeDefined();
+    const conclusionsSection = screen.getByLabelText('Conclusões');
+    const selectedConclusion = within(conclusionsSection).getByText('Síntese refreshed').closest('li');
+    expect(selectedConclusion).not.toBeNull();
+    const firstSupportingLocator = within(selectedConclusion).getByRole('button', {
+      name: /^Abrir evidência document:edital\.pdf$/i,
+    });
+    const secondSupportingLocator = within(selectedConclusion).getByRole('button', {
+      name: /Abrir evidência document:anexo\.pdf#item=garantia/i,
+    });
+    expect(within(selectedConclusion).getByText('Fonte: PNCP-150')).toBeDefined();
+    expect(within(selectedConclusion).getByText('Fonte: PNCP-151')).toBeDefined();
+    fireEvent.click(firstSupportingLocator);
+    fireEvent.click(secondSupportingLocator);
+    expect(onLocator).toHaveBeenCalledTimes(2);
+    expect(onLocator.mock.calls.map(([event]) => event.detail.evidence_id)).toEqual([
+      'observation-without-page',
+      'observation-second-source',
+    ]);
     expect(screen.queryByText(/Página/)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Destacar 1 recém-adicionado/i }));
@@ -176,6 +226,7 @@ describe('Investigation read-only surfaces (#150)', () => {
       expect(onRecentlyAdded.mock.calls[0][0].detail).toEqual({ candidate_ids: [1502] });
     });
     window.removeEventListener('maestro:recently_added_candidates', onRecentlyAdded);
+    window.removeEventListener('maestro:evidence_locator', onLocator);
   });
 
   it('lists application-owned investigations and opens an artifact without requiring a child trajectory', async () => {

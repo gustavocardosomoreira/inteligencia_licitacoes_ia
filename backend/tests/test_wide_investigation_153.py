@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
@@ -28,7 +31,7 @@ from app.investigation import (
     WideCoverageUnitResult,
 )
 from app.investigation.persistence import WorkspaceInvestigation
-from app.domain.tools import create_domain_tools
+from app.domain.tools import InvestigationToolContext, create_domain_tools
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
 from app.services.maestro_agent import (
     InvestigationExecutionPolicy,
@@ -36,6 +39,19 @@ from app.services.maestro_agent import (
     WorkspaceAgentRuntime,
 )
 from app.workspace_core import ExecutionContext, PermitAllAuthorizationPolicy
+
+
+def test_domain_tools_cold_import_is_order_independent():
+    backend_dir = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-c", "from app.domain.tools import create_domain_tools"],
+        cwd=backend_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.fixture()
@@ -161,6 +177,54 @@ def test_wide_plan_assesses_new_candidates_first_and_reuses_old_scope(database):
     assert plan.referential_revision == "rev-153"
 
 
+def test_wide_plan_does_not_reassess_same_scope_delta_after_coverage(database):
+    db = database()
+    _seed(db)
+    cases, context, investigation, _first, second = _open_with_two_scopes(db)
+
+    cases.record_wide_coverage(
+        db,
+        context,
+        RecordWideCoverageRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            scope_snapshot_id=second.id,
+            results=(
+                WideCoverageUnitResult(1534, WideCoverageDisposition.RESOLVED),
+                WideCoverageUnitResult(1535, WideCoverageDisposition.UNRESOLVED),
+            ),
+            deepening_reasons={},
+        ),
+    )
+
+    plan = cases.prepare_wide_coverage(
+        db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Como estes serviços foram enquadrados?",
+        ),
+    )
+
+    assert plan.new_candidate_ids == (1534, 1535)
+    assert plan.candidate_ids_to_evaluate == ()
+    assert plan.reusable_candidate_ids == (1531, 1532, 1533, 1534, 1535)
+
+    revisit = cases.prepare_wide_coverage(
+        db,
+        context,
+        PrepareWideInvestigationRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            question="Como estes serviços foram enquadrados?",
+            revisit_reasons={1535: InvestigationReassessmentReason.FRESHNESS},
+        ),
+    )
+    assert revisit.candidate_ids_to_evaluate == (1535,)
+    assert revisit.reusable_candidate_ids == (1531, 1532, 1533, 1534)
+
+
 def test_wide_plan_initial_scope_captures_complete_workspace_population(database):
     db = database()
     _seed(db, count=205)
@@ -182,7 +246,9 @@ def test_wide_plan_initial_scope_captures_complete_workspace_population(database
         for tool in create_domain_tools(
             db=db,
             workspace_id="ws-153",
-            investigation_id=investigation.id,
+            investigation_context=InvestigationToolContext(
+                investigation_id=investigation.id,
+            ),
         )
     }
 
@@ -315,8 +381,10 @@ def test_attributed_buscar_pncp_grows_only_the_target_investigation_scope(databa
             for tool in create_domain_tools(
                 db=db,
                 workspace_id="ws-153",
-                investigation_id=target.id,
-                investigation_trigger_ref="turn-153-growth",
+                investigation_context=InvestigationToolContext(
+                    investigation_id=target.id,
+                    trigger_ref="turn-153-growth",
+                ),
             )
         }
         response = tools["buscar_pncp"]("serviço técnico engenharia")
@@ -379,8 +447,10 @@ def test_attributed_buscar_pncp_does_not_absorb_unrelated_workspace_growth(datab
             for tool in create_domain_tools(
                 db=db,
                 workspace_id="ws-153",
-                investigation_id=investigation.id,
-                investigation_trigger_ref="turn-153-attributed-growth",
+                investigation_context=InvestigationToolContext(
+                    investigation_id=investigation.id,
+                    trigger_ref="turn-153-attributed-growth",
+                ),
             )
         }
         response = tools["buscar_pncp"]("sinônimo atribuído")
@@ -392,6 +462,62 @@ def test_attributed_buscar_pncp_does_not_absorb_unrelated_workspace_growth(datab
     assert scopes[-1].previous_snapshot_id == initial.id
     assert scopes[-1].candidate_ids == (1531, new_candidate_id)
     assert 1999 not in scopes[-1].candidate_ids
+
+
+def test_attributed_buscar_pncp_adds_returned_workspace_duplicate_outside_scope(database):
+    db = database()
+    _seed(db, count=2)
+    cases = InvestigationCases(PermitAllAuthorizationPolicy())
+    context = ExecutionContext.system("ws-153", subject="test-153")
+    investigation = cases.start(
+        db,
+        context,
+        InvestigationStartRequest(
+            workspace_id="ws-153",
+            mission="Investigar a população atribuída",
+            origin=InvestigationOrigin.USER_CHAT,
+            primary_capability="pesquisa_precos",
+            summary_line="População atribuída",
+        ),
+    )
+    initial = cases.capture_scope(
+        db,
+        context,
+        CaptureInvestigationScopeRequest(
+            workspace_id="ws-153",
+            investigation_id=investigation.id,
+            candidate_ids=(1531,),
+            reason="initial_scope",
+        ),
+    )
+
+    with patch("app.domain.tools.IngestionService") as mock_ingestion:
+        mock_ingestion.return_value.buscar_lista_contratacoes.return_value = [
+            _pncp_result("pncp-153-2")
+        ]
+        tools = {
+            tool.__name__: tool
+            for tool in create_domain_tools(
+                db=db,
+                workspace_id="ws-153",
+                investigation_context=InvestigationToolContext(
+                    investigation_id=investigation.id,
+                    trigger_ref="turn-153-existing-attributed",
+                    question="Como estes serviços foram enquadrados?",
+                ),
+            )
+        }
+        response = tools["buscar_pncp"]("sinônimo atribuído")
+
+    assert response["total_novos"] == 0
+    assert response["total_duplicados"] == 1
+    assert response["investigation_scope_changed"] is True
+    assert response["investigation_population_count"] == 2
+    assert response["candidate_ids_to_evaluate"] == [1532]
+    scopes = cases.list_scopes(db, context, "ws-153", investigation.id)
+    assert len(scopes) == 2
+    assert scopes[-1].previous_snapshot_id == initial.id
+    assert scopes[-1].candidate_ids == (1531, 1532)
 
 
 def test_duplicate_only_buscar_pncp_does_not_create_false_population_version(database):
@@ -430,8 +556,10 @@ def test_duplicate_only_buscar_pncp_does_not_create_false_population_version(dat
             for tool in create_domain_tools(
                 db=db,
                 workspace_id="ws-153",
-                investigation_id=investigation.id,
-                investigation_trigger_ref="turn-153-duplicate",
+                investigation_context=InvestigationToolContext(
+                    investigation_id=investigation.id,
+                    trigger_ref="turn-153-duplicate",
+                ),
             )
         }
         response = tools["buscar_pncp"]("serviço técnico")
@@ -483,8 +611,10 @@ def test_buscar_pncp_pages_same_need_through_deduplicated_scope_growth(database)
             for tool in create_domain_tools(
                 db=db,
                 workspace_id="ws-153",
-                investigation_id=investigation.id,
-                investigation_trigger_ref="turn-153-pagination",
+                investigation_context=InvestigationToolContext(
+                    investigation_id=investigation.id,
+                    trigger_ref="turn-153-pagination",
+                ),
             )
         }
 

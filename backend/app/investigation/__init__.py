@@ -31,6 +31,7 @@ from .models import (
     ScopeAcquisitionProvenance,
     TrajectoryContinuationStatus,
     WideCoverageDisposition,
+    WideCoverageProgressEntry,
     WideCoverageUnitResult,
 )
 
@@ -65,5 +66,6 @@ __all__ = [
     "ScopeAcquisitionProvenance",
     "TrajectoryContinuationStatus",
     "WideCoverageDisposition",
+    "WideCoverageProgressEntry",
     "WideCoverageUnitResult",
 ]

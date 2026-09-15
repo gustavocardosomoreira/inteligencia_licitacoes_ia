@@ -3,12 +3,33 @@ import functools
 import json
 import logging
 import re
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
-from typing import List, Dict, Any, Optional, Union, Callable
+from typing import List, Dict, Any, Optional, Union, Callable, TYPE_CHECKING, TypedDict
 from sqlalchemy.orm import Session
 
+if TYPE_CHECKING:
+    from app.investigation import InvestigationWideCoveragePlan
+
 logger = logging.getLogger(__name__)
+
+
+class InvestigationWideCoverageRecord(TypedDict):
+    scope_snapshot_id: str
+    checkpoint_id: str
+    evaluated_candidate_ids: list[int]
+    deepening_reasons: dict[str, str]
+
+
+@dataclass(frozen=True)
+class InvestigationToolContext:
+    investigation_id: Optional[str] = None
+    trigger_ref: Optional[str] = None
+    question: Optional[str] = None
+    wide_plan_callback: Optional[Callable[["InvestigationWideCoveragePlan"], None]] = None
+    wide_coverage_callback: Optional[Callable[[InvestigationWideCoverageRecord], None]] = None
+    investigation_id_callback: Optional[Callable[[str], None]] = None
 
 
 def _normalize_brazilian_number(value: Any) -> Any:
@@ -178,12 +199,7 @@ def create_domain_tools(
     referential_revision: Optional[str] = None,
     execution_context: Optional[ExecutionContext] = None,
     authorization_policy: Optional[AuthorizationPolicy] = None,
-    investigation_id: Optional[str] = None,
-    investigation_trigger_ref: Optional[str] = None,
-    investigation_question: Optional[str] = None,
-    investigation_wide_plan_callback: Optional[Callable[[Any], None]] = None,
-    investigation_wide_coverage_callback: Optional[Callable[[Any], None]] = None,
-    investigation_id_callback: Optional[Callable[[str], None]] = None,
+    investigation_context: Optional[InvestigationToolContext] = None,
 ) -> List[Any]:
     """
     Factory that returns domain tools bound to a specific database session and workspace_id.
@@ -241,7 +257,8 @@ def create_domain_tools(
         price_research_cases=price_research_cases,
     )
     document_extraction_cache: Dict[tuple[int, str, str], Dict[str, Any]] = {}
-    current_investigation_id = str(investigation_id or "").strip() or None
+    investigation_context = investigation_context or InvestigationToolContext()
+    current_investigation_id = str(investigation_context.investigation_id or "").strip() or None
 
     def _prepare_wide_investigation_plan(
         question: str,
@@ -281,15 +298,15 @@ def create_domain_tools(
                     ),
                     summary_line=clean_question[:240],
                     idempotency_key=(
-                        f"{investigation_trigger_ref}:wide-investigation"
-                        if str(investigation_trigger_ref or "").strip()
+                        f"{investigation_context.trigger_ref}:wide-investigation"
+                        if str(investigation_context.trigger_ref or "").strip()
                         else None
                     ),
                 ),
             )
             current_investigation_id = investigation.id
-            if investigation_id_callback is not None:
-                investigation_id_callback(investigation.id)
+            if investigation_context.investigation_id_callback is not None:
+                investigation_context.investigation_id_callback(investigation.id)
 
         attributed_investigation_id = current_investigation_id
         scopes = investigation_cases.list_scopes(
@@ -316,7 +333,7 @@ def create_domain_tools(
                     investigation_id=attributed_investigation_id,
                     candidate_ids=population_ids,
                     reason="initial_wide_scope",
-                    trigger_ref=investigation_trigger_ref,
+                    trigger_ref=investigation_context.trigger_ref,
                 ),
             )
 
@@ -333,8 +350,8 @@ def create_domain_tools(
                 },
             ),
         )
-        if investigation_wide_plan_callback is not None:
-            investigation_wide_plan_callback(plan)
+        if investigation_context.wide_plan_callback is not None:
+            investigation_context.wide_plan_callback(plan)
         return plan
 
     def preparar_cobertura_investigacao(
@@ -415,8 +432,8 @@ def create_domain_tools(
                 deepening_reasons=deepening_reasons,
             ),
         )
-        if investigation_wide_coverage_callback is not None:
-            investigation_wide_coverage_callback(
+        if investigation_context.wide_coverage_callback is not None:
+            investigation_context.wide_coverage_callback(
                 {
                     "scope_snapshot_id": summary.scope_snapshot_id,
                     "checkpoint_id": summary.checkpoint_id,
@@ -1134,13 +1151,15 @@ def create_domain_tools(
             )
             previous_scope = previous_scopes[-1] if previous_scopes else None
             previous_scope_id = previous_scope.id if previous_scope is not None else None
-            new_candidate_ids = tuple(
+            returned_candidate_ids = tuple(
                 int(candidate["candidate_id"])
-                for candidate in novos
+                for candidate in candidates
             )
             if previous_scope is not None:
                 population_ids = tuple(
-                    dict.fromkeys((*previous_scope.candidate_ids, *new_candidate_ids))
+                    dict.fromkeys(
+                        (*previous_scope.candidate_ids, *returned_candidate_ids)
+                    )
                 )
             else:
                 population_ids = tuple(
@@ -1162,7 +1181,7 @@ def create_domain_tools(
                     reason=(
                         "pagination_expansion" if pagina > 1 else "query_expansion"
                     ),
-                    trigger_ref=investigation_trigger_ref,
+                    trigger_ref=investigation_context.trigger_ref,
                     acquisition=ScopeAcquisitionProvenance(
                         query=query,
                         page_descriptor=(
@@ -1182,18 +1201,18 @@ def create_domain_tools(
                     "investigation_scope_sequence": scope.sequence,
                 }
             )
-            if investigation_question:
+            if investigation_context.question:
                 updated_plan = investigation_cases.prepare_wide_coverage(
                     db,
                     tool_context,
                     PrepareWideInvestigationRequest(
                         workspace_id=workspace_id,
                         investigation_id=attributed_investigation_id,
-                        question=investigation_question,
+                        question=investigation_context.question,
                     ),
                 )
-                if investigation_wide_plan_callback is not None:
-                    investigation_wide_plan_callback(updated_plan)
+                if investigation_context.wide_plan_callback is not None:
+                    investigation_context.wide_plan_callback(updated_plan)
                 response["candidate_ids_to_evaluate"] = list(
                     updated_plan.candidate_ids_to_evaluate
                 )
@@ -1600,7 +1619,7 @@ def create_domain_tools(
                 registrar_cobertura_investigacao,
             ]
             if current_investigation_id
-            or str(investigation_question or "").strip()
+            or str(investigation_context.question or "").strip()
             else []
         ),
     ]
@@ -1614,12 +1633,7 @@ def create_scoped_domain_tools(
     referential_revision: Optional[str] = None,
     execution_context: Optional[ExecutionContext] = None,
     authorization_policy: Optional[AuthorizationPolicy] = None,
-    investigation_id: Optional[str] = None,
-    investigation_trigger_ref: Optional[str] = None,
-    investigation_question: Optional[str] = None,
-    investigation_wide_plan_callback: Optional[Callable[[Any], None]] = None,
-    investigation_wide_coverage_callback: Optional[Callable[[Any], None]] = None,
-    investigation_id_callback: Optional[Callable[[str], None]] = None,
+    investigation_context: Optional[InvestigationToolContext] = None,
 ) -> List[Any]:
     """Return AGY callables whose every invocation owns one short ORM session.
 
@@ -1634,14 +1648,25 @@ def create_scoped_domain_tools(
     if context.workspace_id not in (None, workspace_id):
         raise ValueError("ExecutionContext não corresponde ao workspace solicitado")
     policy = authorization_policy or PermitAllAuthorizationPolicy()
+    investigation_context = investigation_context or InvestigationToolContext()
     investigation_state = {
-        "id": str(investigation_id or "").strip() or None,
+        "id": str(investigation_context.investigation_id or "").strip() or None,
     }
 
     def update_investigation_id(value: str) -> None:
         investigation_state["id"] = str(value).strip() or None
-        if investigation_id_callback is not None and investigation_state["id"] is not None:
-            investigation_id_callback(investigation_state["id"])
+        if (
+            investigation_context.investigation_id_callback is not None
+            and investigation_state["id"] is not None
+        ):
+            investigation_context.investigation_id_callback(investigation_state["id"])
+
+    def current_investigation_context() -> InvestigationToolContext:
+        return replace(
+            investigation_context,
+            investigation_id=investigation_state["id"],
+            investigation_id_callback=update_investigation_id,
+        )
 
     prototype_session = session_factory()
     try:
@@ -1652,12 +1677,7 @@ def create_scoped_domain_tools(
             referential_revision=referential_revision,
             execution_context=context,
             authorization_policy=policy,
-            investigation_id=investigation_state["id"],
-            investigation_trigger_ref=investigation_trigger_ref,
-            investigation_question=investigation_question,
-            investigation_wide_plan_callback=investigation_wide_plan_callback,
-            investigation_wide_coverage_callback=investigation_wide_coverage_callback,
-            investigation_id_callback=update_investigation_id,
+            investigation_context=current_investigation_context(),
         )
         tool_names = [
             name
@@ -1691,12 +1711,7 @@ def create_scoped_domain_tools(
                     referential_revision=referential_revision,
                     execution_context=context,
                     authorization_policy=policy,
-                    investigation_id=investigation_state["id"],
-                    investigation_trigger_ref=investigation_trigger_ref,
-                    investigation_question=investigation_question,
-                    investigation_wide_plan_callback=investigation_wide_plan_callback,
-                    investigation_wide_coverage_callback=investigation_wide_coverage_callback,
-                    investigation_id_callback=update_investigation_id,
+                    investigation_context=current_investigation_context(),
                 )
                 target = next(
                     (
