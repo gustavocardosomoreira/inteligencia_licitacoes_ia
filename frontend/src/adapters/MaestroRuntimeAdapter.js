@@ -229,6 +229,7 @@ const SAFE_ACTIVITY_TYPES = new Set([
 ]);
 
 const SAFE_TURN_STATUSES = new Set([
+  'queued',
   'running',
   'completed',
   'failed',
@@ -659,11 +660,16 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const [isRunning, setIsRunning] = useState(false);
   const [activeStreamTurnId, setActiveStreamTurnId] = useState(null);
   const [sendError, setSendError] = useState(null);
+  const [successorRecoveryTick, setSuccessorRecoveryTick] = useState(0);
   const eventSourceRef = useRef(null);
   const regularAbortControllerRef = useRef(null);
   const regularStreamsRef = useRef(new Map());
   const activeStreamThreadIdRef = useRef(null);
   const activeStreamTurnIdRef = useRef(null);
+  const resumedSuccessorsRef = useRef(new Set());
+  const recoveringSuccessorsRef = useRef(new Set());
+  const successorRetryTimersRef = useRef(new Map());
+  const successorRecoveryFailuresRef = useRef(new Map());
 
   useEffect(() => {
     setSendError(null);
@@ -978,6 +984,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       context.controller?.abort();
     }
     regularStreamsRef.current.clear();
+    for (const timer of successorRetryTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    successorRetryTimersRef.current.clear();
   }, []);
 
   const saveChatHistory = useCallback(
@@ -1462,8 +1472,9 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   );
 
   const onNewMessage = useCallback(
-    async (userContent) => {
+    async (userContent, options = {}) => {
       const text = extractUserText(userContent);
+      const resumeSuccessor = options?.resumeSuccessor === true;
       const streamWorkspaceId = workspaceId;
       const initialStoreState = useWorkspaceStore.getState();
       const showReasoning = initialStoreState.showThinking === true;
@@ -1487,7 +1498,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       const streamOwnedTurnId = activeStreamThreadIdRef.current === streamThreadId
         ? activeStreamTurnIdRef.current
         : null;
-      const liveTurnId = storeMatchesWorkspace
+      const liveTurnId = !resumeSuccessor && storeMatchesWorkspace
         ? (findLiveTurnId(initialStoreState.threads, streamThreadId) || streamOwnedTurnId)
         : null;
       const isStreamWorkspaceVisible = () => {
@@ -1500,22 +1511,24 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         return true;
       };
 
-      const clientMessageId = createClientMessageId();
+      const clientMessageId = options?.clientMessageId || createClientMessageId();
+      const resumedTurnId = resumeSuccessor ? options?.turnId || null : null;
       const userMsg = {
         id: clientMessageId,
         role: 'user',
         status: { type: 'complete' },
         content: [{ type: 'text', text }],
-        ...(liveTurnId ? { turn_id: liveTurnId } : {}),
+        ...((liveTurnId || resumedTurnId) ? { turn_id: liveTurnId || resumedTurnId } : {}),
         metadata: {
           custom: {
             client_message_id: clientMessageId,
             ...(liveTurnId ? { turn_id: liveTurnId, delivery_state: 'pending' } : {}),
+            ...(resumedTurnId ? { turn_id: resumedTurnId, delivery_state: 'successor' } : {}),
           },
         },
       };
 
-      let promotedSuccessor = false;
+      let promotedSuccessor = resumeSuccessor;
       if (liveTurnId) {
         updateThreadMessages(streamThreadId, (prev) => [...prev, userMsg]);
         try {
@@ -1595,23 +1608,31 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       }
 
       const assistantMsgId = `assistant-${Date.now()}`;
-      const baseMessages = initialThread?.messages?.length
+      const initialBaseMessages = initialThread?.messages?.length
         ? initialThread.messages
         : [WELCOME_MESSAGE];
-      let streamMessages = [
-        ...baseMessages,
-        ...(!liveTurnId ? [userMsg] : [
-          {
-            ...userMsg,
-            metadata: {
-              ...(userMsg.metadata || {}),
-              custom: {
-                ...(userMsg.metadata?.custom || {}),
-                delivery_state: 'successor',
+      const hasPersistedResumeMessage = resumeSuccessor && initialBaseMessages.some(
+        (message) => message.id === clientMessageId
+          || message.metadata?.custom?.client_message_id === clientMessageId
+      );
+      const baseMessages = initialBaseMessages;
+      const streamUserMessages = hasPersistedResumeMessage
+        ? []
+        : !liveTurnId ? [userMsg] : [
+            {
+              ...userMsg,
+              metadata: {
+                ...(userMsg.metadata || {}),
+                custom: {
+                  ...(userMsg.metadata?.custom || {}),
+                  delivery_state: 'successor',
+                },
               },
             },
-          },
-        ]),
+          ];
+      let streamMessages = [
+        ...baseMessages,
+        ...streamUserMessages,
         {
           id: assistantMsgId,
           role: 'assistant',
@@ -1655,6 +1676,8 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       let accumulatedReasoning = '';
       let activityIndex = 0;
       let rejectedConcurrentTurn = false;
+      let skipPersistedSnapshot = false;
+      let streamSucceeded = false;
       const recordLiveActivity = (eventType, data) => {
         if (data?.turn_id) {
           streamTurnId = data.turn_id;
@@ -1724,12 +1747,15 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         if (!response.ok && response.status === 409) {
             rejectedConcurrentTurn = true;
             updateStreamMessages((prev) =>
-              prev.filter((msg) => msg.id !== userMsg.id && msg.id !== assistantMsgId)
+              prev.filter((msg) => (
+                msg.id !== assistantMsgId
+                && (promotedSuccessor || msg.id !== userMsg.id)
+              ))
             );
             if (isStreamWorkspaceVisible()) {
               setSendError('Já existe uma interação em andamento nesta conversa. Aguarde a conclusão e tente novamente.');
             }
-            return;
+            return false;
           }
 
           if (!response.ok) {
@@ -1810,9 +1836,16 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
             sseParser.push(decoder.decode(value, { stream: true }));
           }
+          streamSucceeded = true;
       } catch (err) {
         console.error('Erro no chat stream:', err);
-        if (err?.name !== 'AbortError') {
+        if (resumeSuccessor && err?.name !== 'AbortError') {
+          skipPersistedSnapshot = true;
+          updateStreamMessages((prev) => prev.filter((msg) => msg.id !== assistantMsgId));
+          if (isStreamWorkspaceVisible()) {
+            setSendError(err.message || 'Não foi possível retomar a orientação pendente.');
+          }
+        } else if (err?.name !== 'AbortError') {
           accumulatedText = `Erro: ${err.message}`;
           updateStreamMessages((prev) =>
             prev.map((msg) =>
@@ -1841,7 +1874,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
         // Persist from the stream-owned snapshot so another workspace cannot
         // replace the messages while this request is still finishing.
-        if (!rejectedConcurrentTurn) {
+        if (!rejectedConcurrentTurn && !skipPersistedSnapshot) {
           const finalMessages = completeWorkspaceChatSnapshot(
             streamMessages,
             userMsg,
@@ -1859,9 +1892,87 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         }
         if (ownsStreamLifecycle && isStreamWorkspaceVisible()) setIsRunning(false);
       }
+      return streamSucceeded;
     },
     [workspaceId, apiBase, appendLiveActivity, saveChatHistory, sdkConversationId, setActiveStreamTurn, updateThreadMessages, updateThreadState]
   );
+
+  useEffect(() => {
+    if (!workspaceId || !activeThreadId || regularStreamsRef.current.has(workspaceId)) return;
+    const thread = useWorkspaceStore.getState().threads.find((item) => item.id === activeThreadId);
+    if (!thread) return;
+    const resumableSuccessorTurnIds = new Set(
+      (thread.turns || [])
+        .filter((turn) => ['queued', 'running'].includes(turn?.outcome_status))
+        .map((turn) => turn.id)
+    );
+    if (resumableSuccessorTurnIds.size === 0) return;
+    const successorMessage = (thread.messages || []).find((message) => {
+      if (message?.role !== 'user') return false;
+      const custom = message.metadata?.custom || {};
+      const turnId = message.turn_id || custom.turn_id;
+      const resumeKey = `${workspaceId}:${activeThreadId}:${custom.client_message_id}`;
+      return custom.delivery_state === 'successor'
+        && custom.client_message_id
+        && resumableSuccessorTurnIds.has(turnId)
+        && !resumedSuccessorsRef.current.has(resumeKey);
+    });
+    if (!successorMessage) return;
+
+    const custom = successorMessage.metadata?.custom || {};
+    const clientMessageId = custom.client_message_id;
+    const turnId = successorMessage.turn_id || custom.turn_id;
+    const resumeKey = `${workspaceId}:${activeThreadId}:${clientMessageId}`;
+    if (
+      recoveringSuccessorsRef.current.has(resumeKey)
+      || successorRetryTimersRef.current.has(resumeKey)
+    ) return;
+    void (async () => {
+      recoveringSuccessorsRef.current.add(resumeKey);
+      let resumed = false;
+      try {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            resumed = await onNewMessage(successorMessage.content, {
+              resumeSuccessor: true,
+              clientMessageId,
+              turnId,
+            });
+          } catch (error) {
+            console.error('Erro ao recuperar orientação sucessora:', error);
+            resumed = false;
+          }
+          if (resumed === true) {
+            resumedSuccessorsRef.current.add(resumeKey);
+            successorRecoveryFailuresRef.current.delete(resumeKey);
+            break;
+          }
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+        }
+      } finally {
+        recoveringSuccessorsRef.current.delete(resumeKey);
+        if (!resumed && !successorRetryTimersRef.current.has(resumeKey)) {
+          const failureCount = (successorRecoveryFailuresRef.current.get(resumeKey) || 0) + 1;
+          successorRecoveryFailuresRef.current.set(resumeKey, failureCount);
+          const retryDelay = Math.min(1000 * (2 ** (failureCount - 1)), 10_000);
+          const timer = setTimeout(() => {
+            successorRetryTimersRef.current.delete(resumeKey);
+            setSuccessorRecoveryTick((current) => current + 1);
+          }, retryDelay);
+          successorRetryTimersRef.current.set(resumeKey, timer);
+        }
+      }
+    })();
+  }, [
+    workspaceId,
+    activeThreadId,
+    activeThread?.messages,
+    activeThread?.turns,
+    onNewMessage,
+    successorRecoveryTick,
+  ]);
 
   const runtime = useExternalStoreRuntime({
     messages,

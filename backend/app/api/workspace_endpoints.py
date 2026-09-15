@@ -1019,6 +1019,41 @@ def _promote_unapplied_steering(
     return rows
 
 
+def _start_or_claim_root_turn(
+    db: Session,
+    workspace_id: str,
+    conversation_id: str,
+    *,
+    message: str,
+    client_message_id: str | None,
+) -> str:
+    """Start a new root turn or consume a durable promoted successor."""
+    steering = TurnSteeringService(db)
+    if client_message_id:
+        claimed = steering.claim_successor_turn(
+            workspace_id,
+            conversation_id,
+            client_message_id=client_message_id,
+            content=message,
+        )
+        if claimed is not None:
+            return claimed.id
+
+    turn_id = TurnActivityService(db).start_turn(
+        workspace_id,
+        conversation_id=conversation_id,
+    )
+    if client_message_id:
+        steering.bind_root_message(
+            workspace_id,
+            conversation_id,
+            turn_id,
+            content=message,
+            client_message_id=client_message_id,
+        )
+    return turn_id
+
+
 def _restart_limited_detail() -> str:
     return (
         "Esta interação não pode ser retomada após o reinício do processo; "
@@ -1496,19 +1531,18 @@ async def workspace_chat(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     activity_sessions = _short_session_factory(db)
-    with activity_sessions() as activity_db:
-        turn_id = TurnActivityService(activity_db).start_turn(
-            workspace_id,
-            conversation_id=conversation_id,
-        )
-        if req.client_message_id:
-            TurnSteeringService(activity_db).bind_root_message(
+    try:
+        with activity_sessions() as activity_db:
+            turn_id = _start_or_claim_root_turn(
+                activity_db,
                 workspace_id,
                 conversation_id,
-                turn_id,
-                content=req.message.strip(),
+                message=req.message.strip(),
                 client_message_id=req.client_message_id,
             )
+    except ValueError as exc:
+        await lease.close()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     turn_execution_registry.register(workspace_id, turn_id)
     agent_context = _workspace_turn_context(
         ws,
@@ -1639,19 +1673,18 @@ async def workspace_chat_stream(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     activity_sessions = _short_session_factory(db)
-    with activity_sessions() as activity_db:
-        turn_id = TurnActivityService(activity_db).start_turn(
-            workspace_id,
-            conversation_id=conversation_id,
-        )
-        if req.client_message_id:
-            TurnSteeringService(activity_db).bind_root_message(
+    try:
+        with activity_sessions() as activity_db:
+            turn_id = _start_or_claim_root_turn(
+                activity_db,
                 workspace_id,
                 conversation_id,
-                turn_id,
-                content=req.message.strip(),
+                message=req.message.strip(),
                 client_message_id=req.client_message_id,
             )
+    except ValueError as exc:
+        await lease.close()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     turn_execution_registry.register(workspace_id, turn_id)
     agent_context = _workspace_turn_context(
         ws,

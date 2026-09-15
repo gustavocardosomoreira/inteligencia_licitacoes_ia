@@ -1376,3 +1376,51 @@ def test_turn_steering_endpoint_promotes_guidance_after_turn_is_terminal(
     assert response.json()["delivery_mode"] == "successor"
 
 
+def test_promoted_successor_claim_error_returns_conflict_and_releases_lease(
+    client, db_session
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn = WorkspaceTurn(
+        id="turn-steering-terminal-claim-error",
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        outcome_status="completed",
+        started_at=datetime.now(timezone.utc),
+        completed_at=datetime.now(timezone.utc),
+    )
+    db_session.add(turn)
+    db_session.commit()
+
+    promoted = client.post(
+        f"/api/workspace/{workspace_id}/turns/{turn.id}/steering",
+        json={
+            "message": "Inclua também manutenção.",
+            "client_message_id": "late-http-claim-error",
+        },
+    )
+    assert promoted.status_code == 200
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/chat/stream",
+        json={
+            "message": "Conteúdo diferente.",
+            "client_message_id": "late-http-claim-error",
+        },
+    )
+
+    assert response.status_code == 409
+    assert "não corresponde" in response.json()["detail"]
+    assert db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+    ).one_or_none() is None
+
+

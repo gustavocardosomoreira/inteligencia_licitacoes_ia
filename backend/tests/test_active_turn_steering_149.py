@@ -22,6 +22,7 @@ from app.db.workspace_models import (
     WorkspaceTurnSteering,
 )
 from app.domain.agent_contract import AgentEventType, AgentInputContext
+from app.services.turn_activity import serialize_turn
 from app.services.turn_control import TurnControl
 from app.services.turn_steering import TurnSteeringService
 from app.workspace_core.service import WorkspaceCoreService
@@ -121,6 +122,147 @@ def test_late_steering_is_promoted_instead_of_rejected(db_session):
     assert steering.delivery_mode == "successor"
     assert steering.promoted_at is not None
     assert db_session.query(WorkspaceChat).filter_by(client_message_id="late-message").one().delivery_state == "successor"
+
+
+def test_late_steering_reserves_durable_successor_turn_and_claims_it_after_reload(db_session):
+    workspace, conversation, turn = _seed_running_turn(db_session)
+    turn.outcome_status = "completed"
+    db_session.commit()
+
+    steering = TurnSteeringService(db_session).enqueue(
+        workspace.id,
+        conversation.id,
+        turn.id,
+        content="Inclua também o custo de manutenção.",
+        client_message_id="late-durable-successor",
+        idempotency_key="late-durable-successor",
+    )
+
+    db_session.expire_all()
+    message = (
+        db_session.query(WorkspaceChat)
+        .filter_by(client_message_id="late-durable-successor")
+        .one()
+    )
+    assert message.turn_id != turn.id
+    successor = db_session.query(WorkspaceTurn).filter_by(id=message.turn_id).one()
+    assert successor.workspace_id == workspace.id
+    assert successor.conversation_id == conversation.id
+    assert successor.outcome_status == "queued"
+    assert successor.trajectory_kind == "main"
+    assert serialize_turn(successor)["outcome_status"] == "queued"
+
+    reloaded_session = sessionmaker(bind=db_session.get_bind(), expire_on_commit=False)()
+    try:
+        claimed = TurnSteeringService(reloaded_session).claim_successor_turn(
+            workspace.id,
+            conversation.id,
+            client_message_id="late-durable-successor",
+            content="Inclua também o custo de manutenção.",
+        )
+        assert claimed is not None
+        assert claimed.id == successor.id
+        assert claimed.outcome_status == "running"
+    finally:
+        reloaded_session.close()
+
+
+def test_promoted_successor_turns_are_claimed_in_user_message_order(db_session):
+    workspace, conversation, turn = _seed_running_turn(db_session)
+    turn.outcome_status = "completed"
+    db_session.commit()
+
+    service = TurnSteeringService(db_session)
+    first = service.enqueue(
+        workspace.id,
+        conversation.id,
+        turn.id,
+        content="Primeiro considere manutenção.",
+        client_message_id="late-successor-first",
+        idempotency_key="late-successor-first",
+    )
+    second = service.enqueue(
+        workspace.id,
+        conversation.id,
+        turn.id,
+        content="Depois compare a garantia.",
+        client_message_id="late-successor-second",
+        idempotency_key="late-successor-second",
+    )
+
+    with pytest.raises(ValueError, match="anterior"):
+        service.claim_successor_turn(
+            workspace.id,
+            conversation.id,
+            client_message_id=second.client_message_id,
+            content=second.message.content,
+        )
+
+    first_turn = service.claim_successor_turn(
+        workspace.id,
+        conversation.id,
+        client_message_id=first.client_message_id,
+        content=first.message.content,
+    )
+    assert first_turn is not None
+    first_turn.outcome_status = "completed"
+    first_turn.completed_at = first_turn.started_at
+    db_session.commit()
+
+    second_turn = service.claim_successor_turn(
+        workspace.id,
+        conversation.id,
+        client_message_id=second.client_message_id,
+        content=second.message.content,
+    )
+    assert second_turn is not None
+    assert second_turn.outcome_status == "running"
+
+
+def test_claimed_running_successor_is_idempotently_recoverable_after_connection_failure(
+    db_session,
+):
+    workspace, conversation, turn = _seed_running_turn(db_session)
+    turn.outcome_status = "completed"
+    db_session.commit()
+
+    service = TurnSteeringService(db_session)
+    steering = service.enqueue(
+        workspace.id,
+        conversation.id,
+        turn.id,
+        content="Recupere este sucessor após a desconexão.",
+        client_message_id="late-connection-recovery-149",
+        idempotency_key="late-connection-recovery-149",
+    )
+    claimed = service.claim_successor_turn(
+        workspace.id,
+        conversation.id,
+        client_message_id=steering.client_message_id,
+        content=steering.message.content,
+    )
+    assert claimed is not None
+    assert claimed.outcome_status == "running"
+
+    # The stream may fail after this durable transition. A retry must reclaim
+    # the same root turn instead of creating a competing turn or losing the
+    # idempotent user message.
+    retry = service.claim_successor_turn(
+        workspace.id,
+        conversation.id,
+        client_message_id=steering.client_message_id,
+        content=steering.message.content,
+    )
+    assert retry is not None
+    assert retry.id == claimed.id
+    assert retry.outcome_status == "running"
+    assert db_session.query(WorkspaceTurn).filter_by(
+        conversation_id=conversation.id,
+        trajectory_kind="main",
+    ).count() == 2
+    assert db_session.query(WorkspaceChat).filter_by(
+        client_message_id=steering.client_message_id,
+    ).count() == 1
 
 
 def test_stale_history_save_preserves_server_owned_steering_and_delivery_state(db_session):
@@ -503,6 +645,163 @@ async def test_runtime_applies_pending_steering_before_new_tool_decision(db_sess
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "Resposta ajustada antes de executar nova ferramenta."
+        for event in events
+    )
+    db_session.expire_all()
+    applied = db_session.query(WorkspaceTurnSteering).filter_by(id=steering.id).one()
+    assert applied.status == "applied"
+    assert applied.applied_at is not None
+
+
+@pytest.mark.asyncio
+async def test_runtime_applies_pending_steering_before_new_ask_question_decision(db_session):
+    from google.antigravity import hooks as agy_hooks
+
+    workspace, conversation, turn = _seed_running_turn(
+        db_session, turn_id="turn-pre-ask-steering"
+    )
+    steering = TurnSteeringService(db_session).enqueue(
+        workspace.id,
+        conversation.id,
+        turn.id,
+        content="Não peça confirmação; use o critério já informado.",
+        client_message_id="steer-before-ask",
+        idempotency_key="steer-before-ask",
+    )
+    control = TurnControl(workspace.id, turn.id)
+    interaction_results = []
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class Conversation:
+        def __init__(self, agent):
+            self.agent = agent
+
+        def receive_steps(self):
+            async def steps():
+                if len(self.agent.chat_prompts) == 1:
+                    yield SimpleNamespace(
+                        type="TEXT_RESPONSE",
+                        status="DONE",
+                        source="MODEL",
+                        target="TARGET_USER",
+                        content="Resposta obsoleta que ainda faria a pergunta.",
+                        content_delta="",
+                        trajectory_id="main-trajectory",
+                        trajectory_kind="main",
+                        step_index=1,
+                    )
+                    return
+                yield SimpleNamespace(
+                    type="TEXT_RESPONSE",
+                    status="DONE",
+                    source="MODEL",
+                    target="TARGET_USER",
+                    content="Resposta reconsiderada com a orientação.",
+                    content_delta="",
+                    trajectory_id="main-trajectory",
+                    trajectory_kind="main",
+                    step_index=2,
+                )
+
+            return steps()
+
+        _connection = None
+
+    class Agent:
+        instances = []
+
+        def __init__(self, config):
+            self.config = config
+            self.conversation_id = "q" * 32
+            self.chat_prompts = []
+            self.conversation = Conversation(self)
+            Agent.instances.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, prompt):
+            self.chat_prompts.append(prompt)
+            if len(self.chat_prompts) == 1:
+                await control.queue_steering(
+                    steering.id,
+                    steering.sequence,
+                    "Não peça confirmação; use o critério já informado.",
+                )
+                interaction_hook = next(
+                    hook
+                    for hook in self.config.hooks
+                    if isinstance(hook, agy_hooks.OnInteractionHook)
+                )
+                interaction_results.append(
+                    await interaction_hook.run(
+                        None,
+                        agy_types.AskQuestionInteractionSpec(
+                            questions=[
+                                agy_types.AskQuestionEntry(
+                                    question="Posso seguir com este critério?",
+                                    options=[
+                                        agy_types.AskQuestionOption(id="1", text="Sim")
+                                    ],
+                                )
+                            ]
+                        ),
+                    )
+                )
+            return Response()
+
+    factory = sessionmaker(bind=db_session.get_bind(), expire_on_commit=False)
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(),
+        bridge_factory=lambda **_: Bridge(),
+        agent_factory=Agent,
+    )
+    context = AgentInputContext(
+        workspace_id=workspace.id,
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="pesquisar",
+        metadata={
+            "system_prompt": "prompt",
+            "turn_id": turn.id,
+            "conversation_id": conversation.id,
+            "steering_session_factory": factory,
+        },
+    )
+
+    events = await asyncio.wait_for(
+        _collect_events(runtime.stream_run(context, turn_control=control)),
+        timeout=1,
+    )
+
+    assert len(Agent.instances) == 1
+    assert interaction_results and interaction_results[0].cancelled is True
+    assert len(Agent.instances[0].chat_prompts) == 2
+    assert "Não peça confirmação; use o critério já informado." in (
+        Agent.instances[0].chat_prompts[1]
+    )
+    assert not any(event.event_type is AgentEventType.CHECKPOINT for event in events)
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "Resposta reconsiderada com a orientação."
         for event in events
     )
     db_session.expire_all()

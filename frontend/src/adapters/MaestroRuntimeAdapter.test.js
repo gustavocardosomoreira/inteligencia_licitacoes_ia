@@ -1698,4 +1698,405 @@ describe('MaestroRuntimeAdapter - durable active-turn steering (#149)', () => {
     expect(thread.messages.at(-1)).toMatchObject({ role: 'assistant' });
     expect(extractUserText(thread.messages.at(-1).content)).toBe('Resposta sucessora.');
   });
+
+  it('resumes a durable queued successor from hydrated history after reload', async () => {
+    const queuedTurn = {
+      id: 'turn-successor-queued-149',
+      workspace_id: 'ws-steering',
+      conversation_id: null,
+      outcome_status: 'queued',
+    };
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-steering' },
+      conversationsLoadedForWorkspace: 'ws-steering',
+      showThinking: false,
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+    });
+
+    const terminalChunk = new TextEncoder().encode(
+      'event: message\r\ndata: {"turn_id":"turn-successor-queued-149","text":"Resposta retomada.","complete":true}\r\n\r\n'
+      + 'event: pipeline_step\r\ndata: {"turn_id":"turn-successor-queued-149","step":"agent_run","status":"completed"}\r\n\r\n'
+    );
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/chat' && !options.method) {
+        return {
+          ok: true,
+          json: async () => ({
+            messages: [{
+              id: 149,
+              role: 'user',
+              content: 'Inclua também manutenção.',
+              turn_id: queuedTurn.id,
+              client_message_id: 'late-reload-149',
+              delivery_state: 'successor',
+            }],
+          }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return {
+          ok: true,
+          json: async () => ({ activity: [], turns: [queuedTurn] }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: terminalChunk })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat' && options.method === 'PUT') {
+        return { ok: true, status: 200 };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-steering',
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => {
+      const rootWrite = global.fetch.mock.calls.find(([url, options = {}]) => (
+        String(url).endsWith('/chat/stream') && options.method === 'POST'
+      ));
+      expect(rootWrite).toBeTruthy();
+      const rootBody = JSON.parse(rootWrite[1].body);
+      expect(rootBody.message).toBe('Inclua também manutenção.');
+      expect(rootBody.client_message_id).toBe('late-reload-149');
+    });
+  });
+
+  it('recovers a claimed running successor after transient failures outlast the immediate retry batch', async () => {
+    const successorTurns = [
+      {
+        id: 'turn-successor-running-149',
+        workspace_id: 'ws-steering',
+        conversation_id: null,
+        outcome_status: 'running',
+      },
+      {
+        id: 'turn-successor-later-149',
+        workspace_id: 'ws-steering',
+        conversation_id: null,
+        outcome_status: 'queued',
+      },
+    ];
+    const claimedTurn = {
+      id: 'turn-successor-running-149',
+      workspace_id: 'ws-steering',
+      conversation_id: null,
+      outcome_status: 'running',
+    };
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-steering' },
+      conversationsLoadedForWorkspace: 'ws-steering',
+      showThinking: false,
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default', title: 'Conversa Principal', createdAt: Date.now(),
+        messages: [], thoughts: [], activity: [], turns: [], sdkConversationId: null,
+      }],
+    });
+    let streamAttempts = 0;
+    const streamedClientIds = [];
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/chat' && !options.method) {
+        return {
+          ok: true,
+          json: async () => ({
+            messages: [{
+              id: 150,
+              role: 'user',
+              content: 'Recupere este sucessor após a desconexão.',
+              turn_id: claimedTurn.id,
+              client_message_id: 'late-retry-149',
+              delivery_state: 'successor',
+            },
+            {
+              id: 151,
+              role: 'user',
+              content: 'Depois processe a orientação seguinte.',
+              turn_id: successorTurns[1].id,
+              client_message_id: 'late-later-149',
+              delivery_state: 'successor',
+            },
+          ],
+          }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: successorTurns }) };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
+        streamAttempts += 1;
+        const body = JSON.parse(options.body);
+        streamedClientIds.push(body.client_message_id);
+        if (streamAttempts <= 3) return { ok: false, status: 503 };
+        const turnId = body.client_message_id === 'late-retry-149'
+          ? claimedTurn.id
+          : successorTurns[1].id;
+        const terminalChunk = new TextEncoder().encode(
+          `event: message\r\ndata: {"turn_id":"${turnId}","text":"Resposta recuperada.","complete":true}\r\n\r\n`
+          + `event: pipeline_step\r\ndata: {"turn_id":"${turnId}","step":"agent_run","status":"completed"}\r\n\r\n`
+        );
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: terminalChunk })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat' && options.method === 'PUT') {
+        return { ok: true, status: 200 };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-steering',
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(streamAttempts).toBe(5), { timeout: 4000 });
+    expect(streamedClientIds).toEqual([
+      'late-retry-149',
+      'late-retry-149',
+      'late-retry-149',
+      'late-retry-149',
+      'late-later-149',
+    ]);
+    await waitFor(() => {
+      const thread = useWorkspaceStore.getState().threads[0];
+      expect(thread.messages.filter((message) => message.id === 'late-retry-149')).toHaveLength(1);
+      expect(thread.messages.some((message) => (
+        message.role === 'assistant' && extractUserText(message.content) === 'Resposta recuperada.'
+      ))).toBe(true);
+    });
+  });
+
+  it('resumes multiple hydrated successors in durable user-message order', async () => {
+    const queuedTurns = ['turn-successor-first-149', 'turn-successor-second-149'].map((id) => ({
+      id,
+      workspace_id: 'ws-steering',
+      conversation_id: null,
+      outcome_status: 'queued',
+    }));
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-steering' },
+      conversationsLoadedForWorkspace: 'ws-steering',
+      showThinking: false,
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default', title: 'Conversa Principal', createdAt: Date.now(),
+        messages: [], thoughts: [], activity: [], turns: [], sdkConversationId: null,
+      }],
+    });
+    const streamedClientIds = [];
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/chat' && !options.method) {
+        return {
+          ok: true,
+          json: async () => ({
+            messages: [
+              {
+                id: 151, role: 'user', content: 'Primeira orientação.',
+                turn_id: queuedTurns[0].id, client_message_id: 'late-first-149',
+                delivery_state: 'successor',
+              },
+              {
+                id: 152, role: 'user', content: 'Segunda orientação.',
+                turn_id: queuedTurns[1].id, client_message_id: 'late-second-149',
+                delivery_state: 'successor',
+              },
+            ],
+          }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: queuedTurns }) };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
+        const body = JSON.parse(options.body);
+        streamedClientIds.push(body.client_message_id);
+        const turnId = body.client_message_id === 'late-first-149'
+          ? queuedTurns[0].id
+          : queuedTurns[1].id;
+        const chunk = new TextEncoder().encode(
+          `event: message\r\ndata: {"turn_id":"${turnId}","text":"ok","complete":true}\r\n\r\n`
+          + `event: pipeline_step\r\ndata: {"turn_id":"${turnId}","step":"agent_run","status":"completed"}\r\n\r\n`
+        );
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: chunk })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat' && options.method === 'PUT') {
+        return { ok: true, status: 200 };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-steering',
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(streamedClientIds).toEqual(['late-first-149', 'late-second-149']));
+  });
+
+  it('keeps the persisted successor user message visible when resume still conflicts', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-steering' },
+      conversationsLoadedForWorkspace: 'ws-steering',
+      showThinking: false,
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: [{
+          id: 'late-conflict-149',
+          role: 'user',
+          status: { type: 'complete' },
+          content: [{ type: 'text', text: 'Orientação persistida.' }],
+          turn_id: 'turn-successor-conflict-149',
+          metadata: { custom: {
+            client_message_id: 'late-conflict-149',
+            turn_id: 'turn-successor-conflict-149',
+            delivery_state: 'successor',
+          } },
+        }],
+        thoughts: [], activity: [], turns: [], sdkConversationId: null,
+      }],
+    });
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: [] }) };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
+        return { ok: false, status: 409 };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-steering',
+      apiBase: 'http://test-api',
+    }));
+
+    await act(async () => {
+      await result.current.onNewMessage('Orientação persistida.', {
+        resumeSuccessor: true,
+        clientMessageId: 'late-conflict-149',
+        turnId: 'turn-successor-conflict-149',
+      });
+    });
+
+    const thread = useWorkspaceStore.getState().threads[0];
+    expect(thread.messages.some((message) => message.id === 'late-conflict-149')).toBe(true);
+  });
+
+  it('does not skip a stalled first successor to start a later one', async () => {
+    const successorTurns = [
+      {
+        id: 'turn-successor-stalled-149',
+        workspace_id: 'ws-steering',
+        conversation_id: null,
+        outcome_status: 'running',
+      },
+      {
+        id: 'turn-successor-blocked-149',
+        workspace_id: 'ws-steering',
+        conversation_id: null,
+        outcome_status: 'queued',
+      },
+    ];
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-steering' },
+      conversationsLoadedForWorkspace: 'ws-steering',
+      showThinking: false,
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default', title: 'Conversa Principal', createdAt: Date.now(),
+        messages: [
+          {
+            id: 'late-stalled-149', role: 'user', status: { type: 'complete' },
+            content: [{ type: 'text', text: 'Primeiro sucessor.' }],
+            turn_id: successorTurns[0].id,
+            metadata: { custom: {
+              client_message_id: 'late-stalled-149',
+              turn_id: successorTurns[0].id,
+              delivery_state: 'successor',
+            } },
+          },
+          {
+            id: 'late-blocked-149', role: 'user', status: { type: 'complete' },
+            content: [{ type: 'text', text: 'Sucessor posterior.' }],
+            turn_id: successorTurns[1].id,
+            metadata: { custom: {
+              client_message_id: 'late-blocked-149',
+              turn_id: successorTurns[1].id,
+              delivery_state: 'successor',
+            } },
+          },
+        ],
+        thoughts: [], activity: [], turns: [], sdkConversationId: null,
+      }],
+    });
+    let streamAttempts = 0;
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        return { ok: true, json: async () => ({ activity: [], turns: successorTurns }) };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
+        streamAttempts += 1;
+        return { ok: false, status: 409 };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-steering',
+      apiBase: 'http://test-api',
+    }));
+
+    await waitFor(() => expect(streamAttempts).toBe(3));
+    expect(global.fetch.mock.calls.filter(([url, options = {}]) => (
+      String(url).endsWith('/chat/stream') && options.method === 'POST'
+    )).map(([, options]) => JSON.parse(options.body).client_message_id)).toEqual([
+      'late-stalled-149',
+      'late-stalled-149',
+      'late-stalled-149',
+    ]);
+  });
 });

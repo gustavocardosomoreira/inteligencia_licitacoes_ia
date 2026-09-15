@@ -1500,6 +1500,16 @@ class WorkspaceAgentRuntime:
 
                 async def handle_turn_interaction(interaction_spec):
                     assert turn_control is not None
+                    if await turn_control.has_pending_steering():
+                        # ASK_QUESTION is itself a new model decision. If user
+                        # guidance arrived first, do not expose the stale
+                        # question as a blocking checkpoint. Keep the steering
+                        # queued so the next safe stream/tool boundary feeds it
+                        # back into the same root turn in order.
+                        return agy_types.QuestionHookResult(
+                            responses=[],
+                            cancelled=True,
+                        )
                     return await turn_control.handle_interaction(interaction_spec)
 
                 def make_agent_config(

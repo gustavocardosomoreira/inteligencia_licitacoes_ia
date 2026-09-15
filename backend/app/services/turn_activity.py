@@ -804,6 +804,7 @@ def serialize_turn(turn: WorkspaceTurn) -> dict[str, Any]:
         turn.outcome_status
         if isinstance(turn.outcome_status, str)
         and turn.outcome_status in {
+            "queued",
             "running",
             "completed",
             "failed",
