@@ -897,20 +897,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
   const handleSendMessage = async (submittedText) => {
     const userText = typeof submittedText === 'string' ? submittedText.trim() : '';
-    if (!userText || isRunning || analysisStatus === 'analisando') return;
-
-    if (analysisStatus === 'checkpoint') {
-      if (checkpointData?.checkpoint_id && typeof resumeCheckpoint === 'function') {
-        await resumeCheckpoint(checkpointData.checkpoint_id, userText);
-      } else {
-        respondCheckpoint({
-          acao: 'expandir',
-          mensagem_livre: userText
-        });
-      }
-      setIsQuestionModalOpen(false);
-      return;
-    }
+    if (!userText) return;
 
     await onNewMessage(userText);
   };
@@ -1449,7 +1436,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         <ChatComposer
           handleSendMessage={handleSendMessage}
           isRunning={isRunning}
-          analysisStatus={analysisStatus}
           draftRef={draftRef}
         />
       </div>

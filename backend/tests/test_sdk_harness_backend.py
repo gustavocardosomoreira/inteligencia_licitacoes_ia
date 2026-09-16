@@ -119,3 +119,29 @@ def test_workspace_conversation_lease_can_be_renewed_by_owner(db_session):
         "other-turn",
         conversation_id=conversation.id,
     )
+
+
+def test_workspace_conversation_lease_cannot_be_renewed_after_expiry(db_session):
+    ws = Workspace(descricao_necessidade="Teste renewal expiry", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+    service = WorkspaceCoreService()
+    conversation = service.ensure_default_conversation(db_session, ws.id)
+    db_session.commit()
+
+    assert service.acquire_conversation_lease(
+        db_session, ws.id, "turn-expired-renew", conversation.id
+    )
+    lease = db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=ws.id,
+        conversation_id=conversation.id,
+    ).one()
+    lease.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db_session.commit()
+
+    assert not service.renew_conversation_lease(
+        db_session,
+        ws.id,
+        "turn-expired-renew",
+        conversation_id=conversation.id,
+    )

@@ -33,6 +33,7 @@ from app.workspace_core import (
     WorkspaceLifecycleCases,
     WorkspaceCoreService,
 )
+from tests.conversation_fakes import AllowConversationDeletionRetention
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.pool import StaticPool
@@ -765,7 +766,11 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
         policy,
         ReferentialRevisionService(decisions),
     )
-    conversation_cases = ConversationCases(service, policy)
+    conversation_cases = ConversationCases(
+        service,
+        policy,
+        AllowConversationDeletionRetention(),
+    )
     request = Request(
         {
             "type": "http",
@@ -937,6 +942,45 @@ def test_workspace_chat_stream_rejects_a_concurrent_default_conversation(client,
 
     assert response.status_code == 409
     assert response.json() == {"detail": "Já existe um turno ativo nesta conversa."}
+
+
+def test_workspace_chat_reclaims_terminal_turn_lease_for_successor(client, db_session):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    conversation = WorkspaceCoreService().ensure_default_conversation(db_session, workspace_id)
+    terminal_turn = WorkspaceTurn(
+        id="terminal-turn-awaiting-lease-release",
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        outcome_status="completed",
+    )
+    db_session.add_all([
+        terminal_turn,
+        WorkspaceConversationLease(
+            workspace_id=workspace_id,
+            conversation_id=conversation.id,
+            lease_token=terminal_turn.id,
+            acquired_at=datetime.now(timezone.utc),
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        ),
+    ])
+    db_session.commit()
+
+    async def agy_stream(_context, *, db, execution_context=None):
+        yield AgentEvent(AgentEventType.MESSAGE, {"text": "Sucessor concluído"})
+
+    with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
+        agent_service.return_value.stream_run = agy_stream
+        response = client.post(
+            f"/api/workspace/{workspace_id}/chat",
+            json={"message": "Continue no turno sucessor."},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"response": "Sucessor concluído"}
 
 
 def test_workspace_chat_allows_a_different_conversation_while_first_is_active(client, db_session):
@@ -1194,5 +1238,141 @@ def test_turn_input_endpoint_answers_the_live_generic_interaction(client, db_ses
         freeform_response=None,
     )
     turn_execution_registry.unregister(turn.id)
+
+
+def test_turn_steering_endpoint_queues_on_live_control_without_second_root_or_lease(
+    client, db_session
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn_id = TurnActivityService(db_session).start_turn(
+        workspace_id, conversation_id=conversation.id
+    )
+    db_session.add(WorkspaceConversationLease(
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        lease_token=turn_id,
+        acquired_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    ))
+    db_session.commit()
+    control = turn_execution_registry.register(workspace_id, turn_id)
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/turns/{turn_id}/steering",
+        json={
+            "message": "Priorize prazo de entrega.",
+            "client_message_id": "steer-live-http",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "pending"
+    assert response.json()["delivery_mode"] == "queued"
+    assert asyncio.run(control.has_pending_steering()) is True
+    assert db_session.query(WorkspaceTurn).filter_by(
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+    ).count() == 1
+    leases = db_session.query(WorkspaceConversationLease).filter_by(
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+    ).all()
+    assert len(leases) == 1
+    assert leases[0].lease_token == turn_id
+    turn_execution_registry.unregister(turn_id)
+
+
+def test_turn_steering_endpoint_routes_checkpoint_reply_through_existing_hitl_path(
+    client, db_session
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn = WorkspaceTurn(
+        id="turn-steering-hitl",
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        outcome_status="awaiting_input",
+        started_at=datetime.now(timezone.utc),
+    )
+    db_session.add(turn)
+    db_session.commit()
+    control = turn_execution_registry.register(workspace_id, turn.id)
+    control.answer = AsyncMock(return_value=True)
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/turns/{turn.id}/steering",
+        json={
+            "message": "Continuar com a alternativa 1.",
+            "client_message_id": "hitl-reply",
+            "checkpoint_id": "input-live",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "turn_id": turn.id,
+        "status": "accepted",
+        "delivery_mode": "hitl",
+        "checkpoint_id": "input-live",
+    }
+    control.answer.assert_awaited_once_with(
+        "input-live",
+        "Continuar com a alternativa 1.",
+        selected_option_ids=None,
+        freeform_response="Continuar com a alternativa 1.",
+    )
+    assert asyncio.run(control.has_pending_steering()) is False
+    turn_execution_registry.unregister(turn.id)
+
+
+def test_turn_steering_endpoint_promotes_guidance_after_turn_is_terminal(
+    client, db_session
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn = WorkspaceTurn(
+        id="turn-steering-terminal",
+        workspace_id=workspace_id,
+        conversation_id=conversation.id,
+        outcome_status="completed",
+        started_at=datetime.now(timezone.utc),
+        completed_at=datetime.now(timezone.utc),
+    )
+    db_session.add(turn)
+    db_session.commit()
+
+    response = client.post(
+        f"/api/workspace/{workspace_id}/turns/{turn.id}/steering",
+        json={
+            "message": "Inclua também manutenção.",
+            "client_message_id": "late-http-steering",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "promoted"
+    assert response.json()["delivery_mode"] == "successor"
 
 

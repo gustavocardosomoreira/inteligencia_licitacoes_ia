@@ -87,12 +87,21 @@ export function extractReasoningText(content) {
 
 export function serializeWorkspaceChatMessage(message) {
   const turnId = message.turn_id || message.metadata?.custom?.turn_id || null;
+  const clientMessageId = message.metadata?.custom?.client_message_id || null;
+  const deliveryState = message.metadata?.custom?.delivery_state || null;
   return {
     role: message.role,
     content: extractUserText(message.content),
     reasoning: message.role === 'assistant' ? extractReasoningText(message.content) : null,
     turn_id: turnId,
+    ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
+    ...(deliveryState ? { delivery_state: deliveryState } : {}),
   };
+}
+
+export function createClientMessageId() {
+  const randomId = globalThis.crypto?.randomUUID?.();
+  return randomId ? `user-${randomId}` : `user-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 /**
@@ -166,19 +175,26 @@ export function hydrateWorkspaceChatMessage(item, index) {
     : textParts;
 
   const turnId = safeActivityIdentifier(item.turn_id, 200);
+  const clientMessageId = safeActivityIdentifier(item.client_message_id, 160);
+  const deliveryState = safeActivityIdentifier(item.delivery_state, 40);
+  const custom = {
+    ...(turnId ? { turn_id: turnId } : {}),
+    ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
+    ...(deliveryState ? { delivery_state: deliveryState } : {}),
+  };
   return {
-    id: String(item.id || `msg-${index}-${Date.now()}`),
+    id: clientMessageId || String(item.id || `msg-${index}-${Date.now()}`),
     role: item.role,
     status: { type: 'complete' },
     content,
     ...(turnId ? { turn_id: turnId } : {}),
     metadata: item.role === 'user'
-      ? { custom: turnId ? { turn_id: turnId } : {} }
+      ? { custom }
       : {
           unstable_state: null,
           unstable_annotations: [],
           unstable_data: [],
-          custom: turnId ? { turn_id: turnId } : {},
+          custom,
           steps: [],
         },
   };
@@ -209,6 +225,7 @@ const SAFE_ACTIVITY_TYPES = new Set([
   'artifact',
   'message',
   'error',
+  'steering',
 ]);
 
 const SAFE_TURN_STATUSES = new Set([
@@ -231,6 +248,8 @@ function safeActivityMetadata(metadata) {
   const safe = {};
   const checkpointId = safeActivityIdentifier(metadata.checkpoint_id, 200);
   if (checkpointId) safe.checkpoint_id = checkpointId;
+  const steeringId = safeActivityIdentifier(metadata.steering_id, 160);
+  if (steeringId) safe.steering_id = steeringId;
   if (Array.isArray(metadata.options)) {
     const options = metadata.options.slice(0, 20).map((option) => {
       if (typeof option === 'string') {
@@ -277,6 +296,11 @@ function safeActivitySummary(eventType, status, metadata, suppliedSummary) {
   }
   if (eventType === 'error') return 'A execução encontrou um erro.';
   if (eventType === 'artifact') return 'Um resultado estruturado está disponível.';
+  if (eventType === 'steering') {
+    if (status === 'applied') return 'Orientação aplicada.';
+    if (status === 'successor') return 'Orientação reservada para o próximo turno.';
+    return 'Orientação recebida.';
+  }
   return 'Resposta atualizada.';
 }
 
@@ -385,6 +409,7 @@ export function projectLiveTurnActivity(eventType, data = {}, index = 0) {
     pipeline_step: 'progress',
     checkpoint: 'checkpoint',
     artifact: 'artifact',
+    steering: 'steering',
     message: 'message',
     error: 'error',
     erro: 'error',
@@ -413,6 +438,7 @@ export function projectLiveTurnActivity(eventType, data = {}, index = 0) {
     metadata: {
       tool_name: data.tool_name || data.name || data.tool,
       checkpoint_id: data.checkpoint_id,
+      steering_id: data.steering_id,
       options: data.opcoes || data.options,
       step: data.step,
       status: data.status,
@@ -1452,6 +1478,18 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         initialStoreState.threads,
         streamThreadId,
       );
+      const storeMatchesWorkspace = (
+        (!initialStoreState.currentWorkspace?.id
+          || initialStoreState.currentWorkspace.id === streamWorkspaceId)
+        && (!initialStoreState.conversationsLoadedForWorkspace
+          || initialStoreState.conversationsLoadedForWorkspace === streamWorkspaceId)
+      );
+      const streamOwnedTurnId = activeStreamThreadIdRef.current === streamThreadId
+        ? activeStreamTurnIdRef.current
+        : null;
+      const liveTurnId = storeMatchesWorkspace
+        ? (findLiveTurnId(initialStoreState.threads, streamThreadId) || streamOwnedTurnId)
+        : null;
       const isStreamWorkspaceVisible = () => {
         const state = useWorkspaceStore.getState();
         if (state.currentWorkspace?.id && state.currentWorkspace.id !== streamWorkspaceId) return false;
@@ -1462,18 +1500,89 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         return true;
       };
 
+      const clientMessageId = createClientMessageId();
       const userMsg = {
-        id: `user-${Date.now()}`,
+        id: clientMessageId,
         role: 'user',
         status: { type: 'complete' },
         content: [{ type: 'text', text }],
-        metadata: { custom: {} }
+        ...(liveTurnId ? { turn_id: liveTurnId } : {}),
+        metadata: {
+          custom: {
+            client_message_id: clientMessageId,
+            ...(liveTurnId ? { turn_id: liveTurnId, delivery_state: 'pending' } : {}),
+          },
+        },
       };
+
+      let promotedSuccessor = false;
+      if (liveTurnId) {
+        updateThreadMessages(streamThreadId, (prev) => [...prev, userMsg]);
+        try {
+          const steeringResponse = await fetch(
+            `${apiBase}/workspace/${streamWorkspaceId}/turns/${liveTurnId}/steering`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                message: text,
+                client_message_id: clientMessageId,
+                idempotency_key: clientMessageId,
+              }),
+            },
+          );
+          if (!steeringResponse.ok) {
+            throw new Error(`Steering error HTTP ${steeringResponse.status}`);
+          }
+          const steering = await steeringResponse.json();
+          const deliveryState = steering.delivery_mode === 'successor' || steering.status === 'promoted'
+            ? 'successor'
+            : steering.status === 'applied'
+              ? 'applied'
+              : 'pending';
+          updateThreadMessages(streamThreadId, (prev) => prev.map((message) => (
+            message.id === clientMessageId
+              ? {
+                  ...message,
+                  metadata: {
+                    ...(message.metadata || {}),
+                    custom: {
+                      ...(message.metadata?.custom || {}),
+                      delivery_state: deliveryState,
+                    },
+                  },
+                }
+              : message
+          )));
+          if (steering.id && isStreamWorkspaceVisible()) {
+            appendLiveActivity(streamThreadId, 'steering', {
+              turn_id: liveTurnId,
+              steering_id: steering.id,
+              status: deliveryState === 'successor'
+                ? 'successor'
+                : deliveryState === 'applied' ? 'applied' : 'received',
+            }, (initialThread?.activity || []).length);
+          }
+          if (deliveryState !== 'successor') return steering;
+          promotedSuccessor = true;
+        } catch (err) {
+          console.error('Erro ao enviar orientação ao turno ativo:', err);
+          if (isStreamWorkspaceVisible()) {
+            setSendError(err.message || 'Não foi possível enviar a orientação ao turno ativo.');
+          }
+          return null;
+        }
+      }
 
       // Deep-analysis requests remain ordinary Maestro conversation turns.
       // The main AGY agent owns child trajectory launch; sending them through
       // the legacy top-level deep endpoint discards the focused prompt and
       // associates activity with the wrong durable conversation.
+      if (promotedSuccessor) {
+        for (let attempt = 0; attempt < 20 && regularStreamsRef.current.has(streamWorkspaceId); attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
       const abortController = new AbortController();
       const ownsStreamLifecycle = !regularStreamsRef.current.has(streamWorkspaceId);
       if (isStreamWorkspaceVisible()) setIsRunning(true);
@@ -1491,7 +1600,18 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
         : [WELCOME_MESSAGE];
       let streamMessages = [
         ...baseMessages,
-        userMsg,
+        ...(!liveTurnId ? [userMsg] : [
+          {
+            ...userMsg,
+            metadata: {
+              ...(userMsg.metadata || {}),
+              custom: {
+                ...(userMsg.metadata?.custom || {}),
+                delivery_state: 'successor',
+              },
+            },
+          },
+        ]),
         {
           id: assistantMsgId,
           role: 'assistant',
@@ -1579,7 +1699,10 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
       // Use streaming endpoint with ReadableStream
       try {
-        const response = await fetch(`${apiBase}/workspace/${streamWorkspaceId}/chat/stream`, {
+        let response;
+        let successorAttempts = 0;
+        for (;;) {
+          response = await fetch(`${apiBase}/workspace/${streamWorkspaceId}/chat/stream`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -1588,12 +1711,17 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
             body: JSON.stringify({
               message: text,
               show_reasoning: showReasoning,
+              client_message_id: clientMessageId,
               ...(durableConversationId ? { conversation_id: durableConversationId } : {}),
             }),
             signal: abortController.signal,
           });
+          if (!(promotedSuccessor && response.status === 409 && successorAttempts < 8)) break;
+          successorAttempts += 1;
+          await new Promise((resolve) => setTimeout(resolve, 75));
+        }
 
-          if (!response.ok && response.status === 409) {
+        if (!response.ok && response.status === 409) {
             rejectedConcurrentTurn = true;
             updateStreamMessages((prev) =>
               prev.filter((msg) => msg.id !== userMsg.id && msg.id !== assistantMsgId)

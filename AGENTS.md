@@ -23,6 +23,15 @@
 - Do not split a single efficient command merely because it processes multiple inputs.
 - If the executor rejects a compound command, immediately retry using simple independent calls.
 
+## Subagent communication and completion
+
+- When a subagent uses ChatGPT Web - High, ChatGPT Web - Medium, or ChatGPT Web - Instant, never interrupt its active turn. Do not send direct messages while it is running. If additional guidance is needed, queue the message for delivery after the current turn completes, or wait for the subagent to finish before sending anything. These models can be slow; elapsed time alone is not a reason to interrupt them.
+- Never interrupt a subagent with `send_input`. If additional input is necessary, send it only as a queued message (`interrupt=false` or omitted) so it is delivered after the current turn completes.
+- Treat a delivered final/completed subagent message or status as authoritative evidence that the turn finished. Once that final result has been received, do not call `wait_agent` again to decide whether the agent is still working.
+- An empty or timed-out `wait_agent` result means only that no new final status was returned during that polling interval. It must never override a final/completed result that was already delivered earlier in the conversation.
+- Call `wait_agent` only when no final result has been delivered and the next local step is actually blocked on that subagent. Do not poll repeatedly while useful non-overlapping work remains.
+- After consuming a completed reviewer result, close the subagent if no further work is needed. Do not message or poll a completed reviewer merely to verify that it finished.
+
 ## Domain continuity
 
 - Before product or domain design involving procurement practice, Pesquisa de Preços, Benchmarking, CATMAT/CATSER, statistical analysis, or Maestro behavior, read `CONTEXT.md`, the accepted ADRs, and `docs/roadmap/procurement_product_notebook.md`.

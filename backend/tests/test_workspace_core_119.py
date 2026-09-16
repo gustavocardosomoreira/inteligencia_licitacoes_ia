@@ -28,6 +28,7 @@ from app.workspace_core import (
     WorkspaceLifecycleCases,
     WorkspaceCoreService,
 )
+from tests.conversation_fakes import AllowConversationDeletionRetention
 
 
 @pytest.fixture()
@@ -76,7 +77,7 @@ def _cases():
         service,
         WorkspaceLifecycleCases(service, policy, referentials),
         CandidateDecisionCases(decisions, policy, referentials),
-        ConversationCases(service, policy),
+        ConversationCases(service, policy, AllowConversationDeletionRetention()),
         ResearchCohortCases(decisions, policy),
         FrozenReportCases(decisions, policy, referentials),
         referentials,

@@ -718,6 +718,41 @@ class WorkspaceCoreService:
             .first()
         )
 
+    def _conversation_for_update(
+        self,
+        db: Session,
+        workspace_id: str,
+        conversation_id: Optional[str],
+        *,
+        create_default: bool = False,
+    ) -> Optional[WorkspaceConversation]:
+        """Lock the durable conversation row used to serialize lease/delete races."""
+        if conversation_id == "default":
+            conversation_id = None
+        if conversation_id is None:
+            if create_default:
+                conversation = self.ensure_default_conversation(db, workspace_id)
+                if conversation is None:
+                    return None
+                conversation_id = conversation.id
+            else:
+                return (
+                    db.query(WorkspaceConversation)
+                    .filter_by(workspace_id=workspace_id)
+                    .order_by(
+                        WorkspaceConversation.created_at.asc(),
+                        WorkspaceConversation.id.asc(),
+                    )
+                    .with_for_update()
+                    .first()
+                )
+        return (
+            db.query(WorkspaceConversation)
+            .filter_by(workspace_id=workspace_id, id=conversation_id)
+            .with_for_update()
+            .first()
+        )
+
     def agent_runtime_binding(
         self,
         db: Session,
@@ -843,12 +878,12 @@ class WorkspaceCoreService:
         ttl_seconds: int = 300,
     ) -> bool:
         """Atomically reserve one scoped conversation for an active turn."""
-        if conversation_id is None:
-            conversation = self.ensure_default_conversation(db, workspace_id)
-        else:
-            conversation = self.get_conversation(
-                db, workspace_id, conversation_id, create_default=False
-            )
+        conversation = self._conversation_for_update(
+            db,
+            workspace_id,
+            conversation_id,
+            create_default=conversation_id is None,
+        )
         if conversation is None:
             db.rollback()
             return False
@@ -869,8 +904,22 @@ class WorkspaceCoreService:
             if existing_expiry.tzinfo is None:
                 existing_expiry = existing_expiry.replace(tzinfo=timezone.utc)
             if existing_expiry > now and lease.lease_token != lease_token:
-                db.rollback()
-                return False
+                leased_turn = (
+                    db.query(WorkspaceTurn)
+                    .filter_by(
+                        id=lease.lease_token,
+                        workspace_id=workspace_id,
+                        conversation_id=conversation_id,
+                    )
+                    .one_or_none()
+                )
+                if leased_turn is None or leased_turn.outcome_status in {
+                    "running",
+                    "awaiting_input",
+                    "waiting_for_input",
+                }:
+                    db.rollback()
+                    return False
             lease.lease_token = lease_token
             lease.acquired_at = now
             lease.expires_at = expires_at
@@ -915,16 +964,46 @@ class WorkspaceCoreService:
         ttl_seconds: int = 300,
         conversation_id: Optional[str] = None,
     ) -> bool:
-        query = db.query(WorkspaceConversationLease).filter_by(
+        lookup = db.query(WorkspaceConversationLease).filter_by(
             workspace_id=workspace_id,
             lease_token=lease_token,
         )
         if conversation_id is not None:
-            query = query.filter_by(conversation_id=conversation_id)
-        lease = query.first()
-        if lease is None:
+            lookup = lookup.filter_by(conversation_id=conversation_id)
+        candidate = lookup.first()
+        if candidate is None:
             return False
-        lease.expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+        conversation_id = candidate.conversation_id
+        conversation = self._conversation_for_update(
+            db,
+            workspace_id,
+            conversation_id,
+            create_default=False,
+        )
+        if conversation is None:
+            db.rollback()
+            return False
+        lease = (
+            db.query(WorkspaceConversationLease)
+            .filter_by(
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                lease_token=lease_token,
+            )
+            .with_for_update()
+            .first()
+        )
+        if lease is None:
+            db.rollback()
+            return False
+        now = datetime.now(timezone.utc)
+        expires_at = lease.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= now:
+            db.rollback()
+            return False
+        lease.expires_at = now + timedelta(seconds=ttl_seconds)
         db.commit()
         return True
 
@@ -1135,16 +1214,27 @@ class WorkspaceCoreService:
                 exc,
             )
 
-    def delete_conversation(
+    def prepare_conversation_deletion(
         self, db: Session, workspace_id: str, conversation_id: str
-    ) -> Optional[Dict[str, Any]]:
-        conversation = self.get_conversation(
-            db, workspace_id, conversation_id, create_default=False
+    ) -> Optional[WorkspaceConversation]:
+        conversation = self._conversation_for_update(
+            db,
+            workspace_id,
+            conversation_id,
+            create_default=False,
         )
         if conversation is None:
             return None
         if self._conversation_lease_is_active(db, workspace_id, conversation):
             raise ValueError("Não é possível excluir uma conversa com turno ativo.")
+        return conversation
+
+    def delete_conversation(
+        self, db: Session, workspace_id: str, conversation_id: str
+    ) -> Optional[Dict[str, Any]]:
+        conversation = self.prepare_conversation_deletion(db, workspace_id, conversation_id)
+        if conversation is None:
+            return None
         deleted_id = conversation.id
         deleted_storage_path = conversation.sdk_storage_path
         conversations = (
@@ -1227,8 +1317,22 @@ class WorkspaceCoreService:
             default = self.get_conversation(db, workspace_id)
             if default is not None and conversation.id == default.id:
                 workspace.sdk_conversation_id = sdk_conversation_id
-        db.query(WorkspaceChat).filter_by(
-            workspace_id=workspace_id, conversation_id=conversation.id
+        # Server-owned user messages (active-turn steering and new root sends)
+        # have a durable client identity. Preserve and reconcile those rows so
+        # a late whole-history PUT cannot erase a message accepted earlier by
+        # the steering endpoint.
+        existing_identified = {
+            row.client_message_id: row
+            for row in db.query(WorkspaceChat).filter(
+                WorkspaceChat.workspace_id == workspace_id,
+                WorkspaceChat.conversation_id == conversation.id,
+                WorkspaceChat.client_message_id.is_not(None),
+            ).all()
+        }
+        db.query(WorkspaceChat).filter(
+            WorkspaceChat.workspace_id == workspace_id,
+            WorkspaceChat.conversation_id == conversation.id,
+            WorkspaceChat.client_message_id.is_(None),
         ).delete(synchronize_session="fetch")
         new_chats: list[WorkspaceChat] = []
         for message in messages:
@@ -1239,19 +1343,28 @@ class WorkspaceCoreService:
                     item, name, default
                 )
             role = getter("role")
-            chat = WorkspaceChat(
-                workspace_id=workspace_id,
-                conversation_id=conversation.id,
-                candidate_id=getter("candidate_id"),
-                turn_id=getter("turn_id"),
-                role=role,
-                content=getter("content"),
-                reasoning=getter("reasoning") if role == "assistant" else None,
-            )
-            db.add(chat)
+            client_message_id = getter("client_message_id")
+            chat = existing_identified.get(client_message_id) if client_message_id else None
+            if chat is None:
+                chat = WorkspaceChat(
+                    workspace_id=workspace_id,
+                    conversation_id=conversation.id,
+                    client_message_id=client_message_id,
+                )
+                db.add(chat)
+            chat.candidate_id = getter("candidate_id")
+            chat.turn_id = getter("turn_id") or chat.turn_id
+            chat.role = role
+            chat.content = getter("content")
+            chat.reasoning = getter("reasoning") if role == "assistant" else None
+            incoming_delivery = getter("delivery_state")
+            # Delivery state for a server-owned steering message is monotonic.
+            # A stale browser snapshot may still say ``pending`` after the
+            # runtime has already applied/promoted the message; never let that
+            # transitional PUT regress the authoritative server state.
+            if chat.delivery_state is None:
+                chat.delivery_state = incoming_delivery
             new_chats.append(chat)
         db.commit()
-        for chat in new_chats:
-            db.refresh(chat)
         db.refresh(workspace)
-        return new_chats
+        return self.get_workspace_chat_history(db, workspace_id, conversation.id)

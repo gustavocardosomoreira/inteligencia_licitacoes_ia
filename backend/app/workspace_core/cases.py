@@ -17,6 +17,7 @@ from app.services.candidate_decision_service import CandidateDecisionService
 
 from .execution import AuthorizationPolicy, ExecutionContext
 from .referential import ReferentialRevisionService
+from .retention import ConversationRetentionPort
 from .service import WorkspaceCoreService
 
 
@@ -366,9 +367,15 @@ class WorkspaceLifecycleCases(_ScopedCases):
 
 
 class ConversationCases(_ScopedCases):
-    def __init__(self, service: WorkspaceCoreService, policy: AuthorizationPolicy) -> None:
+    def __init__(
+        self,
+        service: WorkspaceCoreService,
+        policy: AuthorizationPolicy,
+        retention: ConversationRetentionPort,
+    ) -> None:
         super().__init__(policy)
         self._service = service
+        self._retention = retention
 
     def list(self, db: Session, context: ExecutionContext, workspace_id: str):
         self._authorize(context, action="conversation.list", workspace_id=workspace_id)
@@ -436,7 +443,25 @@ class ConversationCases(_ScopedCases):
             resource_kind="conversation",
             resource_id=conversation_id,
         )
-        return self._service.delete_conversation(db, workspace_id, conversation_id)
+        conversation = self._service.prepare_conversation_deletion(
+            db, workspace_id, conversation_id
+        )
+        if conversation is None:
+            return None
+        try:
+            self._retention.preserve_before_delete(
+                db,
+                context,
+                workspace_id,
+                conversation.id,
+            )
+            result = self._service.delete_conversation(db, workspace_id, conversation.id)
+            if result is None:
+                db.rollback()
+            return result
+        except Exception:
+            db.rollback()
+            raise
 
     def history(
         self,

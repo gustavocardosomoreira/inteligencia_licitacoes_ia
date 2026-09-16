@@ -420,11 +420,14 @@ class TestLerDocumentoCompositeIDRouting:
         db_session.add(ws)
         db_session.commit()
 
-        cand = _make_candidate(db_session, "ws-1")
+        cand = _make_candidate(
+            db_session,
+            "ws-1",
+            arquivos_json=json.dumps([{"id": 10, "titulo": "fake.pdf"}]),
+        )
 
         with patch("app.domain.tools.PNCPClient") as MockPNCP:
             mock_client = MockPNCP.return_value
-            mock_client.listar_arquivos_strict.return_value = [{"id": 10, "titulo": "fake.pdf"}]
             mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](

@@ -616,6 +616,42 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
     await waitFor(() => expect(modal.isConnected).toBe(false));
   });
 
+  it('keeps the main composer addressed to Maestro while a HITL checkpoint is pending', async () => {
+    const resumeCheckpoint = vi.fn().mockResolvedValue({ status: 'accepted' });
+    mockAdapterData.resumeCheckpoint = resumeCheckpoint;
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'idle',
+      checkpointData: null,
+      defaultChatLayout: 'floating',
+      activeThreadId: 'conversation-hitl-steering',
+      threads: [{
+        id: 'conversation-hitl-steering',
+        messages: [],
+        thoughts: [],
+        turns: [],
+        analysisStatus: 'checkpoint',
+        checkpointData: {
+          checkpoint_id: 'checkpoint-separate-path',
+          turn_id: 'turn-hitl-steering',
+          pergunta: 'Qual prioridade?',
+          opcoes: [{ id: 'fast', label: 'Rapidez' }],
+        },
+      }],
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const input = screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)');
+    fireEvent.change(input, { target: { value: 'Também considere o prazo de garantia.' } });
+    fireEvent.submit(input.closest('form'));
+
+    await waitFor(() => expect(mockOnNewMessage).toHaveBeenCalledWith(
+      'Também considere o prazo de garantia.',
+    ));
+    expect(resumeCheckpoint).not.toHaveBeenCalled();
+  });
+
   it('recovers pending HITL identity from canonical activity when checkpoint projection lost it', async () => {
     const resumeCheckpoint = vi.fn().mockResolvedValue({
       status: 'accepted',
