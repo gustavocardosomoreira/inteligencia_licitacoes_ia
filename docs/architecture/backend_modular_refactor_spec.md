@@ -1,6 +1,8 @@
 # Backend modular refactor
 
-Status: implemented and locally verified on `codex/backend-modular-refactor`. Architecture aligned with the user on 2026-09-08; legacy pre-triage persistence policy superseded by the user on 2026-09-09.
+Status: `IMPLEMENTED / HISTORICAL DELIVERY SPEC`. Merged through PR #124. Architecture aligned with the user on 2026-09-08; legacy pre-triage persistence policy superseded by the user on 2026-09-09.
+
+The problem statement and future-tense acceptance language below describe the pre-refactor baseline and the work that #115–#122 delivered. They are retained as implementation evidence, not as a statement that the legacy behavior still exists or as the current work queue. Resume current work from [`wave2-final-handoff.md`](../handoffs/wave2-final-handoff.md).
 
 Tracker: https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/115
 

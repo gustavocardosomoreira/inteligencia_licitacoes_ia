@@ -1,66 +1,112 @@
-# Inteligência de Licitações IA 🏛️🤖
+# Inteligência de Licitações IA
 
-Este repositório contém uma plataforma de Inteligência Agêntica projetada para modernizar, automatizar e agregar alto valor jurídico às compras públicas brasileiras. O sistema executa de forma autônoma e guiada por humano a **Pesquisa de Mercado (Art. 23 da Lei 14.133/2021)** e o **Benchmarking de Estudos Técnicos Preliminares (ETP)** a partir de dados do Portal Nacional de Contratações Públicas (PNCP) e Atas de Registro de Preços.
+Plataforma agêntica para apoiar pesquisa de preços e inteligência sobre contratações
+públicas brasileiras a partir do PNCP, com rastreabilidade de fontes, decisões humanas
+e estado durável por Workspace.
 
----
+## Comece por aqui
 
-## 🎯 Objetivo & Visão Híbrida
+Para retomar o projeto ou planejar a próxima implementação, leia nesta ordem:
 
-O objetivo do software é expandir e potencializar a atuação do comprador público/pregoeiro, em vez de substituí-lo. A IA atua de forma transparente como um assistente especialista:
-- **Pesquisa de Mercado Autónoma & HITL**: Busca contratações públicas similares, extrai especificações técnicas e tabelas de preços, e compõe a amostragem legal do Art. 23.
-- **Redesign Híbrido Ideia 4**: Interface moderna com Fila de Contratações em altura total (100vh), Barra de Comando Flutuante (`Floating Command Bar` no rodapé central estilo Raycast/Cursor) e Modal Glassmorphic para momentos de decisão (Human-in-the-Loop).
-- **Aprovação Automática Silenciosa**: Candidatos com alta similaridade ($\ge 80\%$, incluindo $100\%$ / MATCH idêntico) são aprovados automaticamente para a amostragem, salvando a tabela de itens no card. O usuário só é consultado via Checkpoint quando há dúvida em itens parciais ($<80\%$) ou escassez de dados.
+1. [`AGENTS.md`](AGENTS.md) — guardrails operacionais e autoridade documental;
+2. [`docs/handoffs/wave2-final-handoff.md`](docs/handoffs/wave2-final-handoff.md) —
+   único handoff atual, com estado e ordem de trabalho;
+3. [`CONTEXT.md`](CONTEXT.md) — linguagem canônica do domínio;
+4. [`docs/architecture/README.md`](docs/architecture/README.md) — índice das specs e
+   ADRs ativas;
+5. [`docs/roadmap/procurement_product_notebook.md`](docs/roadmap/procurement_product_notebook.md)
+   — conhecimento prático, ideias e pendências com status explícito;
+6. a issue GitHub atualmente indicada pelo handoff.
 
----
+Arquivos em pastas `historical`, o antigo `PROJECT.md`, o backlog
+`planned_features.md`, notas de pesquisa e documentos marcados `HISTORICAL` ou
+`SUPERSEDED` não são planos atuais.
 
-## 🛠️ Casos de Uso & Funcionalidades
+## Estado atual
 
-1. **Pesquisa de Mercado (Art. 23 da Lei 14.133/2021)**:
-   - Ingestão via upload de PDF de Termo de Referência (TR) ou texto descritivo.
-   - Derivação automática de 3 queries abrangentes (sinônimos e correlatos) para varredura no PNCP e em Atas de Registro de Preços.
-   - Descoberta com ordem natural PNCP e quick viability determinística e consultiva. A remoção dos caminhos legados de pré-triagem SLM está especificada na [ADR-014](docs/adr/ADR-014-modular-backend-and-incremental-extraction.md).
-   - Análise profunda sequencial com extração de especificações e cálculo estatístico (média, mediana, P25, P75, desvio padrão).
-   - Exportação do relatório consolidado em Excel (3 abas), PDF e JSON.
+- Wave 2, o refactor modular do backend (#115–#122) e o Candidate Dossier (#127)
+  estão concluídos e integrados em `main`.
+- Pesquisa de Preços possui fundações revisionadas e auditáveis, incluindo Research
+  Referential, Price Observations, comparabilidade e amostra congelada.
+- Benchmarking é uma capacidade planejada; seu modelo próprio de evidência e
+  completude ainda não foi implementado.
+- A próxima feature é #94. Seu planejamento arquitetural e de UX de alto nível está
+  concluído em
+  [`deep_analysis_investigation.md`](docs/architecture/deep_analysis_investigation.md).
+  O próximo passo é o planejamento de engenharia antes da implementação.
+- #97 permanece como validação end-to-end no Railway DEV após #94, não como uma
+  segunda implementação de Deep Analysis.
 
-2. **Harness Agêntico Nativo `google-antigravity` SDK & RouterLLM**:
-   - Backend orquestrado via `google.antigravity` SDK nativo no `MaestroAgentService`, com rastreamento de pensamentos (`thoughts`), acionamento de ferramentas (`tool_calls`), compactação automática de contexto (50k tokens) e retomada de sessão (`sdk_conversation_id`).
-   - Roteamento de LLM via `RouterLLM` com separação por tiers (`maestro` para Gemini Pro, `worker` para Gemini Flash), circuit breaker e telemetria.
+O [handoff atual](docs/handoffs/wave2-final-handoff.md) é a fonte de verdade para
+mudanças posteriores a este resumo.
 
-3. **Chat Agêntico Unificado (`assistant-ui`)**:
-   - Desenvolvido sobre a biblioteca open-source `@assistant-ui/react` em Modo Completo.
-   - Histórico de conversa mantido e sincronizado por workspace na tabela `workspace_chats` (`GET/PUT /api/workspaces/{id}/chat`).
-   - Passo de raciocínio da IA recolhido em accordion (`<Reasoning>`), respostas em Markdown limpo sem JSONs brutos e cartões HITL inline.
+## Modelo do produto
 
-4. **Ferramentas Cliente Unidirecionais (Client Tool Calls)**:
-   - A IA aciona dinamicamente efeitos na interface sem travar a execução (Fire-and-Forget): destaque de cards (`destacar_candidato`), filtragem dinâmica ao vivo (`filtrar_lista`) e scroll automático (`rolar_para_card`).
+- O **Workspace** é o contêiner durável da pesquisa.
+- O **Research Referential** representa o entendimento confirmado e revisionado da
+  necessidade.
+- O navegador de contratações familiar ao PNCP permanece a entrada padrão: cards,
+  itens, detalhes, fontes e documentos continuam diretamente navegáveis.
+- O **Maestro** é o interlocutor e orquestrador principal. Chat, atividade ao vivo,
+  filhos e artefatos complementam o Workspace sem substituir sua navegação.
+- O **Candidate Dossier** é a projeção focal canônica de um candidato; Focus Packet,
+  ferramenta e HTTP derivam da mesma montagem.
+- Cada capacidade possui seu próprio **Research Ledger**. Conversas e atividade não
+  são evidência nem donas do caso.
+- HITL bloqueia apenas decisões materiais da pesquisa. Learning Proposals permanecem
+  não bloqueantes até eventual promoção explícita para Experiential Memory.
 
-5. **Engine Primária de Documentos (NotebookLM) & Fallback Local**:
-   - Extração e RAG de documentos PDF/ZIP via Google NotebookLM (`NotebookLMDeepAnalysisTool`).
-   - Fallback automático e transparente para `LocalDeepAnalysisTool` (PyPDF + subagentes locais Gemini Flash) em caso de falha da API externa.
+## Arquitetura
 
-6. **Análise Profunda Sob Demanda**:
-   - Botão individual (`🔬 Análise`) em cada card de candidato para forçar a avaliação profunda imediata daquela contratação.
+O backend continua como um único deploy modular:
 
----
+- **Workspace Core** — Workspace, Research Referential, conversas, decisões, coortes
+  e relatórios congelados;
+- **Procurement/PNCP** — descoberta, identidade de fonte, aquisição, cache, arquivos e
+  acesso documental;
+- **Price Research** — Price Observations, comparabilidade, amostra e relatório;
+- **Agent Runtime** — `AgentProtocol`, Maestro AGY, trajetórias, atividade, steering e
+  interação suportada;
+- **Candidate Dossier** — composição focal read-only sobre os proprietários acima.
 
-## 🧩 Arquitetura Tecnológica
+`RouterLLM` executa roteamento de inferência; não é um segundo orquestrador. Uma
+capacidade genérica `ResearchEngine` não deve ser inventada para misturar Pesquisa de
+Preços e Benchmarking.
 
-* **Backend:** FastAPI (Python), SQLAlchemy, Pydantic, SDK nativo `google.antigravity`, `RouterLLM` (LiteLLM), PyPDF.
-* **Frontend:** React (Vite), `@assistant-ui/react`, `@assistant-ui/react-markdown`, Vanilla CSS (Design System Glassmorphism).
-* **Engenharia de Dados & RAG:** Integration com Google NotebookLM API, descompactação recursiva (.zip, .7z, .rar) e TTL Cache em SQLite.
-* **Persistência:** SQLite (`sqlite.db`) com modelos `Workspace`, `WorkspaceChat` e retenção de estado do SDK.
+## Deep Analysis / #94
 
----
+Deep Analysis é uma intenção de investigar uma pergunta sobre candidato, não um tier
+rígido e não uma obrigação de manter um agente permanente por candidato. Maestro pode
+usar leitura focal, retomar uma trajetória, criar uma nova trajetória ou ampliar a
+investigação entre candidatos. Continuidade operacional, evidência canônica e artefato
+legível permanecem conceitos distintos.
 
-## 📚 Documentação do Repositório
+As decisões vigentes estão em:
 
-Consulte o diretório `docs/` para obter especificações detalhadas:
+- [`deep_analysis_investigation.md`](docs/architecture/deep_analysis_investigation.md);
+- [`ADR-006`](docs/adr/ADR-006-subagent-architecture.md);
+- [`ADR-016`](docs/adr/ADR-016-workspace-first-adaptive-maestro-interaction.md);
+- [`maestro_workspace_intelligence.md`](docs/architecture/maestro_workspace_intelligence.md).
 
-* `PROJECT.md`: Visão geral da arquitetura agêntica, roteamento e milestones.
-* `docs/architecture/assistant_ui_architecture.md`: Especificação de integração do `@assistant-ui/react` e unificação do Agente Maestro.
-* `docs/architecture/ui_layout_redesign_spec.md`: Detalhamento da Ideia 4 (Floating Command Bar + Modal Glassmorphic) e preservação da Ideia 1 (Drawer).
-* `docs/architecture/hybrid_agent_ui_spec.md`: Especificação funcional completa do app híbrido e regras de domínio.
-* `docs/roadmap/analise_profunda_feature.md`: Visão macro do fluxo de análise profunda de contratações.
-* `docs/roadmap/planned_features.md`: Backlog histórico; consulte a auditoria vinculada no próprio arquivo para o destino atual de cada ideia.
-* `docs/roadmap/procurement_product_notebook.md`: Caderno vivo de conhecimento prático, ideias, hipóteses e decisões pendentes do domínio de licitações.
-* `docs/guides/INSTALL.md`: Guia de instalação do ambiente backend (venv) e frontend (npm).
+NotebookLM, RAG local e outros harnesses de pesquisa são estratégias futuras
+substituíveis. Nenhum deles é atualmente a engine primária obrigatória.
+
+## Qualidade e segurança
+
+- Afirmações materiais apresentadas como estabelecidas devem voltar à evidência de
+  origem e à revisão aplicável do Research Referential.
+- Atividade pública pode mostrar progresso, ferramentas e atribuição a filhos, mas
+  nunca payloads privados, segredos ou Chain-of-Thought oculto.
+- Filtros, destaques e scroll comandados pelo Maestro são estado reversível de
+  apresentação, não exclusão ou alteração da verdade do domínio.
+- A pré-triagem automática legada por SLM foi retirada; quick viability permanece
+  apenas como sinal determinístico e consultivo.
+- Railway production é imutável. Regras completas de ambiente e Git estão em
+  [`AGENTS.md`](AGENTS.md).
+
+## Desenvolvimento
+
+- Backend: FastAPI, SQLAlchemy, Pydantic e Alembic.
+- Frontend: React/Vite e `@assistant-ui/react`.
+- Instruções locais: [`docs/guides/INSTALL.md`](docs/guides/INSTALL.md).
+- Navegação arquitetural: [`docs/architecture/README.md`](docs/architecture/README.md).

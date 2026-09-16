@@ -2,7 +2,15 @@
 
 `date`: `2026-08-15`
 `status`: `ACCEPTED`
+`updated`: `2026-09-12`
 `relates_to`: Issue #70, ler_documento_spec.md
+
+> **Current interpretation:** this ADR accepts the two-phase retrieval seam and a
+> normalized strategy contract. It does not select NotebookLM, local RAG, or a
+> provider-priority policy. `full_context` is currently the only implemented query
+> strategy; `auto` therefore resolves to it. A future strategy must be evaluated and
+> explicitly enabled before `auto` may select it. See
+> [`../architecture/deep_analysis_investigation.md`](../architecture/deep_analysis_investigation.md).
 
 ## Context
 
@@ -28,15 +36,19 @@ A strategy map dispatches to the appropriate retrieval method:
 | Strategy | When | What it does |
 |----------|------|--------------|
 | `full_context` | Small docs (≤20 pages), explicit request | Passes `bundle.texto` directly to LLM |
-| `rag` | Large docs (>20 pages), local mode | Chunks, embeds, retrieves relevant sections |
-| `notebooklm` | Large docs (>20 pages), cloud mode | Uploads PDF to NotebookLM, grounded Q&A |
-| `auto` (default) | Caller doesn't specify | Resolves to best available strategy |
+| `rag` | Future, only if separately evaluated and enabled | Would chunk, embed, and retrieve relevant sections |
+| `notebooklm` | Future, only if separately evaluated and enabled | Would use an external grounded-document adapter |
+| `auto` (default) | Caller doesn't specify | Resolves only to an implemented, policy-enabled strategy |
 
-### Auto-resolution priority
+### Auto-resolution policy
 
 ```
-notebooklm (if API key configured) → rag (if embedding model available) → full_context (always available)
+current: full_context
+future: best evaluated and policy-enabled strategy → full_context fallback
 ```
+
+Merely finding a credential or optional dependency must never activate a strategy.
+NotebookLM and RAG remain replaceable possibilities, not architectural primaries.
 
 ### Interface contract
 
@@ -58,7 +70,7 @@ Files are addressed as `"{source_type}__{id}"` (e.g., `"ata__101"`, `"contrataca
 
 ## Consequences
 
-- **Positive:** Micro-skills and subagents call `ler_documento` without knowing which strategy is used. Adding RAG or NotebookLM doesn't require changing any caller code.
+- **Positive:** Micro-skills and subagents call `ler_documento` without knowing which strategy is used. Adding an evaluated future strategy doesn't require changing any caller code.
 - **Positive:** `DocumentBundle` is a clean seam that can be tested in isolation.
 - **Negative:** Strategy dispatch adds a layer of indirection. Mitigated by keeping the dispatch map simple (4 entries).
 - **Breaking:** None — `ler_documento` was a stub before this ADR. No existing callers to break.

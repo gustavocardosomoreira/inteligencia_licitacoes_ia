@@ -2,7 +2,7 @@
 
 `tipo`: memória de trabalho durável / second brain do projeto
 
-`atualizado_em`: `2026-09-10`
+`atualizado_em`: `2026-09-12`
 
 Este caderno preserva conhecimentos práticos trazidos pelo usuário, ideias de produto e perguntas ainda abertas. Ele evita que decisões de licitações se percam entre conversas, sem misturar níveis de autoridade:
 
@@ -29,15 +29,56 @@ Este arquivo não substitui:
 - **DECIDIDO** — não existe um `ResearchEngine` universal. Procurement fornece fatos de fonte; cada capacidade de pesquisa possui seus próprios achados/evidências; Workspace Core possui o Research Referential e a futura curadoria de memória.
 - **DECIDIDO** — conversa é interface e histórico de interação, não dona do caso. Excluir uma conversa não exclui candidatos, referencial, evidências, decisões, relatórios, achados ou memória confirmada.
 
+### Investigação adaptativa e filhos
+
+- **DECIDIDO** — “análise profunda” é a intenção de investigar cuidadosamente uma pergunta sobre candidato, não um nível rígido de processamento nem a obrigação de criar sempre um subagente. Maestro escolhe o caminho mínimo suficiente e pode aprofundar ou ampliar conforme evidência, incerteza e contexto.
+- **DECIDIDO** — a unidade durável de trabalho é a `Investigation`, centrada numa pergunta ou subproblema. Candidato é um vínculo importante, não a identidade exclusiva: uma investigação pode tratar um candidato ou comparar a mesma questão em vários.
+- **DECIDIDO** — Maestro é o único interlocutor principal e dono da topologia. Usuário pode pedir por chat, `@candidato` ou ação no card com pergunta obrigatória; Maestro também pode iniciar autonomamente. Filho conversa de volta com Maestro e pode pedir outra perspectiva, mas não cria filhos aninhados inicialmente.
+- **DECIDIDO** — leitura focal de documento, trajetória focada em candidato, retomada do mesmo filho, nova trajetória independente e fan-out entre candidatos são estratégias intercambiáveis. A topologia não será congelada como “um agente permanente por candidato”.
+- **DECIDIDO** — retomar a conversa original do filho é preferível enquanto seu contexto for válido, pois o histórico é mais rico que um resumo. Quando necessário, um checkpoint semântico preserva missão, progresso, decisões, restrições, caminhos tentados, perguntas abertas, fontes importantes e próximos passos; não preserva Chain-of-Thought privado.
+- **DECIDIDO** — duas trajetórias podem analisar o mesmo candidato quando houver motivo explícito, como verificação independente, especialização, contexto poluído/obsoleto ou paralelismo útil. Maestro reconcilia as conclusões; o sistema não mistura respostas automaticamente.
+- **DECIDIDO** — conversa, trajetória e checkpoint mantêm continuidade operacional, mas não são verdade do caso. Filho propõe achados; Maestro integra; verificação determinística e o módulo da capacidade decidem o que entra no Research Ledger.
+- **DECIDIDO** — Research Artifact é uma síntese legível da investigação — pergunta, escopo, fontes, conclusões, evidências, limitações e questões abertas — projetada sobre a Investigation e o Research Ledger, não outro banco de conhecimento.
+- **DECIDIDO** — finding sintético pode agregar várias fontes e deve indicar quais sustentam cada proposição. Marcadores podem abrir hover/preview e navegar para arquivo, página, trecho ou locator de OCR/texto quando disponível, preservando a identidade e a verificação próprias do app.
+- **DECIDIDO** — hipóteses úteis e linhas ainda nebulosas permanecem como estado vivo/fog da Investigation; não precisam ser descartadas nem promovidas prematuramente a Finding.
+- **DECIDIDO** — um harness futuro de long research só pode substituir a implementação atrás de `AgentProtocol` ou operar subordinado ao Maestro com saída normalizada. O usuário recebe uma síntese coerente, nunca respostas gigantes concorrentes, e nenhum harness reduz auditabilidade ou qualidade da evidência.
+- **DECIDIDO** — estratégias de investigação precisam ser comparáveis por metadados seguros e neutros: estratégia/versão, escopo, transições relevantes, steering, conclusão/falha, tempo/custo quando disponível e rendimento de evidência admitida. Essa telemetria serve a evals, não é evidência do caso nem raciocínio privado.
+- **DECIDIDO** — a engenharia da #94 preserva três donos distintos: `Investigation` guarda missão/continuidade no Workspace; `WorkspaceConversation` + `WorkspaceTurn`/atividade guardam conversa e execução; cada capability continua dona de sua evidência. `Investigation` sobrevive à exclusão de conversa e referencia trajetórias/checkpoints sem duplicar transcript nem Research Ledger.
+- **DECIDIDO** — retomar a trajetória física do filho é uma otimização do adapter, não um requisito estrutural. Quando o harness não oferece retomada endereçável, a continuidade usa uma trajetória sucessora explicitamente ligada, inicializada por checkpoint semântico + estado confiável do Workspace. Isso evita depender de detalhes privados do AGY 0.1.8.
+- **DECIDIDO** — steering durante turno ativo não abre segundo turno nem segunda lease. A mensagem é persistida em fila ordenada do turno do Maestro e aplicada na primeira fronteira segura; mensagem que chega tarde demais é promovida ao próximo turno em vez de rejeitada/perdida. HITL bloqueador continua sendo mecanismo distinto.
+- **DECIDIDO** — RAG, NotebookLM e outros harnesses de long research permanecem estratégias futuras avaliáveis. Nenhum deles é pré-requisito nem default arquitetural; devem provar ganho por evals sem enfraquecer evidência, provenance ou o contrato de saída do app.
+- **PENDENTE** — a primeira semântica de evidência/coverage de Benchmarking continua pertencendo à capability futura; #94 não criará ledger fictício para preencher esse espaço. Referência: `docs/architecture/deep_analysis_investigation_engineering_spec.md`.
+
+### Turno do Maestro, atividade ao vivo e steering
+
+- **DECIDIDO** — ao abrir ou reabrir um Workspace, o ponto de entrada continua sendo o navegador de contratações familiar ao PNCP: cards com identificação PNCP, órgão, objeto, valores e demais metadados, expansão da lista de itens, acesso a detalhes, fontes e documentos. Chat, análise profunda, artefatos e novos painéis complementam essa superfície; não a substituem.
+- **DECIDIDO** — o Maestro pode filtrar temporariamente o navegador, destacar uma contratação e deslocar a tela até ela para tornar sua atuação espacialmente compreensível. Esses efeitos devem permanecer visíveis, explicáveis e reversíveis; não alteram disposição do candidato, elegibilidade de evidência, ordem canônica de descoberta ou presença no Workspace.
+- **DECIDIDO** — durante um turno ativo, a interface mantém separados três elementos: mensagens que dirigem o trabalho, uma atividade incremental legível e a resposta final. A atividade incremental projeta resumos seguros de progresso, ações de ferramentas e atribuição a filhos; não é resposta final, evidência canônica nem Chain-of-Thought privado. A resposta final aparece como mensagem própria quando o turno alcança um estado terminal.
+- **DECIDIDO** — o usuário pode orientar o Maestro enquanto o turno está ativo. Uma mensagem pode ser aplicada imediatamente ao trabalho em curso ou permanecer enfileirada para a próxima fronteira segura, preservando ordem, contexto e o trabalho útil já produzido. O padrão `immediate`/`queued` observado no AGY é precedente de interação, não um tipo de conhecimento do domínio.
+- **DECIDIDO** — mesmo quando o painel somente leitura de um filho está aberto, o compositor continua endereçado ao Maestro. O Maestro pode incorporar a orientação, encaminhá-la ao filho adequado, replanejar ou iniciar outra trajetória.
+- **DECIDIDO** — o chat é o fio de diálogo e controle do Maestro, mas sua função não determina que ele ocupe sempre a maior área visual. Workspace, Candidate Dossier, documento, mapa, evidência ou relatório podem ser a superfície focal sem criar outra conversa ou outro dono da pesquisa.
+- **DECIDIDO** — adotar em alto nível uma shell adaptativa inspirada no ChatGPT Work: em desktop, o artefato ou Workspace ocupa a área principal e o chat pode permanecer lateral/inferior, expansível até se tornar a vista principal; em mobile, alternar entre vistas completas com estado e progresso persistentes em vez de comprimir duas colunas. A composição exata continua pendente de protótipo. Referências de interação: [ChatGPT Work](https://learn.chatgpt.com/docs/get-started-with-work), [visualização de artefatos](https://learn.chatgpt.com/docs/artifacts-viewer) e ADR-016.
+- **DECIDIDO** — a #94 será validada também por narrativas E2E de uso real em licitações, cobrindo pergunta simples de candidato, análise profunda de um candidato, pergunta transversal a vários candidatos, steering durante turno ativo, dúvida ad hoc surgida no processo e retomada dias depois/depois de apagar conversa. Essas narrativas são trava de produto contra uma implementação agent-centric que obrigue o usuário a pensar em harness, trajetória ou checkpoint. Referência: `docs/architecture/deep_analysis_investigation_e2e_scenarios.md`.
+- **PENDENTE** — validar em protótipo os rótulos, o default e a apresentação responsiva de envio imediato versus enfileirado. Recomendação atual: envio normal entra na fila durante trabalho ativo; “interromper e enviar agora” fica como ação secundária explícita. Tracker: #94.
+- **PENDENTE** — prototipar os estados chat focal, chat acoplado e conteúdo focal em desktop e mobile antes de fixar a composição visual da #94; a conversa e o estado de turno devem permanecer os mesmos ao trocar de apresentação.
+
+### Continuidade arquitetural da #94
+
+- **DECIDIDO** — `docs/architecture/deep_analysis_investigation.md` é o documento-pai obrigatório da #94. A regra central recuperada do grill é: **a Investigation é question-centric; a profundidade pode ser candidate-centric**. Uma implementação que parta apenas da engineering spec/tickets e não carregue ativamente esse documento está fora do processo decidido.
+- **DECIDIDO** — o continuum adaptativo inclui leitura focal, filho focado, filho longo/retomável, varredura ampla em batches, fan-out limitado quando a decomposição compensa e síntese/verificação. Trabalho amplo não implica um agente por candidato.
+- **DECIDIDO** — ReSum, DeerFlow, Hermes e Step-DeepResearch são precedentes concretos com graus diferentes de reuso; AGY continua o único orquestrador inicial. Reuso de código preserva avisos/licença; reuso conceitual é creditado; uma adaptação materialmente diferente recebe identidade própria em vez de manter indevidamente o nome do método original.
+- **DECIDIDO** — um filho pode registrar um Finding por operação restrita/auditada da capability quando os invariantes de evidência/proveniência são satisfeitos, sem ratificação ritual do Maestro. Isso não dá autoridade genérica de escrita ao filho nem permite contornar o Research Ledger dono.
+- **DECIDIDO** — Findings preservam proveniência externa e investigativa, podem ser contestados/superados sem reescrever o histórico e não desaparecem ao arquivar a Investigation. Hipóteses provisórias permanecem ligadas à Investigation e não vazam por padrão para conversas não relacionadas.
+
 ### Research Referential, Dossier e conhecimento
 
 - **DECIDIDO** — o Research Referential representa o entendimento confirmado da necessidade: objeto, requisitos, objetivo, preocupações, hipóteses e perguntas abertas. Uma mudança material confirmada cria uma revisão sucessora imutável.
 - **DECIDIDO** — o Candidate Dossier é a projeção focalizada de um candidato por uso. Ele combina fatos PNCP, itens, arquivos, evidências, decisões, estado de pesquisa e conhecimento confirmado, mas não possui banco próprio. Referência: #127 e `candidate_dossier_spec.md`.
 - **DECIDIDO** — Research Findings permanecem no Research Ledger da capacidade. Learning Proposals são sugestões não bloqueadoras. Apenas aceitação explícita promove uma proposta para Experiential Memory. Research Decision Requests são HITL bloqueador ligado ao estado da pesquisa. Referência: ADR-015 e #126.
 - **PRÁTICA** — dúvidas relevantes surgem durante a análise de um processo e não podem ser todas previstas no Research Referential inicial. Exemplos concretos: verificar, naquele momento, se a exigência de garantia contratual é adequada ao risco de uma gestão integrada de aterro sanitário desativado; localizar fonte pública para o preço de um item específico, como tratamento de chorume.
-- **HIPÓTESE** — o Maestro precisa aceitar uma investigação ad hoc a qualquer momento do Workspace, preservar o contexto do processo e encaminhar a pergunta para a capacidade/fonte adequada sem exigir planejamento prévio.
-- **HIPÓTESE** — a investigação ad hoc pode produzir tipos diferentes de estado: resposta conversacional transitória; Research Finding com fonte quando a conclusão for útil ao caso; PriceObservation quando surgir evidência de preço; Learning Proposal quando houver uma lição reutilizável; proposta de nova revisão do Research Referential somente quando a descoberta mudar materialmente o entendimento confirmado da necessidade.
-- **IDEIA** — registrar cada investigação ad hoc com pergunta, contexto que a originou, fontes consultadas, resposta/conclusão, confiança, vínculo com candidato/item/documento e eventual efeito sobre o estado da pesquisa. Isso cria rastreabilidade sem transformar toda dúvida em uma revisão do referencial.
+- **DECIDIDO** — o Maestro aceita uma investigação ad hoc a qualquer momento do Workspace, preserva o contexto do processo e encaminha a pergunta para a capacidade/fonte adequada sem exigir planejamento prévio.
+- **DECIDIDO** — a investigação ad hoc pode produzir tipos diferentes de estado: resposta conversacional transitória; Research Finding com fonte quando a conclusão for útil ao caso; PriceObservation quando surgir evidência de preço; Learning Proposal quando houver uma lição reutilizável; proposta de nova revisão do Research Referential somente quando a descoberta mudar materialmente o entendimento confirmado da necessidade.
+- **DECIDIDO** — cada investigação preserva pergunta, contexto que a originou, fontes consultadas, progresso, resposta/conclusão, limitações, vínculos com candidato/item/documento e eventual efeito sobre o estado da pesquisa. Isso cria rastreabilidade sem transformar toda dúvida em uma revisão do referencial.
 
 ## 2. Pesquisa de Preços — conhecimento do domínio
 
@@ -100,6 +141,11 @@ Este arquivo não substitui:
 
 - **DECIDIDO** — 200 é o orçamento operacional inicial do app, não o tamanho da amostra auditável e não deve ser apresentado como mercado completo.
 - **DECIDIDO** — o default permanece 200 por enquanto.
+- **DECIDIDO** — o Workspace acumula a união deduplicada dos candidatos obtidos pela busca inicial, novas queries, paginação e outras vias autorizadas. Query é proveniência de descoberta, não identidade do Workspace.
+- **DECIDIDO** — ampliar candidatos ou keywords para a mesma necessidade não cria revisão do Research Referential. Uma pergunta analítica diferente pode abrir outra Investigation; somente mudança material confirmada da necessidade cria revisão sucessora.
+- **DECIDIDO** — sínteses transversais ficam vinculadas à população exata de candidatos que sustentou sua cobertura. Se o Workspace crescer, a síntese anterior permanece auditável no escopo antigo e uma atualização incremental preserva ambas em vez de reescrever a primeira.
+- **DECIDIDO** — crescimento não é propagado cegamente a toda Investigation histórica. Novos candidatos entram como escopo pendente quando a expansão serve àquela linha de investigação; nos demais casos, a população anterior permanece até expansão explícita.
+- **DECIDIDO** — após expansão, avaliar candidatos novos primeiro e reler antigos apenas por nova pergunta, evidência/freshness alterada ou revisão do referencial. Separar cobertura de aquisição, suporte decisivo e comparabilidade definida pela capability.
 - **IDEIA** — permitir expansão paginada por cursor/lotes, mantendo orçamentos independentes para descoberta, hidratação, documento e IA.
 - **IDEIA** — mostrar sempre a maturidade da cobertura, por exemplo: descobertos, persistidos, itens hidratados, sinais de preço, observações fundamentadas, avaliadas e elegíveis.
 - **IDEIA** — o Maestro recebe agregados, clusters, anomalias e candidatos focados; milhares de linhas não entram no prompt.
@@ -120,22 +166,29 @@ Este arquivo não substitui:
 - **IDEIA — investigação ad hoc no Workspace:** permitir ao usuário interromper o fluxo com uma dúvida concreta, pesquisar imediatamente fontes normativas, editais, PNCP, documentos ou preços, e depois voltar ao trabalho anterior sem perder o resultado nem exigir que a pergunta tivesse sido planejada no início.
 - **IDEIA — trilha pergunta → evidência → efeito:** mostrar se uma dúvida ad hoc apenas foi respondida, virou Finding, gerou PriceObservation, abriu uma decisão HITL, sugeriu mudança do Research Referential ou originou Learning Proposal.
 
-## 7. Trackers ativos relacionados
+## 7. Trackers relacionados
 
-- [#99](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/99) — evidência auditável de Pesquisa de Preços;
+- [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94) — Investigation/Deep Analysis adaptativa, continuidade investigativa e steering do Maestro; implementação na trilha #147, #152, #148, #149, #153, #150 e #151;
 - [#126](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/126) — Learning Proposals e promoção de memória;
-- [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127) — Candidate Dossier;
 - [#128](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/128) — mapa estatístico vivo;
 - [#129](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/129) — CATMAT/CATSER e interação com Maestro;
 - [#130](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/130) — descoberta progressiva além de 200.
-- [#132](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/132) — investigação ad hoc durante a análise do Workspace.
+- [#131](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/131) — valores unitários e globais no módulo estatístico;
+- [#132](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/132) — encerrada como absorvida pelo modelo geral de Investigation da #94; os casos concretos permanecem neste caderno.
 - [#133](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/133) — edição auditável de mensagens anteriores;
 - [#134](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/134) — busca instantânea em metadados enriquecidos;
 - [#135](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/135) — lixeira de Workspaces com retenção;
-- [#136](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/136) — observabilidade PNCP.
+
+Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/99) (evidência auditável de Pesquisa de Preços), [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127) (Candidate Dossier) e [#136](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/136) (observabilidade PNCP).
 
 ## 8. Registro de evolução
 
+- **2026-09-12** — dois protótipos lógicos validaram a #94: pesquisa transversal começa por batch e aprofunda incertezas seletivamente; crescimento por nova query/paginação preserva o Research Referential, deduplica candidatos, vincula cada síntese a uma população imutável e atualiza cobertura incrementalmente sem reabrir toda Investigation histórica.
+- **2026-09-12** — concluído o planejamento arquitetural e de UX de alto nível da #94: Investigation durável, profundidade adaptativa, trajetórias retomáveis/substituíveis, checkpoint semântico, Research Artifact como projeção, admissão auditável, Maestro como único integrador e shell Workspace-first adaptativa. Detalhes de engenharia e protótipo permaneceram explicitamente abertos.
+- **2026-09-12** — concluído o planejamento de engenharia de médio nível da #94: ownership/persistência de Investigation, vínculo com conversas/turnos/trajectories, successor por checkpoint quando retomada física não existe, steering ordenado sem segunda lease, admissão por capability, deleção de conversa, falhas/retry e matriz de evals. O layout final e o ledger de Benchmarking permanecem intencionalmente abertos.
+- **2026-09-12** — confirmado que o navegador PNCP-like de contratações permanece como entrada padrão de todo Workspace e como superfície principal de navegação; filtros, destaques e scroll comandados pelo Maestro são projeções reversíveis, não decisões sobre candidatos.
+- **2026-09-12** — consolidada a UX de turno ativo: atividade segura em tempo real separada da resposta final, compositor ainda disponível e steering `immediate`/`queued` sempre endereçado ao Maestro, com detalhes de controle visual ainda sujeitos a protótipo.
+- **2026-09-12** — comparação com ChatGPT Work mostrou que o chat pode permanecer como fio de controle enquanto Workspace, fontes e artefatos ocupam a superfície focal; registrada uma shell adaptativa como hipótese a prototipar, não como layout já decidido.
 - **2026-09-10** — criado o caderno; consolidados Pesquisa de Preços, mapa estatístico, CATMAT/CATSER, escala PNCP, memória e oportunidades levantadas na conversa atual e em ADRs/notas recentes.
 - **2026-09-10** — adicionada a necessidade de investigações ad hoc surgidas durante a análise, incluindo dúvidas normativas e busca pontual de fontes de preço; registrado que nem toda nova pergunta exige revisão do Research Referential.
 - **2026-09-10** — auditado o backlog histórico `planned_features.md`; itens atuais foram ligados a trackers, quatro lacunas receberam #133–#136 e a migração RouterLLM → LiteLLM Proxy foi classificada como superada pela ADR-009.

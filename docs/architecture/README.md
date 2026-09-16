@@ -2,6 +2,11 @@
 
 This directory documents the core technical architecture pillars, system specifications, and design history for **Inteligência de Licitações IA**.
 
+Implementation order is not inferred from this directory. Resume from the
+[sole current handoff](../handoffs/wave2-final-handoff.md), then use active specs and
+accepted ADRs linked there. Files explicitly marked historical, superseded, delivered,
+or non-normative preserve context only.
+
 ---
 
 ## Active System Architecture
@@ -14,11 +19,13 @@ flowchart TB
         C --> D["Candidate Pool Ingestion"]
     end
 
-    subgraph SDKAgent ["Phase 2: Agentic Deep Analysis (google.antigravity SDK)"]
+    subgraph SDKAgent ["Phase 2: Adaptive Agentic Investigation (google.antigravity SDK)"]
         D --> DIR["Complete compact Workspace Directory"]
         DIR --> I["🎯 Maestro Agent (AGY SDK)<br/>revisioned research referential"]
+        I --> INV["Investigation<br/>question, progress, gaps, outcomes"]
         I -->|Factual Extraction| EX["extrair_especificacoes(alvo, arquivo)"]
-        I -->|Qualitative Q&A| LD["ler_documento(candidate_id, pergunta, estrategia)"]
+        INV -->|Bounded Q&A| LD["ler_documento(candidate_id, pergunta, estrategia)"]
+        INV -->|Long / multi-step work| CHILD["Resumable child trajectory(s)"]
         I -->|Structured Comparison| CP["comparar_candidato(candidate_id)"]
         I -->|Persistence| SV["salvar_analise(candidate_id, analise_dict)"]
     end
@@ -41,21 +48,24 @@ flowchart TB
 
 ### 1. Canonical Technical Architecture References
 - **[backend_modular_refactor_spec.md](./backend_modular_refactor_spec.md)**: Implemented modular backend target and acceptance criteria. [ADR-014](../adr/ADR-014-modular-backend-and-incremental-extraction.md) records ownership and trade-offs; the [ticket breakdown](./backend_modular_refactor_tickets.md) records the completed migration trail.
-- **[candidate_dossier_spec.md](./candidate_dossier_spec.md)**: Ready-to-implement specification for the canonical focused candidate read model, its Focus Packet/tool/HTTP projections, archive-manifest query, ownership rules, consistency semantics, and migration exit criteria. Tracked by [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127).
+- **[candidate_dossier_spec.md](./candidate_dossier_spec.md)**: Implemented contract for the canonical focused candidate read model, its Focus Packet/tool/HTTP projections, archive-manifest query, ownership rules, and consistency semantics. Delivered by [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127) / PR #140.
+- **[deep_analysis_investigation.md](./deep_analysis_investigation.md)**: Accepted high-level behavior for adaptive Investigations, resumable/replaceable child trajectories, checkpoints, evidence admission, Research Artifacts, Workspace-first UX, and active-turn steering. Tracked by [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94).
+- **[deep_analysis_investigation_engineering_spec.md](./deep_analysis_investigation_engineering_spec.md)**: Medium-level #94 engineering contract for ownership/persistence, provider trajectory continuation, semantic checkpoints, capability-owned evidence admission, active-turn steering, deletion/recovery and evals. The [implementation trail](./deep_analysis_investigation_tickets.md) is the seven-ticket sequence #147, #152, #148, #149, #153, #150, #151.
 - **[system_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/system_architecture.md)**: End-to-end system execution pipeline flowchart, `google.antigravity` SDK 3-layer architecture breakdown, RouterLLM / LiteLLM multi-provider configuration, `AgentProtocol` seam, and machine-readable skill registry.
 - **[domain_and_hitl_protocol.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/domain_and_hitl_protocol.md)**: Domain Tool Catalog, current persistence payload, item-level evidence rules (target 5 / minimum 3 with limitation), homologated-first policy, and supported AGY interaction/cancellation protocol.
 - **[frontend_architecture.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/frontend_architecture.md)**: Full ASCII Frontend/Backend architecture diagram, `@assistant-ui/react` runtime integration (`MaestroRuntimeAdapter.js`), Client Tool DOM events (`destacar_candidato`, `salvar_analise`, `filtrar_lista`), responsibility matrix, and PNCP Design System style tokens (`Raleway` font, navy `#003366`, slate `#f8fafc`).
 - **[maestro_workspace_intelligence.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/maestro_workspace_intelligence.md)**: Canonical Maestro workspace-awareness, revisioned referential, directory-plus-focus context, UI intent, candidate-state, price-evidence, benchmark-planning, file-manifest, and memory rules.
 - **[ADR-015](../adr/ADR-015-workspace-knowledge-capture-and-memory-promotion.md)**: Separates automatic Research Finding capture, non-blocking Learning Proposals, user-confirmed Experiential Memory, and blocking Research Decision Requests.
+- **[ADR-016](../adr/ADR-016-workspace-first-adaptive-maestro-interaction.md)**: Keeps the PNCP-like candidate browser as the Workspace entry point while chat, focused content, child inspection, safe activity, and steering use one adaptive interaction shell.
 - **[catalog_assisted_discovery.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/catalog_assisted_discovery.md)**: Positive-only CATMAT/CATSER discovery lane, item-level catalog signals, reversible UI lens, code/file provenance, and strict-filter false-negative safeguards.
 
-### 2. Baseline Architecture
-- **[legacy_workflow.md](file:///E:/gusta/Antigravity%20Projects/inteligencia_licitacoes_ia/docs/architecture/legacy_workflow.md)**: Reference baseline document mapping the original procedural pipeline logic.
+### 2. Historical implementation baseline
+- **[legacy_workflow.md](./legacy_workflow.md)**: Historical map of the retired procedural pipeline. It is useful for regression archaeology only and does not define target behavior.
 
 ### 3. Architectural Subdirectories
 - **`adrs/`**: Architecture Decision Records.
 - **`agent_skills/`**: Micro-skill prompt definitions.
-- **`philosophies/`**: Core technical philosophy documents (Custom Vector RAG, Map-Reduce, NotebookLM integration).
+- **`philosophies/`**: Design explorations and historical proposals. They are non-normative unless an accepted ADR or active canonical spec explicitly adopts them.
 - **`mockups/`**: UI layout wireframe specifications.
 
 ### 4. Historical & Superseded Specifications (`docs/architecture/historical/`)

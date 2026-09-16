@@ -2,6 +2,15 @@
 
 ## Summary
 
+`status`: `IMPLEMENTED / HISTORICAL DELIVERY SPEC`
+
+`delivered_by`: issue #70, commit `44df7d8`
+
+> This file preserves the implementation contract used to deliver issue #70. Its
+> unchecked boxes are archival acceptance-criteria formatting, not open work. For
+> current strategy policy, use ADR-008 and the current code. RAG and NotebookLM are
+> still unimplemented, unevaluated possibilities and are not prerequisites for #94.
+
 Implement the `ler_documento` document retrieval library as the single entry point for reading procurement documents from PNCP. Micro-skills (price extraction, Q&A, etc.) delegate document access to this library. The Maestro never downloads documents directly.
 
 **Two-phase pipeline architecture:**
@@ -64,7 +73,7 @@ def _dispatch_strategy(bundle, pergunta, estrategia):
     return handlers[estrategia](bundle, pergunta)
 ```
 
-- **`full_context`** — Passes full PDF text to LLM (THIS TICKET)
+- **`full_context`** — Uses the delivered bounded extracted-document path (DELIVERED)
 - **`rag`** — Chunk + embed + retrieve relevant sections (FUTURE)
 - **`notebooklm`** — Upload PDF + grounded Q&A (FUTURE)
 
@@ -76,16 +85,12 @@ def _dispatch_strategy(bundle, pergunta, estrategia):
 - Raw text persisted to `storage/downloads/{ncp}/extracted/{file_id}.txt`
 - Future strategies receive `DocumentBundle` and must NOT re-download
 
-## Changes
+## Delivered changes
 
 - `tools.py` — Replace `ler_documento` stub; add `DocumentBundle`, strategy dispatch, `_verificar_estrutura_pdf`
 - `ingestion.py` — Add `source_type` param to `download_e_armazenar_arquivo`
 
-## Full spec
-
-See [`docs/architecture/ler_documento_spec.md`](../docs/architecture/ler_documento_spec.md) for the complete implementation spec including edge cases, acceptance criteria, and future strategy contracts.
-
-## Acceptance criteria
+## Archived acceptance criteria
 
 - [ ] `ler_documento("ata__101")` downloads PDF, extracts, verifies, persists, returns payload
 - [ ] `ler_documento("contrato__5")` routes to contrato PNCP endpoint

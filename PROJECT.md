@@ -1,5 +1,13 @@
 # Project: Inteligência de Licitações IA — Arquitetura Agêntica Híbrida & Roteamento (Art. 23)
 
+> [!WARNING]
+> **Status: HISTORICAL SNAPSHOT.** This file preserves an earlier architecture and
+> milestone description. Its fixed layout, NotebookLM-first engine, reasoning-event
+> wording and milestone statuses are not current authority. Resume from
+> [`docs/handoffs/wave2-final-handoff.md`](docs/handoffs/wave2-final-handoff.md), then
+> read `CONTEXT.md`, accepted ADRs and active specs listed there. Do not implement
+> from the sections below without reconciling them with those sources.
+
 ## Visão Geral & Arquitetura Macro
 O **Inteligência de Licitações IA** é uma plataforma híbrida projetada para automatizar, acelerar e estruturar o processo de **Pesquisa de Mercado (Art. 23 da Lei 14.133/2021)** e **Benchmarking de Estudos Técnicos Preliminares (ETP)** a partir do Portal Nacional de Contratações Públicas (PNCP) e Atas de Registro de Preços.
 

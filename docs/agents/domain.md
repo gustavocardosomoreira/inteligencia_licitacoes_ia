@@ -14,11 +14,10 @@ This document defines the ubiquitous domain language, architectural decisions (A
 
 ### 2. Candidatos e Ordem de Busca PNCP
 - **Ordem Natural de Relevância PNCP**: Ordem-base retornada pelo PNCP após deduplicação. A agenda de trabalho pode priorizar intenção explícita, prioridade do usuário e triagem sem reescrever a origem/rank natural do candidato.
-- **Score de Similaridade (Análise Profunda)**: Pontuação de 0.0 a 1.0 calculada na análise profunda dos editais/documentos:
-  - **MATCH 100% (score = 1.0)**: Especificação idêntica em objeto e escopo.
-  - **Alta Similaridade ($\ge 80\%$)**: Especificação altamente compatível, tratada com a mesma equivalência do MATCH 100%.
-  - **Match Parcial / Análogo ($50\% \le \text{score} < 80\%$)**: Objeto análogo que pode ser aceito pelo usuário via HITL para fechar quórum.
-  - **Incompatível / Discard ($< 50\%$)**: Objeto com divergências graves de escopo.
+- **Avaliação de Comparabilidade (Pesquisa de Preços)**: Avaliação estruturada e revisionada que relaciona evidência de preço ao Research Referential. O score atual de 0 a 100 auxilia a política de amostra, mas não define “análise profunda” nem aprova/rejeita automaticamente a contratação:
+  - **Diretamente comparável ($\ge 80\%$)**: pode integrar a amostra primária somente quando a evidência e os demais requisitos também são válidos.
+  - **Parcial / análoga ($50\%$ a $79\%$)**: permanece visível com diferenças e fora da estatística primária por padrão.
+  - **Baixa comparabilidade ($< 50\%$)**: permanece disponível como inteligência do Workspace, sem apagamento ou descarte implícito.
 
 ### 3. Mecanismos Agênticos e Interface
 - **Harness Agêntico (`google.antigravity` SDK)**: O orquestrador nativo que gerencia conversa, ferramentas, compactação, interações suportadas e trajetórias filhas. A aplicação projeta apenas atividade segura e nunca persiste raciocínio oculto.
@@ -28,23 +27,27 @@ This document defines the ubiquitous domain language, architectural decisions (A
 - **Validade Direta**: Uma observação com evidência verificável e comparabilidade $\ge 80\%$ pode integrar automaticamente o conjunto elegível. Um candidato, isoladamente, não equivale a uma observação de preço válida.
 - **Pedido de Decisão da Pesquisa (`solicitar_decisao_usuario`)**: HITL bloqueante usado somente quando uma escolha material é necessária para continuar responsavelmente, como ampliar candidatos, trocar termos de busca, parar abaixo da amostra, mudar abordagem ou confirmar alteração material do Referencial. O usuário sempre pode pedir busca adicional.
 - **Proposta de Aprendizado**: Sugestão não bloqueante de promover um achado sustentado para Memória Experiencial. Pode aparecer numa projeção persistente do Workspace ou numa sugestão conversacional dispensável; não suspende a pesquisa.
-- **Client Tool Calls**: Chamadas a ferramentas cliente (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) emitidas pelo agente via SSE em formato **Fire-and-Forget** (unidirecionais, sem travar o raciocínio da IA).
+- **Steering de turno**: Nova orientação do usuário durante trabalho ativo, sempre endereçada ao Maestro e aplicada imediatamente quando seguro ou enfileirada para a próxima fronteira segura.
+- **Client Tool Calls**: Comandos reversíveis de apresentação (`destacar_candidato`, `filtrar_lista`, `rolar_para_card`) emitidos pelo agente via SSE. Não alteram disposição, evidência ou estado canônico do candidato.
 - **CandidateRankingEngine**: Módulo puro de domínio em `backend/app/domain/ranking.py` encarregado de preservar a ordem natural de relevância do PNCP (termo principal primeiro, seguido dos sinônimos técnicos com deduplicação).
 
 ### 4. Document Retrieval Library (`ler_documento`)
-- **`ler_documento`**: Biblioteca de recuperação de documentos com arquitetura de estratégia dispatch (ADR-008). Fase 1 (Get) compartilhada: resolve → enrich → download → extract → verify → persist → `DocumentBundle`. Fase 2 (Query) despacha para `full_context`, `rag`, ou `notebooklm`.
+- **`ler_documento`**: Biblioteca de recuperação de documentos com arquitetura de estratégia dispatch (ADR-008). Fase 1 (Get) compartilhada: resolve → enrich → download → extract → verify → persist → `DocumentBundle`. Fase 2 (Query) usa somente estratégias implementadas e explicitamente habilitadas.
 - **`DocumentBundle`**: Dataclass que atua como a costura (seam) entre Fase 1 e Fase 2. Contém todos os metadados, caminhos e o texto bruto (`texto`).
 - **Composite File ID**: Formato `"{source_type}__{id}"` (ex: `"ata__101"`, `"contratacao__1"`). A biblioteca faz o parse para rotear downloads ao endpoint PNCP correto.
-- **Estratégias de Recuperação**: `full_context` (docs pequenos ≤20 pág), `rag` (docs grandes, modo local), `notebooklm` (docs grandes, modo cloud), `auto` (padrão, resolve automaticamente).
+- **Estratégias de Recuperação**: `full_context` é a única estratégia implementada hoje; `auto` resolve para ela. `rag` e `notebooklm` são nomes reservados para possibilidades futuras, dependentes de avaliação e decisão explícita — configuração ou credencial disponível não basta para ativá-las.
 
-### 5. Profundidade de Análise
-- **Profundidade**: Nível de profundidade da análise de um candidato. `quick` usa micro-skills com `ler_documento`. `deep` usa subagentes que iteram entre micro-skills em múltiplos arquivos.
+### 5. Investigação e profundidade adaptativa
+- **Análise profunda**: Intenção do usuário/Maestro de investigar cuidadosamente uma pergunta sobre candidato. Não é um tier rígido: Maestro decide entre recuperação focal, retomada de trajetória, nova trajetória ou trabalho cross-candidate.
+- **Investigation**: Linha de investigação durável centrada numa pergunta/subproblema, ligada ao Workspace, capacidade, revisão referencial, candidatos e resultados. Coordena trabalho sem possuir o Research Ledger.
+- **Trajetória de agente**: Uma tentativa conversacional/executiva que avança uma Investigation. Retomar a mesma trajetória é preferível enquanto útil; substituição, especialização ou revisão independente podem justificar outra.
+- **Investigation Checkpoint**: Handoff semântico compacto com missão, progresso, restrições, caminhos tentados, perguntas abertas, fontes e próximos passos. Não é evidência nem Chain-of-Thought.
 - **Micro-skills**: Prompts internos de LLM que realizam uma tarefa específica (extração, comparação, Q&A). Chamam `ler_documento` internamente. NÃO chamam `IngestionService` ou `PNCPClient` diretamente.
-- **Subagentes**: Agentes LLM autônomos que iteram entre micro-skills. Recebem `candidate_id`, `pergunta`, e `contexto` — NÃO recebem `pdf_text` bruto.
+- **Subagentes**: Agentes LLM que avançam uma Investigation com Focus Packet e ferramentas escopadas. NÃO recebem dump indiscriminado do Workspace ou `pdf_text` bruto e NÃO possuem diretamente a verdade do caso.
 
 ### 6. Critérios e Similaridade
 - **`criterios_atuais`**: Projeção de compatibilidade dos critérios normalizados da revisão ativa do Referencial da Pesquisa; não é um estado mutável independente.
-- **`similaridadeScore`**: Pontuação de 0 a 100 calculada por `comparar_candidato`. ≥80% = auto-aprovação. 50-79% = HITL. <50% = incompatível.
+- **`similaridadeScore`**: Nome de compatibilidade para o score de 0 a 100 produzido por `comparar_candidato`. O limiar atual participa da elegibilidade revisionada de uma observação; não auto-aprova candidatos, não substitui evidência e não transforma toda faixa intermediária em HITL bloqueante.
 - **Dirigido**: Flag que indica se uma especificação do TR parece direcionada a um fornecedor específico. Detectado por LLM durante a análise.
 
 ### 7. Memória e Aprendizado
@@ -67,7 +70,7 @@ This document defines the ubiquitous domain language, architectural decisions (A
 | ADR-003 | Background Scheduler for PNCP Metadata | ACCEPTED |
 | ADR-004 | buscar_pncp Search + Dedup + Ingest | ACCEPTED |
 | ADR-005 | Deep Module Extraction & Evidence Verification | ACCEPTED |
-| ADR-006 | Subagent Architecture for Deep Analysis | ACCEPTED |
+| ADR-006 | Adaptive Child Trajectories for Candidate Investigation | ACCEPTED |
 | ADR-007 | HITL Aggregation Strategy & Pattern Reporting | ACCEPTED |
 | ADR-008 | ler_documento Strategy Dispatch | ACCEPTED |
 | ADR-009 | AGY Orchestration; RouterLLM Inference | ACCEPTED |
@@ -77,6 +80,7 @@ This document defines the ubiquitous domain language, architectural decisions (A
 | ADR-013 | CATMAT/CATSER as Positive-Only Discovery Lane | ACCEPTED |
 | ADR-014 | Modular Backend and Incremental Capability Extraction | ACCEPTED |
 | ADR-015 | Research Knowledge Capture and Experiential Memory Promotion | ACCEPTED |
+| ADR-016 | Workspace-first Adaptive Maestro Interaction | ACCEPTED |
 
 See `docs/adr/` for full decision records.
 
