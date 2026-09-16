@@ -546,52 +546,6 @@ export function createSSEEventParser(onEvent) {
 }
 
 /**
- * Adapt a fetch response carrying SSE data to the EventSource-like interface
- * consumed by the shared stream event handlers below. This lets POST-based
- * checkpoint resume use its already-leased response without opening a second
- * GET stream for the same AGY turn.
- */
-export function createFetchSSEEventSource(responsePromise) {
-  const source = new EventTarget();
-  let reader = null;
-  let closed = false;
-
-  source.close = () => {
-    closed = true;
-    if (reader) void Promise.resolve(reader.cancel()).catch(() => {});
-  };
-
-  source.start = async () => {
-    try {
-      const response = await responsePromise;
-      if (!response.ok || !response.body?.getReader) {
-        throw new Error(`SSE response error HTTP ${response.status}`);
-      }
-
-      reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      const parser = createSSEEventParser(({ eventType, eventData }) => {
-        source.dispatchEvent(new MessageEvent(eventType, { data: eventData }));
-      });
-
-      while (!closed) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        parser.push(decoder.decode(value, { stream: true }));
-      }
-
-      // EventSource signals a terminal connection through onerror. Mirror
-      // that behavior for a fetch-backed stream that ends without concluido.
-      if (!closed) source.dispatchEvent(new Event('error'));
-    } catch (error) {
-      if (!closed) source.dispatchEvent(new ErrorEvent('error', { error, message: error.message }));
-    }
-  };
-
-  return source;
-}
-
-/**
  * Normalize the visible text field emitted by the backend and legacy SSE
  * payloads. AGY events use `text`; older OpenAI-shaped events use `content`.
  */
@@ -608,29 +562,6 @@ export function extractChatEventReasoning(data) {
 
 export function resolveCompletedChatText(accumulatedText, completedContent) {
   return accumulatedText || (typeof completedContent === 'string' ? completedContent : '');
-}
-
-/**
- * Helper to emit client tool call DOM events for local UI interactions.
- */
-function emitClientToolCall(toolName, args, workspaceId) {
-  if (typeof window === 'undefined') return;
-
-  const detail = { toolName, args, workspaceId, timestamp: Date.now() };
-
-  window.dispatchEvent(new CustomEvent('maestro:client_tool_call', { detail }));
-
-  if (toolName === 'destacar_candidato') {
-    window.dispatchEvent(new CustomEvent('maestro:destacar_candidato', { detail: args }));
-  } else if (toolName === 'salvar_analise') {
-    window.dispatchEvent(new CustomEvent('maestro:candidato_analisado', { detail: args }));
-  } else if (toolName === 'filtrar_lista') {
-    window.dispatchEvent(new CustomEvent('maestro:filtrar_lista', { detail: args }));
-  } else if (toolName === 'rolar_para_card') {
-    window.dispatchEvent(new CustomEvent('maestro:rolar_para_card', { detail: args }));
-  } else {
-    window.dispatchEvent(new CustomEvent(`maestro:${toolName}`, { detail: args }));
-  }
 }
 
 /**
@@ -659,7 +590,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const [isRunning, setIsRunning] = useState(false);
   const [activeStreamTurnId, setActiveStreamTurnId] = useState(null);
   const [sendError, setSendError] = useState(null);
-  const eventSourceRef = useRef(null);
   const regularAbortControllerRef = useRef(null);
   const regularStreamsRef = useRef(new Map());
   const activeStreamThreadIdRef = useRef(null);
@@ -801,10 +731,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
 
   const stopStream = useCallback((options = {}) => {
     const preserveTurnContext = options?.preserveTurnContext === true;
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close();
-      eventSourceRef.current = null;
-    }
     if (regularAbortControllerRef.current) {
       const activeRegularContext = regularStreamsRef.current.get(workspaceId);
       if (activeRegularContext?.controller === regularAbortControllerRef.current) {
@@ -1130,251 +1056,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       isMounted = false;
     };
   }, [workspaceId, apiBase, activeThreadId, updateThreadState]);
-
-  const connectStream = useCallback(
-    (streamUrlOverride = null, targetThreadIdOverride = null, responsePromise = null) => {
-      if (!workspaceId) return;
-
-      const streamThreadId = targetThreadIdOverride || useWorkspaceStore.getState().activeThreadId;
-      stopStream();
-      setIsRunning(true);
-      activeStreamThreadIdRef.current = streamThreadId;
-      setActiveStreamTurn(null);
-      if (streamThreadId) {
-        updateThreadState(streamThreadId, { checkpointData: null, analysisStatus: 'analisando' });
-      }
-
-      const streamUrl = streamUrlOverride || `${apiBase}/workspace/${workspaceId}/deep_analysis/stream`;
-      const assistantMsgId = `assistant-${Date.now()}`;
-
-      updateThreadMessages(streamThreadId, (prev) => [
-        ...prev,
-        {
-          id: assistantMsgId,
-          role: 'assistant',
-          status: { type: 'in_progress' },
-          content: [
-            {
-              type: 'text',
-              text: 'Iniciando análise com o Agente Maestro...'
-            }
-          ],
-          metadata: {
-            unstable_state: null,
-            unstable_annotations: [],
-            unstable_data: [],
-            custom: {},
-            steps: []
-          }
-        }
-      ]);
-
-      const es = responsePromise
-        ? createFetchSSEEventSource(responsePromise)
-        : new EventSource(streamUrl);
-      eventSourceRef.current = es;
-
-      let accumulatedText = 'Iniciando análise com o Agente Maestro...\n\n';
-      let currentThoughts = [];
-      let activityIndex = 0;
-
-      const recordLiveActivity = (eventType, data) => {
-        if (data?.turn_id) setActiveStreamTurn(data.turn_id);
-        appendLiveActivity(streamThreadId, eventType, data, activityIndex);
-        activityIndex += 1;
-      };
-
-      const updateAssistantMessage = (newText, _newThoughts = currentThoughts, isComplete = false) => {
-        updateThreadMessages(streamThreadId, (prev) => {
-          return prev.map((msg) => {
-            if (msg.id !== assistantMsgId) return msg;
-
-            const parts = [{
-              type: 'text',
-              text: newText
-            }];
-
-            return {
-              ...msg,
-              status: { type: isComplete ? 'complete' : 'in_progress' },
-              content: parts,
-              metadata: {
-                unstable_state: null,
-                unstable_annotations: [],
-                unstable_data: [],
-                custom: {},
-                steps: [],
-                ...(msg.metadata || {})
-              }
-            };
-          });
-        });
-      };
-
-      const handleThought = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          const activityItem = projectLiveTurnActivity(event.type, data, activityIndex);
-          recordLiveActivity(event.type, data);
-          const thoughtStep = activityItem?.summary || 'O agente atualizou o raciocínio.';
-          currentThoughts = [...currentThoughts, thoughtStep];
-
-          updateAssistantMessage(accumulatedText, currentThoughts);
-        } catch (err) {
-          console.error('Erro ao processar evento SSE thought:', err);
-        }
-      };
-      es.addEventListener('thought', handleThought);
-      es.addEventListener('raciocinio', handleThought);
-
-      es.addEventListener('tool_call', (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          recordLiveActivity('tool_call', data);
-          const toolName = data.tool_name || data.name || data.tool || 'ferramenta';
-          emitClientToolCall(toolName, {}, workspaceId);
-          accumulatedText += `\n\n🛠️ **Executando ferramenta**: \`${toolName}\`\n`;
-          updateAssistantMessage(accumulatedText, currentThoughts);
-        } catch (err) {
-          console.error('Erro ao processar evento SSE tool_call:', err);
-        }
-      });
-
-      es.addEventListener('tool_result', (event) => {
-        try {
-          const data = JSON.parse(event.data);
-            recordLiveActivity('tool_result', data);
-            if (data.candidate_id) {
-              emitClientToolCall('salvar_analise', { candidate_id: data.candidate_id }, workspaceId);
-            }
-        } catch (err) {
-          console.error('Erro ao processar evento SSE tool_result:', err);
-        }
-      });
-
-      const handleCheckpoint = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          recordLiveActivity('checkpoint', data);
-          if (streamThreadId) {
-            updateThreadState(streamThreadId, { checkpointData: data, analysisStatus: 'checkpoint' });
-          }
-
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('maestro:checkpoint', { detail: data }));
-          }
-
-          accumulatedText += `\n\n⏸️ **Checkpoint HITL Solicitado**\n${data.pergunta || data.mensagem || 'Aguardando orientação do usuário...'}`;
-          updateAssistantMessage(accumulatedText, currentThoughts, true);
-          setIsRunning(false);
-        } catch (err) {
-          console.error('Erro ao processar evento SSE checkpoint:', err);
-        }
-      };
-      es.addEventListener('checkpoint', handleCheckpoint);
-
-      es.addEventListener('message', (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          recordLiveActivity('message', data);
-          const msgText = typeof data === 'string'
-            ? data
-            : (typeof data.content === 'string'
-              ? data.content
-              : (typeof data.text === 'string' ? data.text : (data.mensagem || '')));
-          accumulatedText += `\n\n${msgText}`;
-          updateAssistantMessage(accumulatedText, currentThoughts);
-        } catch (err) {
-          console.error('Erro ao processar evento SSE message:', err);
-        }
-      });
-
-      es.addEventListener('artifact', (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          recordLiveActivity('artifact', data);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('maestro:artifact', { detail: data }));
-          }
-          accumulatedText += `\n\n📊 **Relatório Gerado**:\n\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\`\n`;
-          updateAssistantMessage(accumulatedText, currentThoughts);
-        } catch (err) {
-          console.error('Erro ao processar evento SSE artifact:', err);
-        }
-      });
-
-      es.addEventListener('pipeline_step', (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          recordLiveActivity('pipeline_step', data);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('maestro:pipeline_step', { detail: data }));
-          }
-          if (data.status === 'cancelled' || data.status === 'stopped') {
-            updateThreadState(streamThreadId, { analysisStatus: 'parado', checkpointData: null });
-          }
-          // Show pipeline progress in the message
-          const stepLabel = data.step === 'preparing_context' ? '📋 Preparando contexto...' :
-                            data.step === 'llm_inference' ? '🤖 Gerando resposta...' :
-                            data.step === 'quick_discard' ? '⚡ Filtro rápido de candidatos...' :
-                            data.step === 'searching_pncp' ? '🔍 Buscando no PNCP...' :
-                            data.step === 'evaluating' ? '📊 Avaliando candidatos...' :
-                            `⚙️ ${data.step}...`;
-          const stepStatus = data.status === 'complete' ? '✅' : '⏳';
-          accumulatedText += `\n\n${stepStatus} ${stepLabel}`;
-          updateAssistantMessage(accumulatedText, currentThoughts);
-        } catch (err) {
-          console.error('Erro ao processar evento SSE pipeline_step:', err);
-        }
-      });
-
-      es.addEventListener('candidato_analisado', (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          emitClientToolCall('salvar_analise', data, workspaceId);
-        } catch (err) {
-          console.error('Erro ao processar candidato_analisado:', err);
-        }
-      });
-
-      es.addEventListener('concluido', (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          recordLiveActivity('concluido', data);
-          updateThreadState(streamThreadId, { analysisStatus: 'concluido', checkpointData: null });
-          accumulatedText += `\n\n✅ **Análise Concluída!**\n${data.mensagem || ''}`;
-          updateAssistantMessage(accumulatedText, currentThoughts, true);
-        } catch (err) {
-          console.error('Erro ao processar evento SSE concluido:', err);
-        } finally {
-          stopStream();
-        }
-      });
-
-      es.addEventListener('erro', (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          recordLiveActivity('erro', data);
-          updateThreadState(streamThreadId, { analysisStatus: 'erro', checkpointData: null });
-          accumulatedText += `\n\n❌ **Erro na Análise**:\n${data.mensagem || 'Falha desconhecida.'}`;
-          updateAssistantMessage(accumulatedText, currentThoughts, true);
-        } catch (err) {
-          console.error('Erro ao processar evento SSE erro:', err);
-        } finally {
-          stopStream();
-        }
-      });
-
-      const handleStreamError = (err) => {
-        console.warn('Conexão SSE de análise encerrada ou com erro:', err);
-        stopStream();
-      };
-      es.addEventListener('error', handleStreamError);
-
-      if (responsePromise) es.start();
-    },
-    [workspaceId, apiBase, stopStream, setActiveStreamTurn, updateThreadMessages, appendLiveActivity, updateThreadState]
-  );
 
   const resumeCheckpoint = useCallback(
     async (checkpointId, userChoice, checkpointContext = {}) => {
@@ -1886,7 +1567,6 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
     isRunning,
     sendError,
     onNewMessage,
-    connectStream,
     resumeCheckpoint,
     cancelTurn,
     stopStream

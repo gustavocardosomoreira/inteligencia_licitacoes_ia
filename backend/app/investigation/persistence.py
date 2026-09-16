@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 
 from app.db.base import _utcnow
 from app.db.models import Base
@@ -181,6 +181,21 @@ class InvestigationTrajectoryRow(Base):
     )
     replacement_reason = Column(Text, nullable=True)
     continuation_status = Column(String(40), nullable=False, default="resumable")
+    strategy_id = Column(String(120), nullable=True)
+    strategy_version = Column(String(80), nullable=True)
+    strategy_origin = Column(String(240), nullable=True)
+    strategy_notice = Column(Text, nullable=True)
+    strategy_is_adapted = Column(Boolean, nullable=False, default=False)
+    harness_id = Column(String(120), nullable=True)
+    harness_version = Column(String(80), nullable=True)
+    model_id = Column(String(200), nullable=True)
+    target_scope_count = Column(Integer, nullable=True)
+    steering_count = Column(Integer, nullable=False, default=0)
+    outcome = Column(String(40), nullable=True)
+    latency_ms = Column(Float, nullable=True)
+    provider_cost = Column(Float, nullable=True)
+    proposed_claim_count = Column(Integer, nullable=False, default=0)
+    admitted_evidence_count = Column(Integer, nullable=False, default=0)
     evaluation_json = Column(Text, nullable=False, default="{}")
     first_activity_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
     last_activity_at = Column(

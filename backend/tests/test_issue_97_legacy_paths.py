@@ -26,11 +26,7 @@ def test_domain_tools_do_not_construct_a_legacy_router():
     )
     assert not compatibility_path.exists()
 
-    analysis_source = (
-        Path(__file__).parents[1] / "app" / "api" / "analysis_stream.py"
-    ).read_text(encoding="utf-8")
-    assert "/{workspace_id}/candidato/{candidate_id}/analisar" not in analysis_source
-    assert "_deep_mode_event_generator" not in analysis_source
+    assert not (Path(__file__).parents[1] / "app" / "api" / "analysis_stream.py").exists()
 
 
 def test_document_reader_returns_grounded_text_for_the_maestro():

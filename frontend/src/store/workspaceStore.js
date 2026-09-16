@@ -104,8 +104,7 @@ export const useWorkspaceStore = create((set, get) => ({
   analysisProgress: { atual: 0, total: 0 },
   analysisMessage: '',
   checkpointData: null,
-  activeEventSource: null,
-  activeTurnId: null,
+  pendingMaestroIntent: null,
 
   // PNCP Queue Engine Rate Limiter (3 Tiers: 1s top 3, 4s items 4-15, 7s items 16+ until last entry)
   pncpQueueEngine: (() => {
@@ -175,6 +174,7 @@ export const useWorkspaceStore = create((set, get) => ({
       threads: [{ id: 'default', title: 'Conversa Principal', createdAt: Date.now(), messages: [], thoughts: [], activity: [], sdkConversationId: null }],
       activeThreadId: 'default',
       conversationsLoadedForWorkspace: null,
+      pendingMaestroIntent: null,
     });
   },
 
@@ -646,141 +646,37 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  startDeepAnalysis: async (candidateIds = null) => {
+  startDeepAnalysis: (candidateIds = null, humanQuestion = null) => {
     const ws = get().currentWorkspace;
-    if (!ws) return;
-
-    // Close any previous EventSource
-    if (get().activeEventSource) {
-      get().activeEventSource.close();
-    }
-
+    const question = typeof humanQuestion === 'string' ? humanQuestion.trim() : '';
+    if (!ws || !question) return null;
+    const ids = Array.isArray(candidateIds)
+      ? [...new Set(candidateIds.filter((id) => id !== null && id !== undefined))]
+      : [];
+    const focus = ids.length > 0
+      ? ids.map((id) => `@candidate-${id}`).join(' ')
+      : 'todo o Workspace';
+    const message = ids.length > 0
+      ? `Pergunta humana: ${question}\n\nFaça uma análise profunda adaptativa de ${focus}. Use leitura direta quando suficiente, preserve evidências e aprofunde em trajetórias filhas somente quando houver motivo.`
+      : `Pergunta humana: ${question}\n\nFaça uma análise profunda adaptativa de todo o Workspace. Comece com cobertura em lote, preserve casos não resolvidos e use fan-out seletivo somente quando houver motivo; entregue uma única síntese do Maestro.`;
+    const intent = {
+      id: `deep-analysis-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      message,
+      question,
+      candidateIds: ids,
+    };
     set({
-      analysisStatus: 'iniciando',
-      analysisProgress: { atual: 0, total: 0 },
-      analysisMessage: 'Conectando ao agente de análise profunda...',
-      checkpointData: null
+      pendingMaestroIntent: {
+        ...intent,
+      },
     });
+    return intent;
+  },
 
-    try {
-      const res = await fetch(`${API_BASE}/workspace/${ws.id}/deep_analysis/iniciar`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ candidate_ids: candidateIds })
-      });
-
-      if (!res.ok) throw new Error('Falha ao iniciar análise profunda');
-
-      const data = await res.json();
-      const sseUrl = `${API_BASE.replace('/api', '')}${data.stream_url}`;
-      const es = new EventSource(sseUrl);
-
-      set({ activeEventSource: es });
-
-      const rememberTurn = (payload) => {
-        if (payload?.turn_id) set({ activeTurnId: payload.turn_id });
-      };
-
-      es.addEventListener('iniciando', (e) => {
-        if (get().activeEventSource !== es) return;
-        const payload = JSON.parse(e.data);
-        rememberTurn(payload);
-        set({ analysisStatus: 'iniciando', analysisMessage: payload.mensagem });
-      });
-
-      es.addEventListener('varredura', (e) => {
-        if (get().activeEventSource !== es) return;
-        const payload = JSON.parse(e.data);
-        rememberTurn(payload);
-        set({ analysisStatus: 'varredura', analysisMessage: payload.mensagem });
-        get().loadCandidates(ws.id);
-      });
-
-      es.addEventListener('checkpoint', (e) => {
-        if (get().activeEventSource !== es) return;
-        const payload = JSON.parse(e.data);
-        rememberTurn(payload);
-        set({
-          analysisStatus: 'checkpoint',
-          checkpointData: payload,
-          analysisMessage: payload.mensagem
-        });
-      });
-
-      es.addEventListener('analisando', (e) => {
-        if (get().activeEventSource !== es) return;
-        const payload = JSON.parse(e.data);
-        rememberTurn(payload);
-        set({
-          analysisStatus: 'analisando',
-          analysisProgress: payload.progresso,
-          analysisMessage: `Analisando PDFs de: ${payload.orgao_nome}...`
-        });
-      });
-
-      es.addEventListener('candidato', (e) => {
-        if (get().activeEventSource !== es) return;
-        const payload = JSON.parse(e.data);
-        rememberTurn(payload);
-        set(state => ({
-          analysisProgress: payload.progresso,
-          candidates: state.candidates.map(c =>
-            c.id === payload.candidato_id
-              ? {
-                  ...c,
-                  analise_profunda_json: payload.analise ? JSON.stringify(payload.analise) : c.analise_profunda_json,
-                  analise_profunda_status: payload.status
-                }
-              : c
-          )
-        }));
-      });
-
-      es.addEventListener('pipeline_step', (e) => {
-        if (get().activeEventSource !== es) return;
-        const payload = JSON.parse(e.data);
-        rememberTurn(payload);
-        if (payload.status === 'cancelled' || payload.status === 'stopped') {
-          set({ analysisStatus: 'parado', analysisMessage: 'Stopped', activeEventSource: null, activeTurnId: null });
-          es.close();
-        }
-      });
-
-      es.addEventListener('concluido', (e) => {
-        if (get().activeEventSource !== es) return;
-        const payload = JSON.parse(e.data);
-        set({
-          analysisStatus: 'concluido',
-          analysisMessage: payload.mensagem,
-          activeEventSource: null,
-          activeTurnId: null,
-        });
-        es.close();
-        get().loadCandidates(ws.id);
-      });
-
-      es.addEventListener('erro', (e) => {
-        if (get().activeEventSource !== es) return;
-        const payload = JSON.parse(e.data);
-        set({
-          analysisStatus: 'erro',
-          analysisMessage: `Erro na análise: ${payload.mensagem}`,
-          activeEventSource: null,
-          activeTurnId: null,
-        });
-        es.close();
-      });
-
-      es.onerror = (err) => {
-        if (get().activeEventSource !== es) return;
-        console.error('SSE Error:', err);
-        set({ activeEventSource: null });
-        es.close();
-      };
-    } catch (err) {
-      console.error('Erro ao conectar SSE:', err);
-      set({ analysisStatus: 'erro', analysisMessage: err.message, activeEventSource: null, activeTurnId: null });
-    }
+  consumeMaestroIntent: () => {
+    const intent = get().pendingMaestroIntent;
+    if (intent) set({ pendingMaestroIntent: null });
+    return intent;
   },
 
   respondCheckpoint: async (payload) => {
@@ -792,16 +688,14 @@ export const useWorkspaceStore = create((set, get) => ({
       const activeThread = get().threads.find((thread) => thread.id === get().activeThreadId);
       const checkpointData = activeThread?.checkpointData || get().checkpointData;
       const activeTurn = activeThread?.turns?.find((turn) => ['awaiting_input', 'waiting_for_input'].includes(turn.outcome_status));
-      const endpoint = activeTurn
-        ? `${API_BASE}/workspace/${ws.id}/turns/${activeTurn.id}/input`
-        : `${API_BASE}/workspace/${ws.id}/deep_analysis/checkpoint`;
-      const body = activeTurn
-        ? {
-            checkpoint_id: payload?.checkpoint_id || checkpointData?.checkpoint_id || '',
-            resposta: payload?.resposta || payload?.mensagem_livre || payload?.answer || '',
-            selected_option_ids: payload?.selected_option_ids || (payload?.acao ? [payload.acao] : undefined),
-          }
-        : payload;
+      const turnId = activeTurn?.id || checkpointData?.turn_id;
+      if (!turnId) throw new Error('Checkpoint sem turno ativo associado');
+      const endpoint = `${API_BASE}/workspace/${ws.id}/turns/${turnId}/input`;
+      const body = {
+        checkpoint_id: payload?.checkpoint_id || checkpointData?.checkpoint_id || '',
+        resposta: payload?.resposta || payload?.mensagem_livre || payload?.answer || '',
+        selected_option_ids: payload?.selected_option_ids || (payload?.acao ? [payload.acao] : undefined),
+      };
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -825,7 +719,7 @@ export const useWorkspaceStore = create((set, get) => ({
     const ws = get().currentWorkspace;
     const activeThread = get().threads.find((thread) => thread.id === get().activeThreadId);
     const activeTurn = activeThread?.turns?.find((turn) => ['running', 'awaiting_input', 'waiting_for_input'].includes(turn.outcome_status));
-    const turnId = activeTurn?.id || get().activeTurnId;
+    const turnId = activeTurn?.id;
     if (ws && turnId) {
       try {
         const response = await fetch(`${API_BASE}/workspace/${ws.id}/turns/${turnId}/cancel`, {
@@ -838,11 +732,7 @@ export const useWorkspaceStore = create((set, get) => ({
         return;
       }
     }
-    const es = get().activeEventSource;
-    if (es) {
-      es.close();
-    }
-    set({ analysisStatus: 'parado', analysisMessage: 'Stopped', activeEventSource: null, activeTurnId: null });
+    set({ analysisStatus: 'parado', analysisMessage: 'Stopped' });
   },
 
   fetchReportPreview: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '') => {

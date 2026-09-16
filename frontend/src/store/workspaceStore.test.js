@@ -207,6 +207,53 @@ describe('workspace candidate metadata hydration', () => {
   });
 });
 
+describe('consolidated Deep Analysis intent', () => {
+  it('routes a candidate action into the normal Maestro composer contract without a legacy request', () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-deep-151' },
+      pendingMaestroIntent: null,
+    });
+
+    useWorkspaceStore.getState().startDeepAnalysis([37, 37], 'Qual candidato atende melhor?');
+
+    const intent = useWorkspaceStore.getState().pendingMaestroIntent;
+    expect(intent.question).toBe('Qual candidato atende melhor?');
+    expect(intent.message).toContain('Qual candidato atende melhor?');
+    expect(intent.message).toContain('@candidate-37');
+    expect(intent.message.match(/@candidate-37/g)).toHaveLength(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(useWorkspaceStore.getState().consumeMaestroIntent()).toEqual(intent);
+    expect(useWorkspaceStore.getState().consumeMaestroIntent()).toBeNull();
+  });
+
+  it('expresses wide analysis as batch-first Maestro work instead of a fixed child fan-out', () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-wide-151' },
+      pendingMaestroIntent: null,
+    });
+
+    useWorkspaceStore.getState().startDeepAnalysis(null, 'Quais riscos existem no Workspace?');
+
+    const intent = useWorkspaceStore.getState().pendingMaestroIntent;
+    expect(intent.question).toBe('Quais riscos existem no Workspace?');
+    expect(intent.message).toContain('cobertura em lote');
+    expect(intent.message).toContain('fan-out seletivo');
+    expect(intent.message).toContain('uma única síntese do Maestro');
+  });
+
+  it('does not create a Deep Analysis intent without a human question', () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-required-question' },
+      pendingMaestroIntent: null,
+    });
+
+    expect(useWorkspaceStore.getState().startDeepAnalysis([37], '   ')).toBeNull();
+    expect(useWorkspaceStore.getState().pendingMaestroIntent).toBeNull();
+  });
+});
+
 describe('durable workspace conversation lifecycle', () => {
   afterEach(() => {
     window.localStorage.clear();

@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceTurn
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext
-from app.services.maestro_agent import WorkspaceAgentRuntime
+from app.services.maestro_agent import InvestigationExecutionPolicy, WorkspaceAgentRuntime
 from app.services.turn_activity import TurnActivityService, public_agent_event_payload, serialize_activity
 from app.services.workspace_trajectory import WorkspaceTrajectoryService
 from google.antigravity import types as agy_types
@@ -628,3 +628,93 @@ async def test_runtime_materializes_verified_child_when_agy_omits_child_trajecto
         for row in child_rows
     )
     assert child_rows[0].turn.parent_turn_id == parent.id
+
+
+@pytest.mark.asyncio
+async def test_runtime_materializes_each_accepted_child_when_agy_omits_all_child_steps(db_session):
+    workspace, conversation, parent = _workspace_and_parent(db_session)
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class Conversation:
+        async def receive_steps(self):
+            yield SimpleNamespace(
+                trajectory_id="sdk-main",
+                step_index=9,
+                tool_calls=[],
+                type=agy_types.StepType.FINISH,
+                status=agy_types.StepStatus.DONE,
+            )
+
+    class FakeAgent:
+        conversation_id = "c" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.conversation = Conversation()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, _prompt):
+            for index in (1, 2):
+                decision = await self.config.hooks[0](
+                    agy_types.ToolCall(
+                        name=agy_types.BuiltinTools.START_SUBAGENT.value,
+                        id=f"accepted-launch-{index}",
+                        args={"TypeName": "deep-document-analysis"},
+                    )
+                )
+                assert decision.allow is True
+            return Response()
+
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(),
+        bridge_factory=lambda **_: Bridge(),
+        agent_factory=FakeAgent,
+        investigation_execution_policy=InvestigationExecutionPolicy(
+            max_child_trajectories_per_turn=2,
+        ),
+    )
+    context = AgentInputContext(
+        workspace_id=workspace.id,
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Investigue e faça uma verificação independente.",
+        metadata={"system_prompt": "prompt"},
+    )
+
+    events = [event async for event in runtime.stream_run(context)]
+    activity = TurnActivityService(db_session)
+    rows = [
+        activity.record_event(
+            workspace.id,
+            parent.id,
+            event,
+            conversation_id=conversation.id,
+        )
+        for event in events
+    ]
+
+    child_turns = {row.turn_id for row in rows if row.turn_id != parent.id}
+    assert len(child_turns) == 2
+    child_rows = [row for row in rows if row.turn_id in child_turns]
+    assert all(serialize_activity(row)["trajectory_attribution"] == "verified" for row in child_rows)
+    assert all(row.turn.parent_turn_id == parent.id for row in child_rows)

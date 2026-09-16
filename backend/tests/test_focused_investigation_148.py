@@ -22,7 +22,9 @@ from app.investigation import (
     InvestigationCases,
     InvestigationOrigin,
     InvestigationStartRequest,
+    InvestigationSynthesisClaim,
     InvestigationTrajectoryIntent,
+    InvestigationTrajectoryEvaluation,
     InvestigationTrajectoryMode,
     LinkInvestigationTrajectoryRequest,
     PrepareInvestigationTrajectoryRequest,
@@ -34,9 +36,29 @@ from app.services.maestro_agent import (
     MaestroAgentService,
     TrajectoryResumeUnavailable,
     WorkspaceAgentRuntime,
+    _requests_focused_child,
 )
 from app.services.workspace_trajectory import WorkspaceTrajectoryService
 from app.workspace_core import ExecutionContext, PermitAllAuthorizationPolicy
+
+
+@pytest.mark.parametrize("message", ["continue", "continuar", "retome", "prossiga"])
+def test_generic_continuation_does_not_escalate_to_focused_child(message):
+    assert _requests_focused_child(message) is False
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Continue a análise nos demais documentos.",
+        "Retome a investigação do candidato @1481.",
+        "Aprofunde.",
+        "Compare todos os documentos sobre garantia.",
+        "Faça uma análise profunda dos documentos deste candidato.",
+    ],
+)
+def test_explicit_focused_intents_still_request_focused_child(message):
+    assert _requests_focused_child(message) is True
 
 
 class _DossierStub:
@@ -151,6 +173,96 @@ def test_prepare_trajectory_keeps_bounded_question_in_canonical_focus_packet(dat
     assert plan.focus_packet["evidence"][0]["source_identity"].startswith("pncp:")
     assert plan.checkpoint is None
     assert dossier.calls == [("ws-148", 1481)]
+
+
+def test_trajectory_evaluation_metadata_round_trips_provider_neutral_contract(database):
+    db = database()
+    _seed(db)
+    cases = InvestigationCases(PermitAllAuthorizationPolicy(), dossier_cases=_DossierStub(_packet()))
+    context = ExecutionContext.system("ws-148", subject="test-148")
+    investigation = _open_investigation(db, cases, context)
+
+    linked = cases.link_trajectory(
+        db,
+        context,
+        LinkInvestigationTrajectoryRequest(
+            workspace_id="ws-148",
+            investigation_id=investigation.id,
+            trajectory_id="trajectory-eval-148",
+            purpose="verify",
+            candidate_id=1481,
+            evaluation=InvestigationTrajectoryEvaluation(
+                strategy_id="internal_selective_verify_v1",
+                strategy_version="1.0",
+                strategy_origin="DeerFlow",
+                strategy_notice="Behavioral precedent only; upstream license/notices preserved.",
+                strategy_is_adapted=True,
+                harness_id="agy",
+                harness_version="0.1.8",
+                model_id="test-model",
+                target_scope_count=12,
+                major_transitions=("batch", "selective_verify", "synthesis"),
+                steering_count=2,
+                steering_delivery_modes=("queued", "applied"),
+                outcome="completed",
+                latency_ms=1234.5,
+                provider_usage={"input_tokens": 100, "output_tokens": 20},
+                provider_cost=0.12,
+                proposed_claim_count=4,
+                admitted_evidence_count=3,
+            ),
+        ),
+    )
+
+    assert linked.evaluation is not None
+    assert linked.evaluation.strategy_id == "internal_selective_verify_v1"
+    assert linked.evaluation.harness_version == "0.1.8"
+    assert linked.evaluation.steering_delivery_modes == ("queued", "applied")
+    assert linked.evaluation.provider_usage == {"input_tokens": 100, "output_tokens": 20}
+    assert linked.evaluation.evidence_admission_yield == pytest.approx(0.75)
+
+
+def test_adapted_upstream_strategy_requires_notice_and_distinct_identity(database):
+    db = database()
+    _seed(db)
+    cases = InvestigationCases(PermitAllAuthorizationPolicy(), dossier_cases=_DossierStub(_packet()))
+    context = ExecutionContext.system("ws-148", subject="test-148")
+    investigation = _open_investigation(db, cases, context)
+
+    with pytest.raises(ValueError, match="strategy_notice"):
+        cases.link_trajectory(
+            db,
+            context,
+            LinkInvestigationTrajectoryRequest(
+                workspace_id="ws-148",
+                investigation_id=investigation.id,
+                trajectory_id="trajectory-missing-notice",
+                purpose="verify",
+                evaluation=InvestigationTrajectoryEvaluation(
+                    strategy_id="internal_resum_v1",
+                    strategy_origin="ReSum",
+                    strategy_is_adapted=True,
+                ),
+            ),
+        )
+
+    with pytest.raises(ValueError, match="strategy_id distinto"):
+        cases.link_trajectory(
+            db,
+            context,
+            LinkInvestigationTrajectoryRequest(
+                workspace_id="ws-148",
+                investigation_id=investigation.id,
+                trajectory_id="trajectory-borrowed-identity",
+                purpose="verify",
+                evaluation=InvestigationTrajectoryEvaluation(
+                    strategy_id="DeerFlow",
+                    strategy_origin="DeerFlow",
+                    strategy_notice="Upstream notices preserved.",
+                    strategy_is_adapted=True,
+                ),
+            ),
+        )
 
 
 def test_prepare_trajectory_resumes_only_when_adapter_proves_provider_continuity(database):
@@ -507,6 +619,27 @@ def test_runtime_child_is_linked_once_with_public_identity_and_checkpoint(databa
             intent=InvestigationTrajectoryIntent.FOCUSED_CHILD,
         ),
     )
+    cases.checkpoint(
+        db,
+        context,
+        CreateInvestigationCheckpointRequest(
+            workspace_id="ws-148",
+            investigation_id=investigation.id,
+            reason="supported_synthesis",
+            state=CheckpointState(
+                admitted_evidence_refs=("pncp:contratacao:1:documento:1",),
+                admitted_finding_refs=("finding-148",),
+                synthesis_claims=(
+                    InvestigationSynthesisClaim(
+                        text="Garantia mínima de 36 meses.",
+                        evidence_refs=("pncp:contratacao:1:documento:1",),
+                        candidate_id=1481,
+                        finding_ref="finding-148",
+                    ),
+                ),
+            ),
+        ),
+    )
 
     first = cases.register_runtime_children(
         db,
@@ -528,9 +661,18 @@ def test_runtime_child_is_linked_once_with_public_identity_and_checkpoint(databa
     assert first[0].continuation_status is TrajectoryContinuationStatus.CHECKPOINT_ONLY
     assert cases.list_trajectories(db, context, "ws-148", investigation.id)[0].id == child.trajectory_id
     checkpoints = cases.list_checkpoints(db, context, "ws-148", investigation.id)
-    assert len(checkpoints) == 1
-    assert checkpoints[0].trajectory_id == child.trajectory_id
-    assert "pncp:contratacao:1:documento:1" in checkpoints[0].state.important_source_refs
+    assert len(checkpoints) == 2
+    boundary = checkpoints[-1]
+    assert boundary.trajectory_id == child.trajectory_id
+    assert "pncp:contratacao:1:documento:1" in boundary.state.important_source_refs
+    assert boundary.state.synthesis_claims == (
+        InvestigationSynthesisClaim(
+            text="Garantia mínima de 36 meses.",
+            evidence_refs=("pncp:contratacao:1:documento:1",),
+            candidate_id=1481,
+            finding_ref="finding-148",
+        ),
+    )
 
 
 def test_successor_runtime_child_links_to_predecessor_instead_of_parallel_duplicate(database):

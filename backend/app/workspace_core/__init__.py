@@ -16,6 +16,7 @@ from .execution import (
 from .referential import ReferentialRevisionService
 from .retention import ConversationRetentionPort
 from .service import WorkspaceCoreService
+from .read_ports import WorkspaceCoreReadPort, WorkspaceReadPort
 from .cases import (
     AgentTurnCases,
     BackgroundCases,
@@ -43,4 +44,6 @@ __all__ = [
     "ResearchCohortCases",
     "WorkspaceLifecycleCases",
     "WorkspaceCoreService",
+    "WorkspaceCoreReadPort",
+    "WorkspaceReadPort",
 ]

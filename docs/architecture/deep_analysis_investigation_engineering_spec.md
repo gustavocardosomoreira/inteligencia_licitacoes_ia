@@ -1,8 +1,10 @@
 # Deep Analysis / Investigation engineering specification
 
-`date`: `2026-09-12`
+`date`: `2026-09-15`
 
 `status`: `ENGINEERING SPEC — ASK-MATT AUDITED`
+
+`implementation`: `#151 CONSOLIDATED — REVIEW READY; #97 RAILWAY DEV CUTOVER REMAINS`
 
 `tracking`: [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94)
 
@@ -951,6 +953,85 @@ not merely satisfy the internal object lifecycle.
 These evals decide whether a future NotebookLM/RAG/long-research adapter earns a
 default role. Architecture alone does not grant preference.
 
+### #151 consolidation evidence (2026-09-15)
+
+The final consolidation keeps one execution transport and one synthesis owner. The
+superseded `app/api/analysis_stream.py` router and frontend `/deep_analysis/*`
+EventSource path are removed. Candidate and Workspace "Deep Analysis" actions now
+queue an explicit adaptive Maestro intent and enter through the ordinary conversation
+transport; HITL input and cancellation use the normal turn-control endpoints. The
+fixed one-child assumption is removed from the runtime contract: focused work may
+still default to a budget of one child through `InvestigationExecutionPolicy`, while
+wide/independent-review work may admit more when policy allows it. Nested children
+remain disallowed.
+
+The packaged AGY `0.1.8` provider boundary has one important limitation: an accepted
+`START_SUBAGENT` launch can be visible to the public tool hook but omitted from the
+ordinary provider step stream. The runtime therefore records every accepted public
+launch and, for each launch that never receives a matching provider step, materializes
+one application-attributed synthetic child trajectory. This preserves normalized,
+verified parent/child attribution without promoting provider-private conversation or
+trajectory IDs into canonical provenance. AGY still exposes no application-level
+"send to child trajectory X" operation, so checkpoint-seeded successor behavior
+remains the portable recovery path when direct provider continuity is unavailable.
+
+The product-eval seam in `app/investigation/evaluation.py` is deterministic and
+offline. A Maestro synthesis hard-fails when an established claim has no admitted
+source, cites a non-admitted source, attributes a source to the wrong candidate, or
+hides required supporting provenance. Pre-#100 Benchmarking artifacts hard-fail if
+they attempt to expose canonical admitted evidence/Findings. Harness output remains a
+single Maestro-owned normalized synthesis over application-owned artifact/scope/
+revision identifiers. The existing ADR-006 strategy rule is unchanged: direct reuse
+from ReSum, DeerFlow, Hermes, Step-DeepResearch or another upstream project must retain
+licenses/notices and origin, and materially changed methods require a distinct strategy
+identity.
+
+Executable coverage now verifies the complete acceptance surface rather than relying
+on prose: direct bounded reads and deep multi-document work; long-later continuation
+and conversation deletion; ordered steering; independent verification and multiple
+accepted child launches; roughly-200-candidate batch-before-selective-fan-out;
+Workspace growth after a scoped answer; immutable historical population snapshots;
+duplicate-only discovery; incremental assessment of new candidates; Referential
+Revision separation; storage-loss successors; retry idempotency; cancellation;
+capability separation; authorization; and hard evidence/provenance failures.
+
+The consolidated backend matrix was executed from this worktree with the project venv
+and four workers:
+
+```text
+backend/venv/Scripts/python.exe -m pytest -n 4 --dist=worksteal
+  backend/tests/test_investigation_cases_147.py
+  backend/tests/test_investigation_migration_147.py
+  backend/tests/test_focused_investigation_148.py
+  backend/tests/test_active_turn_steering_149.py
+  backend/tests/test_active_turn_steering_migration_149.py
+  backend/tests/test_investigation_projection_150.py
+  backend/tests/test_investigation_projection_api_150.py
+  backend/tests/test_investigation_product_evals_151.py
+  backend/tests/test_conversation_retention_152.py
+  backend/tests/test_wide_investigation_153.py
+  backend/tests/test_workspace_trajectories.py
+  backend/tests/test_railway_agy_runtime.py
+  backend/tests/test_scoped_execution_121.py
+  backend/tests/test_price_evidence.py
+  backend/tests/test_price_evidence_api.py
+  backend/tests/test_price_research_cases_120.py
+  backend/tests/test_turn_control.py
+  backend/tests/test_turn_activity.py
+  backend/tests/test_turn_activity_checkpoints.py
+  backend/tests/test_workspace_endpoints.py
+  backend/tests/test_maestro_antigravity_sdk.py
+```
+
+Result: **271 passed, 5 skipped, 29 warnings in 102.54s** (276 collected). The five
+skips are the suite's explicit optional/integration skips; no failure is hidden. A
+fixture that recognized the previous fixed-one-child denial wording was updated to
+the configurable child-budget wording and its runtime case was separately rechecked
+green before the full rerun.
+
+The remaining runtime cutover proof is exclusively #97 in authorized Railway DEV.
+#151 itself performs no Railway mutation.
+
 ## 20. Migration sequence
 
 Implement #94 through reviewable tracer bullets, each leaving the product coherent:
@@ -969,8 +1050,10 @@ Implement #94 through reviewable tracer bullets, each leaving the product cohere
    incremental Workspace-growth assessment bound to immutable population snapshots.
 6. **#150:** complete read-only trajectory inspection, Research Artifact projection and
    responsive Workspace interaction states.
-7. **#151:** run the consolidated #94 eval/contract suite, remove superseded Deep Analysis paths
-   and update handoff/docs before #97 performs the final Railway DEV cutover proof.
+7. **#151:** completed in the review-ready consolidation worktree: the #94 eval/contract
+   suite is consolidated, superseded Deep Analysis paths are removed, provider
+   attribution gaps are normalized, and canonical handoff/docs are updated. #97 now
+   owns the only remaining Railway DEV cutover proof.
 
 Do not run #62 RAG, #63 NotebookLM or a new external research harness as a prerequisite
 for this sequence. They are optional future adapters evaluated after the core contract

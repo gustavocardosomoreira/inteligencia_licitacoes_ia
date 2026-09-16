@@ -41,7 +41,7 @@ class TestDetectarFormato:
 # ── extrair_de_zip ────────────────────────────────────────────────────────
 
 class TestExtrairDeZip:
-    def test_zip_with_pdfs(self, tmp_path):
+    def test_zip_with_pdfs(self, tmp_path, monkeypatch):
         """Test ZIP containing PDF files extracts text from all."""
         fake_pdf_content = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n190\n%%EOF"
 
@@ -50,9 +50,19 @@ class TestExtrairDeZip:
             zf.writestr("doc1.pdf", fake_pdf_content)
             zf.writestr("readme.txt", "This is not a PDF")
 
+        mock_extract = MagicMock(return_value={
+            "texto": "texto determinístico do PDF",
+            "paginas_processadas": 1,
+            "ocr_aplicado": False,
+            "metodo": "pdfplumber",
+        })
+        monkeypatch.setattr("app.services.pdf_extraction.extrair_texto_pdf", mock_extract)
+
         result = extrair_de_zip(str(zip_path))
         assert result["metodo"] == "zip_pdf_extraction"
-        assert "arquivos_no_zip" in result
+        assert result["arquivos_no_zip"] == 1
+        assert result["paginas_processadas"] == 1
+        mock_extract.assert_called_once()
 
     def test_zip_empty(self, tmp_path):
         """Test empty ZIP returns empty result."""

@@ -2,7 +2,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   createSSEEventParser,
-  createFetchSSEEventSource,
   useMaestroRuntimeAdapter,
   isDeepAnalysisIntent,
   resolveDurableConversationId,
@@ -411,32 +410,6 @@ describe('buildCheckpointInputPayload', () => {
 });
 
 describe('Maestro chat SSE parsing', () => {
-  it('adapts a POST SSE response without requiring a second EventSource', async () => {
-    const events = [];
-    const errors = [];
-    const reader = {
-      reads: [
-        { value: new TextEncoder().encode('event: message\ndata: {"text":"retomado"}\n\n'), done: false },
-        { value: undefined, done: true },
-      ],
-      read: vi.fn(async function read() { return this.reads.shift(); }),
-      cancel: vi.fn(async () => {}),
-    };
-    const source = createFetchSSEEventSource(Promise.resolve({
-      ok: true,
-      status: 200,
-      body: { getReader: () => reader },
-    }));
-    source.addEventListener('message', (event) => events.push(event.data));
-    source.addEventListener('error', () => errors.push(true));
-
-    await source.start();
-
-    expect(events).toEqual(['{"text":"retomado"}']);
-    expect(errors).toHaveLength(1);
-    expect(reader.read).toHaveBeenCalledTimes(2);
-  });
-
   it('reads the backend AGY text payload used by message events', () => {
     expect(extractChatEventText({ text: 'Resposta do Maestro' })).toBe('Resposta do Maestro');
     expect(extractChatEventText({ content: 'Resposta legada' })).toBe('Resposta legada');

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, Sequence
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.candidate_decision_models import FrozenReport
@@ -25,8 +26,14 @@ from app.db.price_evidence_models import (
     NormalizationProposal,
     PriceComparabilityAssessment,
     PriceObservation,
+    PriceResearchFinding,
 )
 from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.domain.evidence_support import semantic_support_error
+from app.domain.research_capability import (
+    category_requires_price_assessment,
+    normalize_price_research_finding_category,
+)
 
 
 DIRECT_SCORE_THRESHOLD = 80.0
@@ -309,11 +316,30 @@ class PriceEvidenceService:
         verification_reason: Optional[str] = None,
         discovery_referential_revision: Optional[str] = None,
         price_origin: str = "source_document",
+        admission_operation_id: Optional[str] = None,
     ) -> PriceObservation:
         """Record one explicit item/lot fact; there is intentionally no update API."""
 
         self._workspace(db, workspace_id)
         self._candidate(db, workspace_id, candidate_id)
+        operation_id = _clean_text(admission_operation_id)
+        if operation_id is not None:
+            if len(operation_id) > 200:
+                raise ValueError("admission_operation_id deve ter no máximo 200 caracteres")
+            existing = (
+                db.query(PriceObservation)
+                .filter_by(
+                    workspace_id=workspace_id,
+                    admission_operation_id=operation_id,
+                )
+                .first()
+            )
+            if existing is not None:
+                if existing.candidate_id != candidate_id:
+                    raise ValueError(
+                        "admission_operation_id já pertence a outro candidato no Workspace"
+                    )
+                return existing
         source = _clean_text(source_identity, required=True, field="source_identity")
         key = _clean_text(item_key, required=True, field="item_key")
         level = _clean_text(observation_level, required=True, field="observation_level").lower()
@@ -360,6 +386,7 @@ class PriceEvidenceService:
         observation = PriceObservation(
             workspace_id=workspace_id,
             candidate_id=candidate_id,
+            admission_operation_id=operation_id,
             source_identity=source,
             source_kind=_clean_text(source_kind),
             source_reference=_clean_text(source_reference),
@@ -386,7 +413,28 @@ class PriceEvidenceService:
             discovery_referential_revision=_clean_text(discovery_referential_revision),
             created_at=self.clock(),
         )
-        db.add(observation)
+        try:
+            with db.begin_nested():
+                db.add(observation)
+                db.flush()
+        except IntegrityError:
+            if operation_id is None:
+                raise
+            existing = (
+                db.query(PriceObservation)
+                .filter_by(
+                    workspace_id=workspace_id,
+                    admission_operation_id=operation_id,
+                )
+                .first()
+            )
+            if existing is None:
+                raise
+            if existing.candidate_id != candidate_id:
+                raise ValueError(
+                    "admission_operation_id já pertence a outro candidato no Workspace"
+                )
+            return existing
         db.commit()
         db.refresh(observation)
         return observation
@@ -431,6 +479,251 @@ class PriceEvidenceService:
         if source_identity is not None:
             query = query.filter_by(source_identity=source_identity)
         return query.order_by(PriceObservation.created_at.asc(), PriceObservation.id.asc()).all()
+
+    def create_finding(
+        self,
+        db: Session,
+        workspace_id: str,
+        *,
+        investigation_id: str,
+        referential_revision: str,
+        claim_text: str,
+        evidence_refs: Sequence[str],
+        admission_operation_id: str,
+        created_by: str,
+        scope_snapshot_id: Optional[str] = None,
+        candidate_id: Optional[int] = None,
+        assessment_refs: Sequence[str] = (),
+        requires_comparability: bool = False,
+        category: Optional[str] = None,
+        scope_candidate_ids: Optional[Sequence[int]] = None,
+    ) -> PriceResearchFinding:
+        """Admit one evidence-linked conclusion into the Price Research ledger."""
+
+        self._workspace(db, workspace_id)
+        investigation_ref = _clean_text(
+            investigation_id, required=True, field="investigation_id"
+        )
+        revision = _clean_text(
+            referential_revision, required=True, field="referential_revision"
+        )
+        text = _clean_text(claim_text, required=True, field="claim_text")
+        operation_id = _clean_text(
+            admission_operation_id, required=True, field="admission_operation_id"
+        )
+        if len(operation_id) > 200:
+            raise ValueError("admission_operation_id deve ter no máximo 200 caracteres")
+
+        existing = (
+            db.query(PriceResearchFinding)
+            .filter_by(
+                workspace_id=workspace_id,
+                admission_operation_id=operation_id,
+            )
+            .first()
+        )
+        if existing is not None:
+            return existing
+
+        evidence_ids = tuple(
+            dict.fromkeys(str(ref).strip() for ref in evidence_refs if str(ref).strip())
+        )
+        if not evidence_ids:
+            raise ValueError("Price Research Finding exige evidência verificada")
+        observations = (
+            db.query(PriceObservation)
+            .filter(
+                PriceObservation.workspace_id == workspace_id,
+                PriceObservation.id.in_(evidence_ids),
+            )
+            .all()
+        )
+        observations_by_id = {str(row.id): row for row in observations}
+        missing_evidence = [ref for ref in evidence_ids if ref not in observations_by_id]
+        if missing_evidence:
+            raise ValueError(
+                "Finding referencia evidência inexistente: " + ", ".join(missing_evidence)
+            )
+        unverified = [
+            ref
+            for ref in evidence_ids
+            if observations_by_id[ref].verification_state != "verified"
+        ]
+        if unverified:
+            raise ValueError(
+                "Finding referencia evidência não verificada: " + ", ".join(unverified)
+            )
+
+        if scope_candidate_ids is not None:
+            allowed_candidate_ids = {int(item) for item in scope_candidate_ids}
+            if candidate_id is not None and int(candidate_id) not in allowed_candidate_ids:
+                raise ValueError(
+                    "Finding de candidato não pertence ao scope snapshot informado"
+                )
+            outside_scope = [
+                ref
+                for ref in evidence_ids
+                if int(observations_by_id[ref].candidate_id) not in allowed_candidate_ids
+            ]
+            if outside_scope:
+                raise ValueError(
+                    "Finding referencia evidência fora do scope snapshot: "
+                    + ", ".join(outside_scope)
+                )
+
+        if candidate_id is not None:
+            self._candidate(db, workspace_id, int(candidate_id))
+            mismatched = [
+                ref
+                for ref in evidence_ids
+                if int(observations_by_id[ref].candidate_id) != int(candidate_id)
+            ]
+            if mismatched:
+                raise ValueError(
+                    "Finding de candidato referencia evidência de outro candidato: "
+                    + ", ".join(mismatched)
+                )
+
+        assessment_ids = tuple(
+            dict.fromkeys(str(ref).strip() for ref in assessment_refs if str(ref).strip())
+        )
+        if assessment_ids:
+            assessments = (
+                db.query(PriceComparabilityAssessment)
+                .filter(
+                    PriceComparabilityAssessment.workspace_id == workspace_id,
+                    PriceComparabilityAssessment.id.in_(assessment_ids),
+                )
+                .all()
+            )
+            assessments_by_id = {str(row.id): row for row in assessments}
+            missing_assessments = [
+                ref for ref in assessment_ids if ref not in assessments_by_id
+            ]
+            if missing_assessments:
+                raise ValueError(
+                    "Finding referencia assessment inexistente: "
+                    + ", ".join(missing_assessments)
+                )
+            wrong_revision = [
+                ref
+                for ref in assessment_ids
+                if assessments_by_id[ref].referential_revision != revision
+            ]
+            if wrong_revision:
+                raise ValueError(
+                    "Finding só pode usar comparabilidade da mesma Referential Revision: "
+                    + ", ".join(wrong_revision)
+                )
+            unrelated = [
+                ref
+                for ref in assessment_ids
+                if not assessments_by_id[ref].observation_id
+                or str(assessments_by_id[ref].observation_id) not in evidence_ids
+            ]
+            if unrelated:
+                raise ValueError(
+                    "Assessment do Finding deve interpretar uma evidência citada: "
+                    + ", ".join(unrelated)
+                )
+        finding_category = normalize_price_research_finding_category(
+            category,
+            evidence_count=len(evidence_ids),
+            assessment_count=len(assessment_ids),
+            claim_text=text,
+            requires_comparability=requires_comparability,
+        )
+        finding_requires_comparability = category_requires_price_assessment(
+            finding_category,
+            evidence_count=len(evidence_ids),
+        )
+        if finding_requires_comparability and not assessment_ids:
+            raise ValueError(
+                "Finding dependente de comparabilidade exige assessment elegível "
+                "da revisão ativa"
+            )
+        if finding_requires_comparability:
+            eligible_observation_ids = {
+                str(assessment.observation_id)
+                for assessment in assessments_by_id.values()
+                if assessment.observation_id is not None
+                and assessment.eligible_for_statistics
+                and assessment.referential_revision == revision
+            }
+            missing_eligible = [
+                observation_id
+                for observation_id in evidence_ids
+                if observation_id not in eligible_observation_ids
+            ]
+            if missing_eligible:
+                raise ValueError(
+                    "Finding dependente de comparabilidade exige assessment elegível "
+                    "da revisão ativa para toda evidência: "
+                    + ", ".join(missing_eligible)
+                )
+
+        semantic_error = semantic_support_error(
+            text,
+            (observations_by_id[ref].evidence_quote for ref in evidence_ids),
+            candidate_id=candidate_id,
+        )
+        if semantic_error:
+            raise ValueError(semantic_error)
+
+        finding = PriceResearchFinding(
+            workspace_id=workspace_id,
+            investigation_id=investigation_ref,
+            scope_snapshot_id=_clean_text(scope_snapshot_id),
+            referential_revision=revision,
+            candidate_id=(int(candidate_id) if candidate_id is not None else None),
+            claim_text=text,
+            evidence_refs_json=json.dumps(list(evidence_ids), ensure_ascii=False),
+            assessment_refs_json=json.dumps(list(assessment_ids), ensure_ascii=False),
+            category=finding_category.value,
+            requires_comparability=finding_requires_comparability,
+            admission_operation_id=operation_id,
+            created_by=_clean_text(created_by, required=True, field="created_by"),
+            created_at=self.clock(),
+        )
+        try:
+            with db.begin_nested():
+                db.add(finding)
+                db.flush()
+        except IntegrityError:
+            existing = (
+                db.query(PriceResearchFinding)
+                .filter_by(
+                    workspace_id=workspace_id,
+                    admission_operation_id=operation_id,
+                )
+                .first()
+            )
+            if existing is None:
+                raise
+            return existing
+        db.commit()
+        db.refresh(finding)
+        return finding
+
+    def list_findings(
+        self,
+        db: Session,
+        workspace_id: str,
+        *,
+        investigation_id: Optional[str] = None,
+        referential_revision: Optional[str] = None,
+        scope_snapshot_id: Optional[str] = None,
+    ) -> list[PriceResearchFinding]:
+        query = db.query(PriceResearchFinding).filter_by(workspace_id=workspace_id)
+        if investigation_id is not None:
+            query = query.filter_by(investigation_id=investigation_id)
+        if referential_revision is not None:
+            query = query.filter_by(referential_revision=referential_revision)
+        if scope_snapshot_id is not None:
+            query = query.filter_by(scope_snapshot_id=scope_snapshot_id)
+        return query.order_by(
+            PriceResearchFinding.created_at.asc(), PriceResearchFinding.id.asc()
+        ).all()
 
     # ------------------------------------------------------------------
     # Revisioned comparability
@@ -1082,6 +1375,7 @@ class PriceEvidenceService:
             "id": observation.id,
             "workspace_id": observation.workspace_id,
             "candidate_id": observation.candidate_id,
+            "admission_operation_id": observation.admission_operation_id,
             "source_identity": observation.source_identity,
             "source_kind": observation.source_kind,
             "source_reference": observation.source_reference,
@@ -1133,6 +1427,25 @@ class PriceEvidenceService:
             "promotion_actor": assessment.promotion_actor,
             "promotion_rationale": assessment.promotion_rationale,
             "created_at": assessment.created_at,
+        }
+
+    @staticmethod
+    def finding_payload(finding: PriceResearchFinding) -> dict[str, Any]:
+        return {
+            "id": finding.id,
+            "workspace_id": finding.workspace_id,
+            "investigation_id": finding.investigation_id,
+            "scope_snapshot_id": finding.scope_snapshot_id,
+            "referential_revision": finding.referential_revision,
+            "candidate_id": finding.candidate_id,
+            "text": finding.claim_text,
+            "evidence_ids": _loads(finding.evidence_refs_json, []),
+            "assessment_ids": _loads(finding.assessment_refs_json, []),
+            "category": finding.category,
+            "requires_comparability": bool(finding.requires_comparability),
+            "admission_operation_id": finding.admission_operation_id,
+            "created_by": finding.created_by,
+            "created_at": finding.created_at,
         }
 
     def report_projection(

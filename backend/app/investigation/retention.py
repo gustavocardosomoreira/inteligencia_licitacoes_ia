@@ -8,8 +8,9 @@ from typing import Protocol
 
 from sqlalchemy.orm import Session
 
-from app.db.workspace_models import WorkspaceConversation, WorkspaceTurnActivity
-from app.workspace_core.execution import ExecutionContext
+from app.domain.research_capability import is_price_research
+from app.workspace_core.execution import ExecutionContext, PermitAllAuthorizationPolicy
+from app.workspace_core.read_ports import WorkspaceCoreReadPort, WorkspaceReadPort
 
 from .models import InvestigationLifecycleStatus, TrajectoryContinuationStatus
 from .persistence import (
@@ -32,6 +33,7 @@ _PROVIDER_HISTORY_LOSS_REASON = "provider history unavailable after conversation
 @dataclass(frozen=True)
 class InvestigationAdmittedState:
     admitted_evidence_refs: tuple[str, ...] = ()
+    admitted_finding_refs: tuple[str, ...] = ()
     important_source_refs: tuple[str, ...] = ()
 
 
@@ -43,6 +45,7 @@ class InvestigationAdmittedStatePort(Protocol):
         db: Session,
         *,
         workspace_id: str,
+        investigation_id: str,
         primary_capability: str,
         candidate_ids: tuple[int, ...],
     ) -> InvestigationAdmittedState: ...
@@ -51,8 +54,18 @@ class InvestigationAdmittedStatePort(Protocol):
 class InvestigationConversationRetention:
     """Preserve Investigation continuity using only canonical local application state."""
 
-    def __init__(self, admitted_state: InvestigationAdmittedStatePort) -> None:
+    def __init__(
+        self,
+        admitted_state: InvestigationAdmittedStatePort,
+        workspace_reads: WorkspaceReadPort | None = None,
+    ) -> None:
         self._admitted_state = admitted_state
+        self._workspace_reads = workspace_reads or WorkspaceCoreReadPort(
+            # Retention is invoked after ConversationCases has already enforced
+            # the user-facing authorization boundary; the port still receives
+            # the original context for scoped checks.
+            PermitAllAuthorizationPolicy()
+        )
 
     def preserve_before_delete(
         self,
@@ -63,10 +76,8 @@ class InvestigationConversationRetention:
     ) -> None:
         if context.workspace_id is not None and context.workspace_id != workspace_id:
             raise ValueError("ExecutionContext não corresponde ao workspace solicitado")
-        conversation = (
-            db.query(WorkspaceConversation.id)
-            .filter_by(id=conversation_id, workspace_id=workspace_id)
-            .first()
+        conversation = self._workspace_reads.conversation_snapshot(
+            db, context, workspace_id, conversation_id
         )
         if conversation is None:
             raise ValueError("Conversa não pertence ao workspace solicitado")
@@ -109,6 +120,7 @@ class InvestigationConversationRetention:
                 if has_target_resumable and other_resumable is None:
                     latest_checkpoint = self._ensure_continuation_checkpoint(
                         db,
+                        context,
                         investigation,
                         target_rows,
                         latest_checkpoint,
@@ -153,6 +165,7 @@ class InvestigationConversationRetention:
     def _ensure_continuation_checkpoint(
         self,
         db: Session,
+        context: ExecutionContext,
         investigation: WorkspaceInvestigation,
         target_trajectories: list[InvestigationTrajectoryRow],
         latest_checkpoint: InvestigationCheckpointRow | None,
@@ -170,10 +183,12 @@ class InvestigationConversationRetention:
         admitted_state = self._admitted_state.read(
             db,
             workspace_id=investigation.workspace_id,
+            investigation_id=investigation.id,
             primary_capability=investigation.primary_capability,
             candidate_ids=candidate_ids,
         )
         admitted_evidence_refs = admitted_state.admitted_evidence_refs
+        admitted_finding_refs = admitted_state.admitted_finding_refs
         important_source_refs = admitted_state.important_source_refs
         if latest_checkpoint is not None and self._checkpoint_is_sufficient(
             db,
@@ -182,7 +197,9 @@ class InvestigationConversationRetention:
             scope,
             candidate_ids,
             target_trajectories,
+            context,
             admitted_evidence_refs,
+            admitted_finding_refs,
             important_source_refs,
         ):
             return latest_checkpoint
@@ -191,6 +208,7 @@ class InvestigationConversationRetention:
         activity_after = latest_checkpoint.created_at if prior_state else None
         activity_progress = self._safe_activity_progress(
             db,
+            context,
             target_trajectories,
             after=activity_after,
         )
@@ -208,10 +226,39 @@ class InvestigationConversationRetention:
             self._string_tuple(prior_state.get("important_source_refs")),
             important_source_refs,
         )
-        evidence_refs = self._merge_strings(
-            self._string_tuple(prior_state.get("admitted_evidence_refs")),
-            admitted_evidence_refs,
+        price_research_admission = is_price_research(investigation.primary_capability)
+        evidence_refs = (
+            self._merge_strings(
+                self._string_tuple(prior_state.get("admitted_evidence_refs")),
+                admitted_evidence_refs,
+            )
+            if price_research_admission
+            else ()
         )
+        finding_refs = (
+            self._merge_strings(
+                self._string_tuple(prior_state.get("admitted_finding_refs")),
+                admitted_finding_refs,
+            )
+            if price_research_admission
+            else ()
+        )
+        synthesis_claims = []
+        if price_research_admission:
+            admitted_set = set(evidence_refs)
+            admitted_finding_set = set(finding_refs)
+            for claim in prior_state.get("synthesis_claims") or []:
+                if not isinstance(claim, dict):
+                    continue
+                claim_refs = self._string_tuple(claim.get("evidence_refs"))
+                finding_ref = str(claim.get("finding_ref") or "").strip() or None
+                if (
+                    claim_refs
+                    and set(claim_refs).issubset(admitted_set)
+                    and finding_ref is not None
+                    and finding_ref in admitted_finding_set
+                ):
+                    synthesis_claims.append(claim)
         state = {
             "current_scope_snapshot_id": scope.id if scope is not None else None,
             "current_candidate_ids": list(candidate_ids),
@@ -224,6 +271,8 @@ class InvestigationConversationRetention:
             "open_questions": list(self._string_tuple(prior_state.get("open_questions"))),
             "important_source_refs": list(source_refs),
             "admitted_evidence_refs": list(evidence_refs),
+            "admitted_finding_refs": list(finding_refs),
+            "synthesis_claims": synthesis_claims,
             "next_steps": list(next_steps),
             "limitations": list(limitations),
         }
@@ -293,7 +342,9 @@ class InvestigationConversationRetention:
         scope: InvestigationScopeSnapshotRow | None,
         candidate_ids: tuple[int, ...],
         target_trajectories: list[InvestigationTrajectoryRow],
+        context: ExecutionContext,
         admitted_evidence_refs: tuple[str, ...],
+        admitted_finding_refs: tuple[str, ...],
         important_source_refs: tuple[str, ...],
     ) -> bool:
         if checkpoint.schema_version < 1:
@@ -317,20 +368,34 @@ class InvestigationConversationRetention:
         if checkpoint_candidates != candidate_ids:
             return False
         checkpoint_evidence = set(self._string_tuple(state.get("admitted_evidence_refs")))
+        if (
+            not is_price_research(investigation.primary_capability)
+            and (
+                checkpoint_evidence
+                or state.get("admitted_finding_refs")
+                or state.get("synthesis_claims")
+            )
+        ):
+            return False
         if not set(admitted_evidence_refs).issubset(checkpoint_evidence):
+            return False
+        checkpoint_findings = set(self._string_tuple(state.get("admitted_finding_refs")))
+        if not set(admitted_finding_refs).issubset(checkpoint_findings):
             return False
         checkpoint_sources = set(self._string_tuple(state.get("important_source_refs")))
         if not set(important_source_refs).issubset(checkpoint_sources):
             return False
         return not self._safe_activity_progress(
             db,
+            context,
             target_trajectories,
             after=checkpoint.created_at,
         )
 
-    @staticmethod
     def _safe_activity_progress(
+        self,
         db: Session,
+        context: ExecutionContext,
         target_trajectories: list[InvestigationTrajectoryRow],
         *,
         after,
@@ -345,21 +410,16 @@ class InvestigationConversationRetention:
         )
         if not turn_ids:
             return ()
-        query = db.query(WorkspaceTurnActivity).filter(
-            WorkspaceTurnActivity.workspace_id == target_trajectories[0].workspace_id,
-            WorkspaceTurnActivity.turn_id.in_(turn_ids),
+        summaries = self._workspace_reads.activity_summaries(
+            db,
+            context,
+            target_trajectories[0].workspace_id,
+            turn_ids,
+            after=after,
         )
-        if after is not None:
-            query = query.filter(WorkspaceTurnActivity.created_at > after)
-        rows = query.order_by(
-            WorkspaceTurnActivity.created_at.asc(),
-            WorkspaceTurnActivity.turn_id.asc(),
-            WorkspaceTurnActivity.sequence.asc(),
-            WorkspaceTurnActivity.id.asc(),
-        ).all()
-        return InvestigationConversationRetention._merge_strings(
+        return self._merge_strings(
             (),
-            tuple(row.summary.strip() for row in rows if row.summary and row.summary.strip()),
+            summaries,
         )
 
     @staticmethod

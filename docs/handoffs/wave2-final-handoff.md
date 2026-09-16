@@ -1,6 +1,6 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-09-12
+`updated`: 2026-09-15
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
 
@@ -46,6 +46,18 @@ seven agent-sized tracer bullets. The high-level spec remains the mandatory pare
 - PR #144 integrated the synthetic AGY provider compatibility probe (#109), with the follow-up pacing correction from #145 in `e287167`.
 - PR #143 integrated structured PNCP observability (#136) in `65b0d325`.
 - The mobile experience (#137) was integrated directly from `d23b104` through merge `4601195`.
+- PR #154 integrated Investigation continuity across conversation deletion (#152).
+- PR #155 integrated focused adaptive Investigation reads and child trajectories (#148).
+- PR #156 integrated durable active-turn steering (#149).
+- The cumulative base used for #151 contains the completed #153 wide-investigation
+  behavior and #150 Research Artifact/trajectory UX.
+- #151 is implemented and validated in the dedicated
+  `codex/issue-151-consolidation` branch. The independent review corrections are
+  applied and final validation is green; integration/CI remain the closing gate. It
+  removes the superseded parallel Deep Analysis transport, consolidates product evals
+  and normalizes provider launch attribution.
+- #97 is now the only remaining Railway DEV runtime cutover proof for #94 after #151
+  is reviewed and integrated.
 - New work should start from current `main`; the Candidate Dossier follow-up is complete and its dedicated branch is no longer needed.
 
 Wave 2 is already contained in `main`. There is no pending Wave 2 merge.
@@ -68,8 +80,15 @@ The post-refactor decision supersedes the earlier sequencing recorded in this ha
 
 1. **Candidate Dossier is complete**, with the canonical focused candidate record and bounded projections consumed by `Focus Packet` and `obter_detalhes_candidato` integrated in PR #140.
 2. **#94 is the active feature; its high-level plan and post-recovery engineering audit are accepted.** Deep Analysis is an adaptive investigation intent coordinated through a durable `Investigation`; Maestro remains the sole root and evidence remains application-owned.
-3. **#147 is merged; #152 is implemented on `codex/issue-152-conversation-retention` pending review/merge.** #152 adds the narrow conversation-retention preflight, deterministic checkpoint fallback and honest provider-history loss state without implementing adaptive child launch. After #152 lands, the remaining unlocked frontier is #148 (focused adaptive reads/children) and #149 (active-turn steering); #153 follows #148 for wide batch/fan-out and Workspace growth; #150 follows the investigation/scope work for inspection/artifact UX; #151 is the consolidated cleanup/eval gate.
-4. **#97 follows #151/#94 as the final end-to-end Railway DEV validation/cutover test.** It is not a second Deep Analysis implementation issue. RAG (#62), NotebookLM (#63) and external long-research harnesses remain replaceable future strategies unless separately selected by evals.
+3. **#151 is review-ready.** The cumulative #147/#152/#148/#149/#153/#150 behavior is
+   exercised as one Investigation product path; fixed Deep Analysis endpoints/stream
+   transport are gone, product evidence evals hard-fail unsafe provenance, and public
+   provider launch attribution is normalized even when AGY omits accepted launches
+   from its ordinary step stream.
+4. **#97 is the only remaining #94 runtime gate:** final end-to-end Railway DEV
+   validation/cutover after #151 review/integration. It is not a second Deep Analysis
+   implementation issue. RAG (#62), NotebookLM (#63) and external long-research
+   harnesses remain replaceable future strategies unless separately selected by evals.
 
 Backlog cleanup completed with this planning pass: #64 (old Document Intelligence PRD), #101 (parallel durable intent model) and #132 (ad-hoc investigation map) are superseded by #94; #62/#63/#100 are no longer `ready-for-agent`; old Benchmarking/ETP issues #5–#7 retain product ideas but must be re-specified against the current canonical architecture before implementation.
 
@@ -112,6 +131,44 @@ Integration CI was compared against the old `main` baseline rather than pretendi
 - post-merge `main` frontend passed; backend still failed on the same baseline cross-platform/test-environment categories, so the deploy job was skipped.
 
 Those baseline CI failures were tracked by #108. The final remaining `AGY_STORAGE_DIR` portability failure was fixed by PR #125, and #108 is closed.
+
+### #151 Investigation consolidation validation (2026-09-15)
+
+The final #151 worktree validation is green and deliberately offline except for the
+future #97 Railway DEV gate:
+
+- consolidated backend Investigation/runtime/security/evidence/scope matrix, using
+  the project venv and `pytest -n 4 --dist=worksteal` across the 21 canonical files
+  listed in the engineering spec: **271 passed, 5 skipped, 29 warnings in 102.54s**;
+- additional consolidation/module-boundary regression set
+  (`test_analysis_stream.py`, `test_issue_97_legacy_paths.py`,
+  `test_backend_modular_refactor_122.py`, `test_prompt_modularity.py`, and
+  `test_investigation_product_evals_151.py`): **30 passed, 12 warnings**;
+- isolated runtime regression for the configurable focused child budget:
+  **1 passed**;
+- frontend `npm test -- --maxWorkers=4`: **21 files, 163 tests passed**;
+- frontend `npm run build`: passed; Vite reports only the existing >500 kB bundle
+  advisory;
+- frontend `npm run lint`: exit 0 with warnings only; the #151-created dead
+  `emitClientToolCall` compatibility helper was removed before this final run;
+- backend `python -m compileall -q -j 4 backend/app backend/tests`: passed;
+- `git diff --check HEAD`: passed clean (only Git's configured LF->CRLF notices were
+  emitted; no whitespace errors).
+
+Provider limitation retained in the contract: pinned AGY `0.1.8` can accept
+`START_SUBAGENT` at the public hook boundary without emitting that launch in the
+ordinary provider step stream, and it exposes no application-level addressable
+"send to child trajectory X" operation. The application records each accepted public
+launch and materializes one synthetic application-attributed child only when the
+provider stream fails to supply a matching child; private provider IDs never become
+canonical provenance. Checkpoint-seeded successors remain the recovery path when
+direct provider continuity is unavailable.
+
+The #151 eval seam also makes unsupported/misattributed evidence a hard failure and
+forbids pre-#100 Benchmarking synthesis from fabricating canonical admitted evidence
+or Findings. Strategy provenance remains governed by ADR-006: materially adapted
+ReSum/DeerFlow/Hermes/Step-DeepResearch methods retain licenses/notices and use a
+distinct internal strategy identity when changed.
 
 ## Railway evidence and constraints
 
@@ -172,8 +229,10 @@ When this area is changed again, tests should cover HATEOAS `itens`, actual item
 
 ## Current future queue
 
-- #94 — active feature; recovered high-level plan and logic scenarios are accepted, the engineering spec/tickets passed the Ask Matt readiness audit, #147 is merged, and #152 is implemented on its review branch as the current ticket in the seven-ticket trail.
-- #97 — end-to-end Railway DEV verification/cutover after #94, not a competing implementation track.
+- #94 — implementation is complete through the review-ready #151 consolidation; close
+  only after #151 receives commit/test/review evidence.
+- #97 — the only remaining runtime proof: end-to-end Railway DEV
+  verification/cutover after #151 integration, not a competing implementation track.
 - #111 — provider-aware reasoning effort / thinking level.
 - #112 — preserve independently expandable reasoning spans interleaved with tool calls and reload.
 

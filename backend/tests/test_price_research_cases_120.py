@@ -11,6 +11,12 @@ from app.db.models import Base
 from app.db.session import get_db
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.domain.tools import create_domain_tools
+from app.investigation import (
+    CaptureInvestigationScopeRequest,
+    InvestigationCases,
+    InvestigationOrigin,
+    InvestigationStartRequest,
+)
 from app.price_research import PriceResearchCases
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.price_evidence_service import PriceEvidenceService
@@ -133,6 +139,143 @@ def test_price_research_runs_after_benchmarking_without_converting_capability_st
         db.close()
 
 
+def test_finding_scope_validates_investigation_snapshot_and_candidate_membership(database):
+    _, factory = database
+    db = factory()
+    try:
+        workspace = _workspace(db, "ws-finding-scope")
+        included = _candidate(db, workspace.id, 1203)
+        excluded = _candidate(db, workspace.id, 1204)
+        context = ExecutionContext.http(workspace.id)
+        _, evidence, referentials = _cases()
+        referentials.confirm_revision(
+            db, workspace.id, "rev-1", actor=context.audit_actor()
+        )
+        investigation = InvestigationCases(PermitAllAuthorizationPolicy()).start(
+            db,
+            context,
+            InvestigationStartRequest(
+                workspace_id=workspace.id,
+                mission="Validar Finding restrito ao snapshot",
+                origin=InvestigationOrigin.USER_CHAT,
+                primary_capability="pesquisa_precos",
+                summary_line="Finding por snapshot",
+            ),
+        )
+        scope = InvestigationCases(PermitAllAuthorizationPolicy()).capture_scope(
+            db,
+            context,
+            CaptureInvestigationScopeRequest(
+                workspace_id=workspace.id,
+                investigation_id=investigation.id,
+                candidate_ids=(included.id,),
+                reason="finding_scope_test",
+            ),
+        )
+        inside_fields = _observation_fields(included.id)
+        inside_fields.pop("candidate_id")
+        inside = evidence.create_observation(
+            db, workspace.id, included.id, **inside_fields
+        )
+        outside_fields = _observation_fields(excluded.id)
+        outside_fields.pop("candidate_id")
+        outside = evidence.create_observation(
+            db, workspace.id, excluded.id, **outside_fields
+        )
+        cases, _, _ = _cases()
+
+        with pytest.raises(ValueError, match="fora do scope snapshot"):
+            cases.admit_finding(
+                db,
+                context,
+                workspace.id,
+                investigation_id=investigation.id,
+                scope_snapshot_id=scope.id,
+                referential_revision="rev-1",
+                candidate_id=included.id,
+                claim_text="Evidência fora do snapshot não pode sustentar o Finding.",
+                evidence_refs=(outside.id,),
+                admission_operation_id="finding:outside-scope-evidence",
+            )
+
+        with pytest.raises(ValueError, match="não pertence ao scope snapshot"):
+            cases.admit_finding(
+                db,
+                context,
+                workspace.id,
+                investigation_id=investigation.id,
+                scope_snapshot_id=scope.id,
+                referential_revision="rev-1",
+                candidate_id=excluded.id,
+                claim_text="Candidato fora do snapshot não pode ser atribuído.",
+                evidence_refs=(outside.id,),
+                admission_operation_id="finding:outside-scope-candidate",
+            )
+
+        finding = cases.admit_finding(
+            db,
+            context,
+            workspace.id,
+            investigation_id=investigation.id,
+            scope_snapshot_id=scope.id,
+            referential_revision="rev-1",
+            claim_text="O Notebook 16 GB observado possui preço de R$ 4.500,00.",
+            evidence_refs=(inside.id,),
+            admission_operation_id="finding:inside-scope",
+        )
+        assert finding["scope_snapshot_id"] == scope.id
+        assert finding["candidate_id"] is None
+        assert finding["evidence_ids"] == [inside.id]
+    finally:
+        db.close()
+
+
+def test_price_research_rejects_finding_for_historical_investigation(database):
+    _, factory = database
+    db = factory()
+    try:
+        workspace = _workspace(db, "ws-historical-finding")
+        candidate = _candidate(db, workspace.id, 1205)
+        cases, evidence, referentials = _cases()
+        context = ExecutionContext.http(workspace.id)
+        referentials.confirm_revision(
+            db, workspace.id, "rev-old", actor=context.audit_actor()
+        )
+        investigation = InvestigationCases(PermitAllAuthorizationPolicy()).start(
+            db,
+            context,
+            InvestigationStartRequest(
+                workspace_id=workspace.id,
+                mission="Investigation histórica",
+                origin=InvestigationOrigin.USER_CHAT,
+                primary_capability="pesquisa_precos",
+                summary_line="Revisão antiga",
+            ),
+        )
+        workspace.criterios_json = json.dumps({"objeto": "notebook atualizado"})
+        db.commit()
+        referentials.confirm_revision(
+            db, workspace.id, "rev-current", actor=context.audit_actor()
+        )
+        fields = _observation_fields(candidate.id, revision="rev-current")
+        fields.pop("candidate_id")
+        observation = evidence.create_observation(
+            db, workspace.id, candidate.id, **fields
+        )
+
+        with pytest.raises(ValueError, match="histórica|sucessora"):
+            cases.admit_finding(
+                db,
+                context,
+                workspace.id,
+                investigation_id=investigation.id,
+                referential_revision="rev-current",
+                claim_text="O Notebook 16 GB observado possui preço de R$ 4.500,00.",
+                evidence_refs=(observation.id,),
+                admission_operation_id="finding:historical-investigation",
+            )
+    finally:
+        db.close()
 def test_price_research_rejects_cross_workspace_child_and_denying_policy_before_effect(database):
     _, factory = database
     db = factory()

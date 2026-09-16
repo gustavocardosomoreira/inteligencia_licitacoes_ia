@@ -108,5 +108,9 @@ substituíveis. Nenhum deles é atualmente a engine primária obrigatória.
 
 - Backend: FastAPI, SQLAlchemy, Pydantic e Alembic.
 - Frontend: React/Vite e `@assistant-ui/react`.
+- Testes backend: execute `python scripts/run_tests.py tests/ -v --tb=short`
+  dentro de `backend/`. O runner usa 4 workers com `pytest-xdist` e
+  `--dist=worksteal` quando o plugin está disponível; sem ele, informa e executa
+  a suíte serialmente. O CI usa o mesmo runner.
 - Instruções locais: [`docs/guides/INSTALL.md`](docs/guides/INSTALL.md).
 - Navegação arquitetural: [`docs/architecture/README.md`](docs/architecture/README.md).
