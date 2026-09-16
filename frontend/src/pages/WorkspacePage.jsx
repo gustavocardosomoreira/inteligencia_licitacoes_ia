@@ -110,7 +110,15 @@ export function WorkspacePage() {
           </div>
 
           <button
-            onClick={() => startDeepAnalysis(null)}
+            onClick={() => {
+              const question = window.prompt(
+                'Qual pergunta o Maestro deve responder sobre todo o Workspace?',
+                '',
+              );
+              if (question && question.trim()) {
+                startDeepAnalysis(null, question.trim());
+              }
+            }}
             disabled={analysisStatus === 'analisando' || analysisStatus === 'iniciando'}
             className="codex-pill-btn"
             style={{ padding: '3px 10px', fontSize: '11px', backgroundColor: 'var(--color-primary)', color: '#ffffff', border: 'none' }}

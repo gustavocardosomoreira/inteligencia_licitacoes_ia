@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, event
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event
 from sqlalchemy.orm import synonym
 
 from app.db.base import _utcnow
@@ -26,6 +26,11 @@ class PriceObservation(Base):
         Index("ix_price_observations_workspace_source", "workspace_id", "source_identity"),
         Index("ix_price_observations_workspace_candidate", "workspace_id", "candidate_id"),
         Index("ix_price_observations_basis", "workspace_id", "price_basis"),
+        UniqueConstraint(
+            "workspace_id",
+            "admission_operation_id",
+            name="uq_price_observations_admission_operation",
+        ),
     )
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -35,6 +40,7 @@ class PriceObservation(Base):
     candidate_id = Column(
         Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    admission_operation_id = Column(String(200), nullable=True)
 
     # ``source_identity`` is intentionally not derived from candidate_id:
     # several candidates can come from one portal/authority and one candidate
@@ -128,6 +134,56 @@ class PriceComparabilityAssessment(Base):
     rationale = Column(Text, nullable=False)
     promotion_actor = Column(String, nullable=True)
     promotion_rationale = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class PriceResearchFinding(Base):
+    """Capability-owned, evidence-linked conclusion for Price Research.
+
+    ``investigation_id`` and ``scope_snapshot_id`` are provenance references to
+    the coordination layer, not ownership FKs.  The Finding remains Price
+    Research state and survives conversation/trajectory lifecycle changes.
+    """
+
+    __tablename__ = "price_research_findings"
+    __table_args__ = (
+        Index(
+            "ix_price_research_findings_workspace_investigation",
+            "workspace_id",
+            "investigation_id",
+        ),
+        Index(
+            "ix_price_research_findings_workspace_revision",
+            "workspace_id",
+            "referential_revision",
+        ),
+        UniqueConstraint(
+            "workspace_id",
+            "admission_operation_id",
+            name="uq_price_research_findings_admission_operation",
+        ),
+    )
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    workspace_id = Column(
+        String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    investigation_id = Column(String, nullable=False, index=True)
+    scope_snapshot_id = Column(String, nullable=True, index=True)
+    referential_revision = Column(String, nullable=False, index=True)
+    candidate_id = Column(
+        Integer,
+        ForeignKey("workspace_candidates.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    claim_text = Column(Text, nullable=False)
+    evidence_refs_json = Column(Text, nullable=False, default="[]")
+    assessment_refs_json = Column(Text, nullable=False, default="[]")
+    category = Column(String, nullable=False, default="neutral_fact")
+    requires_comparability = Column(Boolean, nullable=False, default=False)
+    admission_operation_id = Column(String(200), nullable=False)
+    created_by = Column(String, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
@@ -247,6 +303,7 @@ def _reject_immutable_delete(mapper, connection, target) -> None:
 # new row (with its own revision/rationale), never by rewriting audit history.
 for _immutable_model in (
     PriceObservation,
+    PriceResearchFinding,
     NormalizationProposal,
     PriceComparabilityAssessment,
     DerivedComparableObservation,

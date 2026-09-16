@@ -22,7 +22,8 @@ from app.services.workspace_document_download import WorkspaceDocumentDownloadSe
 from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
-from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease, WorkspaceTurn
+from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease, WorkspaceTurn, WorkspaceTurnSteering
+from app.investigation.persistence import WorkspaceInvestigation
 from app.services.turn_activity import TurnActivityService
 from app.services.turn_control import turn_execution_registry
 from app.workspace_core import (
@@ -1288,6 +1289,56 @@ def test_turn_steering_endpoint_queues_on_live_control_without_second_root_or_le
     assert len(leases) == 1
     assert leases[0].lease_token == turn_id
     turn_execution_registry.unregister(turn_id)
+
+
+@pytest.mark.parametrize("investigation_id", ["missing-investigation", "foreign-investigation"])
+def test_turn_steering_rejects_nonexistent_or_cross_workspace_investigation_before_enqueue(
+    client, db_session, investigation_id
+):
+    workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Camisetas",
+        "criterios": {"objeto": "camisetas"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    foreign_workspace_id = client.post("/api/workspace", json={
+        "descricao_necessidade": "Aquisição de Notebooks",
+        "criterios": {"objeto": "notebooks"},
+        "max_pncp_results": 10,
+    }).json()["id"]
+    if investigation_id == "foreign-investigation":
+        db_session.add(WorkspaceInvestigation(
+            id=investigation_id,
+            workspace_id=foreign_workspace_id,
+            primary_capability="pesquisa_precos",
+            mission="Pesquisa alheia",
+            origin="user_chat",
+            status="open",
+            summary_line="Pesquisa alheia",
+        ))
+        db_session.commit()
+
+    client.get(f"/api/workspace/{workspace_id}/chat")
+    conversation = db_session.query(WorkspaceConversation).filter_by(
+        workspace_id=workspace_id
+    ).one()
+    turn_id = TurnActivityService(db_session).start_turn(
+        workspace_id, conversation_id=conversation.id
+    )
+    db_session.commit()
+    control = turn_execution_registry.register(workspace_id, turn_id)
+    try:
+        response = client.post(
+            f"/api/workspace/{workspace_id}/turns/{turn_id}/steering",
+            json={
+                "message": "Priorize prazo de entrega.",
+                "client_message_id": f"steer-{investigation_id}",
+                "investigation_id": investigation_id,
+            },
+        )
+        assert response.status_code == 404
+        assert db_session.query(WorkspaceTurnSteering).filter_by(turn_id=turn_id).count() == 0
+    finally:
+        turn_execution_registry.unregister(turn_id)
 
 
 def test_turn_steering_endpoint_routes_checkpoint_reply_through_existing_hitl_path(

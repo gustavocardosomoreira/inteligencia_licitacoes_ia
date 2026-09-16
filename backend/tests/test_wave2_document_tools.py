@@ -3,6 +3,7 @@
 import json
 import uuid
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import litellm
 import pytest
@@ -106,6 +107,45 @@ def test_extraction_uses_the_runtime_router_and_verifies_source_prices(document_
     assert result["observations"][0]["source_document_id"] == "1"
     assert result["observations"][0]["source_document_name"] == "ata.pdf"
     assert len(provider_calls) == 1
+
+    retry = tools["extrair_tabela_de_precos"](
+        candidate_id=candidate_id,
+        arquivo="compra__1",
+        price_basis="homologated",
+        referential_revision="rev-wave2",
+    )
+
+    assert retry["observations_created"] == 1
+    assert retry["observation_ids"] == result["observation_ids"]
+    assert retry["observations"][0]["admission_operation_id"] == result["observations"][0][
+        "admission_operation_id"
+    ]
+    assert retry["observations"][0]["admission_operation_id"].startswith("price-extraction:")
+    assert len(provider_calls) == 2
+
+
+def test_real_pdf_extractor_reports_small_page_limit_without_ocr(tmp_path):
+    from app.services.pdf_extraction import extrair_de_arquivo
+
+    pdf_path = tmp_path / "three-pages.pdf"
+    _write_pdf_pages(
+        pdf_path,
+        [
+            "Página 1. " + "Texto determinístico da primeira página. " * 8,
+            "Página 2. " + "Texto determinístico da segunda página. " * 8,
+            "Página 3. " + "Texto determinístico da terceira página. " * 8,
+        ],
+    )
+
+    result = extrair_de_arquivo(str(pdf_path), max_pages=2)
+
+    assert result["metodo"] == "pdfplumber"
+    assert result["paginas_total"] == 3
+    assert result["paginas_processadas"] == 2
+    assert result["limite_paginas"] == 2
+    assert [page["pagina"] for page in result["paginas"]] == [1, 2]
+    assert "Página 1." in result["texto"]
+    assert "Página 3." not in result["texto"]
 
 
 def test_extraction_accepts_brazilian_number_strings_from_json_fallback(document_tools, monkeypatch):
@@ -291,7 +331,18 @@ def test_price_after_edital_preamble_reaches_provider_and_is_verified(document_t
 def test_empty_extraction_reports_page_and_context_limits(document_tools, monkeypatch):
     tools, candidate_id, pdf_path = document_tools
     line = "Condições administrativas. A documentação será apresentada conforme as exigências do edital.\n"
-    _write_pdf_pages(pdf_path, [line * 14] * 101, font_size=9)
+    pages = [{"pagina": page_number, "texto": line * 14} for page_number in range(1, 102)]
+    extraction = {
+        "texto": "\n".join(page["texto"] for page in pages),
+        "paginas_processadas": 100,
+        "paginas_total": 101,
+        "limite_paginas": 100,
+        "paginas": pages,
+        "ocr_aplicado": False,
+        "metodo": "pdfplumber",
+    }
+    extract = MagicMock(return_value=extraction)
+    monkeypatch.setattr("app.services.pdf_extraction.extrair_de_arquivo", extract)
 
     prompts = []
 
@@ -325,6 +376,7 @@ def test_empty_extraction_reports_page_and_context_limits(document_tools, monkey
     assert "não permite concluir ausência" in result["resumo_contextual"]
     assert "Cobertura parcial" in prompts[0]
     assert len(prompts) == 1
+    extract.assert_called_once()
     # No currency signal still supplies source text; it cannot prove absence.
     assert "Condições administrativas." in prompts[0]
 

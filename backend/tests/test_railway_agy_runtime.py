@@ -1782,6 +1782,21 @@ class _RecordingTurnControl(TurnControl):
         await super().publish_event(event)
 
 
+class _BlockingThoughtTurnControl(_RecordingTurnControl):
+    """Hold THOUGHT publication open to exercise tool-boundary backpressure."""
+
+    def __init__(self, workspace_id, turn_id):
+        super().__init__(workspace_id, turn_id)
+        self.thought_publish_started = asyncio.Event()
+        self.release_thought_publish = asyncio.Event()
+
+    async def publish_event(self, event):
+        if event.event_type is AgentEventType.THOUGHT:
+            self.thought_publish_started.set()
+            await self.release_thought_publish.wait()
+        await super().publish_event(event)
+
+
 @pytest.mark.asyncio
 async def test_real_agy_surfaces_reasoning_before_and_after_tool_boundary(tmp_path, monkeypatch):
     monkeypatch.setattr(
@@ -1860,8 +1875,14 @@ async def test_real_agy_reasoning_delta_arrives_before_delayed_tool_boundary(
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
     router = _DelayedReasoningAcrossToolRouter()
     runtime = WorkspaceAgentRuntime(router)
+    control = _BlockingThoughtTurnControl(
+        "harness-live-reasoning-tool",
+        "turn-live-reasoning-tool",
+    )
+    tool_executed = threading.Event()
 
     def ferramenta_simples(value: str) -> dict:
+        tool_executed.set()
         return {"ok": True, "value": value}
 
     context = AgentInputContext(
@@ -1875,21 +1896,31 @@ async def test_real_agy_reasoning_delta_arrives_before_delayed_tool_boundary(
         metadata={"system_prompt": "Use a ferramenta solicitada e finalize."},
     )
 
-    stream = runtime.stream_run(context).__aiter__()
-    events = []
-    while True:
-        event = await asyncio.wait_for(anext(stream), timeout=10)
-        events.append(event)
-        if event.event_type is AgentEventType.THOUGHT:
-            break
+    collect_task = asyncio.create_task(
+        _collect(runtime.stream_run(context, turn_control=control))
+    )
+    await asyncio.wait_for(control.thought_publish_started.wait(), timeout=10)
+    provider_reached_tool = await asyncio.to_thread(router.first_tool_emitted.wait, 2)
+    tool_released_while_thought_blocked = await asyncio.to_thread(tool_executed.wait, 0.2)
+    control.release_thought_publish.set()
+    events = await asyncio.wait_for(collect_task, timeout=10)
 
-    assert events[-1].payload.get("text") == "Raciocínio ainda em andamento. "
-    assert not router.first_tool_emitted.is_set()
-
-    async for event in stream:
-        events.append(event)
-
-    assert router.first_tool_emitted.is_set()
+    assert provider_reached_tool
+    assert not tool_released_while_thought_blocked
+    assert control.thought_published.is_set()
+    assert tool_executed.is_set()
+    thought_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.event_type is AgentEventType.THOUGHT
+    )
+    tool_call_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.event_type is AgentEventType.TOOL_CALL
+    )
+    assert events[thought_index].payload.get("text") == "Raciocínio ainda em andamento. "
+    assert thought_index < tool_call_index
     assert any(
         event.event_type is AgentEventType.TOOL_CALL
         for event in events
@@ -2594,7 +2625,7 @@ class _PromptDirectedDeepAnalysisRouter:
             if (
                 self.relaunch_after_child
                 and self.subagent_requests > 1
-                and "already started in this turn" in last_content
+                and "child-trajectory budget is already satisfied" in last_content
             ):
                 self.decisions.append("parent_final")
                 yield self._text_chunk("FINAL: análise profunda concluída com citação ata.pdf p.2")
@@ -3097,7 +3128,7 @@ async def test_real_agy_explicit_deep_analysis_leaves_parent_strategy_choice_ada
 
 
 @pytest.mark.asyncio
-async def test_real_agy_deep_analysis_allows_only_one_subagent_launch_per_parent_turn(
+async def test_real_agy_default_focused_trajectory_budget_remains_bounded(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
@@ -3301,11 +3332,7 @@ def test_active_api_paths_use_workspace_runtime_only():
     )
     assert "CrossExaminerSubagent" not in tools
 
-    analysis = (Path(__file__).parents[1] / "app" / "api" / "analysis_stream.py").read_text(
-        encoding="utf-8"
-    )
-    assert '"/{workspace_id}/deep_mode/stream"' not in analysis
-    assert "_deep_mode_batch_event_generator" not in analysis
+    assert not (Path(__file__).parents[1] / "app" / "api" / "analysis_stream.py").exists()
 
     main = (Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8")
     assert main.index("validate_agy_storage_configuration()") < main.index(

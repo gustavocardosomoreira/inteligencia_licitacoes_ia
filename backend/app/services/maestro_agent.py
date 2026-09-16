@@ -20,15 +20,24 @@ from google.antigravity import types as agy_types
 
 from app.candidate_dossier import focus_packet_candidate_id, normalize_focus_packet
 from app.domain.agent_contract import AgentEvent, AgentEventType, AgentInputContext, AgentProtocol
+from app.domain.research_capability import (
+    ResearchCapability,
+)
 from app.investigation import (
     CapabilityAdmission,
     InvestigationCases,
     InvestigationTrajectoryIntent,
     InvestigationTrajectoryMode,
+    InvestigationWideCoveragePlan,
     PrepareFocusedInvestigationRequest,
 )
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
-from app.domain.tools import create_domain_tools, create_scoped_domain_tools
+from app.domain.tools import (
+    InvestigationToolContext,
+    InvestigationWideCoverageRecord,
+    create_domain_tools,
+    create_scoped_domain_tools,
+)
 from app.llm.router import RouterLLM
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
@@ -46,6 +55,7 @@ from app.workspace_core import (
     PermitAllAuthorizationPolicy,
     WorkspaceCoreService,
 )
+from app.workspace_core.read_ports import WorkspaceCoreReadPort
 
 from google.antigravity.hooks import hooks as agy_hooks
 
@@ -69,15 +79,43 @@ DEEP_ANALYSIS_PLACEHOLDER_TEXT = (
 )
 
 
+def _investigation_capability(context: AgentInputContext) -> Optional[ResearchCapability]:
+    """Resolve capability from the Investigation, never from Workspace mode."""
+
+    metadata = context.metadata or {}
+    explicit = metadata.get("investigation_primary_capability")
+    if explicit is not None:
+        return ResearchCapability.parse(explicit)
+    plan = metadata.get("investigation_trajectory_plan")
+    admission = getattr(plan, "capability_admission", None)
+    if admission is CapabilityAdmission.PRICE_RESEARCH:
+        return ResearchCapability.PRICE_RESEARCH
+    if admission is CapabilityAdmission.CONVERSATIONAL_ONLY:
+        return ResearchCapability.BENCHMARKING
+    return None
+
+
 @dataclass(frozen=True)
 class InvestigationExecutionPolicy:
-    """Focused-trajectory launch budget; broad fan-out remains owned by #153."""
+    """Bound focused and selective wide child trajectories per Maestro turn."""
 
     max_child_trajectories_per_turn: int = 1
+    max_selective_child_trajectories_per_wide_turn: int = 4
 
     def __post_init__(self) -> None:
         if self.max_child_trajectories_per_turn < 1:
             raise ValueError("max_child_trajectories_per_turn must be positive")
+        if self.max_selective_child_trajectories_per_wide_turn < 1:
+            raise ValueError(
+                "max_selective_child_trajectories_per_wide_turn must be positive"
+            )
+
+    def child_trajectory_limit(self, *, wide_coverage_active: bool) -> int:
+        return (
+            self.max_selective_child_trajectories_per_wide_turn
+            if wide_coverage_active
+            else self.max_child_trajectories_per_turn
+        )
 
 
 class TrajectoryResumeUnavailable(RuntimeError):
@@ -124,11 +162,18 @@ _DEEP_ANALYSIS_REQUEST_RE = re.compile(
 )
 
 _FOCUSED_CHILD_CONTINUATION_RE = re.compile(
-    r"\b(?:continue|continuar|retome|retomar|prossiga|prosseguir|"
+    r"\b(?:(?:continue|continuar|retome|retomar|prossiga|prosseguir)\b"
+    r"[^.;\n]{0,80}\b(?:an[áa]lise|investiga[cç][aã]o|trajet[oó]ria|"
+    r"documentos?|arquivos?|candidatos?)|"
     r"aprofunde|aprofundar|m[uú]ltiplos?\s+(?:documentos|arquivos)|"
     r"todos\s+os\s+(?:documentos|arquivos)|"
     r"(?:compare|comparar|reconcilie|reconciliar)[^.;\n]{0,80}"
     r"(?:documentos|arquivos))\b",
+    flags=re.IGNORECASE,
+)
+
+_GENERIC_CONTINUATION_RE = re.compile(
+    r"\b(?:continue|continuar|retome|retomar|prossiga|prosseguir)\b",
     flags=re.IGNORECASE,
 )
 
@@ -658,11 +703,11 @@ class WorkspaceAgentRuntime:
         """
         plan_admission = getattr(trajectory_plan, "capability_admission", None)
         if plan_admission is CapabilityAdmission.CONVERSATIONAL_ONLY:
-            resolved_capability = "benchmarking"
+            resolved_capability = ResearchCapability.BENCHMARKING
         elif plan_admission is CapabilityAdmission.PRICE_RESEARCH:
-            resolved_capability = "pesquisa_precos"
+            resolved_capability = ResearchCapability.PRICE_RESEARCH
         else:
-            resolved_capability = str(capability or "").strip().lower()
+            resolved_capability = ResearchCapability.parse(capability)
         deep_tool_names = {
             "obter_detalhes_candidato",
             "ler_documento",
@@ -670,7 +715,7 @@ class WorkspaceAgentRuntime:
             "comparar_candidato",
             "buscar_evidencias_preco",
         }
-        if resolved_capability == "benchmarking":
+        if resolved_capability is ResearchCapability.BENCHMARKING:
             deep_tool_names = {
                 "obter_detalhes_candidato",
                 "ler_documento",
@@ -1028,13 +1073,16 @@ class WorkspaceAgentRuntime:
         response = None
         response_consumer = None
         main_trajectory_id: Optional[str] = None
-        pending_subagent_launch = False
+        pending_subagent_launches: list[tuple[int, str]] = []
+        known_subagent_launches: dict[str, int] = {}
+        next_subagent_launch_ordinal = 0
         child_trajectory_parents: dict[str, str] = {}
         subagent_launch_requested = False
         subagent_launch_count = 0
         deep_analysis_enabled = context.metadata.get("deep_analysis_enabled", True) is not False
         # The parent keeps document tools so it can satisfy bounded questions
-        # directly. The launch guard limits deeper work to one focused child.
+        # directly. Child launches are bounded by the Investigation execution
+        # policy instead of being hard-coded to one trajectory.
         bridge = self._bridge_factory(router=self.llm, model="router-maestro")
         emitted_bridge_reasoning_calls: set[int] = set()
         live_bridge_reasoning_calls: set[str] = set()
@@ -1102,6 +1150,18 @@ class WorkspaceAgentRuntime:
             )
             reasoning_listener_active = True
 
+        async def flush_bridge_reasoning_publications() -> None:
+            """Preserve observable THOUGHT ordering at provider tool boundaries."""
+            if turn_control is None:
+                return
+            # RouterLLMBridge schedules listener delivery with
+            # call_soon_threadsafe before forwarding the provider chunk to AGY.
+            # Give those already queued callbacks one loop turn to create their
+            # publication tasks before deciding that the boundary is clear.
+            await asyncio.sleep(0)
+            while bridge_publish_tasks:
+                await asyncio.gather(*tuple(bridge_publish_tasks))
+
         def record_realized_local_tool_call(tool_name: str, call_id: Any) -> None:
             if (
                 tool_name not in local_tool_names
@@ -1133,6 +1193,20 @@ class WorkspaceAgentRuntime:
                             f'call ask_question for "{question}" '
                             f'{required_count - realized_count} more time(s)'
                         )
+            # A Price Research Investigation must close through its capability
+            # admission boundary even when this turn only reuses cached state
+            # or reconciles a wide analytical scope. ``achados=[]`` is the
+            # explicit no-finding terminal outcome.
+            if (
+                _investigation_capability(context)
+                is ResearchCapability.PRICE_RESEARCH
+                and context.metadata.get("investigation_id")
+                and "registrar_sintese_pesquisa_precos" in local_tool_names
+                and realized_local_tool_call_count("registrar_sintese_pesquisa_precos") < 1
+            ):
+                unmet.append(
+                    "call registrar_sintese_pesquisa_precos once before the terminal synthesis"
+                )
             return unmet
 
         def release_unrealized_local_tool_reservations() -> None:
@@ -1174,8 +1248,27 @@ class WorkspaceAgentRuntime:
                 "A1:/A2: is internal interaction output, not the final assistant response."
             )
 
+        def remember_subagent_launch(tool_call: Any) -> tuple[int, str]:
+            """Track each accepted/provider-visible child launch exactly once."""
+            nonlocal next_subagent_launch_ordinal
+            raw_id = str(getattr(tool_call, "id", "") or "").strip()
+            key = raw_id or f"anonymous-{next_subagent_launch_ordinal + 1}"
+            existing = known_subagent_launches.get(key)
+            if existing is not None:
+                return existing, key
+            next_subagent_launch_ordinal += 1
+            ordinal = next_subagent_launch_ordinal
+            known_subagent_launches[key] = ordinal
+            pending_subagent_launches.append((ordinal, key))
+            return ordinal, key
+
         async def guard_turn_tool_calls(tool_call: agy_types.ToolCall):
-            nonlocal subagent_launch_requested, pending_subagent_launch, subagent_launch_count
+            nonlocal subagent_launch_requested, subagent_launch_count
+
+            # The bridge listener is synchronous, so TurnControl publication is
+            # scheduled on this loop.  Do not let AGY cross the tool decision
+            # boundary until every already accepted THOUGHT is observable.
+            await flush_bridge_reasoning_publications()
 
             steering_items = await pending_steering_for_boundary()
             if steering_items:
@@ -1214,23 +1307,179 @@ class WorkspaceAgentRuntime:
                 return agy_types.HookResult(allow=True)
             if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
                 return agy_types.HookResult(allow=True)
-            if (
-                subagent_launch_count
-                >= self._investigation_execution_policy.max_child_trajectories_per_turn
-            ):
+            wide_plan = context.metadata.get("investigation_wide_coverage_plan")
+            wide_record = context.metadata.get("investigation_wide_coverage_record")
+            if wide_plan is not None and wide_record is None:
                 return agy_types.HookResult(
                     allow=False,
                     message=(
-                        "The deep-analysis subagent was already started in this turn. "
-                        "The focused-trajectory launch budget is already satisfied. "
-                        "Use the completed result and finish the parent response."
+                        "Complete and record bounded batch/tool coverage before starting "
+                        "selective child trajectories for this wide Investigation."
                     ),
+                )
+            wide_deepening_binding: Optional[dict[str, str]] = None
+            if wide_plan is not None:
+                plan_scope = getattr(wide_plan, "scope_snapshot", None)
+                plan_scope_id = getattr(plan_scope, "id", None)
+                if (
+                    not isinstance(wide_record, dict)
+                    or not plan_scope_id
+                    or wide_record.get("scope_snapshot_id") != plan_scope_id
+                ):
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            "Record batch/tool coverage for the current population snapshot "
+                            "before starting selective child trajectories."
+                        ),
+                    )
+                required_candidate_ids = {
+                    int(candidate_id)
+                    for candidate_id in getattr(wide_plan, "candidate_ids_to_evaluate", ())
+                }
+                evaluated_candidate_ids = {
+                    int(candidate_id)
+                    for candidate_id in (wide_record.get("evaluated_candidate_ids") or ())
+                }
+                missing_candidate_ids = required_candidate_ids - evaluated_candidate_ids
+                if missing_candidate_ids:
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            "Complete batch/tool coverage for every candidate scheduled in the "
+                            "current population snapshot before selective child trajectories. "
+                            f"Still missing {len(missing_candidate_ids)} candidate(s)."
+                        ),
+                    )
+                recorded_reasons = wide_record.get("deepening_reasons")
+                if not isinstance(recorded_reasons, dict):
+                    recorded_reasons = {}
+                accepted_deepening = context.metadata.setdefault(
+                    "investigation_wide_accepted_deepening", []
+                )
+                consumed_units = {
+                    str(item.get("unit"))
+                    for item in accepted_deepening
+                    if isinstance(item, dict) and item.get("unit")
+                }
+                def child_mentions_unit(unit: str) -> bool:
+                    arguments = getattr(tool_call, "args", {}) or {}
+                    if not isinstance(arguments, dict):
+                        return False
+                    normalized_unit = " ".join(str(unit).split()).casefold()
+                    candidate_prefix, separator, candidate_value = normalized_unit.partition(":")
+                    if separator and candidate_prefix in {"candidate", "candidato"}:
+                        try:
+                            expected_candidate_id = int(candidate_value.strip())
+                        except (TypeError, ValueError):
+                            return False
+
+                        def text_mentions_candidate(value: str) -> bool:
+                            tokens = (
+                                value.replace(":", " ")
+                                .replace(",", " ")
+                                .replace(";", " ")
+                                .split()
+                            )
+                            for index, token in enumerate(tokens[:-1]):
+                                if token.casefold() in {"candidate", "candidato"}:
+                                    try:
+                                        if int(tokens[index + 1]) == expected_candidate_id:
+                                            return True
+                                    except (TypeError, ValueError):
+                                        continue
+                            return False
+
+                        def contains_candidate_id(value: Any, key: str = "") -> bool:
+                            key_name = " ".join(str(key).replace("-", "_").split()).casefold()
+                            if isinstance(value, dict):
+                                return any(
+                                    contains_candidate_id(child, child_key)
+                                    for child_key, child in value.items()
+                                )
+                            if isinstance(value, (list, tuple)):
+                                return any(contains_candidate_id(child, key) for child in value)
+                            if key_name in {
+                                "candidate_id",
+                                "candidateid",
+                                "candidato_id",
+                                "candidatoid",
+                                "candidate",
+                                "candidato",
+                            }:
+                                try:
+                                    return int(value) == expected_candidate_id
+                                except (TypeError, ValueError):
+                                    return False
+                            if isinstance(value, str):
+                                return text_mentions_candidate(value)
+                            return False
+
+                        return contains_candidate_id(arguments)
+
+                    def contains_text(value: Any) -> bool:
+                        if isinstance(value, dict):
+                            return any(contains_text(child) for child in value.values())
+                        if isinstance(value, (list, tuple)):
+                            return any(contains_text(child) for child in value)
+                        return (
+                            isinstance(value, str)
+                            and normalized_unit in " ".join(value.split()).casefold()
+                        )
+
+                    return contains_text(arguments)
+
+                wide_deepening_binding = next(
+                    (
+                        {"unit": str(unit), "reason": str(reason)}
+                        for unit, reason in recorded_reasons.items()
+                        if str(unit).strip()
+                        and str(reason).strip()
+                        and str(unit) not in consumed_units
+                        and child_mentions_unit(str(unit))
+                    ),
+                    None,
+                )
+                if wide_deepening_binding is None:
+                    return agy_types.HookResult(
+                        allow=False,
+                        message=(
+                            "Every selective child must name the exact unconsumed deepening "
+                            "unit from reconciled batch coverage in its launch arguments so "
+                            "the recorded reason is bound to the child that will execute."
+                        ),
+                    )
+            child_limit = self._investigation_execution_policy.child_trajectory_limit(
+                wide_coverage_active=wide_plan is not None and wide_record is not None
+            )
+            if (
+                subagent_launch_count
+                >= child_limit
+            ):
+                denial_message = (
+                    "The Investigation child-trajectory budget is already satisfied "
+                    f"for this turn ({child_limit}). Use the completed results and finish "
+                    "the Maestro synthesis. Preserve all accumulated admitted evidence, "
+                    "capability-owned Findings and synthesis_claims; when Price Research "
+                    "has established conclusions, record them with "
+                    "registrar_sintese_pesquisa_precos before the terminal response."
+                )
+                return agy_types.HookResult(
+                    allow=False,
+                    message=denial_message,
+                )
+            if wide_deepening_binding is not None:
+                context.metadata["investigation_wide_accepted_deepening"].append(
+                    {
+                        "tool_call_id": str(getattr(tool_call, "id", "") or ""),
+                        **wide_deepening_binding,
+                    }
                 )
             subagent_launch_requested = True
             subagent_launch_count += 1
             # AGY 0.1.8 may omit the launch from receive_steps(). The public
             # decision hook still observes it before the child can execute.
-            pending_subagent_launch = True
+            remember_subagent_launch(tool_call)
             return agy_types.HookResult(allow=True)
 
         async def capture_local_tool_completion(
@@ -1274,7 +1523,7 @@ class WorkspaceAgentRuntime:
             return flushed
 
         def events_for_stream_step(step: Any) -> list[AgentEvent]:
-            nonlocal main_trajectory_id, pending_subagent_launch, native_reasoning_seen
+            nonlocal main_trajectory_id, native_reasoning_seen
 
             def bridge_trace_is_pending(index: int, item: dict[str, Any]) -> bool:
                 return (
@@ -1302,16 +1551,24 @@ class WorkspaceAgentRuntime:
                             continue
                         call_id = getattr(tool_call, "id", None)
                         record_realized_local_tool_call(tool_name, call_id)
-                if any(
-                    getattr(getattr(tool_call, "name", None), "value", getattr(tool_call, "name", None))
-                    == agy_types.BuiltinTools.START_SUBAGENT.value
-                    for tool_call in tool_calls
-                ):
-                    pending_subagent_launch = True
+                for tool_call in tool_calls:
+                    if (
+                        getattr(
+                            getattr(tool_call, "name", None),
+                            "value",
+                            getattr(tool_call, "name", None),
+                        )
+                        == agy_types.BuiltinTools.START_SUBAGENT.value
+                    ):
+                        # Some test/provider surfaces expose the launch in the
+                        # ordinary step stream rather than through our hook.
+                        # Dedupe by provider call id so a hook + step pair still
+                        # represents one launch.
+                        remember_subagent_launch(tool_call)
             elif trajectory_id is not None and main_trajectory_id is not None:
-                if trajectory_id not in child_trajectory_parents and pending_subagent_launch:
+                if trajectory_id not in child_trajectory_parents and pending_subagent_launches:
                     child_trajectory_parents[trajectory_id] = main_trajectory_id
-                    pending_subagent_launch = False
+                    pending_subagent_launches.pop(0)
 
             events = self._events_for_step(step)
             if (
@@ -1463,34 +1720,35 @@ class WorkspaceAgentRuntime:
                         await aclose()
 
         def events_for_omitted_child_trajectory() -> list[AgentEvent]:
-            """Preserve a verified launch when AGY omits every child trajectory id.
+            """Preserve every accepted launch that AGY omits from child steps.
 
             The accepted ``start_subagent`` hook is the public launch boundary.
-            Prefer a real child trajectory whenever AGY supplies one; only fall
-            back after the stream is exhausted and no distinct child id was
-            observed.  The synthetic id is scoped by the application parent
-            turn in persistence and is never exposed by the public API.
+            Prefer real child trajectories whenever AGY supplies them; after a
+            stream boundary, materialize one synthetic application-attributed
+            child per still-unmatched launch. Synthetic ids are scoped by the
+            application parent turn in persistence and are never exposed as
+            provider ids by the public API.
             """
-            if (
-                not subagent_launch_requested
-                or child_trajectory_parents
-                or main_trajectory_id is None
-            ):
+            if not subagent_launch_requested or main_trajectory_id is None:
                 return []
-            fallback_child_id = "agy-child:accepted-start_subagent"
-            return [
-                AgentEvent(
-                    AgentEventType.PIPELINE_STEP,
-                    {
-                        "step": "subagent",
-                        "status": "completed",
-                        "trajectory_id": fallback_child_id,
-                        "trajectory_kind": "child",
-                        "parent_trajectory_id": main_trajectory_id,
-                        "step_id": f"agy:{fallback_child_id}:launch",
-                    },
+            events: list[AgentEvent] = []
+            while pending_subagent_launches:
+                ordinal, _launch_key = pending_subagent_launches.pop(0)
+                fallback_child_id = f"agy-child:accepted-start_subagent:{ordinal}"
+                events.append(
+                    AgentEvent(
+                        AgentEventType.PIPELINE_STEP,
+                        {
+                            "step": "subagent",
+                            "status": "completed",
+                            "trajectory_id": fallback_child_id,
+                            "trajectory_kind": "child",
+                            "parent_trajectory_id": main_trajectory_id,
+                            "step_id": f"agy:{fallback_child_id}:launch",
+                        },
+                    )
                 )
-            ]
+            return events
 
         try:
             with bridge:
@@ -1839,6 +2097,19 @@ class WorkspaceAgentRuntime:
                                                             continue
                                                     await turn_control.publish_event(event)
 
+                                                if (
+                                                    not steering_items
+                                                    and step_type_value == "FINISH"
+                                                ):
+                                                    unmet = unmet_explicit_turn_obligations()
+                                                    if unmet:
+                                                        should_recover = True
+                                                        explicit_obligation_continuation = True
+                                                        recovery_prompt = explicit_turn_continuation_prompt(
+                                                            unmet
+                                                        )
+                                                        break
+
                                                 if steering_items:
                                                     should_recover = True
                                                     steering_continuation = True
@@ -2180,6 +2451,10 @@ class MaestroAgentService:
                 if required
                 or force_unresumable
                 or _requests_focused_child(context.user_message)
+                or (
+                    requested_id is not None
+                    and _GENERIC_CONTINUATION_RE.search(context.user_message or "")
+                )
                 else InvestigationTrajectoryIntent.DIRECT_READ
             )
         )
@@ -2219,7 +2494,9 @@ class MaestroAgentService:
                     ),
                     new_trajectory_reason=independent_reason or None,
                     focus_packet=focus_packet,
-                    create_if_missing=required,
+                    create_if_missing=(
+                        required or intent is not InvestigationTrajectoryIntent.DIRECT_READ
+                    ),
                 ),
                 can_resume_provider_trajectory=resume_probe,
                 refresh_successor_checkpoint=force_unresumable,
@@ -2229,6 +2506,17 @@ class MaestroAgentService:
             return None
         context.metadata["investigation_id"] = plan.investigation_id
         context.metadata["investigation_trajectory_plan"] = plan
+        with session_factory() as capability_db:
+            investigation = InvestigationCases(self._authorization_policy).get(
+                capability_db,
+                turn_context,
+                context.workspace_id,
+                plan.investigation_id,
+            )
+        if investigation is not None:
+            context.metadata["investigation_primary_capability"] = (
+                investigation.primary_capability
+            )
         return plan
 
     def _register_investigation_children(
@@ -2241,20 +2529,17 @@ class MaestroAgentService:
         root_turn_id = str(context.metadata.get("turn_id") or "").strip()
         if not root_turn_id:
             return plan
-        from app.db.workspace_models import WorkspaceTurn
 
         with session_factory() as probe_db:
-            child_exists = (
-                probe_db.query(WorkspaceTurn.id)
-                .filter_by(
-                    workspace_id=context.workspace_id,
-                    parent_turn_id=root_turn_id,
-                    trajectory_kind="child",
-                )
-                .first()
-                is not None
+            child_turns = WorkspaceCoreReadPort(
+                self._authorization_policy
+            ).child_runtime_turns(
+                probe_db,
+                turn_context,
+                context.workspace_id,
+                root_turn_id,
             )
-        if not child_exists:
+        if not child_turns:
             return plan
         if plan is None:
             plan = self._prepare_investigation_plan(
@@ -2338,6 +2623,44 @@ class MaestroAgentService:
                 f"{workspace_context}"
             )
 
+        system_parts.append(
+            "\n\n# INVESTIGAÇÃO TRANSVERSAL E CRESCIMENTO DE ESCOPO\n"
+            "Quando a mesma pergunta focada atravessar muitos candidatos, use "
+            "preparar_cobertura_investigacao antes de aprofundar casos individuais. "
+            "Comece pela cobertura em batch e pelas ferramentas já disponíveis sobre o "
+            "Workspace Directory; não crie um filho por candidato. Aprofunde somente "
+            "candidatos, documentos, ambiguidades ou subproblemas que continuem exigindo "
+            "trabalho adicional, e registre no pedido ao filho o motivo concreto do "
+            "aprofundamento. Preserve explicitamente casos não resolvidos, excluídos e "
+            "contraditórios. Depois do batch e antes de iniciar qualquer filho, use "
+            "registrar_cobertura_investigacao para registrar as unidades avaliadas, esses "
+            "estados e um motivo para cada aprofundamento seletivo. Depois dos filhos, use "
+            "registrar_cobertura_investigacao novamente para reconciliar os resultados contra "
+            "o mesmo snapshot. Reconcilie batches, ferramentas e trajetórias em uma única síntese do "
+            "Maestro, declare cobertura incompleta e contradições, e identifique o snapshot "
+            "imutável da população realmente considerada. Depois de expansão "
+            "atribuída, avalie primeiro candidate_ids_to_evaluate retornados pelo plano; "
+            "não releia candidatos reutilizáveis salvo different_question, evidence_changed, "
+            "freshness ou uma nova Referential Revision. Uma query/paginação para a mesma "
+            "necessidade amplia descoberta sem criar por si só uma Referential Revision."
+        )
+        if _investigation_capability(context) is ResearchCapability.PRICE_RESEARCH:
+            system_parts.append(
+                "\n\n# SÍNTESE CANÔNICA DE PESQUISA DE PREÇOS\n"
+                "Quando a Investigation ativa produzir uma conclusão factual durável, "
+                "inclusive reutilizando estado admitido/cacheado ou reconciliando uma cobertura "
+                "ampla, chame registrar_sintese_pesquisa_precos imediatamente antes da resposta "
+                "terminal. Em cada achado, `texto` deve ser a frase factual exata que aparecerá "
+                "na resposta final e `evidence_ids` deve conter somente PriceObservations verificadas "
+                "que realmente sustentam aquela frase. Conclusões dependentes de comparabilidade "
+                "devem informar `assessment_ids` da Referential Revision ativa; a capability "
+                "classifica deterministicamente se o claim é comparativo e não confia em flags do "
+                "modelo. Uma PriceObservation é um fato neutro à revisão: não a "
+                "descarte só porque foi descoberta sob revisão anterior. Se não houver conclusão "
+                "canônica suportada, registre `achados=[]` e declare a limitação na resposta. Não "
+                "use checkpoint, texto de conversa ou salvar_analise como ledger de Findings."
+            )
+
         if not settings.DEEP_ANALYSIS_ENABLED:
             system_parts.append(
                 "\n\n# DISPONIBILIDADE TEMPORÁRIA\n"
@@ -2368,6 +2691,24 @@ class MaestroAgentService:
             principal=execution_context.principal,
             workspace_id=context.workspace_id,
         )
+
+        def publish_wide_plan(plan: InvestigationWideCoveragePlan) -> None:
+            # The tool and runtime share this turn-local metadata projection so
+            # policy can react after the Maestro deliberately activates wide
+            # coverage. Canonical state remains in Investigation snapshots.
+            context.metadata.pop("investigation_wide_coverage_record", None)
+            context.metadata.pop("investigation_wide_accepted_deepening", None)
+            context.metadata["investigation_wide_coverage_plan"] = plan
+
+        def publish_wide_coverage(record: InvestigationWideCoverageRecord) -> None:
+            context.metadata["investigation_wide_coverage_record"] = record
+
+        def publish_synthesis(record: dict[str, Any]) -> None:
+            context.metadata["investigation_synthesis_record"] = record
+
+        def publish_investigation_id(investigation_id: str) -> None:
+            context.metadata["investigation_id"] = investigation_id
+
         return create_scoped_domain_tools(
             session_factory,
             context.workspace_id,
@@ -2375,6 +2716,19 @@ class MaestroAgentService:
             referential_revision=referential_revision,
             execution_context=tool_context,
             authorization_policy=self._authorization_policy,
+            investigation_context=InvestigationToolContext(
+                investigation_id=(
+                    str(context.metadata.get("investigation_id") or "").strip() or None
+                ),
+                trigger_ref=(
+                    str(context.metadata.get("turn_id") or "").strip() or None
+                ),
+                question=context.user_message,
+                wide_plan_callback=publish_wide_plan,
+                wide_coverage_callback=publish_wide_coverage,
+                synthesis_callback=publish_synthesis,
+                investigation_id_callback=publish_investigation_id,
+            ),
         )
 
     async def stream_run(
@@ -2411,6 +2765,11 @@ class MaestroAgentService:
                 subject="maestro-agent",
                 origin=ExecutionOrigin.SYSTEM,
             )
+            investigation_plan = self._prepare_investigation_plan(
+                session_factory,
+                turn_context,
+                context,
+            )
             domain_tools = self._create_isolated_domain_tools(
                 session_factory,
                 context,
@@ -2424,11 +2783,6 @@ class MaestroAgentService:
                 context.metadata.get("conversation_id"),
             )
             system_prompt = self.build_system_prompt(context)
-            investigation_plan = self._prepare_investigation_plan(
-                session_factory,
-                turn_context,
-                context,
-            )
 
             history = context.chat_history or []
             if context.user_message:

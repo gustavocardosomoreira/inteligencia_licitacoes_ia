@@ -21,7 +21,13 @@ from app.candidate_dossier import (
     focus_packet_candidate_id,
     normalize_focus_packet,
 )
-from app.investigation import InvestigationConversationRetention
+from app.investigation import (
+    InvestigationCases,
+    InvestigationConversationRetention,
+    InvestigationFinishRequest,
+    InvestigationLifecycleStatus,
+    InvestigationProjectionService,
+)
 from app.price_research import PriceResearchAdmittedStateAdapter, PriceResearchCases
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
@@ -50,6 +56,7 @@ from app.workspace_core import (
     FrozenReportCases,
     ReferentialRevisionService,
     ResearchCohortCases,
+    WorkspaceCoreReadPort,
     WorkspaceCoreService,
     WorkspaceLifecycleCases,
 )
@@ -73,6 +80,21 @@ class UpdateCriteriaRequest(BaseModel):
 
 class ResearchCapabilityRequest(BaseModel):
     modo_operacao: str
+
+
+class FinishInvestigationRequest(BaseModel):
+    status: InvestigationLifecycleStatus
+    completion_reason: str = Field(..., min_length=1)
+
+    @field_validator("status")
+    @classmethod
+    def validate_terminal_status(
+        cls, value: InvestigationLifecycleStatus
+    ) -> InvestigationLifecycleStatus:
+        if value is InvestigationLifecycleStatus.OPEN:
+            raise ValueError("finish exige um lifecycle terminal")
+        return value
+
 
 class QuickViabilityRequest(BaseModel):
     candidate_id: int
@@ -238,6 +260,19 @@ def get_price_report_cases(
     )
 
 
+def get_investigation_projection_service(
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    price_research: PriceResearchCases = Depends(get_price_report_cases),
+) -> InvestigationProjectionService:
+    return InvestigationProjectionService(policy, price_research=price_research)
+
+
+def get_investigation_cases(
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+) -> InvestigationCases:
+    return InvestigationCases(policy)
+
+
 def get_workspace_cases(
     core: WorkspaceCoreService = Depends(get_workspace_core),
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
@@ -246,8 +281,13 @@ def get_workspace_cases(
     return WorkspaceLifecycleCases(core, policy, referentials)
 
 
-def get_conversation_retention() -> ConversationRetentionPort:
-    return InvestigationConversationRetention(PriceResearchAdmittedStateAdapter())
+def get_conversation_retention(
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+) -> ConversationRetentionPort:
+    return InvestigationConversationRetention(
+        PriceResearchAdmittedStateAdapter(),
+        workspace_reads=WorkspaceCoreReadPort(policy),
+    )
 
 
 def get_conversation_cases(
@@ -294,6 +334,101 @@ def _raise_case_error(exc: Exception, *, not_found: bool = False) -> None:
     if isinstance(exc, ValueError):
         raise HTTPException(status_code=404 if not_found else 422, detail=str(exc)) from exc
     raise exc
+
+
+@router.get("/{workspace_id}/investigations", summary="Listar Investigations do Workspace")
+def list_investigations(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    projections: InvestigationProjectionService = Depends(get_investigation_projection_service),
+):
+    try:
+        return projections.list_investigations(
+            db,
+            context,
+            workspace_id=workspace_id,
+        )
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+
+
+@router.get(
+    "/{workspace_id}/investigation-trajectories/{trajectory_id}",
+    summary="Inspecionar trajetória de Investigation",
+)
+def inspect_investigation_trajectory(
+    workspace_id: str,
+    trajectory_id: str,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    projections: InvestigationProjectionService = Depends(get_investigation_projection_service),
+):
+    try:
+        return projections.trajectory_inspection_by_id(
+            db,
+            context,
+            workspace_id=workspace_id,
+            trajectory_id=trajectory_id,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=isinstance(exc, ValueError))
+
+
+@router.get(
+    "/{workspace_id}/investigations/{investigation_id}/artifact",
+    summary="Projetar Research Artifact read-only",
+)
+def get_investigation_research_artifact(
+    workspace_id: str,
+    investigation_id: str,
+    scope_snapshot_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    projections: InvestigationProjectionService = Depends(get_investigation_projection_service),
+):
+    try:
+        return projections.research_artifact(
+            db,
+            context,
+            workspace_id=workspace_id,
+            investigation_id=investigation_id,
+            scope_snapshot_id=scope_snapshot_id,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found=isinstance(exc, ValueError))
+
+
+@router.post(
+    "/{workspace_id}/investigations/{investigation_id}/finish",
+    summary="Finalizar ou cancelar uma Investigation",
+)
+def finish_investigation(
+    workspace_id: str,
+    investigation_id: str,
+    req: FinishInvestigationRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    investigations: InvestigationCases = Depends(get_investigation_cases),
+):
+    try:
+        return investigations.finish(
+            db,
+            context,
+            InvestigationFinishRequest(
+                workspace_id=workspace_id,
+                investigation_id=investigation_id,
+                status=req.status,
+                completion_reason=req.completion_reason,
+            ),
+        )
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    except ValueError as exc:
+        _raise_case_error(
+            exc,
+            not_found="não encontrada" in str(exc).lower(),
+        )
 
 
 @router.post("", summary="Criar um novo Workspace")
@@ -1119,6 +1254,7 @@ async def steer_workspace_turn(
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
     cases: AgentTurnCases = Depends(get_agent_turn_cases),
+    investigations: InvestigationCases = Depends(get_investigation_cases),
 ):
     try:
         turn = _workspace_turn_or_404(cases, db, context, workspace_id, turn_id)
@@ -1128,6 +1264,21 @@ async def steer_workspace_turn(
     conversation_id = turn.get("conversation_id")
     if not conversation_id:
         raise HTTPException(status_code=409, detail="O turno não possui conversa durável associada.")
+
+    if req.investigation_id:
+        try:
+            investigation = investigations.get(
+                db,
+                context,
+                workspace_id,
+                req.investigation_id,
+            )
+        except AuthorizationDenied as exc:
+            raise HTTPException(status_code=403, detail=str(exc) or "Acesso negado") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if investigation is None:
+            raise HTTPException(status_code=404, detail="Investigation não encontrada")
 
     if req.checkpoint_id:
         accepted = await _answer_workspace_turn(

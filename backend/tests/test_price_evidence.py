@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -58,6 +59,7 @@ def record(
     basis="homologated",
     quote="Notebook i7 16GB — R$ 4.500,00",
     verification="verified",
+    operation_id=None,
 ):
     return service.create_observation(
         db,
@@ -77,6 +79,7 @@ def record(
         evidence_quote=quote,
         evidence_page=2,
         verification_state=verification,
+        admission_operation_id=operation_id,
     )
 
 
@@ -122,6 +125,123 @@ def test_one_candidate_can_supply_multiple_item_observations_without_collapsing_
     } == {"item-1", "item-2"}
 
 
+def test_observation_admission_replay_returns_original_result_without_duplicate(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+
+    first = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source="authority-replay",
+        item_key="item-replay",
+        operation_id="admit:turn-151:tool-7",
+    )
+    replay = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source="authority-replay",
+        item_key="item-replay",
+        operation_id="admit:turn-151:tool-7",
+    )
+
+    assert replay.id == first.id
+    assert service.list_observations(session, workspace.id) == [first]
+
+
+def test_distinct_admission_operations_preserve_distinct_item_and_lot_observations(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+
+    item = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source="authority-shared",
+        item_key="item-1",
+        operation_id="admit:item-1",
+    )
+    lot = service.create_observation(
+        session,
+        workspace.id,
+        candidates[0].id,
+        source_identity="authority-shared",
+        source_reference="authority-shared/record",
+        item_key="lot-1",
+        description="Lote de notebooks",
+        unit="LOTE",
+        total_price=9000,
+        evidence_quote="Lote 1 homologado por R$ 9.000,00.",
+        verification_state="verified",
+        observation_level="lot",
+        admission_operation_id="admit:lot-1",
+    )
+
+    assert item.id != lot.id
+    assert [(row.observation_level, row.item_key) for row in service.list_observations(session, workspace.id)] == [
+        ("item", "item-1"),
+        ("lot", "lot-1"),
+    ]
+
+
+def test_concurrent_observation_admission_replay_converges_to_one_row(tmp_path):
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'price-admission-race.db').as_posix()}",
+        connect_args={"check_same_thread": False, "timeout": 10},
+    )
+    Base.metadata.create_all(bind=engine)
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    with factory() as seed_db:
+        workspace = Workspace(
+            id="ws-price-race",
+            descricao_necessidade="Aquisição de notebooks",
+            criterios_json='{"objeto":"notebook"}',
+            status="ready",
+        )
+        candidate = WorkspaceCandidate(
+            id=99151,
+            workspace_id=workspace.id,
+            numero_controle_pncp="race-151",
+            title="Race candidate",
+        )
+        seed_db.add_all((workspace, candidate))
+        seed_db.commit()
+
+    def admit_once() -> str:
+        with factory() as worker_db:
+            row = PriceEvidenceService().create_observation(
+                worker_db,
+                "ws-price-race",
+                99151,
+                source_identity="authority-race",
+                source_reference="authority-race/record",
+                item_key="item-race",
+                description="Notebook i7 16GB",
+                unit="UN",
+                unit_price=4500,
+                evidence_quote="Notebook homologado por R$ 4.500,00.",
+                verification_state="verified",
+                admission_operation_id="admit:concurrent:151",
+            )
+            return row.id
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        ids = list(executor.map(lambda _index: admit_once(), range(2)))
+
+    with factory() as verify_db:
+        rows = PriceEvidenceService().list_observations(verify_db, "ws-price-race")
+        assert ids[0] == ids[1]
+        assert len(rows) == 1
+        assert rows[0].admission_operation_id == "admit:concurrent:151"
+
+    Base.metadata.drop_all(bind=engine)
+    engine.dispose()
+
+
 def test_comparability_is_revisioned_and_partial_is_visible_not_primary(db):
     session, workspace, candidates = db
     service = PriceEvidenceService()
@@ -152,6 +272,280 @@ def test_comparability_is_revisioned_and_partial_is_visible_not_primary(db):
     assert partial.report_visibility == "partial"
     assert partial.eligible_for_statistics is False
     assert len(service.list_assessments(session, workspace.id, observation.id)) == 2
+
+
+def test_finding_reuses_referential_neutral_observation_but_requires_current_assessment(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observation = service.create_observation(
+        session,
+        workspace.id,
+        candidates[0].id,
+        source_identity="authority-neutral-observation",
+        source_reference="authority-neutral-observation/record",
+        item_key="item-neutral-revision",
+        description="Notebook i7 16GB",
+        quantity=1,
+        unit="UN",
+        unit_price=4500,
+        total_price=4500,
+        evidence_quote="Notebook homologado por R$ 4.500,00.",
+        verification_state="verified",
+        discovery_referential_revision="rev-old",
+        admission_operation_id="admit:neutral-observation",
+    )
+    old_assessment = service.assess_comparability(
+        session,
+        workspace.id,
+        observation.id,
+        referential_revision="rev-old",
+        score=90,
+        rationale="Comparável sob o referencial anterior.",
+    )
+    current_assessment = service.assess_comparability(
+        session,
+        workspace.id,
+        observation.id,
+        referential_revision="rev-current",
+        score=88,
+        rationale="A mesma observação foi reavaliada sob o referencial atual.",
+    )
+
+    with pytest.raises(ValueError, match="mesma Referential Revision"):
+        service.create_finding(
+            session,
+            workspace.id,
+            investigation_id="inv-neutral-revision",
+            referential_revision="rev-current",
+            candidate_id=candidates[0].id,
+            claim_text="O preço homologado observado foi de R$ 4.500,00.",
+            evidence_refs=(observation.id,),
+            assessment_refs=(old_assessment.id,),
+            admission_operation_id="finding:wrong-assessment-revision",
+            created_by="system:test",
+        )
+
+    with pytest.raises(ValueError, match="assessment elegível da revisão ativa"):
+        service.create_finding(
+            session,
+            workspace.id,
+            investigation_id="inv-neutral-revision",
+            referential_revision="rev-current",
+            candidate_id=candidates[0].id,
+            claim_text="O preço homologado observado foi de R$ 4.500,00.",
+            evidence_refs=(observation.id,),
+            admission_operation_id="finding:missing-assessment-revision",
+            created_by="system:test",
+            category="comparability_conclusion",
+        )
+
+    finding = service.create_finding(
+        session,
+        workspace.id,
+        investigation_id="inv-neutral-revision",
+        referential_revision="rev-current",
+        candidate_id=candidates[0].id,
+        claim_text="O preço homologado observado foi de R$ 4.500,00.",
+        evidence_refs=(observation.id,),
+        assessment_refs=(),
+        admission_operation_id="finding:current-assessment-revision",
+        created_by="system:test",
+        requires_comparability=False,
+        category="neutral_fact",
+    )
+
+    payload = service.finding_payload(finding)
+    assert observation.discovery_referential_revision == "rev-old"
+    assert payload["referential_revision"] == "rev-current"
+    assert payload["evidence_ids"] == [observation.id]
+    assert payload["assessment_ids"] == []
+    assert payload["requires_comparability"] is False
+
+
+def test_finding_admission_rejects_claim_not_supported_by_verified_quote(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observation = record(service, session, workspace, candidates[0])
+
+    with pytest.raises(ValueError, match="semantically support"):
+        service.create_finding(
+            session,
+            workspace.id,
+            investigation_id="inv-semantic-admission",
+            referential_revision="rev-1",
+            candidate_id=candidates[0].id,
+            claim_text="A entrega deve ocorrer em cinco dias úteis.",
+            evidence_refs=(observation.id,),
+            admission_operation_id="finding:unsupported-claim",
+            created_by="system:test",
+        )
+
+
+def test_finding_admission_does_not_allow_neutral_category_to_hide_compatibility_claim(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observation = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source="compatibility-claim",
+        quote="O item está compatível com o referencial ativo.",
+    )
+
+    with pytest.raises(ValueError, match="assessment elegível"):
+        service.create_finding(
+            session,
+            workspace.id,
+            investigation_id="inv-compatibility-claim",
+            referential_revision="rev-1",
+            claim_text="O item está compatível com o referencial ativo.",
+            evidence_refs=(observation.id,),
+            category="neutral_fact",
+            requires_comparability=False,
+            admission_operation_id="finding:compatibility-claim-without-assessment",
+            created_by="system:test",
+        )
+
+
+def test_finding_admission_rejects_written_cardinality_not_shown_by_evidence(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observation = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source="written-cardinality",
+        quote="Quatro de seis referências comparáveis foram encontradas.",
+    )
+
+    with pytest.raises(ValueError, match="numeric claim anchors"):
+        service.create_finding(
+            session,
+            workspace.id,
+            investigation_id="inv-written-cardinality",
+            referential_revision="rev-1",
+            claim_text="Cinco de seis referências comparáveis foram encontradas.",
+            evidence_refs=(observation.id,),
+            admission_operation_id="finding:written-cardinality-mismatch",
+            created_by="system:test",
+        )
+
+
+@pytest.mark.parametrize(
+    ("claim_text", "evidence_quote"),
+    [
+        ("Prazo de entrega: 30 dias.", "Preço unitário: R$ 30,00."),
+        ("Prazo de entrega: 30 dias.", "Prazo de validade: 30 dias."),
+        ("Garantia de 12 meses.", "Quantidade: 12 unidades."),
+    ],
+)
+def test_finding_admission_rejects_numeric_match_without_semantic_field_support(
+    db, claim_text, evidence_quote
+):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observation = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source=f"numeric-only-{candidates[0].id}",
+        quote=evidence_quote,
+    )
+
+    with pytest.raises(ValueError, match="semantically support"):
+        service.create_finding(
+            session,
+            workspace.id,
+            investigation_id=f"inv-numeric-only-{candidates[0].id}",
+            referential_revision="rev-1",
+            candidate_id=candidates[0].id,
+            claim_text=claim_text,
+            evidence_refs=(observation.id,),
+            admission_operation_id=f"finding:numeric-only-{candidates[0].id}",
+            created_by="system:test",
+        )
+
+
+def test_multi_observation_statistical_finding_requires_eligible_active_assessments(
+    db,
+):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observations = (
+        record(
+            service,
+            session,
+            workspace,
+            candidates[0],
+            source="authority-stat-1",
+            quote="Preço homologado observado: R$ 4.500,00.",
+        ),
+        record(
+            service,
+            session,
+            workspace,
+            candidates[1],
+            source="authority-stat-2",
+            quote="Preço homologado observado: R$ 4.500,00.",
+        ),
+    )
+    claim = "O preço homologado observado foi de R$ 4.500,00."
+
+    with pytest.raises(ValueError, match="assessment elegível"):
+        service.create_finding(
+            session,
+            workspace.id,
+            investigation_id="inv-statistical-category",
+            referential_revision="rev-1",
+            claim_text=claim,
+            evidence_refs=tuple(observation.id for observation in observations),
+            admission_operation_id="finding:multi-observation-derived-category",
+            created_by="system:test",
+        )
+
+    with pytest.raises(ValueError, match="assessment elegível"):
+        service.create_finding(
+            session,
+            workspace.id,
+            investigation_id="inv-statistical-category",
+            referential_revision="rev-1",
+            claim_text=claim,
+            evidence_refs=tuple(observation.id for observation in observations),
+            category="statistical_conclusion",
+            admission_operation_id="finding:statistical-no-assessment",
+            created_by="system:test",
+        )
+
+    assessments = tuple(
+        service.assess_comparability(
+            session,
+            workspace.id,
+            observation.id,
+            referential_revision="rev-1",
+            score=90,
+            rationale="Escopo, unidade e especificação compatíveis.",
+        )
+        for observation in observations
+    )
+    finding = service.create_finding(
+        session,
+        workspace.id,
+        investigation_id="inv-statistical-category",
+        referential_revision="rev-1",
+        claim_text=claim,
+        evidence_refs=tuple(observation.id for observation in observations),
+        assessment_refs=tuple(assessment.id for assessment in assessments),
+        category="statistical_conclusion",
+        admission_operation_id="finding:statistical-with-assessment",
+        created_by="system:test",
+    )
+
+    payload = service.finding_payload(finding)
+    assert payload["category"] == "statistical_conclusion"
+    assert payload["requires_comparability"] is True
 
 
 def test_partial_promotion_is_explicit_and_append_only(db):

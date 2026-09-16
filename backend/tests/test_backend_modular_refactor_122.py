@@ -28,6 +28,10 @@ WORKSPACE_SUPPORTED_ROUTES = {
     "create_workspace",
     "list_workspaces",
     "get_workspace",
+    "list_investigations",
+    "get_investigation_research_artifact",
+    "finish_investigation",
+    "inspect_investigation_trajectory",
     "list_workspace_conversations",
     "create_workspace_conversation",
     "get_workspace_conversation",
@@ -72,12 +76,6 @@ WORKSPACE_SUPPORTED_ROUTES = {
     "report_export",
 }
 
-ANALYSIS_SUPPORTED_ROUTES = {
-    "deep_analysis_stream",
-    "iniciar_analise",
-    "resume_analise",
-}
-
 PRICE_RESEARCH_SUPPORTED_ROUTES = {
     "create_price_observation",
     "list_price_observations",
@@ -106,6 +104,9 @@ DOMAIN_TOOL_NAMES = {
     "gerar_relatorio_art23",
     "buscar_pncp",
     "buscar_evidencias_preco",
+    "preparar_cobertura_investigacao",
+    "registrar_cobertura_investigacao",
+    "registrar_sintese_pesquisa_precos",
     "extrair_tabela_de_precos",
     "comparar_candidato",
 }
@@ -135,9 +136,6 @@ def test_every_refactor_owned_http_route_is_explicitly_inventoried():
     workspace_routes = _route_function_names(APP_ROOT / "api" / "workspace_endpoints.py")
     assert workspace_routes == WORKSPACE_SUPPORTED_ROUTES | WORKSPACE_RETIRED_ROUTES
 
-    analysis_routes = _route_function_names(APP_ROOT / "api" / "analysis_stream.py")
-    assert analysis_routes == ANALYSIS_SUPPORTED_ROUTES
-
     price_routes = _route_function_names(APP_ROOT / "api" / "price_evidence_endpoints.py")
     assert price_routes == PRICE_RESEARCH_SUPPORTED_ROUTES
 
@@ -152,7 +150,22 @@ def test_domain_tool_registry_matches_the_final_migration_inventory():
         for node in ast.walk(create_tools)
         if isinstance(node, ast.Return) and isinstance(node.value, ast.List)
     )
-    assert {item.id for item in returned.elts if isinstance(item, ast.Name)} == DOMAIN_TOOL_NAMES
+
+    def registry_names(node):
+        if isinstance(node, ast.Name):
+            return {node.id}
+        if isinstance(node, ast.Starred):
+            return registry_names(node.value)
+        if isinstance(node, ast.IfExp):
+            return registry_names(node.body) | registry_names(node.orelse)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            names = set()
+            for item in node.elts:
+                names.update(registry_names(item))
+            return names
+        return set()
+
+    assert registry_names(returned) == DOMAIN_TOOL_NAMES
 
 
 def test_target_orm_schema_has_no_retired_pretriage_fields():
@@ -185,7 +198,6 @@ def test_workspace_service_facade_and_retired_pretriage_modules_are_absent():
 def test_research_adapters_do_not_bypass_owned_workspace_or_procurement_interfaces():
     adapters = [
         APP_ROOT / "api" / "workspace_endpoints.py",
-        APP_ROOT / "api" / "analysis_stream.py",
         APP_ROOT / "domain" / "tools.py",
         APP_ROOT / "services" / "scheduler.py",
     ]
@@ -199,6 +211,54 @@ def test_research_adapters_do_not_bypass_owned_workspace_or_procurement_interfac
         source = path.read_text(encoding="utf-8")
         for token in forbidden:
             assert token not in source, f"{path.name} bypasses an owned interface through {token}"
+
+
+def test_investigation_reads_workspace_through_owner_port_not_workspace_orm():
+    """Protect the cross-module boundary while allowing Investigation ORM ownership."""
+    investigation_paths = [
+        APP_ROOT / "investigation" / "cases.py",
+        APP_ROOT / "investigation" / "projection.py",
+        APP_ROOT / "investigation" / "retention.py",
+    ]
+    workspace_models = {
+        "Workspace",
+        "WorkspaceCandidate",
+        "WorkspaceConversation",
+        "WorkspaceTurn",
+        "WorkspaceTurnActivity",
+        "ResearchReferentialRevision",
+    }
+    for path in investigation_paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or node.module != "app.db.workspace_models":
+                continue
+            imported = {alias.name for alias in node.names}
+            assert not imported.intersection(workspace_models), (
+                f"{path.name} imports Workspace-owned ORM directly: "
+                f"{sorted(imported.intersection(workspace_models))}"
+            )
+        assert "app.workspace_core.read_ports" in path.read_text(encoding="utf-8"), (
+            f"{path.name} must consume the explicit Workspace read port"
+        )
+
+
+def test_maestro_child_registration_reads_workspace_turns_through_owner_port():
+    path = APP_ROOT / "services" / "maestro_agent.py"
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or node.module != "app.db.workspace_models":
+            continue
+        imported = {alias.name for alias in node.names}
+        assert "WorkspaceTurn" not in imported, (
+            "maestro_agent.py must not import WorkspaceTurn for cross-module reads"
+        )
+
+    assert ".query(WorkspaceTurn" not in source
+    assert "app.workspace_core.read_ports" in source
+    assert ".child_runtime_turns(" in source
 
 
 def test_dependency_direction_keeps_runtime_domain_and_procurement_boundaries_acyclic():

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
@@ -23,11 +24,13 @@ from app.investigation import (
     InvestigationLifecycleStatus,
     InvestigationOrigin,
     InvestigationStartRequest,
+    InvestigationSynthesisClaim,
     LinkInvestigationCandidatesRequest,
     LinkInvestigationTrajectoryRequest,
     ScopeAcquisitionProvenance,
     TrajectoryContinuationStatus,
 )
+from app.investigation.persistence import WorkspaceInvestigation
 from app.workspace_core import ExecutionContext, PermitAllAuthorizationPolicy
 
 
@@ -399,6 +402,44 @@ def test_semantic_checkpoints_are_versioned_immutable_continuation_state(databas
     )
     assert [checkpoint.sequence for checkpoint in persisted] == [1, 2]
     assert persisted[0] == first
+
+
+def test_checkpoint_claim_requires_capability_finding_projection_ref(database):
+    db = database()
+    _seed_workspace(db, "ws-147-claim-owner")
+    cases = InvestigationCases(PermitAllAuthorizationPolicy())
+    context = ExecutionContext.system("ws-147-claim-owner", subject="test-147")
+    investigation = cases.start(
+        db,
+        context,
+        InvestigationStartRequest(
+            workspace_id="ws-147-claim-owner",
+            mission="Exigir Finding para conclusão canônica",
+            origin=InvestigationOrigin.USER_CHAT,
+            primary_capability="pesquisa_precos",
+            summary_line="Ownership do Finding",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="Finding canônico admitido"):
+        cases.checkpoint(
+            db,
+            context,
+            CreateInvestigationCheckpointRequest(
+                workspace_id="ws-147-claim-owner",
+                investigation_id=investigation.id,
+                reason="invalid_claim_without_owner",
+                state=CheckpointState(
+                    admitted_evidence_refs=("observation-147",),
+                    synthesis_claims=(
+                        InvestigationSynthesisClaim(
+                            text="Conclusão sem Finding proprietário.",
+                            evidence_refs=("observation-147",),
+                        ),
+                    ),
+                ),
+            ),
+        )
 
 
 def test_checkpoint_preserves_focused_candidate_scope_without_population_snapshot(database):
@@ -891,6 +932,90 @@ def test_child_trajectory_turn_must_belong_to_the_linked_root_turn(database):
                 child_turn_id="child-turn-147-b",
             ),
         )
+
+
+def test_start_recovers_concurrent_idempotency_winner(database, monkeypatch):
+    db = database()
+    _seed_workspace(db, "ws-147-concurrent-start")
+    cases = InvestigationCases(PermitAllAuthorizationPolicy())
+    context = ExecutionContext.system("ws-147-concurrent-start", subject="test-147")
+    request = InvestigationStartRequest(
+        workspace_id="ws-147-concurrent-start",
+        mission="Investigar requisitos concorrentes",
+        origin=InvestigationOrigin.USER_CHAT,
+        primary_capability="pesquisa_precos",
+        summary_line="Idempotência concorrente",
+        idempotency_key="concurrent-start-147",
+    )
+    winner = cases.start(db, context, request)
+    db.add(
+        WorkspaceCandidate(
+            id=14799,
+            workspace_id="ws-147-concurrent-start",
+            numero_controle_pncp="pending-before-idempotency-race",
+        )
+    )
+
+    # Model the loser session's initial stale read: the winner already exists
+    # durably, but the first idempotency lookup does not observe it. The actual
+    # INSERT then hits the real unique constraint inside the SAVEPOINT.
+    real_query = db.query
+    hide_first_investigation_lookup = True
+
+    class _InitialMissQuery:
+        def __init__(self, query):
+            self._query = query
+
+        def filter_by(self, **kwargs):
+            self._query = self._query.filter_by(**kwargs)
+            return self
+
+        def first(self):
+            return None
+
+    def stale_first_query(*entities, **kwargs):
+        nonlocal hide_first_investigation_lookup
+        query = real_query(*entities, **kwargs)
+        if (
+            hide_first_investigation_lookup
+            and entities == (WorkspaceInvestigation,)
+        ):
+            hide_first_investigation_lookup = False
+            return _InitialMissQuery(query)
+        return query
+
+    monkeypatch.setattr(db, "query", stale_first_query)
+
+    recovered = cases.start(db, context, request)
+
+    assert recovered.id == winner.id
+    assert (
+        db.query(WorkspaceInvestigation)
+        .filter_by(workspace_id="ws-147-concurrent-start", idempotency_key="concurrent-start-147")
+        .count()
+        == 1
+    )
+    # The loser only rolls back the nested insert. Caller-owned pending work is
+    # flushed before the SAVEPOINT and remains part of the caller transaction.
+    assert (
+        db.query(WorkspaceCandidate)
+        .filter_by(id=14799, workspace_id="ws-147-concurrent-start")
+        .one()
+        .numero_controle_pncp
+        == "pending-before-idempotency-race"
+    )
+    db.commit()
+    verify_db = database()
+    try:
+        assert (
+            verify_db.query(WorkspaceCandidate)
+            .filter_by(id=14799, workspace_id="ws-147-concurrent-start")
+            .count()
+            == 1
+        )
+    finally:
+        verify_db.close()
+        db.close()
 
 
 def test_material_referential_revision_continues_through_successor_without_mutating_history(database):

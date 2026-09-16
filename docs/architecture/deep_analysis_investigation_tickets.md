@@ -1,6 +1,6 @@
 # Deep Analysis / Investigation implementation trail
 
-`date`: `2026-09-12`
+`date`: `2026-09-15`
 
 `parent`: [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94)
 
@@ -8,7 +8,7 @@
 
 `product E2E`: [`deep_analysis_investigation_e2e_scenarios.md`](deep_analysis_investigation_e2e_scenarios.md)
 
-`status`: `ASK-MATT AUDITED — READY FOR IMPLEMENTATION`
+`status`: `IMPLEMENTED THROUGH #151 — REVIEW READY; #97 RAILWAY DEV GATE REMAINS`
 
 This is the implementation order derived from the accepted engineering spec. Each
 ticket is a tracer bullet with a coherent product seam; none introduces a second
@@ -35,6 +35,13 @@ After #147 establishes the durable seam, #152, #148 and #149 can proceed indepen
 #153 then adds wide coverage and growth behavior on top of #148. #150 consumes the
 application-owned Investigation/trajectory/scope projections after wide-scope behavior
 is settled. #151 is intentionally last.
+
+Implementation checkpoint (2026-09-15): the cumulative #147/#152/#148/#149/#153/#150
+behavior is present in the #151 consolidation worktree, and #151 has completed its
+offline/runtime/product-eval consolidation and legacy-path removal. The independent
+review corrections are applied; branch integration/CI are the remaining closing gate.
+After that integration, #97 is the only remaining Railway DEV runtime cutover proof
+for #94.
 
 #152 owns the conversation-deletion integration through a narrow injected retention
 port. The Workspace Core remains independent from Investigation models/cases;

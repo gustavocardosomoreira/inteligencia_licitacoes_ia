@@ -75,8 +75,12 @@ def database(tmp_path):
     [
         ("POST", "/api/workspace/ws-121-deny/chat", {"message": "pesquise"}),
         ("POST", "/api/workspace/ws-121-deny/chat/stream", {"message": "pesquise"}),
-        ("POST", "/api/workspace/ws-121-deny/deep_analysis/iniciar", {}),
         ("POST", "/api/workspace/ws-121-deny/turns/missing/cancel", {}),
+        (
+            "POST",
+            "/api/workspace/ws-121-deny/investigations/missing/finish",
+            {"status": "cancelled", "completion_reason": "Pedido do usuário."},
+        ),
         (
             "POST",
             "/api/workspace/ws-121-deny/turns/missing/input",

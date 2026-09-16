@@ -122,7 +122,7 @@ class TestModoOperacaoWiring:
         assert loaded.modo_operacao == "benchmarking"
 
     def test_context_maps_modo_operacao_to_workspace_type(self, db_session):
-        """analysis_stream.py maps ws.modo_operacao to context.workspace_type."""
+        """Workspace turns map ws.modo_operacao to context.workspace_type."""
         ws = Workspace(
             id="ws-ctx-map",
             descricao_necessidade="Teste",
@@ -132,7 +132,7 @@ class TestModoOperacaoWiring:
         db_session.add(ws)
         db_session.commit()
 
-        # Simulate the mapping from analysis_stream.py
+        # The consolidated Workspace turn context keeps this domain mapping.
         workspace_type = ws.modo_operacao or "pesquisa_precos"
         assert workspace_type == "benchmarking"
 

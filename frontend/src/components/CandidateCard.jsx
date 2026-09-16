@@ -383,7 +383,12 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
             onClick={(e) => {
               e.stopPropagation();
               if (!DEEP_ANALYSIS_ENABLED) return;
-              startDeepAnalysis([candidate.id]);
+              const question = window.prompt(
+                'Qual pergunta o Maestro deve responder sobre este candidato?',
+                '',
+              );
+              if (!question || !question.trim()) return;
+              startDeepAnalysis([candidate.id], question.trim());
             }}
             style={{
               padding: '6px 12px',

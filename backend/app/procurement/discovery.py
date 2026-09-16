@@ -82,8 +82,10 @@ class ProcurementDiscovery:
         self,
         *,
         term: str,
-        max_results: int,
+        max_results: int | None,
         status: str | None = None,
+        page: int = 1,
+        page_size: int | None = None,
     ) -> list[dict[str, Any]]:
         """Acquire contratação source facts without exposing the ingestion service."""
         kwargs: dict[str, Any] = {
@@ -92,6 +94,10 @@ class ProcurementDiscovery:
         }
         if status is not None:
             kwargs["status"] = status
+        if page != 1 or page_size is not None:
+            kwargs["pagina"] = page
+        if page_size is not None:
+            kwargs["tamanho_pagina"] = page_size
         return [
             self._edital_payload(result)
             for result in self._ingestion.buscar_lista_contratacoes(**kwargs)

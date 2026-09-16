@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
-from app.db.price_evidence_models import PriceObservation
+from app.db.price_evidence_models import PriceObservation, PriceResearchFinding
 from app.db.workspace_models import (
     ResearchReferentialRevision,
     Workspace,
@@ -25,6 +25,7 @@ from app.investigation import (
     InvestigationCases,
     InvestigationOrigin,
     InvestigationStartRequest,
+    InvestigationProjectionService,
     LinkInvestigationTrajectoryRequest,
     TrajectoryContinuationStatus,
 )
@@ -34,6 +35,7 @@ from app.investigation.persistence import (
     InvestigationScopeSnapshotRow,
 )
 from app.price_research import PriceResearchAdmittedStateAdapter
+from app.services.price_evidence_service import PriceEvidenceService
 from app.workspace_core import (
     ConversationCases,
     ExecutionContext,
@@ -211,9 +213,122 @@ def test_delete_preserves_open_investigation_with_deterministic_fallback(databas
     assert db.query(PriceObservation).filter_by(id=evidence.id).one().unit_price == 5000.0
 
 
-def test_delete_fallback_preserves_admitted_price_evidence_for_ad_hoc_investigation(database):
+def test_delete_retention_keeps_candidate_free_finding_refs(database):
     db = database()
-    workspace_id = "ws-152-ad-hoc-evidence"
+    workspace_id = "ws-152-candidate-free-finding"
+    context, investigations, _investigation, _scope, _trajectory, conversation, evidence = (
+        _seed_open_investigation(db, workspace_id)
+    )
+    candidate_free = investigations.start(
+        db,
+        context,
+        InvestigationStartRequest(
+            workspace_id=workspace_id,
+            mission="Preservar uma conclusão transversal sem candidato",
+            origin=InvestigationOrigin.USER_CHAT,
+            primary_capability="pesquisa_precos",
+            summary_line="Conclusão transversal",
+        ),
+    )
+    db.add(
+        PriceResearchFinding(
+            id="finding-152-candidate-free",
+            workspace_id=workspace_id,
+            investigation_id=candidate_free.id,
+            referential_revision="rev-1",
+            claim_text="A evidência transversal foi verificada.",
+            evidence_refs_json=json.dumps([evidence.id]),
+            assessment_refs_json="[]",
+            admission_operation_id="finding-admission-152-candidate-free",
+            created_by="system:test",
+        )
+    )
+    db.commit()
+    investigations.link_trajectory(
+        db,
+        context,
+        LinkInvestigationTrajectoryRequest(
+            workspace_id=workspace_id,
+            investigation_id=candidate_free.id,
+            trajectory_id="trajectory-152-candidate-free",
+            purpose="investigate",
+            conversation_id=conversation.id,
+            root_turn_id="turn-152-root",
+            continuation_status=TrajectoryContinuationStatus.RESUMABLE,
+        ),
+    )
+    conversations = ConversationCases(
+        WorkspaceCoreService(),
+        PermitAllAuthorizationPolicy(),
+        _retention(),
+    )
+
+    conversations.delete(db, context, workspace_id, conversation.id)
+
+    fallback = investigations.list_checkpoints(
+        db, context, workspace_id, candidate_free.id
+    )[0]
+    assert fallback.state.current_candidate_ids == ()
+    assert fallback.state.admitted_evidence_refs == (evidence.id,)
+    assert fallback.state.admitted_finding_refs == ("finding-152-candidate-free",)
+
+    evidence_service = PriceEvidenceService()
+
+    class _ProjectionAdapter:
+        def list_observations(self, active_db, _context, active_workspace_id, *, candidate_id=None):
+            query = active_db.query(PriceObservation).filter_by(
+                workspace_id=active_workspace_id
+            )
+            if candidate_id is not None:
+                query = query.filter_by(candidate_id=candidate_id)
+            return [evidence_service.observation_payload(row) for row in query.all()]
+
+        def list_findings(
+            self,
+            active_db,
+            _context,
+            active_workspace_id,
+            *,
+            investigation_id=None,
+            referential_revision=None,
+            scope_snapshot_id=None,
+        ):
+            query = active_db.query(PriceResearchFinding).filter_by(
+                workspace_id=active_workspace_id
+            )
+            if investigation_id is not None:
+                query = query.filter_by(investigation_id=investigation_id)
+            if referential_revision is not None:
+                query = query.filter_by(referential_revision=referential_revision)
+            if scope_snapshot_id is not None:
+                query = query.filter_by(scope_snapshot_id=scope_snapshot_id)
+            return [evidence_service.finding_payload(row) for row in query.all()]
+
+    artifact = InvestigationProjectionService(
+        PermitAllAuthorizationPolicy(),
+        price_research=_ProjectionAdapter(),
+    ).research_artifact(
+        db,
+        context,
+        workspace_id=workspace_id,
+        investigation_id=candidate_free.id,
+    )
+    assert [item["id"] for item in artifact["admitted_evidence"]] == [evidence.id]
+    assert artifact["conclusions"] == [
+        {
+            "text": "A evidência transversal foi verificada.",
+            "candidate_id": None,
+            "evidence_ids": [evidence.id],
+        }
+    ]
+
+
+@pytest.mark.parametrize("primary_capability", ["benchmarking", "ad_hoc"])
+def test_delete_fallback_does_not_project_price_evidence_for_conversational_only_capability(
+    database, primary_capability
+):
+    db = database()
+    workspace_id = f"ws-152-{primary_capability}-evidence"
     (
         context,
         investigations,
@@ -225,7 +340,7 @@ def test_delete_fallback_preserves_admitted_price_evidence_for_ad_hoc_investigat
     ) = _seed_open_investigation(
         db,
         workspace_id,
-        primary_capability="ad_hoc",
+        primary_capability=primary_capability,
     )
     conversations = ConversationCases(
         WorkspaceCoreService(),
@@ -238,8 +353,8 @@ def test_delete_fallback_preserves_admitted_price_evidence_for_ad_hoc_investigat
     fallback = investigations.list_checkpoints(
         db, context, workspace_id, investigation.id
     )[0]
-    assert fallback.state.admitted_evidence_refs == ("price-observation-152",)
-    assert fallback.state.important_source_refs == ("pncp:152",)
+    assert fallback.state.admitted_evidence_refs == ()
+    assert fallback.state.important_source_refs == ()
 
 
 def test_delete_reuses_latest_sufficient_semantic_checkpoint(database):

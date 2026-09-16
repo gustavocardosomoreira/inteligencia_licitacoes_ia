@@ -3,12 +3,45 @@ import functools
 import json
 import logging
 import re
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
-from typing import List, Dict, Any, Optional, Union, Callable
+from typing import List, Dict, Any, Optional, Union, Callable, TYPE_CHECKING, TypedDict
 from sqlalchemy.orm import Session
 
+from app.domain.research_capability import (
+    ResearchCapability,
+    normalize_price_research_finding_category,
+    is_price_research,
+)
+
+if TYPE_CHECKING:
+    from app.investigation import InvestigationWideCoveragePlan
+
 logger = logging.getLogger(__name__)
+
+
+class InvestigationWideCoverageRecord(TypedDict):
+    scope_snapshot_id: str
+    checkpoint_id: str
+    evaluated_candidate_ids: list[int]
+    deepening_reasons: dict[str, str]
+
+
+class InvestigationSynthesisRecord(TypedDict):
+    checkpoint_id: str
+    finding_ids: list[str]
+
+
+@dataclass(frozen=True)
+class InvestigationToolContext:
+    investigation_id: Optional[str] = None
+    trigger_ref: Optional[str] = None
+    question: Optional[str] = None
+    wide_plan_callback: Optional[Callable[["InvestigationWideCoveragePlan"], None]] = None
+    wide_coverage_callback: Optional[Callable[[InvestigationWideCoverageRecord], None]] = None
+    synthesis_callback: Optional[Callable[[InvestigationSynthesisRecord], None]] = None
+    investigation_id_callback: Optional[Callable[[str], None]] = None
 
 
 def _normalize_brazilian_number(value: Any) -> Any:
@@ -178,6 +211,7 @@ def create_domain_tools(
     referential_revision: Optional[str] = None,
     execution_context: Optional[ExecutionContext] = None,
     authorization_policy: Optional[AuthorizationPolicy] = None,
+    investigation_context: Optional[InvestigationToolContext] = None,
 ) -> List[Any]:
     """
     Factory that returns domain tools bound to a specific database session and workspace_id.
@@ -235,6 +269,471 @@ def create_domain_tools(
         price_research_cases=price_research_cases,
     )
     document_extraction_cache: Dict[tuple[int, str, str], Dict[str, Any]] = {}
+    investigation_context = investigation_context or InvestigationToolContext()
+    current_investigation_id = str(investigation_context.investigation_id or "").strip() or None
+
+    def _prepare_wide_investigation_plan(
+        question: str,
+        revisit_reasons: Optional[Dict[str, str]] = None,
+    ) -> Any:
+        nonlocal current_investigation_id
+
+        from app.investigation import (
+            CaptureInvestigationScopeRequest,
+            InvestigationCases,
+            InvestigationOrigin,
+            InvestigationStartRequest,
+            PrepareWideInvestigationRequest,
+        )
+
+        investigation_cases = InvestigationCases(policy)
+        if current_investigation_id is None:
+            workspace = workspace_cases.get(
+                db,
+                tool_context,
+                workspace_id,
+            )
+            if workspace is None:
+                raise ValueError("Workspace não encontrado para Investigation ampla")
+            clean_question = " ".join(str(question or "").split())
+            if not clean_question:
+                raise ValueError("Cobertura ampla exige uma pergunta")
+            investigation = investigation_cases.start(
+                db,
+                tool_context,
+                InvestigationStartRequest(
+                    workspace_id=workspace_id,
+                    mission=clean_question,
+                    origin=InvestigationOrigin.USER_CHAT,
+                    primary_capability=(
+                        str(
+                            getattr(workspace, "modo_operacao", None)
+                            or ResearchCapability.PRICE_RESEARCH.value
+                        )
+                    ),
+                    summary_line=clean_question[:240],
+                    idempotency_key=(
+                        f"{investigation_context.trigger_ref}:wide-investigation"
+                        if str(investigation_context.trigger_ref or "").strip()
+                        else None
+                    ),
+                ),
+            )
+            current_investigation_id = investigation.id
+            if investigation_context.investigation_id_callback is not None:
+                investigation_context.investigation_id_callback(investigation.id)
+
+        attributed_investigation_id = current_investigation_id
+        scopes = investigation_cases.list_scopes(
+            db,
+            tool_context,
+            workspace_id,
+            attributed_investigation_id,
+        )
+        if not scopes:
+            population_ids = tuple(
+                int(candidate.id)
+                for candidate in workspace_cases.list_candidates(
+                    db,
+                    tool_context,
+                    workspace_id,
+                    limit=100_000,
+                )
+            )
+            investigation_cases.capture_scope(
+                db,
+                tool_context,
+                CaptureInvestigationScopeRequest(
+                    workspace_id=workspace_id,
+                    investigation_id=attributed_investigation_id,
+                    candidate_ids=population_ids,
+                    reason="initial_wide_scope",
+                    trigger_ref=investigation_context.trigger_ref,
+                ),
+            )
+
+        plan = investigation_cases.prepare_wide_coverage(
+            db,
+            tool_context,
+            PrepareWideInvestigationRequest(
+                workspace_id=workspace_id,
+                investigation_id=attributed_investigation_id,
+                question=question,
+                revisit_reasons={
+                    int(candidate_id): reason
+                    for candidate_id, reason in (revisit_reasons or {}).items()
+                },
+            ),
+        )
+        if investigation_context.wide_plan_callback is not None:
+            investigation_context.wide_plan_callback(plan)
+        return plan
+
+    def preparar_cobertura_investigacao(
+        pergunta: str,
+        reavaliacoes: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Bind cross-candidate work to one immutable scope before broad analysis.
+
+        ``reavaliacoes`` maps an already-covered candidate id to one explicit
+        reason: ``different_question``, ``evidence_changed``, ``freshness`` or
+        ``referential_revision``. New candidates need no revisit reason and are
+        always evaluated before justified old-candidate revisits.
+        """
+        plan = _prepare_wide_investigation_plan(pergunta, reavaliacoes)
+        return {
+            "investigation_id": plan.investigation_id,
+            "scope_snapshot_id": plan.scope_snapshot.id,
+            "scope_sequence": plan.scope_snapshot.sequence,
+            "population_count": plan.scope_snapshot.population_count,
+            "referential_revision": plan.referential_revision,
+            "previous_scope_snapshot_id": plan.previous_scope_snapshot_id,
+            "new_candidate_ids": list(plan.new_candidate_ids),
+            "candidate_ids_to_evaluate": list(plan.candidate_ids_to_evaluate),
+            "reusable_candidate_ids": list(plan.reusable_candidate_ids),
+            "revisit_reasons": {
+                str(candidate_id): reason.value
+                for candidate_id, reason in plan.revisit_reasons.items()
+            },
+            "batch_before_selective_deepening": plan.batch_before_selective_deepening,
+            "coverage_states": list(plan.coverage_states),
+        }
+
+    def registrar_cobertura_investigacao(
+        scope_snapshot_id: str,
+        resultados: List[Dict[str, Any]],
+        motivos_aprofundamento: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Reconcile wide coverage against its immutable population snapshot.
+
+        This stores Investigation coordination only. Evidence and Findings remain
+        owned by the active research capability.
+        """
+        attributed_investigation_id = str(current_investigation_id or "").strip()
+        if not attributed_investigation_id:
+            raise ValueError("Reconciliação ampla exige uma Investigation atribuída")
+
+        from app.investigation import (
+            InvestigationCases,
+            RecordWideCoverageRequest,
+            WideCoverageDisposition,
+            WideCoverageUnitResult,
+        )
+
+        units = []
+        for item in resultados:
+            if not isinstance(item, dict):
+                raise ValueError("Cada resultado de cobertura deve ser um objeto")
+            units.append(
+                WideCoverageUnitResult(
+                    candidate_id=int(item["candidate_id"]),
+                    disposition=WideCoverageDisposition(str(item["disposition"])),
+                    note=(str(item.get("note") or "").strip() or None),
+                )
+            )
+        deepening_reasons = {
+            " ".join(str(unit).split())[:160]: " ".join(str(reason).split())[:400]
+            for unit, reason in (motivos_aprofundamento or {}).items()
+            if str(unit).strip() and str(reason).strip()
+        }
+        summary = InvestigationCases(policy).record_wide_coverage(
+            db,
+            tool_context,
+            RecordWideCoverageRequest(
+                workspace_id=workspace_id,
+                investigation_id=attributed_investigation_id,
+                scope_snapshot_id=str(scope_snapshot_id),
+                results=tuple(units),
+                deepening_reasons=deepening_reasons,
+            ),
+        )
+        if investigation_context.wide_coverage_callback is not None:
+            investigation_context.wide_coverage_callback(
+                {
+                    "scope_snapshot_id": summary.scope_snapshot_id,
+                    "checkpoint_id": summary.checkpoint_id,
+                    "evaluated_candidate_ids": [
+                        int(unit.candidate_id) for unit in units
+                    ],
+                    "deepening_reasons": deepening_reasons,
+                }
+            )
+        return {
+            "investigation_id": summary.investigation_id,
+            "scope_snapshot_id": summary.scope_snapshot_id,
+            "population_count": summary.population_count,
+            "resolved_candidate_ids": list(summary.resolved_candidate_ids),
+            "unresolved_candidate_ids": list(summary.unresolved_candidate_ids),
+            "excluded_candidate_ids": list(summary.excluded_candidate_ids),
+            "contradictory_candidate_ids": list(summary.contradictory_candidate_ids),
+            "incomplete": summary.incomplete,
+            "has_contradictions": summary.has_contradictions,
+            "checkpoint_id": summary.checkpoint_id,
+        }
+
+    def registrar_sintese_pesquisa_precos(
+        achados: List[Dict[str, Any]],
+        scope_snapshot_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Admit terminal Price Research findings and project them into continuity.
+
+        Each item in ``achados`` must contain the exact final claim text in
+        ``texto`` and the supporting verified PriceObservation ids in
+        ``evidence_ids``. Comparability-dependent claims must also provide
+        ``assessment_ids`` from the active Referential Revision. The capability
+        category is structural and caller-supplied boolean hints are not
+        trusted for admission; multi-observation conclusions are assessed by
+        the admission boundary regardless of wording.
+        ``candidate_id`` is optional for cross-candidate claims. An empty list explicitly records
+        that this turn has no new canonical conclusion.
+        """
+
+        attributed_investigation_id = str(current_investigation_id or "").strip()
+        if not attributed_investigation_id:
+            raise ValueError("Síntese canônica exige uma Investigation atribuída")
+
+        from app.investigation import (
+            CheckpointState,
+            CreateInvestigationCheckpointRequest,
+            InvestigationCases,
+            InvestigationSynthesisClaim,
+        )
+
+        investigation_cases = InvestigationCases(policy)
+        investigation = investigation_cases.get(
+            db,
+            tool_context,
+            workspace_id,
+            attributed_investigation_id,
+        )
+        if investigation is None:
+            raise ValueError("Investigation atribuída não foi encontrada")
+        if not is_price_research(investigation.primary_capability):
+            raise ValueError(
+                "A capability ativa não possui ledger canônico de Findings de Pesquisa de Preços"
+            )
+        if not investigation.referential_revision:
+            raise ValueError("Finding canônico exige Referential Revision confirmada")
+
+        scopes = investigation_cases.list_scopes(
+            db,
+            tool_context,
+            workspace_id,
+            attributed_investigation_id,
+        )
+        selected_scope = None
+        clean_scope_id = str(scope_snapshot_id or "").strip() or None
+        if clean_scope_id is not None:
+            selected_scope = next(
+                (scope for scope in scopes if scope.id == clean_scope_id),
+                None,
+            )
+            if selected_scope is None:
+                raise ValueError("Scope snapshot não pertence à Investigation solicitada")
+        elif scopes:
+            selected_scope = scopes[-1]
+
+        if not isinstance(achados, list):
+            raise ValueError("achados deve ser uma lista")
+        admitted: list[dict[str, Any]] = []
+        for item in achados:
+            if not isinstance(item, dict):
+                raise ValueError("Cada achado deve ser um objeto")
+            text = " ".join(str(item.get("texto") or "").split())
+            if not text:
+                raise ValueError("Cada achado exige texto final exato")
+            evidence_ids = tuple(
+                dict.fromkeys(
+                    str(ref).strip()
+                    for ref in (item.get("evidence_ids") or ())
+                    if str(ref).strip()
+                )
+            )
+            assessment_ids = tuple(
+                dict.fromkeys(
+                    str(ref).strip()
+                    for ref in (item.get("assessment_ids") or ())
+                    if str(ref).strip()
+                )
+            )
+            category = item.get("category", item.get("categoria"))
+            category = normalize_price_research_finding_category(
+                category,
+                evidence_count=len(evidence_ids),
+                assessment_count=len(assessment_ids),
+                claim_text=text,
+                requires_comparability=bool(
+                    item.get("comparability_dependent")
+                    or item.get("requires_comparability")
+                ),
+            ).value
+            candidate_id = item.get("candidate_id")
+            if candidate_id is not None:
+                candidate_id = int(candidate_id)
+            import hashlib
+
+            fingerprint_payload = json.dumps(
+                {
+                    "investigation_id": attributed_investigation_id,
+                    "scope_snapshot_id": selected_scope.id if selected_scope else None,
+                    "referential_revision": investigation.referential_revision,
+                    "candidate_id": candidate_id,
+                    "text": text,
+                    "evidence_ids": evidence_ids,
+                    "assessment_ids": assessment_ids,
+                    "category": category,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            fingerprint = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()[:32]
+            admitted.append(
+                price_research_cases.admit_finding(
+                    db,
+                    tool_context,
+                    workspace_id,
+                    investigation_id=attributed_investigation_id,
+                    scope_snapshot_id=(selected_scope.id if selected_scope else None),
+                    referential_revision=investigation.referential_revision,
+                    candidate_id=candidate_id,
+                    claim_text=text,
+                    evidence_refs=evidence_ids,
+                    assessment_refs=assessment_ids,
+                    category=category,
+                    admission_operation_id=(
+                        f"investigation-synthesis:{attributed_investigation_id}:{fingerprint}"
+                    ),
+                )
+            )
+
+        all_findings = price_research_cases.list_findings(
+            db,
+            tool_context,
+            workspace_id,
+            investigation_id=attributed_investigation_id,
+            referential_revision=investigation.referential_revision,
+            scope_snapshot_id=(selected_scope.id if selected_scope else None),
+        )
+        if selected_scope is None:
+            all_findings = [
+                finding for finding in all_findings if not finding.get("scope_snapshot_id")
+            ]
+
+        evidence_ids = tuple(
+            dict.fromkeys(
+                str(ref).strip()
+                for finding in all_findings
+                for ref in (finding.get("evidence_ids") or ())
+                if str(ref).strip()
+            )
+        )
+        observation_by_id = {
+            str(observation.get("id")): observation
+            for observation in price_research_cases.list_observations(
+                db,
+                tool_context,
+                workspace_id,
+            )
+            if str(observation.get("id") or "").strip() in set(evidence_ids)
+        }
+        source_refs = tuple(
+            dict.fromkeys(
+                str(
+                    observation_by_id[ref].get("source_reference")
+                    or observation_by_id[ref].get("source_identity")
+                ).strip()
+                for ref in evidence_ids
+                if ref in observation_by_id
+                and str(
+                    observation_by_id[ref].get("source_reference")
+                    or observation_by_id[ref].get("source_identity")
+                    or ""
+                ).strip()
+            )
+        )
+
+        prior_state = CheckpointState()
+        for checkpoint in reversed(
+            investigation_cases.list_checkpoints(
+                db,
+                tool_context,
+                workspace_id,
+                attributed_investigation_id,
+            )
+        ):
+            if checkpoint.state.current_scope_snapshot_id == (
+                selected_scope.id if selected_scope else None
+            ):
+                prior_state = checkpoint.state
+                break
+
+        finding_refs = tuple(
+            str(finding["id"]) for finding in all_findings if finding.get("id")
+        )
+        claims = tuple(
+            InvestigationSynthesisClaim(
+                text=str(finding.get("text") or ""),
+                evidence_refs=tuple(
+                    str(ref) for ref in (finding.get("evidence_ids") or ())
+                ),
+                candidate_id=finding.get("candidate_id"),
+                finding_ref=str(finding.get("id") or "") or None,
+            )
+            for finding in all_findings
+            if finding.get("id") and str(finding.get("text") or "").strip()
+        )
+        checkpoint = investigation_cases.checkpoint(
+            db,
+            tool_context,
+            CreateInvestigationCheckpointRequest(
+                workspace_id=workspace_id,
+                investigation_id=attributed_investigation_id,
+                reason="maestro_terminal_synthesis",
+                state=CheckpointState(
+                    current_scope_snapshot_id=(selected_scope.id if selected_scope else None),
+                    current_candidate_ids=(
+                        selected_scope.candidate_ids
+                        if selected_scope is not None
+                        else prior_state.current_candidate_ids
+                        or investigation.candidate_ids
+                    ),
+                    scope_changes=prior_state.scope_changes,
+                    progress=prior_state.progress,
+                    decisions=prior_state.decisions,
+                    constraints=prior_state.constraints,
+                    attempted_paths=prior_state.attempted_paths,
+                    open_hypotheses=prior_state.open_hypotheses,
+                    open_questions=prior_state.open_questions,
+                    important_source_refs=tuple(
+                        dict.fromkeys((*prior_state.important_source_refs, *source_refs))
+                    ),
+                    admitted_evidence_refs=tuple(
+                        dict.fromkeys((*prior_state.admitted_evidence_refs, *evidence_ids))
+                    ),
+                    admitted_finding_refs=tuple(
+                        dict.fromkeys((*prior_state.admitted_finding_refs, *finding_refs))
+                    ),
+                    synthesis_claims=claims,
+                    next_steps=prior_state.next_steps,
+                    limitations=prior_state.limitations,
+                ),
+            ),
+        )
+        record: InvestigationSynthesisRecord = {
+            "checkpoint_id": checkpoint.id,
+            "finding_ids": list(finding_refs),
+        }
+        if investigation_context.synthesis_callback is not None:
+            investigation_context.synthesis_callback(record)
+        return {
+            "investigation_id": attributed_investigation_id,
+            "scope_snapshot_id": selected_scope.id if selected_scope else None,
+            "referential_revision": investigation.referential_revision,
+            "findings": admitted,
+            "canonical_finding_ids": list(finding_refs),
+            "checkpoint_id": checkpoint.id,
+        }
 
     memory_categories = {
         "especificacao",
@@ -856,12 +1355,22 @@ def create_domain_tools(
             "legacy_candidate_values_excluded": True,
         }
 
-    def buscar_pncp(query: str) -> Dict[str, Any]:
+    def buscar_pncp(
+        query: str,
+        pagina: int = 1,
+        tamanho_pagina: int = 20,
+    ) -> Dict[str, Any]:
         """
         Realiza uma busca expandida no PNCP para encontrar novos editais ou atas de registro de preços.
         Deduplica contra candidatos existentes no workspace por numero_controle_pncp.
         Ingere novos candidatos no workspace.
         """
+        pagina = int(pagina)
+        tamanho_pagina = int(tamanho_pagina)
+        if pagina < 1:
+            raise ValueError("pagina deve ser >= 1")
+        if tamanho_pagina < 1 or tamanho_pagina > 50:
+            raise ValueError("tamanho_pagina deve estar entre 1 e 50")
         if workspace_cases.get(db, tool_context, workspace_id) is None:
             return {"erro": "Workspace não encontrado", "total_novos": 0, "novos_candidatos": []}
         if db.in_transaction():
@@ -870,6 +1379,8 @@ def create_domain_tools(
             contratacoes = procurement_discovery.search_contracts(
                 term=query,
                 max_results=None,
+                page=pagina,
+                page_size=tamanho_pagina,
             )
         except Exception as e:
             return {"erro": f"Erro ao buscar no PNCP: {e}", "total_novos": 0, "novos_candidatos": []}
@@ -881,8 +1392,13 @@ def create_domain_tools(
             contratacoes,
         )
         novos = [candidate for candidate in candidates if candidate["new_candidate"]]
-        return {
+        duplicates = max(0, len(candidates) - len(novos))
+        response = {
+            "pagina": pagina,
+            "tamanho_pagina": tamanho_pagina,
+            "proxima_pagina": pagina + 1,
             "total_novos": len(novos),
+            "total_duplicados": duplicates,
             "novos_candidatos": [
                 {
                     "id": candidate["candidate_id"],
@@ -894,6 +1410,95 @@ def create_domain_tools(
                 for candidate in novos
             ]
         }
+        attributed_investigation_id = str(current_investigation_id or "").strip()
+        if attributed_investigation_id:
+            # Procurement owns search/dedup/ingestion.  The domain-tool adapter
+            # attributes the resulting Workspace population to Investigation
+            # only after that canonical write path has completed.
+            from app.investigation import (
+                CaptureInvestigationScopeRequest,
+                InvestigationCases,
+                PrepareWideInvestigationRequest,
+                ScopeAcquisitionProvenance,
+            )
+            investigation_cases = InvestigationCases(policy)
+            previous_scopes = investigation_cases.list_scopes(
+                db,
+                tool_context,
+                workspace_id,
+                attributed_investigation_id,
+            )
+            previous_scope = previous_scopes[-1] if previous_scopes else None
+            previous_scope_id = previous_scope.id if previous_scope is not None else None
+            returned_candidate_ids = tuple(
+                int(candidate["candidate_id"])
+                for candidate in candidates
+            )
+            if previous_scope is not None:
+                population_ids = tuple(
+                    dict.fromkeys(
+                        (*previous_scope.candidate_ids, *returned_candidate_ids)
+                    )
+                )
+            else:
+                population_ids = tuple(
+                    int(candidate.id)
+                    for candidate in workspace_cases.list_candidates(
+                        db,
+                        tool_context,
+                        workspace_id,
+                        limit=100_000,
+                    )
+                )
+            scope = investigation_cases.capture_scope(
+                db,
+                tool_context,
+                CaptureInvestigationScopeRequest(
+                    workspace_id=workspace_id,
+                    investigation_id=attributed_investigation_id,
+                    candidate_ids=population_ids,
+                    reason=(
+                        "pagination_expansion" if pagina > 1 else "query_expansion"
+                    ),
+                    trigger_ref=investigation_context.trigger_ref,
+                    acquisition=ScopeAcquisitionProvenance(
+                        query=query,
+                        page_descriptor=(
+                            f"page={pagina};page_size={tamanho_pagina}"
+                        ),
+                        returned_count=len(candidates),
+                        duplicate_count=duplicates,
+                        new_count=len(novos),
+                    ),
+                ),
+            )
+            response.update(
+                {
+                    "investigation_scope_changed": scope.id != previous_scope_id,
+                    "investigation_scope_snapshot_id": scope.id,
+                    "investigation_population_count": scope.population_count,
+                    "investigation_scope_sequence": scope.sequence,
+                }
+            )
+            if investigation_context.question:
+                updated_plan = investigation_cases.prepare_wide_coverage(
+                    db,
+                    tool_context,
+                    PrepareWideInvestigationRequest(
+                        workspace_id=workspace_id,
+                        investigation_id=attributed_investigation_id,
+                        question=investigation_context.question,
+                    ),
+                )
+                if investigation_context.wide_plan_callback is not None:
+                    investigation_context.wide_plan_callback(updated_plan)
+                response["candidate_ids_to_evaluate"] = list(
+                    updated_plan.candidate_ids_to_evaluate
+                )
+                response["reusable_candidate_ids"] = list(
+                    updated_plan.reusable_candidate_ids
+                )
+        return response
 
     def buscar_evidencias_preco(
         query: str,
@@ -1275,6 +1880,29 @@ def create_domain_tools(
             "analise_cot": parsed.get("analise_item_a_item", "")
         }
 
+    canonical_synthesis_available = False
+    if current_investigation_id is not None:
+        from app.investigation import InvestigationCases
+
+        active_investigation = InvestigationCases(policy).get(
+            db,
+            tool_context,
+            workspace_id,
+            current_investigation_id,
+        )
+        canonical_synthesis_available = bool(
+            active_investigation is not None
+            and is_price_research(active_investigation.primary_capability)
+        )
+    elif str(investigation_context.question or "").strip():
+        # A wide investigation may be created by the first tool call. Expose
+        # the capability-owned synthesis tool for that lazy price path; an
+        # explicit Investigation remains authoritative when it already exists.
+        workspace = workspace_cases.get(db, tool_context, workspace_id)
+        canonical_synthesis_available = bool(
+            workspace is not None and is_price_research(workspace.modo_operacao)
+        )
+
     return [
         salvar_aprendizado,
         listar_candidatos,
@@ -1287,6 +1915,20 @@ def create_domain_tools(
         buscar_evidencias_preco,
         extrair_tabela_de_precos,
         comparar_candidato,
+        *(
+            [
+                preparar_cobertura_investigacao,
+                registrar_cobertura_investigacao,
+                *(
+                    [registrar_sintese_pesquisa_precos]
+                    if canonical_synthesis_available
+                    else []
+                ),
+            ]
+            if current_investigation_id
+            or str(investigation_context.question or "").strip()
+            else []
+        ),
     ]
 
 
@@ -1298,6 +1940,7 @@ def create_scoped_domain_tools(
     referential_revision: Optional[str] = None,
     execution_context: Optional[ExecutionContext] = None,
     authorization_policy: Optional[AuthorizationPolicy] = None,
+    investigation_context: Optional[InvestigationToolContext] = None,
 ) -> List[Any]:
     """Return AGY callables whose every invocation owns one short ORM session.
 
@@ -1312,6 +1955,25 @@ def create_scoped_domain_tools(
     if context.workspace_id not in (None, workspace_id):
         raise ValueError("ExecutionContext não corresponde ao workspace solicitado")
     policy = authorization_policy or PermitAllAuthorizationPolicy()
+    investigation_context = investigation_context or InvestigationToolContext()
+    investigation_state = {
+        "id": str(investigation_context.investigation_id or "").strip() or None,
+    }
+
+    def update_investigation_id(value: str) -> None:
+        investigation_state["id"] = str(value).strip() or None
+        if (
+            investigation_context.investigation_id_callback is not None
+            and investigation_state["id"] is not None
+        ):
+            investigation_context.investigation_id_callback(investigation_state["id"])
+
+    def current_investigation_context() -> InvestigationToolContext:
+        return replace(
+            investigation_context,
+            investigation_id=investigation_state["id"],
+            investigation_id_callback=update_investigation_id,
+        )
 
     prototype_session = session_factory()
     try:
@@ -1322,6 +1984,7 @@ def create_scoped_domain_tools(
             referential_revision=referential_revision,
             execution_context=context,
             authorization_policy=policy,
+            investigation_context=current_investigation_context(),
         )
         tool_names = [
             name
@@ -1355,6 +2018,7 @@ def create_scoped_domain_tools(
                     referential_revision=referential_revision,
                     execution_context=context,
                     authorization_policy=policy,
+                    investigation_context=current_investigation_context(),
                 )
                 target = next(
                     (

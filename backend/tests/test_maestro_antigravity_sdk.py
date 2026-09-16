@@ -20,6 +20,7 @@ from app.services.maestro_agent import (
     validate_saved_agent_conversation_id,
 )
 from app.services.agent_runtime_binding import ScopedAgentRuntimeBinding
+from app.services.turn_control import TurnControl
 from app.workspace_core import (
     AgentTurnCases,
     ExecutionContext,
@@ -230,6 +231,26 @@ def test_completed_tool_step_projects_results_for_the_same_call_ids():
     assert [event.payload["status"] for event in events] == ["completed", "completed"]
 
 
+def test_benchmarking_investigation_does_not_require_price_synthesis_in_price_workspace():
+    service = MaestroAgentService(MagicMock())
+    context = AgentInputContext(
+        workspace_id="benchmarking-investigation-in-price-workspace",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="Aquisição de notebooks",
+        criterios={},
+        maestro_instructions="",
+        user_message="Compare dimensões de mercado.",
+        metadata={
+            "investigation_id": "benchmarking-investigation-151",
+            "investigation_primary_capability": "benchmarking",
+        },
+    )
+
+    prompt = service.build_system_prompt(context)
+
+    assert "registrar_sintese_pesquisa_precos" not in prompt
+
+
 @pytest.mark.asyncio
 async def test_workspace_runtime_completes_repeated_local_tools_from_completion_callback_when_terminal_steps_are_suppressed():
     class Bridge:
@@ -356,6 +377,120 @@ async def test_workspace_runtime_completes_repeated_local_tools_from_completion_
     ]
     assert all("args" not in event.payload for event in tool_events)
     assert all("result" not in event.payload for event in tool_events)
+
+
+@pytest.mark.asyncio
+async def test_price_research_terminal_attempt_requires_canonical_synthesis_after_evidence_work():
+    prompts = []
+
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    def buscar_evidencias_preco():
+        return {"observations": []}
+
+    def registrar_sintese_pesquisa_precos():
+        return {"canonical_finding_ids": []}
+
+    class Conversation:
+        def __init__(self, owner):
+            self.owner = owner
+
+        async def receive_steps(self):
+            tool_name = (
+                "buscar_evidencias_preco"
+                if self.owner.chat_count == 1
+                else "registrar_sintese_pesquisa_precos"
+            )
+            yield type(
+                "ToolStep",
+                (),
+                {
+                    "type": agy_types.StepType.TOOL_CALL,
+                    "status": agy_types.StepStatus.DONE,
+                    "trajectory_id": "main",
+                    "step_index": 1,
+                    "tool_calls": [
+                        agy_types.ToolCall(
+                            name=tool_name,
+                            id=f"{tool_name}-{self.owner.chat_count}",
+                            args={},
+                        )
+                    ],
+                },
+            )()
+            yield type(
+                "FinishStep",
+                (),
+                {
+                    "type": agy_types.StepType.FINISH,
+                    "status": agy_types.StepStatus.DONE,
+                    "trajectory_id": "main",
+                    "step_index": 1,
+                    "tool_calls": [],
+                },
+            )()
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class FakeAgent:
+        conversation_id = "s" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.chat_count = 0
+            self.conversation = Conversation(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, prompt):
+            prompts.append(prompt)
+            self.chat_count += 1
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id="runtime-terminal-synthesis-151",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="Aquisição de notebooks",
+        criterios={},
+        maestro_instructions="",
+        user_message="Pesquise o preço e conclua apenas com evidência suportada.",
+        metadata={
+                "system_prompt": "prompt",
+                "investigation_id": "investigation-terminal-synthesis-151",
+                "investigation_primary_capability": "pesquisa_precos",
+                "deep_analysis_enabled": False,
+        },
+        tools=[buscar_evidencias_preco, registrar_sintese_pesquisa_precos],
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(),
+        bridge_factory=lambda **_: Bridge(),
+        agent_factory=FakeAgent,
+    )
+
+    control = TurnControl(context.workspace_id, "turn-terminal-synthesis-151")
+    _events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=control)
+    ]
+
+    assert len(prompts) == 2
+    assert "registrar_sintese_pesquisa_precos" in prompts[1]
+    assert "before the terminal synthesis" in prompts[1]
 
 
 def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):

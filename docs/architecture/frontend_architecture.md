@@ -1,7 +1,7 @@
 # Frontend Architecture & PNCP Design System
 
 `date`: `2026-08-05`
-`updated`: `2026-09-12`
+`updated`: `2026-09-15`
 `status`: `ACTIVE CANONICAL REFERENCE`
 
 > **Canonical Technical Reference** for the target interaction invariants, the current
@@ -92,7 +92,7 @@ The frontend adapter consumes generic `AgentEvent` values from the EventSource S
 - **Status Objects**: Every message in state carries `status: { type: 'complete' }` (or `status: { type: 'in_progress' }` while streaming).
 - **Safe Activity Projection**: current `thought` / `raciocinio` compatibility events must be normalized into display-safe progress summaries; raw hidden reasoning is never rendered or persisted as a user-facing explanation.
 - **Thread Persistence**: Conversation thread hydrated on workspace load via `GET /api/workspace/{id}/chat` and updated via `PUT /api/workspace/{id}/chat`.
-- **Stateless Resumption (`resumeCheckpoint`)**: Calls `POST /api/workspace/{id}/deep_analysis/resume` with user choice payloads to reconnect to the stream.
+- **Checkpoint/HITL Resumption (`resumeCheckpoint`)**: Uses the active Maestro turn input transport (`POST /api/workspace/{id}/turns/{turn_id}/input`, with the compatibility singular-turn alias where needed). Ordinary guidance sent while the root turn is running uses the consolidated steering endpoint and the same Maestro conversation; it never opens a separate `/deep_analysis/*` stream.
 
 ---
 

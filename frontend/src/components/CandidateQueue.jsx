@@ -11,6 +11,8 @@ export function CandidateQueue() {
   const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
   const [textSearch, setTextSearch] = useState('');
   const [highlightedCandidateId, setHighlightedCandidateId] = useState(null);
+  const [recentlyAddedCandidateIds, setRecentlyAddedCandidateIds] = useState([]);
+  const [recentlyAddedOnly, setRecentlyAddedOnly] = useState(false);
   const [prototypeVariant, setPrototypeVariant] = useState('A');
 
   const listContainerRef = useRef(null);
@@ -22,6 +24,9 @@ export function CandidateQueue() {
   };
 
   const filteredCandidates = candidates.filter((c) => {
+    if (recentlyAddedOnly && !recentlyAddedCandidateIds.some((id) => String(id) === String(c.id))) {
+      return false;
+    }
     if (textSearch.trim()) {
       const q = textSearch.trim().toLowerCase();
       const matchTitle = (c.title || c.objeto || '').toLowerCase().includes(q);
@@ -125,14 +130,23 @@ export function CandidateQueue() {
       }
     };
 
+    const handleRecentlyAddedCandidates = (e) => {
+      const ids = Array.isArray(e.detail?.candidate_ids) ? e.detail.candidate_ids : [];
+      const uniqueIds = [...new Set(ids.map((id) => String(id)))];
+      setRecentlyAddedCandidateIds(uniqueIds);
+      setRecentlyAddedOnly(false);
+    };
+
     window.addEventListener('maestro:filtrar_lista', handleFiltrarLista);
     window.addEventListener('maestro:destacar_candidato', handleDestacarOuRolarCard);
     window.addEventListener('maestro:rolar_para_card', handleDestacarOuRolarCard);
+    window.addEventListener('maestro:recently_added_candidates', handleRecentlyAddedCandidates);
 
     return () => {
       window.removeEventListener('maestro:filtrar_lista', handleFiltrarLista);
       window.removeEventListener('maestro:destacar_candidato', handleDestacarOuRolarCard);
       window.removeEventListener('maestro:rolar_para_card', handleDestacarOuRolarCard);
+      window.removeEventListener('maestro:recently_added_candidates', handleRecentlyAddedCandidates);
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     };
   }, []);
@@ -164,6 +178,19 @@ export function CandidateQueue() {
         >
           <Layers size={12} /> Todos ({candidates.length})
         </span>
+
+        {recentlyAddedCandidateIds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setRecentlyAddedOnly((current) => !current)}
+            aria-pressed={recentlyAddedOnly}
+            aria-label={`Recém-adicionados (${recentlyAddedCandidateIds.length})`}
+            className="codex-pill-btn codex-pill-btn-secondary interactive-btn"
+            style={{ minHeight: '44px', padding: '4px 10px', fontSize: '11px', fontWeight: '700' }}
+          >
+            Recém-adicionados ({recentlyAddedCandidateIds.length})
+          </button>
+        )}
 
         {/* Right: Baixar Anexos ZIP + Live Search Input */}
         <div className="candidate-queue-actions">
@@ -254,7 +281,10 @@ export function CandidateQueue() {
             >
               <CandidateCard
                 candidate={candidate}
-                isHighlighted={String(candidate.id) === String(highlightedCandidateId)}
+                isHighlighted={
+                  String(candidate.id) === String(highlightedCandidateId)
+                  || recentlyAddedCandidateIds.some((id) => String(id) === String(candidate.id))
+                }
                 variant="B"
               />
             </div>

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict
 from typing import Any, Callable, Optional
 
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from app.candidate_dossier import (
     focus_packet_candidate_id,
@@ -14,9 +16,15 @@ from app.candidate_dossier import (
     normalize_focus_packet,
 )
 from app.db.base import _utcnow
-from app.db.workspace_models import ResearchReferentialRevision, Workspace, WorkspaceCandidate
-from app.db.workspace_models import WorkspaceConversation, WorkspaceTurn
+from app.domain.research_capability import is_price_research, normalize_research_capability
 from app.workspace_core.execution import AuthorizationPolicy, ExecutionContext
+from app.workspace_core.read_ports import (
+    CandidateReadSnapshot,
+    RuntimeTurnReadSnapshot,
+    WorkspaceCoreReadPort,
+    WorkspaceReadPort,
+    WorkspaceReadSnapshot,
+)
 
 from .models import (
     CapabilityAdmission,
@@ -27,19 +35,28 @@ from .models import (
     InvestigationFinishRequest,
     InvestigationLifecycleStatus,
     InvestigationOrigin,
+    InvestigationReassessmentReason,
     InvestigationScopeSnapshot,
+    InvestigationSynthesisClaim,
     InvestigationSnapshot,
     InvestigationStartRequest,
     InvestigationTrajectoryIntent,
+    InvestigationTrajectoryEvaluation,
     InvestigationTrajectoryMode,
     InvestigationTrajectoryPlan,
     InvestigationTrajectoryView,
+    InvestigationWideCoveragePlan,
+    InvestigationWideCoverageSummary,
     LinkInvestigationCandidatesRequest,
     LinkInvestigationTrajectoryRequest,
     PrepareInvestigationTrajectoryRequest,
     PrepareFocusedInvestigationRequest,
+    PrepareWideInvestigationRequest,
+    RecordWideCoverageRequest,
     ScopeAcquisitionProvenance,
     TrajectoryContinuationStatus,
+    WideCoverageDisposition,
+    WideCoverageProgressEntry,
 )
 from .persistence import (
     InvestigationCandidateLink,
@@ -51,10 +68,41 @@ from .persistence import (
 )
 
 
+def _is_derived_wide_open_question(value: str) -> bool:
+    parts = str(value or "").split(":")
+    return (
+        len(parts) == 3
+        and parts[0] == "candidate"
+        and parts[1].isdigit()
+        and parts[2] == "unresolved"
+    )
+
+
+def _is_derived_wide_limitation(value: str) -> bool:
+    clean = str(value or "")
+    return bool(
+        re.fullmatch(
+            r"Cobertura incompleta: \d+ de \d+ candidatos permanecem não resolvidos\.",
+            clean,
+        )
+        or re.fullmatch(
+            r"Contradições permanecem em \d+ candidato\(s\)\.",
+            clean,
+        )
+    )
+
+
 class InvestigationCases:
-    def __init__(self, policy: AuthorizationPolicy, *, dossier_cases: Any = None) -> None:
+    def __init__(
+        self,
+        policy: AuthorizationPolicy,
+        *,
+        dossier_cases: Any = None,
+        workspace_reads: Optional[WorkspaceReadPort] = None,
+    ) -> None:
         self._policy = policy
         self._dossier_cases = dossier_cases
+        self._workspace_reads = workspace_reads or WorkspaceCoreReadPort(policy)
 
     def _authorize(
         self,
@@ -74,33 +122,27 @@ class InvestigationCases:
             resource_id=investigation_id,
         )
 
-    @staticmethod
-    def _workspace(db: Session, workspace_id: str) -> Workspace:
-        workspace = db.query(Workspace).filter_by(id=workspace_id).first()
+    def _workspace(
+        self, db: Session, context: ExecutionContext, workspace_id: str
+    ) -> WorkspaceReadSnapshot:
+        workspace = self._workspace_reads.workspace_snapshot(db, context, workspace_id)
         if workspace is None:
             raise ValueError(f"Workspace {workspace_id} não encontrado")
         return workspace
 
     @staticmethod
-    def _active_revision(db: Session, workspace: Workspace) -> Optional[str]:
-        if workspace.active_referential_revision:
-            return str(workspace.active_referential_revision)
-        latest = (
-            db.query(ResearchReferentialRevision)
-            .filter_by(workspace_id=workspace.id)
-            .order_by(ResearchReferentialRevision.sequence.desc())
-            .first()
-        )
-        return latest.revision_id if latest is not None else None
+    def _active_revision(workspace: WorkspaceReadSnapshot) -> Optional[str]:
+        return workspace.active_referential_revision
 
     def _require_current_revision(
         self,
         db: Session,
+        context: ExecutionContext,
         workspace_id: str,
         investigation: WorkspaceInvestigation,
     ) -> None:
-        workspace = self._workspace(db, workspace_id)
-        active_revision = self._active_revision(db, workspace)
+        workspace = self._workspace(db, context, workspace_id)
+        active_revision = self._active_revision(workspace)
         if (
             investigation.referential_revision is not None
             and active_revision is not None
@@ -118,38 +160,22 @@ class InvestigationCases:
             raise ValueError(f"{label} é obrigatório")
         return clean
 
-    @staticmethod
     def _candidate_rows(
+        self,
         db: Session,
+        context: ExecutionContext,
         workspace_id: str,
         candidate_ids: tuple[int, ...],
-    ) -> list[WorkspaceCandidate]:
-        normalized_ids = tuple(sorted(set(candidate_ids)))
-        if not normalized_ids:
-            return []
-        rows = (
-            db.query(WorkspaceCandidate)
-            .filter(
-                WorkspaceCandidate.workspace_id == workspace_id,
-                WorkspaceCandidate.id.in_(normalized_ids),
-            )
-            .order_by(WorkspaceCandidate.id.asc())
-            .all()
+    ) -> list[CandidateReadSnapshot]:
+        return self._workspace_reads.candidate_snapshots(
+            db, context, workspace_id, candidate_ids
         )
-        found_ids = {int(candidate.id) for candidate in rows}
-        missing = set(normalized_ids) - found_ids
-        if missing:
-            raise ValueError(
-                "Candidato não pertence ao workspace solicitado: "
-                + ", ".join(str(candidate_id) for candidate_id in sorted(missing))
-            )
-        return rows
 
     @staticmethod
     def _add_missing_candidate_links(
         db: Session,
         investigation_id: str,
-        candidates: list[WorkspaceCandidate],
+        candidates: list[CandidateReadSnapshot],
     ) -> None:
         if not candidates:
             return
@@ -175,30 +201,27 @@ class InvestigationCases:
             ]
         )
 
-    @staticmethod
     def _runtime_turns(
+        self,
         db: Session,
+        context: ExecutionContext,
         workspace_id: str,
         conversation_id: Optional[str],
         turn_refs: tuple[tuple[str, Optional[str]], ...],
-    ) -> dict[str, WorkspaceTurn]:
+    ) -> dict[str, RuntimeTurnReadSnapshot]:
         if conversation_id is not None:
-            conversation = (
-                db.query(WorkspaceConversation.id)
-                .filter_by(id=conversation_id, workspace_id=workspace_id)
-                .first()
+            conversation = self._workspace_reads.conversation_snapshot(
+                db, context, workspace_id, conversation_id
             )
             if conversation is None:
                 raise ValueError("Conversa não pertence ao workspace solicitado")
 
-        turns: dict[str, WorkspaceTurn] = {}
+        turns: dict[str, RuntimeTurnReadSnapshot] = {}
         for label, turn_id in turn_refs:
             if turn_id is None:
                 continue
-            turn = (
-                db.query(WorkspaceTurn)
-                .filter_by(id=turn_id, workspace_id=workspace_id)
-                .first()
+            turn = self._workspace_reads.runtime_turn_snapshot(
+                db, context, workspace_id, turn_id
             )
             if turn is None:
                 raise ValueError(f"{label} não pertence ao workspace solicitado")
@@ -218,9 +241,11 @@ class InvestigationCases:
             action="investigation.create",
             workspace_id=request.workspace_id,
         )
-        workspace = self._workspace(db, request.workspace_id)
+        workspace = self._workspace(db, context, request.workspace_id)
         mission = self._clean_required(request.mission, "mission")
-        capability = self._clean_required(request.primary_capability, "primary_capability")
+        capability = normalize_research_capability(
+            self._clean_required(request.primary_capability, "primary_capability")
+        )
         summary_line = self._clean_required(request.summary_line, "summary_line")[:240]
         idempotency_key = " ".join(str(request.idempotency_key or "").split()) or None
 
@@ -254,13 +279,14 @@ class InvestigationCases:
 
         candidates = self._candidate_rows(
             db,
+            context,
             request.workspace_id,
             request.candidate_ids,
         )
 
         row = WorkspaceInvestigation(
             workspace_id=request.workspace_id,
-            referential_revision=self._active_revision(db, workspace),
+            referential_revision=self._active_revision(workspace),
             primary_capability=capability,
             mission=mission,
             origin=request.origin.value,
@@ -268,8 +294,27 @@ class InvestigationCases:
             idempotency_key=idempotency_key,
             predecessor_investigation_id=request.predecessor_investigation_id,
         )
-        db.add(row)
-        db.flush()
+        try:
+            # ``begin_nested`` flushes any pre-existing caller state before the
+            # SAVEPOINT. Only this insert is then rolled back if a concurrent
+            # idempotency winner commits first.
+            with db.begin_nested():
+                db.add(row)
+                db.flush()
+        except IntegrityError:
+            if idempotency_key is None:
+                raise
+            existing = (
+                db.query(WorkspaceInvestigation)
+                .filter_by(
+                    workspace_id=request.workspace_id,
+                    idempotency_key=idempotency_key,
+                )
+                .first()
+            )
+            if existing is None:
+                raise
+            return self._snapshot(db, existing)
         if predecessor is not None:
             predecessor.successor_investigation_id = row.id
             if predecessor.referential_revision != row.referential_revision:
@@ -416,6 +461,7 @@ class InvestigationCases:
 
         candidates = self._candidate_rows(
             db,
+            context,
             request.workspace_id,
             request.candidate_ids,
         )
@@ -444,10 +490,11 @@ class InvestigationCases:
         )
         if investigation is None:
             raise ValueError(f"Investigation {request.investigation_id} não encontrada")
-        self._require_current_revision(db, request.workspace_id, investigation)
+        self._require_current_revision(db, context, request.workspace_id, investigation)
 
         candidates = self._candidate_rows(
             db,
+            context,
             request.workspace_id,
             request.candidate_ids,
         )
@@ -528,6 +575,409 @@ class InvestigationCases:
         )
         return [self._scope_snapshot(db, row) for row in rows]
 
+    def prepare_wide_coverage(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        request: PrepareWideInvestigationRequest,
+    ) -> InvestigationWideCoveragePlan:
+        """Prepare deterministic cross-candidate work against one immutable scope.
+
+        Existing candidates are reusable by default.  A successor scope contributes
+        only its population delta to the next assessment unless the caller supplies an
+        explicit, accepted reason for revisiting an older candidate.
+        """
+        self._authorize(
+            context,
+            action="investigation.wide_coverage.prepare",
+            workspace_id=request.workspace_id,
+            investigation_id=request.investigation_id,
+        )
+        investigation = (
+            db.query(WorkspaceInvestigation)
+            .filter_by(
+                id=request.investigation_id,
+                workspace_id=request.workspace_id,
+            )
+            .first()
+        )
+        if investigation is None:
+            raise ValueError(f"Investigation {request.investigation_id} não encontrada")
+        self._require_current_revision(db, context, request.workspace_id, investigation)
+
+        scope_query = db.query(InvestigationScopeSnapshotRow).filter_by(
+            investigation_id=investigation.id,
+            workspace_id=request.workspace_id,
+        )
+        if request.scope_snapshot_id:
+            scope_row = scope_query.filter_by(id=request.scope_snapshot_id).first()
+        else:
+            scope_row = scope_query.order_by(
+                InvestigationScopeSnapshotRow.sequence.desc()
+            ).first()
+        if scope_row is None:
+            raise ValueError("Investigation ampla exige um scope snapshot imutável")
+
+        question = self._clean_required(request.question, "wide investigation question")
+        scope = self._scope_snapshot(db, scope_row)
+        previous_ids: tuple[int, ...] = ()
+        if scope_row.previous_snapshot_id:
+            previous_row = scope_query.filter_by(id=scope_row.previous_snapshot_id).first()
+            if previous_row is not None:
+                previous_ids = self._scope_candidate_ids(db, previous_row.id)
+
+        previous_set = set(previous_ids)
+        current_ids = scope.candidate_ids
+        current_set = set(current_ids)
+        new_candidate_ids = tuple(
+            candidate_id
+            for candidate_id in current_ids
+            if candidate_id not in previous_set
+        )
+
+        evaluated_in_scope: set[int] = set()
+        reconciliation_rows = (
+            db.query(InvestigationCheckpointRow)
+            .filter_by(
+                investigation_id=investigation.id,
+                workspace_id=request.workspace_id,
+                reason="wide_coverage_reconciliation",
+            )
+            .order_by(InvestigationCheckpointRow.sequence.asc())
+            .all()
+        )
+        for checkpoint_row in reconciliation_rows:
+            checkpoint_state = self._checkpoint_view(checkpoint_row).state
+            if checkpoint_state.current_scope_snapshot_id != scope.id:
+                continue
+            for progress_item in checkpoint_state.progress:
+                entry = WideCoverageProgressEntry.parse(progress_item)
+                if entry is None or not entry.evaluated:
+                    continue
+                if entry.candidate_id in current_set:
+                    evaluated_in_scope.add(entry.candidate_id)
+
+        pending_new_candidate_ids = tuple(
+            candidate_id
+            for candidate_id in new_candidate_ids
+            if candidate_id not in evaluated_in_scope
+        )
+
+        revisit_reasons: dict[int, InvestigationReassessmentReason] = {}
+        for raw_candidate_id, raw_reason in request.revisit_reasons.items():
+            candidate_id = int(raw_candidate_id)
+            if candidate_id not in current_set:
+                raise ValueError("Candidato para reavaliação não pertence ao scope selecionado")
+            if candidate_id not in previous_set and candidate_id not in evaluated_in_scope:
+                raise ValueError("Candidato novo não precisa de motivo de reavaliação")
+            try:
+                reason = (
+                    raw_reason
+                    if isinstance(raw_reason, InvestigationReassessmentReason)
+                    else InvestigationReassessmentReason(str(raw_reason))
+                )
+            except ValueError as exc:
+                raise ValueError("Motivo de reavaliação não suportado") from exc
+            revisit_reasons[candidate_id] = reason
+
+        revisit_ids = tuple(
+            candidate_id
+            for candidate_id in current_ids
+            if candidate_id in revisit_reasons
+        )
+        candidate_ids_to_evaluate = tuple(
+            dict.fromkeys((*pending_new_candidate_ids, *revisit_ids))
+        )
+        evaluation_set = set(candidate_ids_to_evaluate)
+        reusable_candidate_ids = tuple(
+            candidate_id
+            for candidate_id in current_ids
+            if candidate_id not in evaluation_set
+        )
+
+        return InvestigationWideCoveragePlan(
+            workspace_id=request.workspace_id,
+            investigation_id=investigation.id,
+            question=question,
+            referential_revision=investigation.referential_revision,
+            scope_snapshot=scope,
+            previous_scope_snapshot_id=scope.previous_snapshot_id,
+            new_candidate_ids=new_candidate_ids,
+            reusable_candidate_ids=reusable_candidate_ids,
+            candidate_ids_to_evaluate=candidate_ids_to_evaluate,
+            revisit_reasons=revisit_reasons,
+        )
+
+    def record_wide_coverage(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        request: RecordWideCoverageRequest,
+    ) -> InvestigationWideCoverageSummary:
+        """Persist coverage coordination without claiming capability-owned evidence."""
+        self._authorize(
+            context,
+            action="investigation.wide_coverage.record",
+            workspace_id=request.workspace_id,
+            investigation_id=request.investigation_id,
+        )
+        investigation = (
+            db.query(WorkspaceInvestigation)
+            .filter_by(
+                id=request.investigation_id,
+                workspace_id=request.workspace_id,
+            )
+            .first()
+        )
+        if investigation is None:
+            raise ValueError(f"Investigation {request.investigation_id} não encontrada")
+        self._require_current_revision(db, context, request.workspace_id, investigation)
+        scope_row = (
+            db.query(InvestigationScopeSnapshotRow)
+            .filter_by(
+                id=request.scope_snapshot_id,
+                investigation_id=investigation.id,
+                workspace_id=request.workspace_id,
+            )
+            .first()
+        )
+        if scope_row is None:
+            raise ValueError("Scope snapshot não pertence à Investigation solicitada")
+        scope = self._scope_snapshot(db, scope_row)
+        scope_ids = scope.candidate_ids
+        scope_set = set(scope_ids)
+
+        lineage_scope_ids: set[str] = set()
+        lineage_row: Optional[InvestigationScopeSnapshotRow] = scope_row
+        while lineage_row is not None and lineage_row.id not in lineage_scope_ids:
+            lineage_scope_ids.add(lineage_row.id)
+            if lineage_row.previous_snapshot_id is None:
+                break
+            lineage_row = (
+                db.query(InvestigationScopeSnapshotRow)
+                .filter_by(
+                    id=lineage_row.previous_snapshot_id,
+                    investigation_id=investigation.id,
+                    workspace_id=request.workspace_id,
+                )
+                .first()
+            )
+
+        dispositions: dict[int, WideCoverageDisposition] = {}
+        notes: dict[int, str] = {}
+        prior_checkpoints = (
+            db.query(InvestigationCheckpointRow)
+            .filter_by(
+                investigation_id=investigation.id,
+                workspace_id=request.workspace_id,
+                reason="wide_coverage_reconciliation",
+            )
+            .order_by(InvestigationCheckpointRow.sequence.desc())
+            .all()
+        )
+        for checkpoint_row in prior_checkpoints:
+            checkpoint_state = self._checkpoint_view(checkpoint_row).state
+            if checkpoint_state.current_scope_snapshot_id not in lineage_scope_ids:
+                continue
+            for progress_item in checkpoint_state.progress:
+                entry = WideCoverageProgressEntry.parse(progress_item)
+                if entry is None or entry.evaluated or entry.disposition is None:
+                    continue
+                if (
+                    entry.candidate_id not in scope_set
+                    or entry.candidate_id in dispositions
+                ):
+                    continue
+                dispositions[entry.candidate_id] = entry.disposition
+                if entry.note:
+                    notes[entry.candidate_id] = entry.note
+
+        result_candidate_ids: set[int] = set()
+        for result in request.results:
+            candidate_id = int(result.candidate_id)
+            if candidate_id not in scope_set:
+                raise ValueError("Resultado de cobertura referencia candidato fora do scope")
+            if candidate_id in result_candidate_ids:
+                raise ValueError("Resultado de cobertura duplicado para o mesmo candidato")
+            result_candidate_ids.add(candidate_id)
+            disposition = (
+                result.disposition
+                if isinstance(result.disposition, WideCoverageDisposition)
+                else WideCoverageDisposition(str(result.disposition))
+            )
+            dispositions[candidate_id] = disposition
+            notes.pop(candidate_id, None)
+            note = " ".join(str(result.note or "").split())[:500]
+            if note:
+                notes[candidate_id] = note
+
+        resolved = tuple(
+            candidate_id
+            for candidate_id in scope_ids
+            if dispositions.get(candidate_id) is WideCoverageDisposition.RESOLVED
+        )
+        excluded = tuple(
+            candidate_id
+            for candidate_id in scope_ids
+            if dispositions.get(candidate_id) is WideCoverageDisposition.EXCLUDED
+        )
+        contradictory = tuple(
+            candidate_id
+            for candidate_id in scope_ids
+            if dispositions.get(candidate_id) is WideCoverageDisposition.CONTRADICTORY
+        )
+        unresolved = tuple(
+            candidate_id
+            for candidate_id in scope_ids
+            if dispositions.get(candidate_id, WideCoverageDisposition.UNRESOLVED)
+            is WideCoverageDisposition.UNRESOLVED
+        )
+
+        progress: list[str] = []
+        for candidate_id in scope_ids:
+            if candidate_id in result_candidate_ids:
+                progress.append(
+                    WideCoverageProgressEntry(
+                        candidate_id=candidate_id,
+                        evaluated=True,
+                    ).serialize()
+                )
+            disposition = dispositions.get(
+                candidate_id, WideCoverageDisposition.UNRESOLVED
+            )
+            note = notes.get(candidate_id)
+            progress.append(
+                WideCoverageProgressEntry(
+                    candidate_id=candidate_id,
+                    disposition=disposition,
+                    note=note,
+                ).serialize()
+            )
+        decisions = tuple(
+            f"deepening:{' '.join(str(unit).split())[:160]}:"
+            f"{' '.join(str(reason).split())[:400]}"
+            for unit, reason in request.deepening_reasons.items()
+            if str(unit).strip() and str(reason).strip()
+        )
+        limitations: list[str] = []
+        if unresolved:
+            limitations.append(
+                f"Cobertura incompleta: {len(unresolved)} de {scope.population_count} "
+                "candidatos permanecem não resolvidos."
+            )
+        if contradictory:
+            limitations.append(
+                f"Contradições permanecem em {len(contradictory)} candidato(s)."
+            )
+
+        # Wide reconciliation is a coordination checkpoint.  If the same
+        # immutable scope already has a synthesis boundary, retain its
+        # capability-owned references and semantic continuation state rather
+        # than letting a later coverage-only checkpoint shadow them.
+        prior_scope_state = CheckpointState()
+        checkpoint_rows = (
+            db.query(InvestigationCheckpointRow)
+            .filter_by(
+                investigation_id=investigation.id,
+                workspace_id=request.workspace_id,
+            )
+            .order_by(InvestigationCheckpointRow.sequence.desc())
+            .all()
+        )
+        lineage_scope_ids: set[str] = set()
+        lineage_scope = scope
+        while lineage_scope is not None:
+            if lineage_scope.id in lineage_scope_ids:
+                break
+            lineage_scope_ids.add(lineage_scope.id)
+            predecessor_scope_id = lineage_scope.previous_snapshot_id
+            if predecessor_scope_id is None:
+                break
+            lineage_scope = (
+                db.query(InvestigationScopeSnapshotRow)
+                .filter_by(
+                    id=predecessor_scope_id,
+                    investigation_id=investigation.id,
+                    workspace_id=request.workspace_id,
+                )
+                .first()
+            )
+        for checkpoint_row in checkpoint_rows:
+            candidate_state = self._checkpoint_view(checkpoint_row).state
+            if candidate_state.current_scope_snapshot_id in lineage_scope_ids:
+                prior_scope_state = candidate_state
+                break
+
+        merged_decisions = tuple(
+            dict.fromkeys((*prior_scope_state.decisions, *decisions))
+        )
+        semantic_limitations = tuple(
+            limitation
+            for limitation in prior_scope_state.limitations
+            if not _is_derived_wide_limitation(limitation)
+        )
+        merged_limitations = tuple(dict.fromkeys((*semantic_limitations, *limitations)))
+        semantic_open_questions = tuple(
+            question
+            for question in prior_scope_state.open_questions
+            if not _is_derived_wide_open_question(question)
+        )
+        merged_open_questions = tuple(
+            dict.fromkeys(
+                (
+                    *semantic_open_questions,
+                    *(
+                        f"candidate:{candidate_id}:unresolved"
+                        for candidate_id in unresolved
+                    ),
+                )
+            )
+        )
+
+        checkpoint = self.checkpoint(
+            db,
+            context,
+            CreateInvestigationCheckpointRequest(
+                workspace_id=request.workspace_id,
+                investigation_id=investigation.id,
+                reason="wide_coverage_reconciliation",
+                state=CheckpointState(
+                    current_scope_snapshot_id=scope.id,
+                    current_candidate_ids=scope_ids,
+                    scope_changes=prior_scope_state.scope_changes,
+                    progress=tuple(progress),
+                    decisions=merged_decisions,
+                    constraints=prior_scope_state.constraints,
+                    attempted_paths=prior_scope_state.attempted_paths,
+                    open_hypotheses=prior_scope_state.open_hypotheses,
+                    open_questions=merged_open_questions,
+                    important_source_refs=prior_scope_state.important_source_refs,
+                    admitted_evidence_refs=prior_scope_state.admitted_evidence_refs,
+                    admitted_finding_refs=prior_scope_state.admitted_finding_refs,
+                    synthesis_claims=tuple(
+                        claim
+                        for claim in prior_scope_state.synthesis_claims
+                        if str(claim.finding_ref or "").strip()
+                    ),
+                    limitations=merged_limitations,
+                    next_steps=("Reconciliar a síntese do Maestro contra este snapshot.",),
+                ),
+            ),
+        )
+        return InvestigationWideCoverageSummary(
+            workspace_id=request.workspace_id,
+            investigation_id=investigation.id,
+            scope_snapshot_id=scope.id,
+            population_count=scope.population_count,
+            resolved_candidate_ids=resolved,
+            unresolved_candidate_ids=unresolved,
+            excluded_candidate_ids=excluded,
+            contradictory_candidate_ids=contradictory,
+            incomplete=bool(unresolved),
+            has_contradictions=bool(contradictory),
+            checkpoint_id=checkpoint.id,
+        )
+
     def checkpoint(
         self,
         db: Session,
@@ -550,6 +1000,17 @@ class InvestigationCases:
             raise ValueError(f"Investigation {request.investigation_id} não encontrada")
         if request.schema_version < 1:
             raise ValueError("checkpoint schema_version deve ser >= 1")
+        if (
+            not is_price_research(investigation.primary_capability)
+            and (
+                request.state.admitted_evidence_refs
+                or request.state.admitted_finding_refs
+                or request.state.synthesis_claims
+            )
+        ):
+            raise ValueError(
+                "capability conversational_only não pode registrar evidência ou síntese canônica"
+            )
         if request.state.current_scope_snapshot_id is not None:
             scope = (
                 db.query(InvestigationScopeSnapshotRow.id)
@@ -564,6 +1025,7 @@ class InvestigationCases:
                 raise ValueError("Scope snapshot não pertence à Investigation solicitada")
         checkpoint_candidates = self._candidate_rows(
             db,
+            context,
             request.workspace_id,
             request.state.current_candidate_ids,
         )
@@ -603,10 +1065,36 @@ class InvestigationCases:
                 raise ValueError("Turn não pertence à Trajectory informada")
         self._runtime_turns(
             db,
+            context,
             request.workspace_id,
             request.conversation_id,
             (("Turn", request.turn_id),),
         )
+
+        admitted_refs = set(request.state.admitted_evidence_refs)
+        admitted_finding_refs = set(request.state.admitted_finding_refs)
+        for claim in request.state.synthesis_claims:
+            if not str(claim.text or "").strip():
+                raise ValueError("synthesis claim text não pode ser vazio")
+            claim_refs = tuple(
+                dict.fromkeys(str(ref).strip() for ref in claim.evidence_refs if str(ref).strip())
+            )
+            if not claim_refs:
+                raise ValueError("synthesis claim exige evidência admitida")
+            if not str(claim.finding_ref or "").strip():
+                raise ValueError(
+                    "synthesis claim exige referência a Finding canônico admitido"
+                )
+            missing_refs = [ref for ref in claim_refs if ref not in admitted_refs]
+            if missing_refs:
+                raise ValueError(
+                    "synthesis claim referencia evidência não admitida: "
+                    + ", ".join(missing_refs)
+                )
+            if claim.finding_ref not in admitted_finding_refs:
+                raise ValueError(
+                    "synthesis claim referencia Finding não admitido: " + claim.finding_ref
+                )
 
         latest = (
             db.query(InvestigationCheckpointRow)
@@ -828,7 +1316,7 @@ class InvestigationCases:
         )
         if investigation is None:
             raise ValueError(f"Investigation {request.investigation_id} não encontrada")
-        self._require_current_revision(db, request.workspace_id, investigation)
+        self._require_current_revision(db, context, request.workspace_id, investigation)
 
         question = self._clean_required(request.question, "trajectory question")
         purpose = self._clean_required(request.purpose, "trajectory purpose")[:120]
@@ -836,6 +1324,7 @@ class InvestigationCases:
         if request.candidate_id is not None:
             candidates = self._candidate_rows(
                 db,
+                context,
                 request.workspace_id,
                 (request.candidate_id,),
             )
@@ -867,8 +1356,7 @@ class InvestigationCases:
                     request.candidate_id,
                 ).to_dict()
 
-        capability = str(investigation.primary_capability or "").strip().lower()
-        if capability == "pesquisa_precos":
+        if is_price_research(investigation.primary_capability):
             capability_admission = CapabilityAdmission.PRICE_RESEARCH
         else:
             # Benchmarking does not own a canonical Finding ledger before #100.
@@ -966,6 +1454,8 @@ class InvestigationCases:
         )
         if checkpoint_row is None or refresh_successor_checkpoint:
             source_refs, admitted_refs = focus_packet_evidence_refs(focus_packet)
+            if capability_admission is CapabilityAdmission.CONVERSATIONAL_ONLY:
+                admitted_refs = ()
             previous_state = (
                 self._checkpoint_view(checkpoint_row).state
                 if checkpoint_row is not None
@@ -1004,6 +1494,22 @@ class InvestigationCases:
                             dict.fromkeys(
                                 (*previous_state.admitted_evidence_refs, *admitted_refs)
                             )
+                        )
+                        if capability_admission is CapabilityAdmission.PRICE_RESEARCH
+                        else (),
+                        admitted_finding_refs=(
+                            previous_state.admitted_finding_refs
+                            if capability_admission is CapabilityAdmission.PRICE_RESEARCH
+                            else ()
+                        ),
+                        synthesis_claims=(
+                            tuple(
+                                claim
+                                for claim in previous_state.synthesis_claims
+                                if str(claim.finding_ref or "").strip()
+                            )
+                            if capability_admission is CapabilityAdmission.PRICE_RESEARCH
+                            else ()
                         ),
                         next_steps=previous_state.next_steps or (question,),
                         limitations=tuple(
@@ -1065,22 +1571,13 @@ class InvestigationCases:
             workspace_id=plan.workspace_id,
             investigation_id=plan.investigation_id,
         )
-        root = (
-            db.query(WorkspaceTurn)
-            .filter_by(id=root_turn_id, workspace_id=plan.workspace_id)
-            .first()
+        root = self._workspace_reads.runtime_turn_snapshot(
+            db, context, plan.workspace_id, root_turn_id
         )
         if root is None or root.parent_turn_id is not None:
             raise ValueError("Root turn da Investigation não foi encontrado")
-        children = (
-            db.query(WorkspaceTurn)
-            .filter_by(
-                workspace_id=plan.workspace_id,
-                parent_turn_id=root_turn_id,
-                trajectory_kind="child",
-            )
-            .order_by(WorkspaceTurn.started_at.asc(), WorkspaceTurn.id.asc())
-            .all()
+        children = self._workspace_reads.child_runtime_turns(
+            db, context, plan.workspace_id, root_turn_id
         )
         if not children:
             return []
@@ -1203,6 +1700,22 @@ class InvestigationCases:
                     focus_packet = dict(plan.focus_packet)
 
             source_refs, admitted_refs = focus_packet_evidence_refs(focus_packet)
+            if plan.capability_admission is CapabilityAdmission.CONVERSATIONAL_ONLY:
+                admitted_refs = ()
+            previous_checkpoint = (
+                db.query(InvestigationCheckpointRow)
+                .filter_by(
+                    investigation_id=plan.investigation_id,
+                    workspace_id=plan.workspace_id,
+                )
+                .order_by(InvestigationCheckpointRow.sequence.desc())
+                .first()
+            )
+            previous_state = (
+                self._checkpoint_view(previous_checkpoint).state
+                if previous_checkpoint is not None
+                else CheckpointState()
+            )
             limitations = tuple(
                 item
                 for item in (plan.continuity_limitation,)
@@ -1219,13 +1732,47 @@ class InvestigationCases:
                     turn_id=child.id,
                     reason="trajectory_boundary",
                     state=CheckpointState(
-                        current_candidate_ids=(plan.candidate_id,)
-                        if plan.candidate_id is not None
-                        else (),
+                        current_scope_snapshot_id=previous_state.current_scope_snapshot_id,
+                        current_candidate_ids=(
+                            previous_state.current_candidate_ids
+                            or (
+                                (plan.candidate_id,)
+                                if plan.candidate_id is not None
+                                else ()
+                            )
+                        ),
                         progress=("Trajetória focada registrada no limite do turno.",),
-                        important_source_refs=source_refs,
-                        admitted_evidence_refs=admitted_refs,
-                        limitations=limitations,
+                        important_source_refs=tuple(
+                            dict.fromkeys(
+                                (*previous_state.important_source_refs, *source_refs)
+                            )
+                        ),
+                        admitted_evidence_refs=(
+                            tuple(
+                                dict.fromkeys(
+                                    (*previous_state.admitted_evidence_refs, *admitted_refs)
+                                )
+                            )
+                            if plan.capability_admission is CapabilityAdmission.PRICE_RESEARCH
+                            else ()
+                        ),
+                        admitted_finding_refs=(
+                            previous_state.admitted_finding_refs
+                            if plan.capability_admission is CapabilityAdmission.PRICE_RESEARCH
+                            else ()
+                        ),
+                        synthesis_claims=(
+                            tuple(
+                                claim
+                                for claim in previous_state.synthesis_claims
+                                if str(claim.finding_ref or "").strip()
+                            )
+                            if plan.capability_admission is CapabilityAdmission.PRICE_RESEARCH
+                            else ()
+                        ),
+                        limitations=tuple(
+                            dict.fromkeys((*previous_state.limitations, *limitations))
+                        ),
                     ),
                 ),
             )
@@ -1252,7 +1799,7 @@ class InvestigationCases:
         )
         if investigation is None:
             raise ValueError(f"Investigation {request.investigation_id} não encontrada")
-        self._require_current_revision(db, request.workspace_id, investigation)
+        self._require_current_revision(db, context, request.workspace_id, investigation)
 
         existing = db.query(InvestigationTrajectoryRow).filter_by(id=trajectory_id).first()
         if existing is not None:
@@ -1266,6 +1813,7 @@ class InvestigationCases:
         if request.candidate_id is not None:
             candidates = self._candidate_rows(
                 db,
+                context,
                 request.workspace_id,
                 (request.candidate_id,),
             )
@@ -1273,6 +1821,7 @@ class InvestigationCases:
 
         runtime_turns = self._runtime_turns(
             db,
+            context,
             request.workspace_id,
             request.conversation_id,
             (
@@ -1308,6 +1857,35 @@ class InvestigationCases:
         replacement_reason = (
             " ".join(str(request.replacement_reason or "").split()) or None
         )
+        evaluation = request.evaluation
+        evaluation_json = "{}"
+        if evaluation is not None:
+            strategy_id = self._clean_required(evaluation.strategy_id, "strategy_id")[:120]
+            strategy_origin = " ".join(str(evaluation.strategy_origin or "").split()) or None
+            strategy_notice = " ".join(str(evaluation.strategy_notice or "").split()) or None
+            if strategy_origin and not strategy_notice:
+                raise ValueError("strategy_origin exige strategy_notice/licença preservada")
+            if evaluation.strategy_is_adapted and strategy_origin:
+                origin_name = strategy_origin.rsplit("/", 1)[-1].lower().replace("-", "_")
+                if strategy_id.lower().replace("-", "_") == origin_name:
+                    raise ValueError("Estratégia materialmente adaptada exige strategy_id distinto da origem")
+            if evaluation.steering_count < 0:
+                raise ValueError("steering_count não pode ser negativo")
+            if evaluation.proposed_claim_count < 0 or evaluation.admitted_evidence_count < 0:
+                raise ValueError("contagens de claims/evidências não podem ser negativas")
+            if evaluation.admitted_evidence_count > evaluation.proposed_claim_count:
+                raise ValueError("admitted_evidence_count não pode exceder proposed_claim_count")
+            if evaluation.target_scope_count is not None and evaluation.target_scope_count < 0:
+                raise ValueError("target_scope_count não pode ser negativo")
+            evaluation_json = json.dumps(
+                {
+                    "major_transitions": list(evaluation.major_transitions),
+                    "steering_delivery_modes": list(evaluation.steering_delivery_modes),
+                    "provider_usage": dict(evaluation.provider_usage),
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
         row = InvestigationTrajectoryRow(
             id=trajectory_id,
             investigation_id=request.investigation_id,
@@ -1321,6 +1899,22 @@ class InvestigationCases:
             predecessor_trajectory_id=request.predecessor_trajectory_id,
             replacement_reason=replacement_reason,
             continuation_status=request.continuation_status.value,
+            strategy_id=(strategy_id if evaluation is not None else None),
+            strategy_version=(str(evaluation.strategy_version).strip()[:80] or None if evaluation is not None and evaluation.strategy_version is not None else None),
+            strategy_origin=(strategy_origin if evaluation is not None else None),
+            strategy_notice=(strategy_notice if evaluation is not None else None),
+            strategy_is_adapted=(evaluation.strategy_is_adapted if evaluation is not None else False),
+            harness_id=(str(evaluation.harness_id).strip()[:120] or None if evaluation is not None and evaluation.harness_id is not None else None),
+            harness_version=(str(evaluation.harness_version).strip()[:80] or None if evaluation is not None and evaluation.harness_version is not None else None),
+            model_id=(str(evaluation.model_id).strip()[:200] or None if evaluation is not None and evaluation.model_id is not None else None),
+            target_scope_count=(evaluation.target_scope_count if evaluation is not None else None),
+            steering_count=(evaluation.steering_count if evaluation is not None else 0),
+            outcome=(str(evaluation.outcome).strip()[:40] or None if evaluation is not None and evaluation.outcome is not None else None),
+            latency_ms=(evaluation.latency_ms if evaluation is not None else None),
+            provider_cost=(evaluation.provider_cost if evaluation is not None else None),
+            proposed_claim_count=(evaluation.proposed_claim_count if evaluation is not None else 0),
+            admitted_evidence_count=(evaluation.admitted_evidence_count if evaluation is not None else 0),
+            evaluation_json=evaluation_json,
         )
         db.add(row)
         db.flush()
@@ -1363,6 +1957,29 @@ class InvestigationCases:
 
     @staticmethod
     def _trajectory_view(row: InvestigationTrajectoryRow) -> InvestigationTrajectoryView:
+        raw_evaluation = json.loads(row.evaluation_json or "{}")
+        evaluation = None
+        if row.strategy_id:
+            evaluation = InvestigationTrajectoryEvaluation(
+                strategy_id=row.strategy_id,
+                strategy_version=row.strategy_version,
+                strategy_origin=row.strategy_origin,
+                strategy_notice=row.strategy_notice,
+                strategy_is_adapted=bool(row.strategy_is_adapted),
+                harness_id=row.harness_id,
+                harness_version=row.harness_version,
+                model_id=row.model_id,
+                target_scope_count=row.target_scope_count,
+                major_transitions=tuple(raw_evaluation.get("major_transitions") or ()),
+                steering_count=int(row.steering_count or 0),
+                steering_delivery_modes=tuple(raw_evaluation.get("steering_delivery_modes") or ()),
+                outcome=row.outcome,
+                latency_ms=row.latency_ms,
+                provider_usage=dict(raw_evaluation.get("provider_usage") or {}),
+                provider_cost=row.provider_cost,
+                proposed_claim_count=int(row.proposed_claim_count or 0),
+                admitted_evidence_count=int(row.admitted_evidence_count or 0),
+            )
         return InvestigationTrajectoryView(
             id=row.id,
             investigation_id=row.investigation_id,
@@ -1376,6 +1993,7 @@ class InvestigationCases:
             successor_trajectory_id=row.successor_trajectory_id,
             replacement_reason=row.replacement_reason,
             continuation_status=TrajectoryContinuationStatus(row.continuation_status),
+            evaluation=evaluation,
             first_activity_at=row.first_activity_at,
             last_activity_at=row.last_activity_at,
         )
@@ -1395,11 +2013,22 @@ class InvestigationCases:
             "open_questions",
             "important_source_refs",
             "admitted_evidence_refs",
+            "admitted_finding_refs",
             "next_steps",
             "limitations",
         )
         for field_name in tuple_fields:
             state_payload[field_name] = tuple(state_payload.get(field_name) or ())
+        state_payload["synthesis_claims"] = tuple(
+            InvestigationSynthesisClaim(
+                text=str(item.get("text") or ""),
+                evidence_refs=tuple(item.get("evidence_refs") or ()),
+                candidate_id=item.get("candidate_id"),
+                finding_ref=(str(item.get("finding_ref") or "").strip() or None),
+            )
+            for item in (state_payload.get("synthesis_claims") or ())
+            if isinstance(item, dict)
+        )
         state = CheckpointState(**state_payload)
         return InvestigationCheckpointView(
             id=row.id,

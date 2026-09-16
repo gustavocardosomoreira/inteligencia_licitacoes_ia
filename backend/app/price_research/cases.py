@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, Callable, Optional, Protocol, Sequence
 
 from sqlalchemy.orm import Session
 
+from app.domain.research_capability import is_price_research
 from app.procurement.discovery import ProcurementDiscovery
 from app.services.price_evidence_service import PriceEvidenceService
 from app.workspace_core.execution import AuthorizationPolicy, ExecutionContext
@@ -269,6 +271,124 @@ class PriceResearchCases:
         return self._evidence.observation_payload(
             self._evidence._observation(db, workspace_id, observation_id)
         )
+
+    def admit_finding(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        investigation_id: str,
+        referential_revision: str,
+        claim_text: str,
+        evidence_refs: Sequence[str],
+        admission_operation_id: str,
+        scope_snapshot_id: Optional[str] = None,
+        candidate_id: Optional[int] = None,
+        assessment_refs: Sequence[str] = (),
+        requires_comparability: bool = False,
+        category: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Admit one canonical Price Research Finding with exact provenance."""
+
+        self._authorize(
+            context,
+            action="price_research.finding.admit",
+            workspace_id=workspace_id,
+            resource_kind="investigation",
+            resource_id=investigation_id,
+        )
+        revision = self.require_active_revision(
+            db, context, workspace_id, referential_revision
+        )
+        # Import lazily: candidate_dossier and investigation cases are peers
+        # and both assemble this capability adapter during application startup.
+        from app.investigation import InvestigationCases
+
+        investigation_cases = InvestigationCases(self._policy)
+        investigation = investigation_cases.get(
+            db, context, workspace_id, investigation_id
+        )
+        if investigation is None:
+            raise ValueError("Investigation não pertence ao workspace solicitado")
+        if (
+            investigation.referential_revision is not None
+            and str(investigation.referential_revision) != str(revision)
+        ):
+            raise ValueError(
+                "Investigation está vinculada a uma Referential Revision histórica; "
+                "abra uma Investigation sucessora antes de admitir o Finding"
+            )
+        if not is_price_research(investigation.primary_capability):
+            raise ValueError(
+                "Finding canônico só pode ser admitido pela capability pesquisa_precos"
+            )
+        scope_candidate_ids: Optional[tuple[int, ...]] = None
+        if scope_snapshot_id is not None:
+            scope = next(
+                (
+                    item
+                    for item in investigation_cases.list_scopes(
+                        db, context, workspace_id, investigation_id
+                    )
+                    if item.id == scope_snapshot_id
+                ),
+                None,
+            )
+            if scope is None:
+                raise ValueError("Scope snapshot não pertence à Investigation solicitada")
+            if scope.referential_revision != revision:
+                raise ValueError(
+                    "Finding não pode usar scope snapshot de outra Referential Revision"
+                )
+            scope_candidate_ids = tuple(int(candidate_id) for candidate_id in scope.candidate_ids)
+            if candidate_id is not None and int(candidate_id) not in set(scope_candidate_ids):
+                raise ValueError(
+                    "Finding de candidato não pertence ao scope snapshot informado"
+                )
+        finding = self._evidence.create_finding(
+            db,
+            workspace_id,
+            investigation_id=investigation_id,
+            scope_snapshot_id=scope_snapshot_id,
+            referential_revision=revision,
+            candidate_id=candidate_id,
+            claim_text=claim_text,
+            evidence_refs=evidence_refs,
+            assessment_refs=assessment_refs,
+            admission_operation_id=admission_operation_id,
+            created_by=context.audit_actor(),
+            requires_comparability=requires_comparability,
+            category=category,
+            scope_candidate_ids=scope_candidate_ids,
+        )
+        return self._evidence.finding_payload(finding)
+
+    def list_findings(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        investigation_id: Optional[str] = None,
+        referential_revision: Optional[str] = None,
+        scope_snapshot_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="price_research.finding.list",
+            workspace_id=workspace_id,
+        )
+        return [
+            self._evidence.finding_payload(row)
+            for row in self._evidence.list_findings(
+                db,
+                workspace_id,
+                investigation_id=investigation_id,
+                referential_revision=referential_revision,
+                scope_snapshot_id=scope_snapshot_id,
+            )
+        ]
 
     def assess_observation(
         self,
@@ -967,6 +1087,31 @@ class PriceResearchCases:
                     or item.get("item_num")
                     or f"{observation_level}-{index + 1}"
                 )
+                admission_identity = json.dumps(
+                    {
+                        "workspace_id": workspace_id,
+                        "candidate_id": candidate_id,
+                        "source_identity": source["source_identity"],
+                        "source_document_id": source.get("arquivo_id"),
+                        "observation_level": observation_level,
+                        "item_key": item_key,
+                        "description": str(item.get("descricao") or "").strip(),
+                        "quantity": item.get("quantidade"),
+                        "unit": str(item.get("unidade") or "").strip(),
+                        "unit_price": unit_price,
+                        "total_price": total_price,
+                        "price_basis": price_basis,
+                        "evidence_quote": str(item.get("evidence_quote") or "").strip(),
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    default=str,
+                )
+                admission_operation_id = (
+                    "price-extraction:"
+                    + hashlib.sha256(admission_identity.encode("utf-8")).hexdigest()
+                )
                 try:
                     observations.append(
                         self.create_observation(
@@ -1002,6 +1147,7 @@ class PriceResearchCases:
                             ),
                             verification_state="verified",
                             discovery_referential_revision=requested_revision,
+                            admission_operation_id=admission_operation_id,
                         )
                     )
                 except (TypeError, ValueError) as exc:
