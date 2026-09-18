@@ -97,7 +97,9 @@ do diretório ou volume sem permissão faz o processo falhar com uma mensagem
 explícita. Não use o filesystem efêmero para retomadas.
 
 O ciclo de cutover é: (1) executar o `preDeployCommand` de Alembic; (2) esperar
-`/health` com banco e storage prontos; (3) validar `/api/config/llm`; e (4)
+`/health` com `database: "ready"` e `agy_storage: "ready"`; (3) conferir o
+`sha` retornado pelo health contra o commit esperado quando o deploy vier do Git;
+(4) validar `/api/config/llm`; e (5)
 executar o smoke abaixo no frontend Railway. Regular chat e análise profunda
 entram pelo `WorkspaceAgentRuntime`; o bridge loopback apenas encaminha a
 inferência ao `RouterLLM`. A activity enviada ao navegador é somente a
@@ -107,24 +109,51 @@ O antigo endpoint de lote `deep_mode` e o subagente Cross-Examiner não fazem
 parte da superfície de produção; comparações devem ser solicitadas ao loop
 principal AGY, que mantém a mesma conversa e a mesma trilha segura.
 
-Smoke mínimo pós-deploy:
+Smoke mínimo pós-deploy da #97:
 
-- iniciar um chat, recarregar/trocar a conversa e enviar o segundo turno;
-- abrir `/api/workspace/{id}/activity`, conferir hidratação segura e excluir a
-  conversa, confirmando que sua pasta AGY também foi removida;
-- iniciar análise profunda, conferir o filho estático na atividade, cancelar um
-  turno e responder um checkpoint de entrada;
+- iniciar um chat, recarregar/trocar a conversa e enviar um segundo turno,
+  confirmando retomada da mesma identidade AGY e ausência de resposta duplicada;
+- abrir `/api/workspace/{id}/activity` após reload e conferir que mensagens,
+  activity, steering e estados terminais mantêm ordem e atribuição seguras;
+- iniciar uma Investigation por chat/ação de análise profunda. O Maestro pode
+  resolver com leitura limitada ou abrir trajetória filha conforme a necessidade;
+  quando houver filho, usar **Inspecionar** e confirmar vínculo pai/filho e estado
+  somente leitura sem IDs/payloads privados do provider;
+- durante um turno ativo, enviar steering pelo composer e confirmar que ele é
+  aplicado/encaminhado sem abrir um segundo root turn; depois cancelar outro turno
+  e confirmar `Stopped` persistente após reload;
+- responder um checkpoint HITL e confirmar continuação no mesmo turno. Após
+  reinício do processo, não esperar retomada do handle HITL em memória: iniciar um
+  novo turno preservando a continuidade AGY/investigativa disponível;
+- excluir uma conversa inativa vinculada a uma Investigation aberta e confirmar
+  que a retenção/checkpoint ocorre antes da remoção do storage daquela conversa e
+  que a Investigation continua disponível. Não apagar/resetar storage manualmente
+  no DEV para simular falha; a perda de provider-storage e o successor por
+  checkpoint são cobertos deterministicamente pela suíte backend;
+- produzir um resultado com evidência admitida e conferir no Research Artifact que
+  a fonte/candidato correspondem ao claim; claim sem suporte ou com atribuição
+  incorreta deve ser rejeitado pelos contratos de evidence admission;
 - redimensionar o painel flutuante e o painel lateral, verificando que o layout
   é restaurado após recarregar;
 - confirmar nos logs que não há payloads de provider ou pensamentos privados.
 
+Antes desse smoke, execute localmente os contratos herméticos que não devem ser
+provocados de forma destrutiva no Railway DEV: `test_railway_agy_runtime.py` cobre
+bridge inference, continuação após custom tool, resume, compactação, cancelamento e
+trajetória filha; os testes de Investigation cobrem provider-storage loss/successor,
+retention, steering, child inspection e evidence admission. O smoke DEV confirma a
+integração do artefato implantado, não substitui esses contratos determinísticos.
+
 As interações ao vivo (cancelamento e entrada) usam handles em memória do
 processo. Após reinício, um turno suspenso não pode ser respondido; deve-se
-iniciar um novo turno, embora o contexto da conversa AGY possa ser retomado.
-Subagentes suportados são de um nível, com a trajetória profunda declarada
-estaticamente; subagentes aninhados e retomada de um HITL vivo entre réplicas
-não são suportados. O volume deve seguir o ciclo de vida do workspace e ser
-copiado/retido conforme a política operacional antes de sua exclusão.
+iniciar um novo turno, embora o contexto da conversa AGY e os checkpoints de
+Investigation possam sustentar a continuidade. O AGY `0.1.8` não oferece uma
+operação de aplicação endereçável para “enviar mensagem à trajetória filha X”;
+quando a retomada direta não puder ser comprovada, o runtime cria um successor
+ligado ao checkpoint em vez de fingir que retomou o mesmo agente físico. Filhos
+continuam limitados a um nível; filhos aninhados e retomada de um HITL vivo entre
+réplicas não são suportados. O volume deve seguir o ciclo de vida do workspace e
+ser copiado/retido conforme a política operacional antes de sua exclusão.
 
 ```text
 https://<dominio-backend>/health
@@ -132,9 +161,10 @@ https://<dominio-backend>/api/config/llm
 https://<dominio-frontend>/api/config/llm
 ```
 
-O primeiro deve retornar `database: "ready"`; os outros dois devem retornar
-JSON. HTML, `502` ou `503` no último endereço indica configuração do proxy ou
-indisponibilidade do backend, não um erro da chave OpenRouter.
+O primeiro deve retornar `database: "ready"`, `agy_storage: "ready"` e a identidade
+`sha` do artefato quando disponível; os outros dois devem retornar JSON. HTML,
+`502` ou `503` no último endereço indica configuração do proxy ou indisponibilidade
+do backend, não um erro da chave OpenRouter.
 
 ---
 

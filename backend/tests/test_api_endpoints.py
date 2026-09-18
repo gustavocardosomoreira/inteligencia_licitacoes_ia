@@ -39,6 +39,7 @@ def client_with_db():
 
 def test_api_config_llm_crud(client_with_db):
     client, db = client_with_db
+    secret = "unit-test-provider-secret"
     
     # Verify initial listing is returned successfully
     response = client.get("/api/config/llm")
@@ -49,7 +50,7 @@ def test_api_config_llm_crud(client_with_db):
     payload = {
         "name": "Test API Provider",
         "model": "openai/gpt-4o",
-        "api_key": "test-key-api",
+        "api_key": secret,
         "enabled": True,
         "priority": 10
     }
@@ -58,16 +59,39 @@ def test_api_config_llm_crud(client_with_db):
     created = response.json()
     assert created["name"] == "Test API Provider"
     assert created["id"] is not None
+    assert "api_key" not in created
+    assert secret not in response.text
     
-    # Update LLM provider details
+    # Edit without re-entering the credential: blank must preserve the stored key.
     payload["name"] = "Updated API Provider Name"
+    payload["api_key"] = ""
     response = client.put(f"/api/config/llm/{created['id']}", json=payload)
     assert response.status_code == 200
-    assert response.json()["name"] == "Updated API Provider Name"
+    updated = response.json()
+    assert updated["name"] == "Updated API Provider Name"
+    assert "api_key" not in updated
+    assert secret not in response.text
+    db.expire_all()
+    stored = db.query(LLMProvider).filter(LLMProvider.id == created["id"]).one()
+    assert stored.api_key == secret
     
     # List after creation
     response = client.get("/api/config/llm")
-    assert len(response.json()) == initial_count + 1
+    listed = response.json()
+    assert len(listed) == initial_count + 1
+    assert all("api_key" not in provider for provider in listed)
+    assert secret not in response.text
+
+    # Toggle response must use the same public projection.
+    response = client.patch(f"/api/config/llm/{created['id']}/toggle", json={"enabled": False})
+    assert response.status_code == 200
+    toggled = response.json()
+    assert toggled["enabled"] is False
+    assert "api_key" not in toggled
+    assert secret not in response.text
+    db.expire_all()
+    stored = db.query(LLMProvider).filter(LLMProvider.id == created["id"]).one()
+    assert stored.api_key == secret
     
     # Update order/priority of providers
     order_payload = {"ids": [created["id"]]}

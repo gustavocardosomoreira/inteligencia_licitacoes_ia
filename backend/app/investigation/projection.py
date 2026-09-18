@@ -18,6 +18,7 @@ from app.workspace_core.execution import AuthorizationPolicy, ExecutionContext
 from app.workspace_core.read_ports import WorkspaceCoreReadPort, WorkspaceReadPort
 
 from .cases import InvestigationCases
+from .checkpoint_safety import safe_checkpoint_state_payload
 from .models import (
     InvestigationCheckpointView,
     InvestigationScopeSnapshot,
@@ -61,30 +62,33 @@ class InvestigationProjectionService:
     ) -> Optional[dict[str, Any]]:
         if checkpoint is None:
             return None
+        state = safe_checkpoint_state_payload(checkpoint.state)
+        claims = state.get("synthesis_claims") or []
         return {
             "id": checkpoint.id,
             "sequence": checkpoint.sequence,
             "schema_version": checkpoint.schema_version,
             "reason": checkpoint.reason,
             "created_at": checkpoint.created_at,
-            "scope_snapshot_id": checkpoint.state.current_scope_snapshot_id,
-            "progress": list(checkpoint.state.progress),
-            "decisions": list(checkpoint.state.decisions),
-            "constraints": list(checkpoint.state.constraints),
-            "open_questions": list(checkpoint.state.open_questions),
-            "next_steps": list(checkpoint.state.next_steps),
-            "limitations": list(checkpoint.state.limitations),
-            "important_source_refs": list(checkpoint.state.important_source_refs),
-            "admitted_evidence_refs": list(checkpoint.state.admitted_evidence_refs),
-            "admitted_finding_refs": list(checkpoint.state.admitted_finding_refs),
+            "scope_snapshot_id": state.get("current_scope_snapshot_id"),
+            "progress": state.get("progress", []),
+            "decisions": state.get("decisions", []),
+            "constraints": state.get("constraints", []),
+            "open_questions": state.get("open_questions", []),
+            "next_steps": state.get("next_steps", []),
+            "limitations": state.get("limitations", []),
+            "important_source_refs": state.get("important_source_refs", []),
+            "admitted_evidence_refs": state.get("admitted_evidence_refs", []),
+            "admitted_finding_refs": state.get("admitted_finding_refs", []),
             "synthesis_claims": [
                 {
-                    "text": claim.text,
-                    "candidate_id": claim.candidate_id,
-                    "evidence_ids": list(claim.evidence_refs),
-                    "finding_id": claim.finding_ref,
+                    "text": claim.get("text"),
+                    "candidate_id": claim.get("candidate_id"),
+                    "evidence_ids": list(claim.get("evidence_refs") or []),
+                    "finding_id": claim.get("finding_ref"),
                 }
-                for claim in checkpoint.state.synthesis_claims
+                for claim in claims
+                if isinstance(claim, dict)
             ],
         }
 
