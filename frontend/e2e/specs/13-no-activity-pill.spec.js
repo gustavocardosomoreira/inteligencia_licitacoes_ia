@@ -39,10 +39,11 @@ test('E2E-13b — histórico misto preserva pills somente nos turnos com ativida
     '[data-testid="chat-message"][data-message-role="assistant"]:not([data-message-kind="welcome"])',
   );
 
-  const reloadWorkspaceChat = async () => {
+  const reloadWorkspaceChat = async (expectedAssistantCount) => {
     await page.reload();
     await page.getByText(workspace.name, { exact: true }).click();
     await page.getByTestId('resting-chat-pill').click();
+    await expect(assistants).toHaveCount(expectedAssistantCount);
   };
 
   const send = async (scenario, text, expectedResponse) => {
@@ -66,10 +67,11 @@ test('E2E-13b — histórico misto preserva pills somente nos turnos com ativida
 
   try {
     await openWorkspace(page, workspace);
+    await expect(assistants).toHaveCount(0);
     await send('tool_redaction', `atividade A ${runId}`, 'Ferramenta E2E concluída.');
-    await reloadWorkspaceChat();
+    await reloadWorkspaceChat(1);
     await send('no_activity', `sem atividade ${runId}`, 'Resposta sem atividade E2E.');
-    await reloadWorkspaceChat();
+    await reloadWorkspaceChat(2);
     await send('tool_redaction', `atividade C ${runId}`, 'Ferramenta E2E concluída.');
 
     await expect(assistants).toHaveCount(3);
@@ -80,7 +82,7 @@ test('E2E-13b — histórico misto preserva pills somente nos turnos com ativida
     expect(pillTurnIds).toEqual([assistantTurnIds[0], assistantTurnIds[2]]);
     expect(pillTurnIds).not.toContain(assistantTurnIds[1]);
 
-    await reloadWorkspaceChat();
+    await reloadWorkspaceChat(3);
 
     const reloadedAssistants = page.locator(
       '[data-testid="chat-message"][data-message-role="assistant"]:not([data-message-kind="welcome"])',

@@ -1052,6 +1052,106 @@ async def _collect(stream):
     return [event async for event in stream]
 
 
+class _IndependentConversationRouter:
+    """Hold conversation A while allowing conversation B to finish immediately."""
+
+    def __init__(self):
+        self.a_started = threading.Event()
+        self.release_a = threading.Event()
+        self.b_finished = threading.Event()
+
+    async def astream_raw(self, messages, **_kwargs):
+        message_text = "\n".join(
+            str(getattr(message, "content", "")) for message in messages
+        )
+        if "CONVERSA-A" in message_text:
+            self.a_started.set()
+            await asyncio.to_thread(self.release_a.wait)
+            yield {
+                "choices": [{
+                    "delta": {"role": "assistant", "content": "A concluída"},
+                    "finish_reason": "stop",
+                }]
+            }
+            return
+
+        if "CONVERSA-B" in message_text:
+            self.b_finished.set()
+            yield {
+                "choices": [{
+                    "delta": {"role": "assistant", "content": "B concluída"},
+                    "finish_reason": "stop",
+                }]
+            }
+            return
+
+        raise AssertionError(f"Prompt inesperado no teste concorrente: {message_text}")
+
+
+class _SharedStorageBinding:
+    def __init__(self, storage_path):
+        self.state = SimpleNamespace(
+            sdk_conversation_id=None,
+            sdk_storage_path=str(storage_path),
+            conversation_record_id=None,
+        )
+
+    def load(self):
+        return self.state
+
+    def persist_identity(self, sdk_conversation_id):
+        self.state.sdk_conversation_id = sdk_conversation_id
+        return True
+
+
+@pytest.mark.asyncio
+async def test_real_agy_allows_two_conversations_in_same_workspace_to_run_concurrently(
+    tmp_path, monkeypatch
+):
+    """L-15 seam: B must finish while A remains active in the same workspace."""
+    storage_path = tmp_path / "agy" / "workspace-shared"
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+    router = _IndependentConversationRouter()
+    runtime = WorkspaceAgentRuntime(router)
+
+    def context(marker):
+        return AgentInputContext(
+            workspace_id="workspace-shared",
+            workspace_type="pesquisa_precos",
+            descricao_necessidade="objeto",
+            criterios={},
+            maestro_instructions="",
+            user_message=marker,
+            metadata={"system_prompt": "Responda somente ao pedido atual."},
+        )
+
+    persistence_a = _SharedStorageBinding(storage_path)
+    persistence_b = _SharedStorageBinding(storage_path)
+    task_a = asyncio.create_task(
+        _collect(runtime.stream_run(context("CONVERSA-A"), persistence=persistence_a))
+    )
+    assert await asyncio.to_thread(router.a_started.wait, 5)
+
+    try:
+        events_b = await asyncio.wait_for(
+            _collect(runtime.stream_run(context("CONVERSA-B"), persistence=persistence_b)),
+            timeout=3,
+        )
+        assert router.b_finished.is_set()
+        assert not task_a.done()
+        assert any(
+            event.event_type is AgentEventType.MESSAGE
+            and event.payload.get("text") == "B concluída"
+            for event in events_b
+        )
+    finally:
+        router.release_a.set()
+        await asyncio.wait_for(task_a, timeout=5)
+
+
 class _RetryingChoiceCheckpointRouter:
     """Provider boundary double for the Railway duplicate-checkpoint failure."""
 

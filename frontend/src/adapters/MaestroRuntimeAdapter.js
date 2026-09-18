@@ -1168,9 +1168,33 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
       const streamOwnedTurnId = activeStreamThreadIdRef.current === streamThreadId
         ? activeStreamTurnIdRef.current
         : null;
-      const liveTurnId = storeMatchesWorkspace
+      let liveTurnId = storeMatchesWorkspace
         ? (findLiveTurnId(initialStoreState.threads, streamThreadId) || streamOwnedTurnId)
         : null;
+      const matchingStreamContext = regularStreamsRef.current.get(streamWorkspaceId);
+      if (
+        !liveTurnId
+        && storeMatchesWorkspace
+        && matchingStreamContext?.threadId === streamThreadId
+      ) {
+        try {
+          const conversationQuery = durableConversationId
+            ? `?conversation_id=${encodeURIComponent(durableConversationId)}`
+            : '';
+          const activityResponse = await fetch(
+            `${apiBase}/workspace/${streamWorkspaceId}/activity${conversationQuery}`
+          );
+          if (activityResponse.ok) {
+            const activityData = await activityResponse.json();
+            liveTurnId = hydrateWorkspaceTurns(activityData?.turns)
+              .find((turn) => (
+                ['running', 'awaiting_input', 'waiting_for_input'].includes(turn.outcome_status)
+              ))?.id || null;
+          }
+        } catch (error) {
+          console.warn('Aviso ao localizar turno ativo para steering:', error);
+        }
+      }
       const isStreamWorkspaceVisible = () => {
         const state = useWorkspaceStore.getState();
         if (state.currentWorkspace?.id && state.currentWorkspace.id !== streamWorkspaceId) return false;
