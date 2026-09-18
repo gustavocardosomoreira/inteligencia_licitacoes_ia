@@ -471,6 +471,87 @@ def test_delete_refreshes_checkpoint_when_safe_activity_advanced_after_it(databa
     )
 
 
+def test_delete_sanitizes_legacy_checkpoint_before_creating_continuation(database):
+    db = database()
+    workspace_id = "ws-152-legacy-sensitive-checkpoint"
+    (
+        context,
+        investigations,
+        investigation,
+        scope,
+        _,
+        conversation,
+        _,
+    ) = _seed_open_investigation(db, workspace_id)
+    original = investigations.checkpoint(
+        db,
+        context,
+        CreateInvestigationCheckpointRequest(
+            workspace_id=workspace_id,
+            investigation_id=investigation.id,
+            reason="handoff",
+            state=CheckpointState(
+                current_scope_snapshot_id=scope.id,
+                current_candidate_ids=(1521,),
+                progress=("Edital localizado",),
+                admitted_evidence_refs=("price-observation-152",),
+                important_source_refs=("pncp:152",),
+            ),
+            trajectory_id="trajectory-152-origin",
+            conversation_id=conversation.id,
+            turn_id="turn-152-root",
+        ),
+    )
+    row = db.query(InvestigationCheckpointRow).filter_by(id=original.id).one()
+    row.created_at = datetime(2026, 9, 13, 12, 0, tzinfo=timezone.utc)
+    row.payload_json = json.dumps(
+        {
+            "mission": investigation.mission,
+            "state": {
+                "current_scope_snapshot_id": scope.id,
+                "current_candidate_ids": [1521],
+                "progress": ["Contexto antes api_key=legacy-secret e depois."],
+                "admitted_evidence_refs": ["price-observation-152"],
+                "important_source_refs": ["pncp:152"],
+                "decisions": [{"credential": "legacy-credential"}],
+            },
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    db.add(
+        WorkspaceTurnActivity(
+            workspace_id=workspace_id,
+            conversation_id=conversation.id,
+            turn_id="turn-152-root",
+            sequence=1,
+            step_id="progress:after-legacy-checkpoint",
+            event_type="progress",
+            status="completed",
+            summary="Qualificação técnica localizada.",
+            metadata_json="{}",
+            created_at=datetime(2026, 9, 13, 13, 0, tzinfo=timezone.utc),
+        )
+    )
+    db.commit()
+
+    ConversationCases(
+        WorkspaceCoreService(),
+        PermitAllAuthorizationPolicy(),
+        _retention(),
+    ).delete(db, context, workspace_id, conversation.id)
+
+    refreshed = investigations.list_checkpoints(
+        db, context, workspace_id, investigation.id
+    )[-1]
+    serialized = db.query(InvestigationCheckpointRow).filter_by(id=refreshed.id).one().payload_json
+    assert refreshed.reason == "conversation_deletion"
+    assert refreshed.state.progress[0] == "Contexto antes [redigido] e depois."
+    assert "Qualificação técnica localizada." in refreshed.state.progress
+    assert "legacy-secret" not in serialized
+    assert "legacy-credential" not in serialized
+
+
 def test_invalid_existing_checkpoint_falls_back_to_canonical_state(database):
     db = database()
     workspace_id = "ws-152-invalid-checkpoint"

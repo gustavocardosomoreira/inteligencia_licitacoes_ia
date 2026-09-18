@@ -29,11 +29,10 @@ class DocumentoLicitatorio(BaseModel):
     score_relevancia: int = 0
     baixado_em: Optional[datetime] = None
 
-class LLMProviderSchema(BaseModel):
+class LLMProviderPublicSchema(BaseModel):
     id: Optional[int] = None
     name: str
     model: str
-    api_key: Optional[str] = None
     api_base: Optional[str] = None
     input_token_limit: Optional[int] = None
     output_token_limit: Optional[int] = None
@@ -53,6 +52,10 @@ class LLMProviderSchema(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class LLMProviderSchema(LLMProviderPublicSchema):
+    api_key: Optional[str] = None
 
 class LLMProviderOrderSchema(BaseModel):
     ids: List[int]

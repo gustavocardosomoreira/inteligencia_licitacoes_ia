@@ -640,6 +640,19 @@ def validate_agy_storage_configuration() -> str:
     return str(root)
 
 
+def check_agy_storage_readiness() -> str:
+    """Check AGY storage without mutating it, for recurring health probes."""
+    root = _configured_sdk_storage_root()
+    try:
+        if not root.is_dir() or not os.access(root, os.W_OK):
+            raise OSError(str(root))
+    except (OSError, ValueError) as exc:
+        raise AgentStorageConfigurationError(
+            "O armazenamento AGY não está disponível para gravação."
+        ) from exc
+    return str(root)
+
+
 def default_agent_skills_path() -> str:
     """Return the repository-owned micro-skill directory for AGY agents."""
     return str((Path(__file__).resolve().parents[1] / "skills").resolve())

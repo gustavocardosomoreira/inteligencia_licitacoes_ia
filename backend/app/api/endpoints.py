@@ -15,6 +15,7 @@ from app.db.models import (
 )
 from app.domain.models import (
     AGYProviderProbeRequest,
+    LLMProviderPublicSchema,
     LLMProviderSchema,
     LLMProviderOrderSchema,
     LLMToggleSchema,
@@ -78,7 +79,7 @@ def disparar_backup(background_tasks: BackgroundTasks):
 # LLM Providers Config Endpoints
 # ==========================================
 
-@router.get("/config/llm", response_model=List[LLMProviderSchema])
+@router.get("/config/llm", response_model=List[LLMProviderPublicSchema])
 def listar_provedores_llm(db: Session = Depends(get_db)):
     """
     Retorna a lista de provedores de LLM cadastrados, ordenados por prioridade.
@@ -134,7 +135,7 @@ async def testar_compatibilidade_agy(
             detail=f"Falha ao executar probe AGY: {sanitize_probe_error(exc)}",
         ) from exc
 
-@router.post("/config/llm", response_model=LLMProviderSchema)
+@router.post("/config/llm", response_model=LLMProviderPublicSchema)
 def criar_provedor_llm(provider: LLMProviderSchema, db: Session = Depends(get_db)):
     """
     Cadastra um novo provedor de LLM.
@@ -177,7 +178,7 @@ def reordenar_provedores_llm(order: LLMProviderOrderSchema, db: Session = Depend
     db.commit()
     return {"message": "Ordenação atualizada com sucesso"}
 
-@router.put("/config/llm/{provider_id}", response_model=LLMProviderSchema)
+@router.put("/config/llm/{provider_id}", response_model=LLMProviderPublicSchema)
 def atualizar_provedor_llm(provider_id: int, provider: LLMProviderSchema, db: Session = Depends(get_db)):
     """
     Atualiza as configurações de um provedor de LLM existente.
@@ -188,7 +189,8 @@ def atualizar_provedor_llm(provider_id: int, provider: LLMProviderSchema, db: Se
 
     db_provider.name = provider.name
     db_provider.model = provider.model
-    db_provider.api_key = provider.api_key
+    if provider.api_key and provider.api_key.strip():
+        db_provider.api_key = provider.api_key
     db_provider.api_base = provider.api_base
     db_provider.input_token_limit = provider.input_token_limit
     db_provider.output_token_limit = provider.output_token_limit
@@ -209,7 +211,7 @@ def atualizar_provedor_llm(provider_id: int, provider: LLMProviderSchema, db: Se
     return db_provider
 
 
-@router.patch("/config/llm/{provider_id}/toggle", response_model=LLMProviderSchema)
+@router.patch("/config/llm/{provider_id}/toggle", response_model=LLMProviderPublicSchema)
 def toggle_provedor_llm(provider_id: int, payload: LLMToggleSchema, db: Session = Depends(get_db)):
     """
     Alterna rapidamente o status enabled (ativo/inativo) de um provedor LLM.

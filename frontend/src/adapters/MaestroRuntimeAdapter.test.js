@@ -1601,6 +1601,93 @@ describe('MaestroRuntimeAdapter - durable active-turn steering (#149)', () => {
     expect(thread.messages.filter((message) => message.role === 'assistant')).toHaveLength(0);
   });
 
+  it('routes steering during the pre-SSE turn-id window without opening a competing root', async () => {
+    let releaseRootRead;
+    const rootRead = new Promise((resolve) => { releaseRootRead = resolve; });
+    let activityReads = 0;
+    let streamPosts = 0;
+
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-steering' },
+      conversationsLoadedForWorkspace: 'ws-steering',
+      showThinking: false,
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+    });
+
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-steering/activity' && !options.method) {
+        activityReads += 1;
+        return {
+          ok: true,
+          json: async () => ({
+            activity: [],
+            turns: activityReads === 1 ? [] : [runningTurn],
+          }),
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-steering/chat/stream' && options.method === 'POST') {
+        streamPosts += 1;
+        if (streamPosts > 1) throw new Error('competing root opened');
+        return {
+          ok: true,
+          status: 200,
+          body: { getReader: () => ({ read: vi.fn(() => rootRead) }) },
+        };
+      }
+      if (url === `http://test-api/workspace/ws-steering/turns/${runningTurn.id}/steering`
+        && options.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'steering-pre-sse-149',
+            turn_id: runningTurn.id,
+            sequence: 1,
+            status: 'pending',
+            delivery_mode: 'queued',
+          }),
+        };
+      }
+      if (url.endsWith('/chat') && options.method === 'PUT') return { ok: true };
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result, unmount } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-steering',
+      apiBase: 'http://test-api',
+    }));
+
+    let rootSend;
+    try {
+      await waitFor(() => expect(activityReads).toBe(1));
+      act(() => { rootSend = result.current.onNewMessage('Pesquise os preços.'); });
+      await waitFor(() => expect(streamPosts).toBe(1));
+
+      await act(async () => {
+        await result.current.onNewMessage('Priorize prazo de entrega.');
+      });
+
+      expect(global.fetch.mock.calls.some(([url, options = {}]) => (
+        String(url).endsWith(`/turns/${runningTurn.id}/steering`) && options.method === 'POST'
+      ))).toBe(true);
+      expect(streamPosts).toBe(1);
+    } finally {
+      releaseRootRead({ done: true, value: undefined });
+      await act(async () => { await rootSend; });
+      unmount();
+    }
+  });
+
   it('promotes late steering into a normal successor stream with the same user identity', async () => {
     const terminalChunk = new TextEncoder().encode(
       'event: message\r\ndata: {"turn_id":"turn-successor-149","text":"Resposta sucessora.","complete":true}\r\n\r\n'

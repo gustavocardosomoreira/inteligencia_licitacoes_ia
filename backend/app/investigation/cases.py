@@ -58,6 +58,7 @@ from .models import (
     WideCoverageDisposition,
     WideCoverageProgressEntry,
 )
+from .checkpoint_safety import safe_checkpoint_mission, safe_checkpoint_state_payload
 from .persistence import (
     InvestigationCandidateLink,
     InvestigationCheckpointRow,
@@ -1105,8 +1106,8 @@ class InvestigationCases:
         reason = self._clean_required(request.reason, "checkpoint reason")[:80]
         payload_json = json.dumps(
             {
-                "mission": investigation.mission,
-                "state": asdict(request.state),
+                "mission": safe_checkpoint_mission(investigation.mission),
+                "state": safe_checkpoint_state_payload(request.state),
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -2001,7 +2002,7 @@ class InvestigationCases:
     @staticmethod
     def _checkpoint_view(row: InvestigationCheckpointRow) -> InvestigationCheckpointView:
         payload = json.loads(row.payload_json)
-        state_payload = dict(payload["state"])
+        state_payload = safe_checkpoint_state_payload(payload.get("state"))
         tuple_fields = (
             "current_candidate_ids",
             "scope_changes",

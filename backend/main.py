@@ -14,7 +14,11 @@ from app.api.e2e_endpoints import router as e2e_router
 from app.db.session import engine, inicializar_banco
 from app.core.config import settings
 from app.services.scheduler import scheduler
-from app.services.maestro_agent import validate_agy_storage_configuration
+from app.services.maestro_agent import (
+    AgentStorageConfigurationError,
+    check_agy_storage_readiness,
+    validate_agy_storage_configuration,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +69,26 @@ def read_root():
 @app.get("/health")
 def health_check():
     """Health check endpoint for Railway liveness/readiness probes."""
+    deploy_sha = (
+        os.environ.get("APP_COMMIT_SHA")
+        or os.environ.get("RAILWAY_GIT_COMMIT_SHA")
+        or "local"
+    )
+    try:
+        check_agy_storage_readiness()
+    except AgentStorageConfigurationError:
+        logger.exception("AGY storage readiness check failed")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unavailable",
+                "version": app.version,
+                "sha": deploy_sha,
+                "database": "unknown",
+                "agy_storage": "unavailable",
+            },
+        )
+
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
@@ -72,10 +96,22 @@ def health_check():
         logger.exception("Database readiness check failed")
         return JSONResponse(
             status_code=503,
-            content={"status": "unavailable", "version": app.version, "database": "unavailable"},
+            content={
+                "status": "unavailable",
+                "version": app.version,
+                "sha": deploy_sha,
+                "database": "unavailable",
+                "agy_storage": "ready",
+            },
         )
 
-    return {"status": "ok", "version": app.version, "database": "ready"}
+    return {
+        "status": "ok",
+        "version": app.version,
+        "sha": deploy_sha,
+        "database": "ready",
+        "agy_storage": "ready",
+    }
 
 @app.on_event("shutdown")
 def shutdown_event():

@@ -13,6 +13,7 @@ from app.workspace_core.execution import ExecutionContext, PermitAllAuthorizatio
 from app.workspace_core.read_ports import WorkspaceCoreReadPort, WorkspaceReadPort
 
 from .models import InvestigationLifecycleStatus, TrajectoryContinuationStatus
+from .checkpoint_safety import safe_checkpoint_mission, safe_checkpoint_state_payload
 from .persistence import (
     InvestigationCandidateLink,
     InvestigationCheckpointRow,
@@ -259,7 +260,7 @@ class InvestigationConversationRetention:
                     and finding_ref in admitted_finding_set
                 ):
                     synthesis_claims.append(claim)
-        state = {
+        state = safe_checkpoint_state_payload({
             "current_scope_snapshot_id": scope.id if scope is not None else None,
             "current_candidate_ids": list(candidate_ids),
             "scope_changes": list(self._string_tuple(prior_state.get("scope_changes"))),
@@ -275,7 +276,7 @@ class InvestigationConversationRetention:
             "synthesis_claims": synthesis_claims,
             "next_steps": list(next_steps),
             "limitations": list(limitations),
-        }
+        })
         row = InvestigationCheckpointRow(
             investigation_id=investigation.id,
             workspace_id=investigation.workspace_id,
@@ -283,7 +284,10 @@ class InvestigationConversationRetention:
             schema_version=1,
             reason="conversation_deletion",
             payload_json=json.dumps(
-                {"mission": investigation.mission, "state": state},
+                {
+                    "mission": safe_checkpoint_mission(investigation.mission),
+                    "state": state,
+                },
                 ensure_ascii=False,
                 sort_keys=True,
             ),
@@ -329,10 +333,7 @@ class InvestigationConversationRetention:
             payload = json.loads(checkpoint.payload_json)
         except (TypeError, ValueError):
             return {}
-        state = payload.get("state")
-        if not isinstance(state, dict):
-            return {}
-        return state
+        return safe_checkpoint_state_payload(payload.get("state"))
 
     def _checkpoint_is_sufficient(
         self,
@@ -353,11 +354,9 @@ class InvestigationConversationRetention:
             payload = json.loads(checkpoint.payload_json)
         except (TypeError, ValueError):
             return False
-        if payload.get("mission") != investigation.mission:
+        if payload.get("mission") != safe_checkpoint_mission(investigation.mission):
             return False
-        state = payload.get("state")
-        if not isinstance(state, dict):
-            return False
+        state = safe_checkpoint_state_payload(payload.get("state"))
         if state.get("current_scope_snapshot_id") != (scope.id if scope is not None else None):
             return False
         raw_candidates = state.get("current_candidate_ids") or []

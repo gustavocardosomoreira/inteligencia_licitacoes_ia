@@ -14,9 +14,9 @@ class Settings(BaseSettings):
     # workspace and persists that exact path alongside the conversation ID.
     AGY_STORAGE_DIR: Optional[str] = None
 
-    # Temporary product gate while #94/#95/#97 are reconciled and accepted on
-    # Railway DEV. Keep the normal Maestro chat available while deep document
-    # analysis is explicitly out of scope for the current Wave 2 acceptance.
+    # Operational feature gate for adaptive Investigation/deep-analysis child
+    # trajectories. The #94 architecture is implemented; environments may keep
+    # the capability disabled until their runtime/cutover acceptance is complete.
     DEEP_ANALYSIS_ENABLED: bool = False
     
     # Origens de CORS permitidas (separadas por vírgula)
