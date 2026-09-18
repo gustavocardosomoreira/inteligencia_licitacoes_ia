@@ -1,328 +1,388 @@
-# Plano E2E — Railway Dev / Wave 2
+# Plano E2E canônico — Investigation / Deep Analysis e Railway DEV
 
-## Objetivo
+`status`: `CANÔNICO — MATRIZ PRÉ-GATE DA #97`
 
-Converter os 14 testes manuais do chat Maestro em uma suíte E2E repetível
-contra o app publicado em:
+`versão`: `2026-09-17`
 
-`https://frontend-dev-5151.up.railway.app/`
+`escopo`: [#94](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/94),
+[#147](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/147),
+[#152](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/152),
+[#148](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/148),
+[#149](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/149),
+[#153](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/153),
+[#150](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/150),
+[#151](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/151) e
+gate [#97](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/97)
 
-A suíte deve detectar as regressões já observadas — eco da mensagem do usuário,
-resposta repetida, pills agregados e perda de atividade após reload — e impedir
-que voltem a ser declaradas resolvidas apenas por testes unitários insuficientes.
+Este documento substitui, no mesmo arquivo, o plano histórico de 14 casos. Ele é a
+lista executável e versionada que deve ser revisada antes de qualquer nova execução
+contra Railway DEV. Não autoriza deploy, alteração de configuração, reset de dados,
+execução remota ou mudança de produto.
 
-## Estado atual confirmado
+## 1. Autoridade e referências
 
-- O ambiente Railway dev abre corretamente, mas inicia sem workspaces.
-- O repositório usa Vitest, mas ainda não possui Playwright, Cypress ou outra
-  infraestrutura E2E.
-- Testes manuais atualmente vermelhos: 2, 3, 4, 7 e 9.
-- Testes manuais atualmente verdes: 1, 5, 6 e 8.
-- Testes 10–14 ainda precisam de validação conclusiva.
+Esta matriz aplica, sem redefinir, os contratos de:
 
-## Seams públicos propostos
+- [`deep_analysis_investigation.md`](../architecture/deep_analysis_investigation.md),
+  especificação-pai da #94;
+- [`deep_analysis_investigation_engineering_spec.md`](../architecture/deep_analysis_investigation_engineering_spec.md),
+  contrato de engenharia e matriz de evals;
+- [`deep_analysis_investigation_e2e_scenarios.md`](../architecture/deep_analysis_investigation_e2e_scenarios.md),
+  narrativas canônicas de aceitação de produto;
+- [ADR-006](../adr/ADR-006-subagent-architecture.md), sobre trajetórias filhas
+  adaptativas;
+- [ADR-016](../adr/ADR-016-workspace-first-adaptive-maestro-interaction.md), sobre
+  interação Workspace-first, atividade segura e steering;
+- [`wave2-final-handoff.md`](../handoffs/wave2-final-handoff.md), handoff corrente;
+- [`INSTALL.md`](INSTALL.md), contrato operacional Railway/AGY;
+- [`frontend/e2e/README.md`](../../frontend/e2e/README.md), operação da suíte atual;
+- [`frontend/e2e/railway-wave2.spec.js`](../../frontend/e2e/railway-wave2.spec.js),
+  os 19 casos Railway existentes.
 
-Antes de implementar, confirmar estes três seams. Os testes não devem acessar
-funções privadas nem consultar tabelas diretamente.
+Em conflito, vale a ordem de autoridade definida no handoff. O teste não pode
+congelar uma topologia, ferramenta ou layout que a especificação deixou adaptativo.
 
-1. **UI do navegador:** DOM visível, ARIA e `data-testid` do app publicado.
-2. **API pública:** endpoints HTTP/SSE usados pelo próprio frontend, incluindo
-   histórico, conversas, activity, cancelamento e checkpoint.
-3. **Identidade do deploy:** endpoint de saúde/versão que exponha o SHA
-   publicado, para não executar E2E contra um deploy antigo.
+## 2. Resposta de gate: o que testar antes de exigir pai/filho
 
-Persistência será verificada recarregando/trocando conversas e consultando a
-mesma API pública usada pelo frontend, nunca o banco diretamente.
+**Sim: antes de procurar uma relação pai/filho, deve-se testar a própria Deep
+Analysis pelos seus contratos públicos observáveis.** Uma execução live não deve
+falhar porque o Maestro resolveu a pergunta diretamente, escolheu outra ferramenta,
+não abriu filho ou não usou o layout imaginado pelo teste.
 
-## Estratégia em duas camadas
+Em toda Deep Analysis live são obrigatórios:
 
-### 1. Contract E2E determinístico — obrigatório em cada deploy dev
+1. conclusão finita dentro do timeout, sem loop ou repetição sem progresso;
+2. uma única síntese terminal do Maestro para o turno raiz;
+3. questão/escopo inteligíveis, fontes/proveniência para afirmações materiais e
+   limitações ou lacunas explícitas;
+4. persistência da resposta e do estado terminal após reload;
+5. atividade pública apenas quando permitida, sempre redigida e atribuída por IDs da
+   aplicação;
+6. quando houver launch de filho, atribuição pai/filho verificada, estado somente
+   leitura e ausência de IDs/payloads privados.
 
-Executa navegador, frontend, backend, PostgreSQL, SSE e persistência reais.
-Somente o limite externo do agente é roteirizado. Um `E2E Agent` deve emitir
-cenários públicos previsíveis, habilitado exclusivamente quando:
+Não são obrigatórios em live: uma tool específica, `ler_documento`, um número de
+tool calls, a existência ou quantidade de filhos, fan-out, retomada física de um
+filho, reasoning visível, quantidade de pills ou uma composição visual específica.
+Essas ramificações devem ser forçadas na camada determinística.
 
-- `E2E_TEST_MODE=true` no ambiente dev;
-- a requisição apresenta um token E2E secreto;
-- o ambiente não é produção.
+Há dois tipos obrigatórios de Deep Analysis na matriz:
 
-O agente roteirizado não deve ser escolhido por texto mágico enviado pelo
-usuário em produção. A seleção acontece por contexto E2E autenticado no limite
-do agente. Ele precisa suportar estes cenários:
+- **pergunta limitada:** pode terminar diretamente no Maestro, sem child; o contrato
+  determinístico deve provar explicitamente essa alternativa e o live deve aceitá-la;
+- **pergunta realmente multidocumento:** pode gerar child ou fan-out; o contrato
+  determinístico deve forçar launch, vínculo, síntese e persistência. No live, child
+  e fan-out são observados e validados quando ocorrerem, nunca presumidos.
 
-- resposta curta única;
-- deltas de texto lentos;
-- pensamento longo cancelável;
-- resposta final cancelável;
-- ferramentas com payload contendo um sentinel secreto;
-- checkpoint com três opções e continuação no mesmo turno;
-- trajetória pai/filho confirmada e trajetória não confirmada;
-- resposta sem atividade exibível;
-- turno longo para conflito 409;
-- sequência defeituosa de snapshots/steps repetidos usada para reproduzir a
-  regressão do `oi`.
+## 3. Classificação e regra de aprovação
 
-### 2. Live AGY smoke — noturno ou manual antes de release
+| Classificação | Uso | Regra |
+| --- | --- | --- |
+| **Determinístico** | Backend/contract e adapter/UI com fixtures roteirizadas | Hard gate: todos os asserts devem passar; não há tolerância por escolha da LLM. |
+| **Live probe** | Railway DEV com AGY/provider/configuração reais | Contratos públicos e invariantes de segurança são hard gate. Uma ramificação adaptativa não escolhida é registrada como `NÃO EXERCITADA`, não como falha nem como sucesso daquela capacidade. |
+| **Ambos** | Mesmo comportamento provado deterministicamente e observado live | O determinístico prova a ramificação exata; o live prova integração e segurança sem congelar a trajetória. |
 
-Usa o AGY real e não deve bloquear todo push por variação do modelo. Cobre:
+Estados válidos por cenário: `PASSOU`, `FALHOU`, `NÃO EXERCITADO` (somente
+condição adaptativa) ou `ABORTADO NO PREFLIGHT`. `SKIP` genérico não é aceito.
 
-- uma mensagem simples;
-- uma ferramenta real com projeção segura;
-- um checkpoint real;
-- uma análise profunda real com resultado final e limite de repetição de
-  `ler_documento`.
+### Obrigatório versus adaptativo no live
 
-Falhas live geram artefato e alerta; após confirmação de reprodutibilidade,
-viram casos determinísticos na camada contract.
+| Sempre obrigatório | Dependente da trajetória adaptativa |
+| --- | --- |
+| uma mensagem user durável por envio aceito e uma síntese assistant terminal por turno concluído | reasoning visível e existência/quantidade de pills |
+| término finito, ausência de eco/duplicação/loop e estado terminal coerente | nome, quantidade e ordem concreta das ferramentas escolhidas pela LLM |
+| persistência/reload, isolamento de conversa/workspace e timer terminal congelado quando houver atividade | criação, quantidade, papel ou modelo de filhos |
+| segurança/redaction no DOM, SSE, histórico, activity, checkpoint, artifact e inspeção | fan-out, batch interno ou retomada física de trajetória |
+| provenance/fontes/limitações para claims materiais e uma única síntese do Maestro | layout exato de painel, posição visual e sequência Thinking/Tool |
+| atribuição verificada de qualquer child efetivamente lançado | existência de child em uma Deep Analysis multidocumento live |
+| HITL, cancelamento, conflito e steering coerentes quando a respectiva interação foi alcançada | redação literal da LLM além de marcadores necessários ao oráculo semântico |
 
-## Infraestrutura proposta
+## 4. Fixtures, headers e artefatos
 
-Adicionar ao frontend:
+### 4.1 Fixtures determinísticas
+
+| Fixture | Conteúdo mínimo | Headers |
+| --- | --- | --- |
+| `F-CONTRACT-BASIC` | Workspace descartável criado por `/api/e2e/workspaces`, duas conversas e cenários de mensagem/activity/cancel/HITL/conflito | `X-E2E-Token: <secret>` e `X-E2E-Scenario: <scenario>` |
+| `F-CONTRACT-INV-LIMITED` | Candidate/Dossier estável com uma pergunta respondível por estado admitido ou uma leitura limitada | headers E2E; cenário que **proíbe launch** e emite síntese/proveniência determinísticas |
+| `F-CONTRACT-INV-MULTIDOC` | candidato com ao menos dois documentos conhecidos, claims/fontes verificáveis, sentinel privado e Investigation vinculada | headers E2E; cenário que **força launch** e tool call/result conhecidos |
+| `F-CONTRACT-WIDE` | população sintética de cerca de 200 candidatos, casos claros/ambíguos/contraditórios e delta posterior com duplicatas | headers E2E; cenários batch, selective fan-out, growth e duplicate-only |
+| `F-CONTRACT-RETENTION` | Investigation aberta, trajetória ligada à conversa, checkpoint opcional e estado canônico suficiente para fallback | headers E2E; sem model/network call na transação de delete |
+
+As fixtures acima descrevem o estado exigido pela matriz; sua implementação não faz
+parte desta edição documental. A seleção por texto mágico de usuário é proibida. O
+agente roteirizado só pode ser ativado por `E2E_TEST_MODE=true`, token válido e
+ambiente não produtivo.
+
+### 4.2 Fixture live
+
+`F-LIVE-DEV` é um Workspace Railway DEV descartável cujo texto contém `[E2E]` (ou
+`E2E_WORKSPACE_MARKER`) e que pertence integralmente à execução. Deve conter:
+
+- uma conversa criada pelo fixture e uma segunda conversa para isolamento;
+- ao menos um candidato/documento conhecido para as perguntas limitadas;
+- ao menos um candidato com mais de um documento relevante para o probe
+  multidocumento;
+- IDs exatos dos recursos criados, usados no cleanup; nenhum recurso preexistente é
+  apagado, truncado ou reconfigurado.
+
+Live real **não envia** `X-E2E-Token` nem `X-E2E-Scenario`. Os headers E2E provam a
+camada contract, não a integração real do AGY.
+
+### 4.3 Evidência mínima por execução
+
+- relatório Playwright/JUnit com ID do cenário, classificação e resultado;
+- SHA esperado e observado, payloads de `/health` e preflight;
+- trace, screenshot, vídeo e console em falha;
+- transcrição SSE e respostas HTTP relevantes, já redigidas;
+- snapshots JSON de histórico, activity, Investigation/trajectory/artifact usados nos
+  asserts;
+- para live adaptativo, registro explícito de quais branches ocorreram: reasoning,
+  tool, HITL, child, fan-out, steering e artifact.
+
+Segredos, credenciais, argumentos/resultados brutos de tools, payloads do provider,
+assinaturas, IDs privados e hidden Chain-of-Thought nunca entram nos artefatos.
+
+## 5. Preflight e liveness da matriz Railway live
+
+O preflight é um único cenário (`L-00`) e roda antes de qualquer mutação. Se falhar,
+**abortar toda a matriz live** com estado `ABORTADO NO PREFLIGHT`; não produzir 19 ou
+mais falsos negativos em cascata.
+
+Ordem do preflight:
+
+1. validar que o destino declarado é Railway `dev`, nunca production, e que
+   `E2E_BASE_URL`, URL de backend/health, `E2E_WORKSPACE_ID`, marcador e SHA esperado
+   foram fornecidos;
+2. `GET <backend>/health`: exigir HTTP 200, JSON, `status: "ok"`,
+   `database: "ready"`, `agy_storage: "ready"` e `sha` igual ao commit esperado;
+3. `GET <frontend>/api/config/llm`: exigir 2xx e JSON, não HTML/502/503;
+4. `GET /api/workspace/{id}`: exigir 2xx, o marcador E2E e o Workspace esperado;
+5. listar conversas e ler chat/activity de uma conversa de probe sem erro;
+6. criar e apagar somente uma conversa efêmera de preflight para provar escrita
+   pública e cleanup exato; se o delete falhar, parar antes da suíte;
+7. abrir o frontend, entrar no Workspace e confirmar shell/composer utilizáveis sem
+   erro de página.
+
+Falha de DNS, timeout de bootstrap, 502/503, health não ready, SHA divergente,
+workspace ausente, proxy retornando HTML ou API/config indisponível é falha ambiental
+de preflight. Nenhum cenário funcional começa e nenhuma correção de produto é
+inferida desse resultado.
+
+Durante a execução, três falhas consecutivas de liveness em endpoints básicos ou uma
+mudança de SHA abortam o restante da matriz como ambiente perdido. Uma falha isolada
+do cenário continua sendo falha funcional e preserva seu primeiro trace; retries não
+podem mascarar regressões determinísticas.
+
+## 6. Matriz backend/contract determinística
+
+| ID / cenário | Camada | Fixture / headers | Pré-condições | Passos | Oráculo / asserts | Evidência | Classificação |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `B-01` Limite E2E autenticado | Backend/API | `F-CONTRACT-BASIC`; headers ausentes, inválidos e válidos | ambiente local/dev; produção simulada separadamente | chamar identity, setup e chat roteirizado | 403 sem token/modo ou em production; 2xx com token válido; cenário não é selecionável por texto do usuário | respostas HTTP e logs redigidos | Determinístico |
+| `B-02` Mensagem/SSE idempotente | Backend/runtime | `F-CONTRACT-BASIC`; cenário `simple` e chave idempotente fixa | conversa vazia | enviar uma vez, repetir transporte, ler histórico | uma user + uma assistant duráveis; sem eco, snapshot duplicado ou segunda resposta; mesmo `turn_id` | SSE, chat JSON e activity | Ambos |
+| `B-03` Reasoning público seguro | Backend/runtime | cenário com reasoning visível e sentinel privado | modo detalhado e modo conciso | streamar reasoning, concluir e hidratar | reasoning nunca vira message; só resumo permitido persiste; modo conciso não expõe texto; nenhum payload/CoT privado | SSE/activity/checkpoint serializados | Ambos |
+| `B-04` Tool call/result distintos | Backend/runtime | cenário com duas chamadas reais da mesma tool e sentinels | turno ativo | emitir call/result A e call/result B | duas atividades ordenadas e IDs de aplicação distintos; cada result fecha a chamada correta; sem colapso, args/result bruto ou IDs privados | activity antes/depois de reload | Ambos |
+| `B-05` HITL, continuação e replay | Backend/turn control | cenário pergunta A → tool → pergunta B; replay exato de A | handle ativo | responder A, executar tool, responder B e repetir A | mesmo turno; dois checkpoints apenas para A/B; replay exato reutiliza resposta; até três opções; sem 409/segundo lease | projection do turno e checkpoints | Ambos |
+| `B-06` Cancelamento terminal | Backend/turn control | cenários reasoning-wait e streamed-response | turno cancelável | cancelar antes e durante resposta; injetar evento tardio | `stopped`; texto/activity congelados; evento tardio rejeitado; sem assistant vazio; Investigation permanece aberta | turn/activity/chat JSON | Ambos |
+| `B-07` Leases e concorrência | Backend/API | duas conversas e dois workspaces | um root ativo | tentar segundo root na mesma conversa e executar root em conversa/workspace diferente | 409 seguro só na mesma conversa; primeiro stream preservado; outros contextos independentes | respostas, leases e projections | Ambos |
+| `B-08` Investigation idempotente e scoped | Módulo/API | `F-CONTRACT-INV-LIMITED` | revisão referencial ativa | iniciar via chat, `@candidate` e ação com mesma chave; consultar em outro workspace | uma Investigation/mensagem; zero/um/muitos candidates permitidos; revisão imutável; cross-workspace negado | Investigation JSON e contagem persistida | Determinístico |
+| `B-09` Deep Analysis limitada sem child | Runtime/contract | `F-CONTRACT-INV-LIMITED`; cenário sem launch | pergunta resolvível diretamente | executar pela conversa normal | nenhum child; término finito; uma síntese; provenance/limitações; sem deep stream paralelo | SSE, turns, artifact/checkpoint | Ambos |
+| `B-10` Deep Analysis multidocumento com child forçado | Runtime/contract | `F-CONTRACT-INV-MULTIDOC`; cenário launch explícito | dois documentos/claims conhecidos | forçar launch, reads, child report e síntese | child ligado uma vez; tools delimitadas; uma síntese do Maestro; resultado não é promovido sem admission; reload preserva | turns/activity/artifact/histórico | Determinístico |
+| `B-11` Atribuição provider → aplicação | Runtime/security | launch aceito presente e omitido do step stream; SDK ID não verificado | AGY contract simulado | processar as três variantes | launch explícito vira child verified; launch omitido materializa um child sintético; ID sem relação fica no pai/unverified; nunca inferir tool por thought | public events e DB projection | Ambos |
+| `B-12` Resume e successor honesto | Investigation/runtime | trajetória resumível, não resumível e storage perdido | checkpoint e Focus Packet conhecidos | preparar continuação nas três condições | resume só quando adapter prova; demais criam successor ligado e seeded; UI metadata não finge mesmo agente físico | trajectory plan/checkpoint/lineage | Determinístico |
+| `B-13` Retenção na exclusão | Investigation/conversation | `F-CONTRACT-RETENTION` | conversa inativa; variante com lease e falha de preflight | excluir e depois retomar em nova conversa | Investigation/scope/checkpoint/evidência sobrevivem; fallback sem rede/modelo; falha aborta atomicamente; lease ativo rejeita; successor posterior é honesto | transação, storage refs e projection | Determinístico |
+| `B-14` Steering ordenado | Runtime/API | turno com boundary de tool, child e HITL | composer envia enquanto root ativo | enviar duas orientações, recarregar e enviar uma tardia | sem segundo lease; ordem/idempotência preservadas; applied na boundary segura; late vira successor normal; resposta final separada; HITL continua distinto | steering/activity/chat JSON | Ambos |
+| `B-15` Batch antes de fan-out | Investigation/wide | `F-CONTRACT-WIDE` | ~200 candidatos com ambiguidade controlada | planejar, cobrir batch, declarar razões e lançar filhos seletivos | batch ocorre antes; fan-out bounded; um child por candidato não é default; cada deepening consome razão; uma síntese com unresolved/contradictions | plano, razões, trajectories e artifact | Determinístico |
+| `B-16` Crescimento incremental | Investigation/scope | `F-CONTRACT-WIDE` com delta e duplicatas | síntese histórica já vinculada a snapshot | ingerir nova página/query e recompor | dedup canônico; duplicate-only não cria snapshot; mesma revisão; novo snapshot só na Investigation atribuída; novos avaliados primeiro; histórico reproduzível | snapshots, memberships e artifacts | Determinístico |
+| `B-17` Artifact, provenance e admission | Investigation/evidence | fontes/quotes válidas, ausentes, misattributed e Benchmarking pré-#100 | syntheses controladas | projetar artifacts e tentar admissions | claim válido aponta todas as fontes; unsupported/misattributed/fabricated locator falha duro; limitações/open questions presentes; Benchmarking não inventa Finding | artifact JSON e erros de eval | Ambos |
+| `B-18` Retry/idempotência de efeito | Runtime/capability | replay de model/tool e chave de admission fixa | primeira operação concluída | repetir stream/decisão/tool/admission | chamadas não idempotentes concluídas não são repetidas; evidence/finding não duplica; dois calls deliberadamente distintos continuam dois | contagens e IDs canônicos | Determinístico |
+| `B-19` Privacidade total | Security projection | sentinels em provider, tool, checkpoint, steering e trajectory | todas as projeções disponíveis | serializar live, persistido, artifact e inspeção | nenhum segredo, raw args/result, private IDs, assinatura, transcript ou hidden CoT; termos comuns como “secretaria” continuam legíveis | busca de sentinels nos payloads | Ambos |
+| `B-20` Estado terminal e timer source | Backend/activity | turnos complete/stopped/failed | timestamps controlados | finalizar e reconsultar | `ended_at` terminal imutável; novo turno não reabre anterior; elapsed deriva de start/end estáveis | projection antes/depois | Determinístico |
+
+Cobertura existente de referência: [`test_investigation_cases_147.py`](../../backend/tests/test_investigation_cases_147.py),
+[`test_focused_investigation_148.py`](../../backend/tests/test_focused_investigation_148.py),
+[`test_active_turn_steering_149.py`](../../backend/tests/test_active_turn_steering_149.py),
+[`test_investigation_projection_150.py`](../../backend/tests/test_investigation_projection_150.py),
+[`test_investigation_product_evals_151.py`](../../backend/tests/test_investigation_product_evals_151.py),
+[`test_conversation_retention_152.py`](../../backend/tests/test_conversation_retention_152.py),
+[`test_wide_investigation_153.py`](../../backend/tests/test_wide_investigation_153.py),
+[`test_railway_agy_runtime.py`](../../backend/tests/test_railway_agy_runtime.py),
+[`test_turn_control.py`](../../backend/tests/test_turn_control.py),
+[`test_turn_activity.py`](../../backend/tests/test_turn_activity.py) e
+[`test_workspace_trajectories.py`](../../backend/tests/test_workspace_trajectories.py).
+
+## 7. Matriz adapter/UI determinística
+
+| ID / cenário | Camada | Fixture / headers | Pré-condições | Passos | Oráculo / asserts | Evidência | Classificação |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `U-01` Mensagens sem eco/duplicação | Browser + adapter | `F-CONTRACT-BASIC`; `simple` | conversa vazia | enviar, concluir, reload | uma user/assistant, mesmo conteúdo e `turn_id`; welcome excluído do oráculo | DOM, chat e trace | Ambos |
+| `U-02` Pills por turno | Browser + adapter | activity A/B/C e turno sem activity | quatro turnos | expandir, reload e alternar conversa | pill somente no turno com activity; sem pill global/herdado/vazio; IDs e grupos isolados; reasoning pode estar ausente | DOM e activity | Ambos |
+| `U-03` Tool calls/results na UI | Browser + adapter | duas tools iguais, payloads privados | activity disponível | expandir pill/inspeção antes/depois de reload | duas entradas canônicas em ordem; nomes/status seguros; nenhum payload/ID privado | DOM, activity e screenshot | Ambos |
+| `U-04` Isolamento e seleção durável | Browser + adapter | duas conversas e dois workspaces | conteúdo mutuamente exclusivo | trocar, hard reload e retornar | conversa selecionada restaurada; nenhum vazamento cruzado de messages/pills/turns | DOM e requests | Ambos |
+| `U-05` Cancelamento e freeze | Browser + adapter | reasoning-wait e streamed-response | stop visível | cancelar, aguardar, reload | status `Stopped`; texto/timer/activity congelados; sem bolha assistant vazia; retry posterior funciona | vídeo, DOM e projection | Ambos |
+| `U-06` HITL e replay | Browser + adapter | A → tool → B e replay A | modal disponível | responder e recarregar | um turno; modal fecha; replay não reabre; pergunta/escolha/activity persistem; máximo três opções | DOM e projection | Ambos |
+| `U-07` Concorrência e steering distintos | Browser + adapter | duas páginas + endpoint steering | root ativo | segundo root pela outra página; orientação pelo composer dono | segundo root recebe 409 seguro; steering não recebe 409 nem abre stream/lease; primeiro stream íntegro | requests, DOM e activity | Ambos |
+| `U-08` Turno sem activity | Browser + adapter | cenário `no_activity` | conversa vazia | concluir e reload | resposta visível; nenhum pill vazio/herdado; se o provider em live emitir activity real, aplica-se `U-02`, não este assert exato | DOM | Determinístico |
+| `U-09` Timer terminal | Browser + adapter | turno com activity e relógio controlado | turno concluído/stopped | capturar label, esperar, reload e iniciar novo turno | label não cresce; reload mantém; novo turno não reanima o anterior | DOM e timestamps | Ambos |
+| `U-10` Deep Analysis limitada | Browser + adapter | `F-CONTRACT-INV-LIMITED` | ação/chat apontam para Maestro | executar sem child | uma síntese com fontes/limitações; conversa não troca; ausência de child é válida; persistência após reload | DOM, artifact e history | Ambos |
+| `U-11` Child forçado e inspeção | Browser + adapter | `F-CONTRACT-INV-MULTIDOC` | launch determinístico | executar, abrir Inspecionar e voltar | vínculo verified, painel read-only, status/questão/candidato/fontes; composer continua dirigido ao Maestro; sem IDs privados | DOM, trajectory projection e trace | Determinístico |
+| `U-12` Artifact e escopo histórico | Browser + adapter | síntese velha + Workspace crescido | dois snapshots | abrir artifact histórico e atualizado | contagens/scope distintos; fontes, claims, limitações/open questions; histórico não parece cobrir novos candidates | DOM e artifact JSON | Determinístico |
+| `U-13` Steering persistente | Browser + adapter | turn longo com boundaries | composer ativo | enviar duas orientações, reload/reconnect | user messages imediatas, estados queued/applied em ordem, uma resposta terminal refletindo foco; nenhuma conversa filha gravável | DOM, requests e activity | Ambos |
+| `U-14` Continuidade após delete | Browser + adapter | Investigation aberta em conversa descartável | checkpoint conhecido | excluir conversa, localizar Investigation e continuar | conversa some; Investigation/artifact permanecem; successor/limitação explícitos; nenhum transcript antigo fingido | UI index, projection e trace | Ambos |
+| `U-15` Wide/growth | Browser + adapter | `F-CONTRACT-WIDE` | snapshot histórico + delta | mostrar recente, abrir sínteses | candidatos deduplicados no browser; lens reversível; cobertura histórica e nova não se misturam; uma síntese reconciliada | DOM e snapshots | Determinístico |
+| `U-16` Segurança e acessibilidade do estado | Browser + adapter | parent/child/HITL/error/cancel | teclado e viewport desktop/mobile | navegar, inspecionar e buscar sentinels | status não depende só de cor; foco/labels operáveis; um principal surface no mobile; nenhuma informação privada | axe/manual trace e DOM | Determinístico |
+
+Asserções do adapter devem reutilizar os contratos exercitados em
+[`MaestroRuntimeAdapter.test.js`](../../frontend/src/adapters/MaestroRuntimeAdapter.test.js)
+e as specs em [`frontend/e2e/specs`](../../frontend/e2e/specs/), sem transformar
+detalhes internos do store em API pública.
+
+## 8. Matriz Railway DEV live
+
+| ID / cenário | Camada | Fixture / headers | Pré-condições | Passos | Oráculo / asserts | Evidência | Classificação |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `L-00` Preflight/liveness | Railway frontend/backend | `F-LIVE-DEV`; sem headers E2E | variáveis e SHA esperados | executar §5 | todos os checks verdes ou abortar matriz sem cenários funcionais | payloads e screenshot | Live probe |
+| `L-01` Bootstrap/hard refresh | Railway browser/API | conversa efêmera | `L-00` passou | abrir, hard reload, reabrir | mesma conversa selecionada, composer utilizável, APIs 2xx, sem erro de página | trace/requests | Ambos |
+| `L-02` Mensagem simples e reload | Railway live AGY | conversa vazia | provider disponível | enviar saudação curta, concluir e reload | uma user + uma assistant, sem eco/bloco duplicado, terminal e persistida | DOM/chat/activity | Ambos |
+| `L-03` Dois turnos e activity condicional | Railway live AGY | duas perguntas, uma potencialmente com tool | `L-02` passou | concluir ambas e expandir activity existente | dois turnos/mensagens isolados; qualquer pill pertence ao próprio turno; zero activity também é válido; nada herdado/vazio | DOM/activity | Ambos |
+| `L-04` Isolamento de conversa | Railway browser/API | duas conversas criadas pelo teste | ambas vazias | enviar marcadores, alternar e reload | conteúdo/turn/activity não cruza; seleção durável | DOM/chat/activity | Ambos |
+| `L-05` Cancelamento durante turno | Railway live AGY | prompt suficientemente longo, sem exigir reasoning/tool | turno fica ativo | cancelar no primeiro estado observável | `Stopped`, stream cessa, sem assistant vazia, texto/activity congelam | vídeo/activity/chat | Ambos |
+| `L-06` Cancelamento após texto e reload | Railway live AGY | resposta longa | deltas visíveis | cancelar após conteúdo, esperar e reload | conteúdo não cresce; terminal stopped persiste; retry novo funciona | DOM antes/depois | Ambos |
+| `L-07` Tool/activity/redaction probe | Railway live AGY | pergunta que pode justificar uma tool real | activity detalhada permitida | executar e observar SSE/DOM/API | conclusão é obrigatória; se tool ocorrer, call/result seguros e ordenados; nenhuma tool específica é exigida; sem tool, branch `NÃO EXERCITADO` | SSE/DOM/activity | Live probe |
+| `L-08` HITL simples | Railway live AGY | prompt que solicita decisão material | handle no mesmo processo | aguardar pergunta, responder e concluir | se HITL ocorrer: até três opções, mesmo turno, modal fecha e persiste; se não ocorrer: branch `NÃO EXERCITADO`, sem inventar falha de produto | DOM/requests/activity | Live probe |
+| `L-09` HITL replay/multi-etapas | Railway live AGY | prompt A → possível tool → B/replay | `L-08` exercitou HITL | conduzir sequência alcançada | checkpoints reais distintos não colapsam; replay idêntico não duplica; uma resposta terminal; ferramenta específica não é requisito live | DOM/activity | Live probe |
+| `L-10` Deep Analysis limitada | Railway live AGY | pergunta factual limitada sobre candidato/documento conhecido | fonte acessível | solicitar análise/checagem limitada | término finito; síntese única; fonte/provenance/limitação; persistência; **zero child é válido**; sem loop | DOM/chat/activity/artifact disponível | Ambos |
+| `L-11` Deep Analysis multidocumento | Railway live AGY | pergunta que realmente exige reconciliar mais de um documento | documentos conhecidos | solicitar investigação ampla e aguardar | término finito, uma síntese Maestro, fontes/limitações/coverage, persistência e ausência de loop; não exigir tool/child/fan-out/layout | DOM/chat/activity/artifact | Ambos |
+| `L-12` Atribuição quando houver launch | Railway live AGY | reutiliza `L-11` ou nova tentativa limitada | launch ocorreu | abrir activity/Inspecionar | todos os children expostos são verified e application-owned; painel read-only; nenhum ID privado; sem launch, `NÃO EXERCITADO` | trajectory projection/DOM | Live probe |
+| `L-13` Root concorrente real | Railway duas páginas | mesma conversa | root A ativo | página B inicia segundo root diretamente | 409 seguro apenas para B; nenhuma fake assistant; A continua; após terminal novo turno funciona | requests e dois traces | Ambos |
+| `L-14` Steering ativo | Railway live AGY | uma página/composer dono | root longo ativo | enviar duas orientações pelo composer | mensagens persistem; sem segundo root/409; queued/applied em ordem ou promovidas honestamente; resposta final separada | DOM/steering/activity | Ambos |
+| `L-15` Independência entre conversas | Railway live AGY | conversa A ativa/HITL se ocorrer e B livre | duas páginas | executar B enquanto A permanece ativa | B conclui com IDs próprios; A não é corrompida; nenhum estado cruza | activity/chat de A/B | Ambos |
+| `L-16` Timer e retry | Railway live AGY | qualquer turno que produza activity pública | turno terminal | capturar timer, aguardar, reload, novo turno | timer congela; reload preserva; novo turno não reabre anterior; se não houver activity, timer branch `NÃO EXERCITADO` | DOM/timestamps | Live probe |
+| `L-17` Artifact/provenance público | Railway live AGY | Deep Analysis que criou Investigation/artifact | `L-10` ou `L-11` concluiu | listar Investigation e abrir artifact | se artifact existir: question/scope/sources/conclusions/limitations coerentes, sem fonte/candidato incorreto nem Finding Benchmarking fictício; se a trajetória não criar artifact, branch `NÃO EXERCITADO` e a resposta continua sujeita ao oráculo público de provenance | endpoints/DOM | Ambos |
+| `L-18` Retenção de conversa | Railway live AGY | conversa descartável vinculada a Investigation aberta | sem lease ativo | apagar somente a conversa do teste e continuar de outra | se houver Investigation: checkpoint/artifact sobrevivem e successor/limitação são honestos; storage loss não é simulado; sem Investigation criada pela trajetória, branch `NÃO EXERCITADO` | API/UI e IDs de cleanup | Ambos |
+| `L-19` Inspeção/responsividade segura | Railway browser | child somente se observado; artifact/candidate disponível | `L-11` concluído | navegar entre browser/chat/inspection/document em desktop/mobile | Candidate Browser continua home; painel child read-only quando presente; composer fala com Maestro; sem vazamento; sem assert de layout pixel-perfect | screenshots/traces | Live probe |
+
+## 9. Mapeamento dos 19 testes Railway atuais
+
+Nenhum arquivo de teste é alterado nesta etapa. Antes do próximo gate, as expectativas
+de [`railway-wave2.spec.js`](../../frontend/e2e/railway-wave2.spec.js) devem ser
+reconciliadas assim:
+
+| Caso atual | Cobertura futura | Decisão antes do gate | Expectativa a preservar ou mudar |
+| --- | --- | --- | --- |
+| 1. carregamento/hard refresh | `L-01` | **MANTER** | acrescentar preflight/SHA como dependência; comportamento funcional permanece. |
+| 2. `oi` sem eco/duplicação | `L-02`, `B-02`, `U-01` | **MANTER** | resposta literal livre; oráculo continua cardinalidade, eco, repetição e persistência. |
+| 3. duas mensagens/pills | `L-03`, `U-02` | **MUDAR EXPECTATIVA** | live não exige um pill por turno; quando houver, deve ser não vazio, exclusivo e ligado ao `turn_id`. Cardinalidade exata fica determinística. |
+| 4. persistência/isolamento | `L-04`, `U-04` | **MUDAR EXPECTATIVA** | manter messages/turns isolados; remover requisito live de exatamente um pill se a LLM não emitir activity. |
+| 5. stop durante pensamento | `L-05`, `B-06`, `U-05` | **MUDAR EXPECTATIVA** | cancelar um turno ativo no primeiro progresso observável; reasoning/pill específico é deterministicamente forçado, não exigido live. |
+| 6. stop durante streaming | `L-06`, `U-05` | **MUDAR EXPECTATIVA** | manter freeze/stopped; remover assert live de zero pills. |
+| 7. stop/pill após reload | `L-05`/`L-06`, `U-05` | **MUDAR EXPECTATIVA** | `Stopped` e freeze são obrigatórios; pill é validado somente se activity pública existiu. |
+| 8. activity/redaction | `L-07`, `B-04`, `B-19`, `U-03` | **MUDAR EXPECTATIVA** | aceitar qualquer tool apropriada; tool ausente é `NÃO EXERCITADO`; qualquer activity emitida continua sujeita a redaction hard gate. |
+| 9. três pills | `L-03`, `U-02` | **MUDAR EXPECTATIVA** | três turnos devem persistir; três pills exatos pertencem ao contract determinístico, não ao live adaptativo. |
+| 10. checkpoint simples | `L-08`, `B-05`, `U-06` | **MUDAR CLASSIFICAÇÃO** | asserts exatos permanecem no contract; live é probe e pode registrar `NÃO EXERCITADO` se a LLM não abrir HITL. |
+| 11. Deep Analysis finita | `B-09`, `B-10`, `U-10`, `U-11`, `L-10`, `L-11` | **SUBSTITUIR E DIVIDIR** | remover `ler_documento > 0`, teto de calls como oráculo genérico e child obrigatório. Criar caso limitado sem child e multidocumento; forçar child apenas no determinístico. |
+| 12. atribuição pai/filho | `B-11`, `U-11`, `L-12` | **MUDAR EXPECTATIVA** | live valida atribuição somente quando launch ocorre; ausência de child não falha. Contract força verified/unverified e launch omitido pelo provider. |
+| 13. sem activity/pill | `U-08`, `L-03` | **MUDAR EXPECTATIVA** | ausência exata de pill fica determinística; live exige apenas ausência de pill vazio/herdado, pois reasoning real pode existir. |
+| 14. concorrência 409 | `B-07`, `U-07`, `L-13` | **MANTER E CLARIFICAR** | deve ser segundo root por outro cliente. Mensagem no composer do root ativo é steering e não deve receber 409. |
+| 15. HITL multi-etapas | `B-05`, `U-06`, `L-09` | **MUDAR CLASSIFICAÇÃO** | sequência exata A → tool → B é determinística; live valida somente a sequência realmente alcançada. |
+| 16. replay HITL | `B-05`, `U-06`, `L-09` | **MUDAR CLASSIFICAÇÃO** | replay exato é hard gate determinístico; live é probe sem promessa de a LLM repetir a chamada. |
+| 17. duas calls iguais | `B-04`, `B-18`, `U-03`, `L-07` | **MUDAR CLASSIFICAÇÃO** | cardinalidade exata de duas calls fica determinística; live não exige obediência topológica literal, mas valida cada call real observada. |
+| 18. conversa B durante A/HITL | `B-07`, `U-07`, `L-15` | **MUDAR CLASSIFICAÇÃO** | independência é hard gate; HITL específico em A é branch live adaptativo e determinístico na camada contract. |
+| 19. timer/retry | `B-20`, `U-09`, `L-16` | **MUDAR EXPECTATIVA** | remover dependência de `listar_candidatos`; usar qualquer activity real. Sem activity, timer é `NÃO EXERCITADO`, mas retry continua obrigatório. |
+
+Cobertura ainda ausente nos 19 atuais e que deve entrar antes do gate completo:
+`L-10` limitado sem child, `L-14` steering, `L-17` artifact/proveniência,
+`L-18` retention e os contratos determinísticos de wide/growth,
+resume/successor, admission e launch omitido.
+
+## 10. Ordem de execução
+
+1. Validar arquivos, links e seleção de casos sem executar ambiente remoto.
+2. Rodar `B-01`–`B-20`; qualquer falha interrompe a promoção ao browser E2E.
+3. Rodar `U-01`–`U-16`; corrigir apenas em tarefa posterior autorizada.
+4. Registrar SHA candidato e confirmar que não há mudança de código/configuração entre
+   as camadas determinísticas e o deploy DEV.
+5. Rodar somente `L-00`. Se falhar, abortar sem mutações funcionais.
+6. Rodar o núcleo live de baixo risco: `L-01`–`L-07`.
+7. Rodar controles: `L-08`, `L-09`, `L-13`–`L-16`.
+8. Rodar Deep Analysis pública: primeiro `L-10`, depois `L-11`; somente então
+   `L-12`, `L-17` e `L-19`.
+9. Rodar `L-18` por último, somente sobre a conversa criada pela execução e após
+   registrar os IDs preservados.
+10. Fazer cleanup por IDs exatos e emitir relatório com `PASSOU`, `FALHOU`,
+    `NÃO EXERCITADO` e `ABORTADO NO PREFLIGHT` separados.
+
+Os cenários wide ~200, provider-storage loss, falha atômica de retention, retries de
+admission e payloads maliciosos não devem ser provocados em Railway DEV. Eles são hard
+gate determinístico.
+
+## 11. Critérios de aprovação
+
+O gate está aprovado somente quando:
+
+- `B-01`–`B-20` e `U-01`–`U-16` passam sem retries mascarando falhas;
+- `L-00` passa no SHA esperado e nenhum cenário live sofre perda posterior de
+  liveness/SHA;
+- todos os contratos live obrigatórios passam: mensagens, término finito, síntese
+  única, persistência, cancelamento, isolamento, conflito verdadeiro, steering,
+  privacidade, provenance/limitações e estado terminal;
+- `L-10` passa aceitando corretamente conclusão direta sem child;
+- `L-11` passa sem exigir tool/child/layout e sem loop;
+- toda tool, reasoning, HITL, child ou fan-out realmente observado respeita ordem,
+  redaction, atribuição e persistência;
+- branches adaptativos não ocorridos aparecem como `NÃO EXERCITADO` e têm cobertura
+  determinística verde correspondente; não são reportados como “live passou”;
+- nenhum claim material sem fonte, misattributed ou com locator inventado é aceito;
+- reload preserva message/turn/activity/checkpoint/steering/artifact conforme seu dono;
+- cleanup remove apenas conversas/workspaces criados pelo teste e preserva todo o
+  restante de Railway DEV.
+
+Falham o gate: loop, resposta vazia concluída, síntese duplicada, eco, activity
+herdada, tool colapsada, checkpoint reaberto, segundo root indevido, steering perdido,
+timer stale, child não verificado exposto, provenance falsa, vazamento privado,
+cross-conversation/workspace contamination ou história reescrita para um scope maior.
+
+## 12. Fora de escopo: spans intercalados da #112
+
+A futura [#112](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/112)
+é dona de separar visual e duravelmente:
 
 ```text
-frontend/
-  playwright.config.ts
-  e2e/
-    fixtures/railway.ts
-    support/api.ts
-    support/assertions.ts
-    specs/
-      01-loading.spec.ts
-      02-message-contract.spec.ts
-      03-turn-activity.spec.ts
-      04-interruption.spec.ts
-      05-checkpoint.spec.ts
-      06-deep-analysis.spec.ts
-      07-concurrency.spec.ts
+Thinking 1 → Tool call 1 → Thinking 2 → Tool call 2 → Thinking 3 → answer
 ```
 
-Scripts sugeridos:
+Esta matriz **não** cria asserts sobre:
 
-```json
-{
-  "test:e2e:contract": "playwright test --grep-invert @live",
-  "test:e2e:live": "playwright test --grep @live"
-}
+- quantidade de blocos Thinking;
+- um bloco de reasoning antes/depois de cada tool;
+- expansão independente de cada reasoning span;
+- schema, ID, sequence, persistência ou merge de spans;
+- ordem pixel/DOM exata entre Thinking e tool cards.
+
+O escopo atual exige apenas que tools reais distintas permaneçam distintas e
+ordenadas, que reasoning público permitido não vire mensagem nem vaze conteúdo
+privado, que pills pertençam ao turno correto e que reload preserve a projeção segura
+que existe hoje. Providers sem reasoning visível não geram transcript sintético.
+
+## 13. Comandos de referência — não executados por esta edição
+
+Contract local:
+
+```powershell
+cd frontend
+npm run test:e2e:contract
 ```
 
-O fixture cria um workspace com nome único por execução, cria duas conversas,
-seleciona uma conversa e guarda somente IDs pertencentes ao próprio teste. O
-teardown remove apenas esses recursos, usando a API pública e identificadores
-exatos. Em caso de falha, preservar recursos até os artefatos serem coletados.
+Railway live, somente após autorização operacional e `L-00`:
 
-## Seletores estáveis necessários
-
-Adicionar atributos semânticos onde ainda não existem:
-
-```text
-data-testid="chat-window"
-data-testid="chat-input"
-data-testid="chat-send"
-data-testid="chat-stop"
-data-testid="chat-message"
-data-message-role="user|assistant"
-data-message-id="..."
-data-turn-id="..."
-data-testid="reasoning-pill"
-data-testid="activity-item"
-data-activity-type="..."
-data-testid="conversation-switcher"
-data-testid="checkpoint-option"
-data-testid="subagent-trajectory"
-data-attribution="verified|unverified"
-data-testid="chat-safe-error"
+```powershell
+cd frontend
+$env:E2E_BASE_URL='https://frontend-dev-5151.up.railway.app/'
+$env:E2E_WORKSPACE_ID='<workspace-descartável-com-marcador-E2E>'
+$env:E2E_ALLOW_WORKSPACE_MUTATION='1'
+$env:E2E_EXPECTED_SHA='<sha-do-deploy>'
+npm run test:e2e:railway
 ```
 
-Os testes devem localizar controles por role/label primeiro. `data-testid` é
-reservado para identidade de mensagem, turno e atividade que não possui nome
-acessível estável.
-
-## Casos E2E
-
-### E2E-01 — Carregamento e hard refresh (manual 1)
-
-**Arrange:** workspace e conversa principal criados pelo fixture.
-
-**Act:** abrir o workspace; aguardar hidratação; executar reload sem cache.
-
-**Assert:** chat abre na mesma conversa, sem erro visível, sem console error
-não permitido e com requests de workspace/conversations/chat/activity 2xx.
-
-### E2E-02 — Mensagem simples sem eco ou duplicação (manual 2)
-
-**Arrange:** cenário determinístico retorna `Resposta E2E única.`. O stream de
-regressão também entrega um step/snapshot ecoando o input e snapshots completos
-repetidos, para provar que o contrato os normaliza corretamente.
-
-**Act:** enviar `oi-e2e-<run-id>` e aguardar o turno terminal.
-
-**Assert UI:** exatamente uma mensagem user com o texto exato; exatamente uma
-mensagem assistant; assistant não começa nem contém o input por eco; a literal
-`Resposta E2E única.` aparece exatamente uma vez.
-
-**Assert API:** GET do histórico retorna os mesmos dois papéis/conteúdos e um
-único assistant. Reload repete as mesmas asserções.
-
-Este é o primeiro tracer bullet e deve ficar vermelho antes da correção atual.
-
-### E2E-03 — Duas mensagens, dois pills (manual 3)
-
-**Arrange:** turno A emite steps `A1/A2`; turno B emite `B1/B2`.
-
-**Act:** enviar duas perguntas curtas sequencialmente.
-
-**Assert:** há dois assistant messages com `data-turn-id` distintos e dois
-pills. Pill A contém somente A1/A2; pill B somente B1/B2. Nenhum step aparece
-duas vezes.
-
-### E2E-04 — Persistência e isolamento de conversa (manual 4)
-
-**Act:** depois do E2E-03, reload; trocar para conversa B, enviar conteúdo B;
-voltar à conversa A.
-
-**Assert:** mensagens, respostas, pills, turn IDs e steps permanecem. Conteúdo
-A nunca aparece em B e conteúdo B nunca aparece em A.
-
-### E2E-05 — Interrupção durante pensamento (manual 5)
-
-**Arrange:** cenário emite atividade de reasoning e aguarda cancelamento.
-
-**Act:** enviar tarefa longa; aguardar pill/activity; clicar Interromper.
-
-**Assert:** turno chega a `stopped`; mensagem segura de interrupção aparece;
-stream deixa de produzir atividade; pill registra a etapa terminal uma vez.
-
-### E2E-06 — Interrupção durante resposta (manual 6)
-
-**Arrange:** resposta emite deltas conhecidos a cada intervalo controlado.
-
-**Act:** interromper depois do segundo delta.
-
-**Assert:** guardar texto no instante do stop; após uma janela maior que três
-intervalos, texto e activity não aumentam. Estado final é `stopped`, não
-`completed`.
-
-### E2E-07 — Persistência da interrupção (manual 7)
-
-**Act:** reload após E2E-05/06 e alternar conversa.
-
-**Assert:** mensagem interrompida, status `stopped`, pill e atividade terminal
-continuam visíveis e ligados ao mesmo `turn_id`.
-
-Este caso deve ficar vermelho com a regressão atualmente publicada.
-
-### E2E-08 — Atividade real-time e redaction (manual 8)
-
-**Arrange:** tool call `buscar_evidencia_e2e` recebe internamente argumentos
-com `E2E_SECRET_SENTINEL` e um ID privado.
-
-**Act:** executar tarefa e observar DOM enquanto o stream está aberto.
-
-**Assert:** activity aparece antes da resposta terminal e mostra somente nome e
-estado seguro da ferramenta. Sentinel, argumentos, payload bruto, ID privado e
-metadados de provider não aparecem no DOM, SSE público nem GET `/activity`.
-
-### E2E-09 — Três pills separados após reload (manual 9)
-
-**Arrange:** três turnos com marcadores mutuamente exclusivos A/B/C.
-
-**Act:** expandir cada pill antes e depois de reload.
-
-**Assert:** cardinalidade de pills é três; cada pill possui exatamente seu
-conjunto esperado de steps e seu próprio `turn_id`; nenhum pill global aparece
-no fim da conversa.
-
-### E2E-10 — Checkpoint com até três opções (manual 10)
-
-**Arrange:** cenário emite pergunta real com três opções.
-
-**Act:** escolher opção 2.
-
-**Assert:** modal/pill mostra pergunta e no máximo três opções; continuação usa
-o mesmo `turn_id`; nenhuma segunda execução concorrente é aberta; não ocorre
-409; resposta continua e termina. Após reload, pergunta, escolha e continuação
-permanecem na activity do turno.
-
-### E2E-11 — Análise profunda finita e persistida (manual 11)
-
-**Arrange:** candidato fixture com arquivos conhecidos; cenário pai/filho
-determinístico e, no smoke live, um candidato real estável.
-
-**Act:** solicitar análise profunda.
-
-**Assert:** conversa atual não muda; progresso do pai e filho aparece;
-`ler_documento` respeita um limite explícito por documento/cenário; existe uma
-resposta final não vazia; turno termina; reload preserva resultado e activity.
-
-No smoke live, falhar se houver repetição sem progresso do mesmo documento
-acima do limite acordado ou ausência de resultado terminal dentro do timeout.
-
-### E2E-12 — Atribuição confirmada do filho (manual 12)
-
-**Arrange:** emitir uma trajetória com relação explícita pai/filho e outra com
-somente um SDK ID não verificado.
-
-**Assert:** relação explícita aparece como verified; a inferida é ocultada ou
-rotulada unverified; nenhum nome de ferramenta é deduzido de thought text.
-
-### E2E-13 — Turno sem atividade não cria pill (manual 13)
-
-**Arrange:** resposta curta sem activity exibível.
-
-**Act:** enviar pergunta e recarregar.
-
-**Assert:** resposta aparece, mas nenhum pill vazio ou herdado aparece antes ou
-depois do reload.
-
-### E2E-14 — Concorrência com erro seguro (manual 14)
-
-**Arrange:** primeiro turno fica controladamente ativo.
-
-**Act:** tentar enviar segunda mensagem antes do término.
-
-**Assert:** UI mostra erro seguro/compreensível correspondente ao 409; nenhuma
-mensagem assistant falsa é criada; primeiro turno não é corrompido; após seu
-término a conversa aceita uma nova mensagem normalmente.
-
-## Ordem TDD de implementação
-
-Executar verticalmente, um teste vermelho e uma correção mínima por vez:
-
-1. E2E-02 — eco/duplicação e persistência.
-2. E2E-03 — associação message/turn/pill.
-3. E2E-04 + E2E-09 — hidratação e isolamento.
-4. E2E-07 — `stopped` durável.
-5. E2E-05, E2E-06 e E2E-08 — travar os comportamentos atualmente verdes.
-6. E2E-10 — checkpoint.
-7. E2E-11 + E2E-12 — deep analysis e atribuição.
-8. E2E-13 + E2E-14 — ausência de pill e concorrência.
-9. E2E-01 — smoke final de bootstrap/hard refresh em todos os projetos.
-
-Não escrever todos os testes primeiro. Cada slice deve ficar vermelho na
-regressão correspondente, receber a menor correção e ficar verde antes do
-próximo.
-
-## Execução no CI/Railway
-
-1. Push no branch dev dispara deploy Railway.
-2. Job E2E aguarda backend e frontend reportarem `healthy` **e o mesmo SHA do
-   push**. Apenas HTTP 200 não basta.
-3. Executar contract suite com um workspace por worker; testes de concorrência
-   usam worker isolado.
-4. Em falha, publicar trace Playwright, screenshot, vídeo, console, requests
-   relevantes e transcrição SSE redigida.
-5. Não esconder falhas determinísticas com retries. Um retry de infraestrutura
-   pode existir somente para falha de navegação/502 do deploy e deve preservar
-   o primeiro trace.
-6. Live smoke roda nightly e por `workflow_dispatch` antes de release.
-
-## Critério de conclusão
-
-- Os cinco casos atualmente vermelhos falham antes das respectivas correções e
-  passam depois.
-- Os casos atualmente verdes permanecem verdes.
-- Os 14 casos passam no Railway dev no SHA esperado.
-- E2E-02 prova no histórico durável que não há eco/duplicação.
-- E2E-03/04/07/09 provam que pills e `stopped` sobrevivem reload por turno.
-- Nenhum teste depende de sleeps arbitrários, ordem de candidatos PNCP ou texto
-  livre imprevisível do modelo real.
+Os comandos refletem a superfície corrente; a futura implementação da matriz deve
+adicionar seleção/reporting explícitos sem mudar o contrato de produto.
