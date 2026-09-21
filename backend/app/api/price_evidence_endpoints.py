@@ -91,12 +91,12 @@ class FreezeEvidenceRequest(BaseModel):
     referential_revision: str
     created_by: Optional[str] = None
     metric: Optional[str] = None
+    research_quantity: Optional[float] = Field(default=None, gt=0)
     exclusion_reasons: dict[str, str] = Field(default_factory=dict)
     objective: str = "neutral"
     objective_threshold: Optional[float] = None
     objective_referential_revision: Optional[str] = None
     limitation: Optional[str] = None
-    sensitivity_analysis: Optional[dict[str, Any]] = None
 
 
 def get_price_research_cases(
@@ -374,6 +374,7 @@ def get_price_evidence_report_projection(
     objective_threshold: Optional[float] = Query(default=None),
     objective_referential_revision: Optional[str] = Query(default=None),
     metric: Optional[str] = Query(default=None),
+    research_quantity: Optional[float] = Query(default=None, gt=0),
     db: Session = Depends(get_db),
     context: ExecutionContext = Depends(get_execution_context),
     cases: PriceResearchCases = Depends(get_price_research_cases),
@@ -389,6 +390,7 @@ def get_price_evidence_report_projection(
             objective_threshold=objective_threshold,
             objective_referential_revision=objective_referential_revision,
             metric=metric,
+            research_quantity=research_quantity,
         )
     except AuthorizationDenied as exc:
         raise _error(exc) from exc
@@ -418,7 +420,7 @@ def freeze_price_evidence(
             objective_threshold=request.objective_threshold,
             objective_referential_revision=request.objective_referential_revision,
             limitation=request.limitation,
-            sensitivity_analysis=request.sensitivity_analysis,
+            research_quantity=request.research_quantity,
         )
     except (AuthorizationDenied, ValueError) as exc:
         raise _error(exc) from exc

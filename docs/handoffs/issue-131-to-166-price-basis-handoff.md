@@ -1,9 +1,21 @@
-# Handoff — #131 paused for #166 price-basis transformation
+# Handoff — #131 reconciled with #166 price-basis transformation
 
-`updated`: 2026-09-19
-`status`: #166 implemented and under final stabilization; #131 remains paused until this branch is integrated
+`updated`: 2026-09-20
+`status`: #166 is the settled price-basis contract; #131 has resumed on `codex/issue-131-statistics-final` and the pre-#166 staged WIP is reference-only
 
 This is a task-scoped handoff. `docs/handoffs/wave2-final-handoff.md` remains the repository-wide current handoff and authority for global sequencing/context.
+
+The implementation-order instructions below document the transition that produced #166 and are now historical. Do not restart #131 from the old staged worktree or reintroduce its `package_scope` / textual-clustering design.
+
+## Current #131 reconciliation
+
+- implementation worktree: `E:\gusta\Antigravity Projects\inteligencia_licitacoes_ia\.worktrees\issue-131-statistics-final`;
+- branch: `codex/issue-131-statistics-final`, based on the stabilized #166 branch;
+- the deterministic statistics engine accepts only caller-defined target-basis **unit-price** populations and records included/excluded observation IDs, relation/transformation provenance, method/version, dispersion, diagnostics and STJ example sanitation without mutating evidence;
+- live report statistics and sensitivity projections consume the same #166 statistical value seam; they never fall back to raw `total_price` or an unconverted unit basis;
+- frozen reports persist the exact statistical population, method and result, and report generation reuses that frozen result instead of recomputing it from scalar values;
+- the price-report path accepts only the Price Evidence freeze/projection contract; the older candidate-only report freeze and scalar `valores_para_estatistica` adapter are no longer compatibility paths for #131;
+- the Price Evidence report presents the three #166 methodological groups and keeps original/global values separate from transformed comparable unit values in Excel/PDF projections.
 
 ## Resume objective
 
@@ -91,10 +103,10 @@ Do not spend #166 on the final visual mockup of the complete price/statistics re
 - Mean, median and every other price statistic are calculated from **unit prices only**. Never fall back row by row from unit price to global total.
 - A source with only a global value contributes to statistics only after an evidenced `derived_from_global` produces the requested unit basis.
 - Once #131 chooses the unit reference price, the research total is calculated separately as `unit reference × requested quantity`.
-- `PriceEvidenceService` still contains legacy/provisional statistical projection code because #166 had to feed transformed values into the existing seam. This ownership is temporary. #131 must move deterministic population selection/calculation into one statistics module shared by reports/future #128; do not preserve duplicate statistical logic in `PriceEvidenceService` and `ReportService`.
+- `PriceEvidenceService` owns evidence semantics and now must expose one canonical population-building path: it resolves revisioned comparability, #166 transformations, statistical admission, distinct-source selection and the primary-sample target into an explicitly typed comparable-unit population. `price_statistics.py` owns arithmetic only (mean/median/quartiles/dispersion/sanitation) over that already-defined population. Live report, freeze and future #128 consumers must reuse the same population contract rather than reimplement selection in `ReportService` or another path.
 - The current sensitivity paths are part of that provisional code and are known to be unsafe to preserve as-is: one live path can use an untransformed `unit_price` for partial/estimated rows, while the frozen-report path still prefers `total_price` before `unit_price`. #131 must rebuild sensitivity populations from the same target-basis unit statistical value used by the primary population, never from raw row totals or an unconverted commercial basis.
-- Final report layout should preserve the user's three-table mental model: (1) same-basis rows can show unit and global source fields normally; (2) global-derived rows keep the original global and show the calculated unit value with `*` in the unit-price position, because no original unit value existed; (3) converted/homogenized rows show original unit price and homogenized unit price side by side. The final complete mockup/layout remains #131/#128 work, not a reason to reopen #166 semantics.
-- Revisit the report as a whole in #131 instead of patching the legacy PDF piecemeal. The legacy `semantic_similarity` presentation should disappear from the new price report; comparability is the 0–100 score. The Maestro/report narrative must also be redesigned so it does not collapse rows that contain both original and transformed values into one ambiguous `Valor` field. The tables are the authoritative working representation; narrative should consume the same unit-basis statistical projection and make original/global versus transformed/unit values explicit only when useful.
+- Final report layout preserves the user's three-table mental model and uses the user-facing columns **Preço coletado** (the exact source/PDF price) and **Preço comparável** (the target-basis unit value used by statistics when admitted), alongside contratação, original item number, description, unit, comparability and transformation formula/reason. Same-basis rows may have equal collected/comparable values; global-derived and converted rows keep the two values visibly distinct.
+- Revisit the report as a whole in #131 instead of patching the legacy PDF piecemeal. The legacy `semantic_similarity` presentation should disappear from the new price report; comparability is the 0–100 score. The Maestro/report narrative must not collapse `Preço coletado` and `Preço comparável` into one ambiguous `Valor` field. The report consumes a complete statistical projection/frozen result and must not reconstruct populations or recalculate statistics from scalar fallbacks. The legacy 15-row PDF cap is not part of the report contract.
 - References/footnotes belong after the price tables in the Excel working artifact; the app visualizer may use clickable evidence thumbnails. A reference can identify the contratação/documento (for example PE/ARP + órgão), full source link when available, and page/locator.
 - ADR-005 now defines a replaceable evidence-verification boundary. The current runtime implementation is deliberately a permissive placeholder that returns `verified=true`, with exact normalized matching used only as a best-effort page locator. #167 owns evals and any future exact/fuzzy/lightweight-model verifier. Do not reintroduce verification heuristics inside #131.
 

@@ -1284,6 +1284,7 @@ def create_domain_tools(
         referential_revision: Optional[str] = None,
         homologated_search_exhausted: bool = False,
         objective: str = "neutral",
+        research_quantity: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Project the Art. 23 report from revisioned PriceObservations only.
@@ -1318,6 +1319,7 @@ def create_domain_tools(
                 referential_revision=revision,
                 homologated_search_exhausted=homologated_search_exhausted,
                 objective=objective,
+                research_quantity=research_quantity,
             )
 
         statistics_payload = (projection or {}).get("primary_statistics") or {
@@ -1337,7 +1339,6 @@ def create_domain_tools(
             "target_met": False,
             "limitation_required": False,
             "below_minimum": True,
-            "legacy_candidate_values_excluded": True,
         }
         return {
             "workspace_id": workspace_id,
@@ -1348,11 +1349,12 @@ def create_domain_tools(
             "mediana": statistics_payload.get("mediana", 0.0),
             "p25": statistics_payload.get("p25", 0.0),
             "p75": statistics_payload.get("p75", 0.0),
+            "research_quantity": (projection or {}).get("research_quantity"),
+            "estimated_total": (projection or {}).get("estimated_total"),
             "quorum_alcançado": bool(collection.get("minimum_met", False)),
             "meta_alcancada": bool(collection.get("target_met", False)),
             "collection": collection,
             "price_evidence": projection,
-            "legacy_candidate_values_excluded": True,
         }
 
     def buscar_pncp(

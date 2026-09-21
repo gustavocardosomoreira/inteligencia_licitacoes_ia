@@ -326,6 +326,28 @@ async def test_report_releases_transaction_and_rejects_revision_superseded_durin
         )
         evidence = PriceEvidenceService()
         report_service = ReportService(price_evidence_service=evidence)
+        cases = PriceResearchCases(
+            evidence,
+            PermitAllAuthorizationPolicy(),
+            referentials,
+            reports=report_service,
+        )
+        candidate = _candidate(db, workspace.id, 1207)
+        observation = cases.create_observation(
+            db,
+            context,
+            workspace.id,
+            **_observation_fields(candidate.id),
+        )
+        cases.assess_observation(
+            db,
+            context,
+            workspace.id,
+            observation["id"],
+            referential_revision="rev-1",
+            score=95,
+            rationale="Mesmo objeto, unidade e especificação",
+        )
 
         async def supersede_during_inference(**kwargs):
             assert db.in_transaction() is False
@@ -348,12 +370,6 @@ async def test_report_releases_transaction_and_rejects_revision_superseded_durin
             }
 
         report_service.gerar_sintese_maestro = supersede_during_inference
-        cases = PriceResearchCases(
-            evidence,
-            PermitAllAuthorizationPolicy(),
-            referentials,
-            reports=report_service,
-        )
 
         with pytest.raises(ValueError, match="não é a revisão ativa rev-2"):
             await cases.consolidated_report(

@@ -366,14 +366,13 @@ def test_gerar_relatorio_art23_statistics(db_session):
 
     assert rep["total_analisados"] == 5
     assert rep["quorum_alcançado"] is True
-    assert rep["legacy_candidate_values_excluded"] is True
     assert rep["media"] == 1500.0
     assert rep["mediana"] == 1500.0
     assert rep["p25"] == 1100.0
     assert rep["p75"] == 1900.0
 
 
-def test_gerar_relatorio_art23_excludes_legacy_candidate_values(db_session):
+def test_gerar_relatorio_art23_ignores_candidate_estimates_without_price_evidence(db_session):
     ws = Workspace(id="ws-legacy-report", descricao_necessidade="WS 1", criterios_json="{}")
     candidate = WorkspaceCandidate(
         workspace_id=ws.id,
@@ -396,7 +395,6 @@ def test_gerar_relatorio_art23_excludes_legacy_candidate_values(db_session):
     assert report["media"] == 0.0
     assert report["quorum_alcançado"] is False
     assert report["price_evidence"] is None
-    assert report["legacy_candidate_values_excluded"] is True
 
 
 def _search_result(numero: str, *, homologated: float | None = None, estimated: float | None = None):

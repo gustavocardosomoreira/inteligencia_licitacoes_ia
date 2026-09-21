@@ -17,6 +17,7 @@ export function ReportModal() {
   const [selectedIds, setSelectedIds] = useState([]);
   const [metricaRef, setMetricaRef] = useState('mediana');
   const [observacoes, setObservacoes] = useState('');
+  const [researchQuantity, setResearchQuantity] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const handleClose = useCallback(() => setReportModalOpen(false), [setReportModalOpen]);
   const dialogRef = useDialogFocusTrap(isReportModalOpen, handleClose);
@@ -35,9 +36,17 @@ export function ReportModal() {
   // Recarrega a prévia quando os selecionados ou a métrica mudam
   useEffect(() => {
     if (isReportModalOpen && currentWorkspace) {
-      fetchReportPreview(selectedIds, metricaRef, observacoes);
+      const parsedQuantity = Number(researchQuantity);
+      fetchReportPreview(
+        selectedIds,
+        metricaRef,
+        observacoes,
+        researchQuantity !== '' && Number.isFinite(parsedQuantity) && parsedQuantity > 0
+          ? parsedQuantity
+          : null
+      );
     }
-  }, [isReportModalOpen, selectedIds, metricaRef]);
+  }, [isReportModalOpen, selectedIds, metricaRef, researchQuantity]);
 
   if (!isReportModalOpen) return null;
 
@@ -57,7 +66,16 @@ export function ReportModal() {
 
   const handleExport = async (format) => {
     setIsExporting(true);
-    await exportReport(selectedIds, metricaRef, observacoes, format);
+    const parsedQuantity = Number(researchQuantity);
+    await exportReport(
+      selectedIds,
+      metricaRef,
+      observacoes,
+      format,
+      researchQuantity !== '' && Number.isFinite(parsedQuantity) && parsedQuantity > 0
+        ? parsedQuantity
+        : null
+    );
     setIsExporting(false);
   };
 
@@ -169,6 +187,32 @@ export function ReportModal() {
                   />
                   <span>Média Aritmética</span>
                 </label>
+              </div>
+            </div>
+
+            <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <label htmlFor="report-research-quantity" className="text-xs font-bold text-slate-700 uppercase">
+                Quantidade requerida da pesquisa
+              </label>
+              <div className="flex items-center gap-3">
+                <input
+                  id="report-research-quantity"
+                  type="number"
+                  min="0.000001"
+                  step="any"
+                  value={researchQuantity}
+                  onChange={(e) => setResearchQuantity(e.target.value)}
+                  placeholder="Ex.: 100"
+                  className="w-32 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-right"
+                />
+                {reportPreviewData?.estimated_total != null && (
+                  <span className="text-xs font-semibold text-slate-700">
+                    Total estimado: R$ {Number(reportPreviewData.estimated_total).toLocaleString('pt-BR', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2
+                    })}
+                  </span>
+                )}
               </div>
             </div>
           </div>

@@ -125,6 +125,39 @@ def test_one_candidate_can_supply_multiple_item_observations_without_collapsing_
     } == {"item-1", "item-2"}
 
 
+def test_report_projection_calculates_total_from_adopted_unit_price_and_research_quantity(db):
+    session, workspace, candidates = db
+    service = PriceEvidenceService()
+    observation = record(
+        service,
+        session,
+        workspace,
+        candidates[0],
+        source="authority-total",
+    )
+    service.assess_comparability(
+        session,
+        workspace.id,
+        observation.id,
+        referential_revision="rev-total",
+        score=95,
+        rationale="Preço unitário diretamente comparável.",
+    )
+
+    projection = service.report_projection(
+        session,
+        workspace.id,
+        referential_revision="rev-total",
+        research_quantity=20,
+    )
+
+    assert projection["recommended_estimate"] == 4500.0
+    assert projection["research_quantity"] == 20.0
+    assert projection["estimated_total"] == 90000.0
+    assert projection["objective_estimate"]["estimated_total"] == 90000.0
+    assert projection["observations"][0]["quantity"] == 1
+
+
 def test_observation_admission_replay_returns_original_result_without_duplicate(db):
     session, workspace, candidates = db
     service = PriceEvidenceService()
@@ -847,7 +880,7 @@ def test_failed_evidence_never_becomes_direct_and_legacy_values_are_not_promoted
     assert assessment.eligible_for_statistics is False
     projection = service.report_projection(session, workspace.id, referential_revision="rev-1")
     assert projection["primary_statistics"]["quantidade_amostras"] == 0
-    assert projection["legacy_candidate_values_excluded"] is True
+    assert "legacy_candidate_values_excluded" not in projection
 
 
 def test_frozen_sample_preserves_transformed_value_and_audit_record(db):
@@ -893,16 +926,32 @@ def test_frozen_sample_preserves_transformed_value_and_audit_record(db):
         workspace.id,
         [assessment.id],
         referential_revision="rev-1",
+        research_quantity=10,
     )
     snapshot = service.get_frozen_sample(session, workspace.id, frozen.id)
     assert snapshot["entries"][0]["transformation"]["id"] == transformation.id
+    assert snapshot["statistics_measure"] == "unit"
+    assert snapshot["statistics_method"] == "deterministic_unit_price_population"
+    assert snapshot["statistics_result"]["included_values"] == [450.0]
+    assert snapshot["projection"]["primary_statistics"] == snapshot["statistics_result"]
+    assert snapshot["projection"]["primary_values"] == [450.0]
+    assert snapshot["statistics_result"]["population"][0]["relation"] == "derived_from_global"
+    assert snapshot["statistics_result"]["population"][0]["transformation_id"] == transformation.id
+    assert snapshot["statistics_result"]["research_quantity"] == 10.0
+    assert snapshot["statistics_result"]["estimated_total"] == 4500.0
+    assert snapshot["projection"]["research_quantity"] == 10.0
+    assert snapshot["projection"]["estimated_total"] == 4500.0
     compiled = ReportService().compilar_dados_candidatos(
         session,
         workspace.id,
         frozen_report_id=frozen.id,
     )
-    assert compiled["valores_para_estatistica"] == [450.0]
+    assert "valores_para_estatistica" not in compiled
+    assert compiled["price_evidence"]["primary_values"] == [450.0]
     assert compiled["itens_tabela"][0]["transformed_value"] == 450.0
+    assert compiled["itens_tabela"][0]["unidade_coletada"] == "global"
+    assert compiled["itens_tabela"][0]["unidade_comparavel"] == "unidade"
+    assert compiled["itens_tabela"][0]["unidade"] == "unidade"
 
 
 def test_frozen_sample_keeps_observation_and_assessment_snapshots(db):
@@ -940,9 +989,8 @@ def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visi
     candidates[0].valor_estimado = 999999
     session.commit()
     report_service = ReportService()
-    legacy = report_service.compilar_dados_candidatos(session, workspace.id)
-    assert legacy["valores_para_estatistica"] == []
-    assert legacy["itens_tabela"][0]["is_legacy_candidate_value"] is True
+    with pytest.raises(ValueError, match="revisão referencial ativa"):
+        report_service.compilar_dados_candidatos(session, workspace.id)
 
     service = PriceEvidenceService()
     direct = record(service, session, workspace, candidates[0], source="authority-direct")
@@ -967,9 +1015,10 @@ def test_report_adapter_uses_only_revisioned_observations_and_keeps_partial_visi
     compiled = report_service.compilar_dados_candidatos(
         session, workspace.id, referential_revision="rev-1"
     )
-    assert compiled["valores_para_estatistica"] == [4500.0]
+    assert "valores_para_estatistica" not in compiled
+    assert compiled["price_evidence"]["primary_values"] == [4500.0]
     assert {row["evidence_status"] for row in compiled["itens_tabela"]} == {"direct", "partial"}
-    assert all(row["is_legacy_candidate_value"] is False for row in compiled["itens_tabela"])
+    assert all("is_legacy_candidate_value" not in row for row in compiled["itens_tabela"])
 
 
 def test_report_adapter_preserves_distinct_source_primary_sample_after_candidate_filter(db):
@@ -1045,7 +1094,8 @@ def test_report_adapter_reads_frozen_observation_snapshot(db):
     )
     assert compiled["itens_tabela"][0]["valor_total"] == 4500
     assert compiled["itens_tabela"][0]["source_identity"] == "authority-frozen"
-    assert compiled["valores_para_estatistica"] == [4500]
+    assert "valores_para_estatistica" not in compiled
+    assert compiled["price_evidence"]["primary_values"] == [4500]
 
 
 def test_frozen_report_keeps_distinct_source_primary_sample(db):
@@ -1147,6 +1197,9 @@ def test_price_evidence_migration_has_forward_and_rollback_paths():
             "objective_referential_revision",
             "limitation",
             "sensitivity_analysis_json",
+            "statistics_measure",
+            "statistics_method",
+            "statistics_result_json",
         }.issubset(frozen_columns)
         # #94 owns the parent migration; #99 is deliberately chained after
         # it so the two additive schemas have one deterministic Alembic head.

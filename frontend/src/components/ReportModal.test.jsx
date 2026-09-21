@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import { ReportModal } from './ReportModal';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
@@ -30,7 +30,19 @@ describe('ReportModal candidate decision semantics', () => {
     render(<ReportModal />);
 
     await waitFor(() => {
-      expect(fetchReportPreview).toHaveBeenCalledWith([1, 3], 'mediana', '');
+      expect(fetchReportPreview).toHaveBeenCalledWith([1, 3], 'mediana', '', null);
+    });
+  });
+
+  it('sends the research quantity separately from collected observation quantities', async () => {
+    const { getByLabelText } = render(<ReportModal />);
+
+    fireEvent.change(getByLabelText('Quantidade requerida da pesquisa'), {
+      target: { value: '25' },
+    });
+
+    await waitFor(() => {
+      expect(fetchReportPreview).toHaveBeenLastCalledWith([1, 3], 'mediana', '', 25);
     });
   });
 });

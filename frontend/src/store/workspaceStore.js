@@ -735,7 +735,7 @@ export const useWorkspaceStore = create((set, get) => ({
     set({ analysisStatus: 'parado', analysisMessage: 'Stopped' });
   },
 
-  fetchReportPreview: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '') => {
+  fetchReportPreview: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', researchQuantity = null) => {
     const ws = get().currentWorkspace;
     if (!ws) return null;
 
@@ -747,7 +747,8 @@ export const useWorkspaceStore = create((set, get) => ({
         body: JSON.stringify({
           candidate_ids: candidateIds,
           metrica_referencia: metricaReferencia,
-          observacoes_usuario: observacoesUsuario
+          observacoes_usuario: observacoesUsuario,
+          research_quantity: researchQuantity
         })
       });
 
@@ -765,7 +766,7 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
-  exportReport: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', format = 'excel') => {
+  exportReport: async (candidateIds = null, metricaReferencia = 'mediana', observacoesUsuario = '', format = 'excel', researchQuantity = null) => {
     const ws = get().currentWorkspace;
     if (!ws) return false;
 
@@ -777,7 +778,8 @@ export const useWorkspaceStore = create((set, get) => ({
           candidate_ids: candidateIds,
           metrica_referencia: metricaReferencia,
           observacoes_usuario: observacoesUsuario,
-          format: format
+          format: format,
+          research_quantity: researchQuantity
         })
       });
 

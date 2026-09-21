@@ -2225,6 +2225,7 @@ class ReportPreviewRequest(BaseModel):
     candidate_ids: Optional[List[int]] = None
     metrica_referencia: str = Field(default="mediana", description="mediana ou media")
     observacoes_usuario: Optional[str] = None
+    research_quantity: Optional[float] = Field(default=None, gt=0)
     frozen_report_id: Optional[str] = None
     referential_revision: Optional[str] = Field(
         default=None, description="Revisão referencial das avaliações de comparabilidade"
@@ -2244,6 +2245,7 @@ class ReportExportRequest(BaseModel):
     candidate_ids: Optional[List[int]] = None
     metrica_referencia: str = Field(default="mediana", description="mediana ou media")
     observacoes_usuario: Optional[str] = None
+    research_quantity: Optional[float] = Field(default=None, gt=0)
     format: str = Field(default="excel", description="excel, pdf, ou json")
     frozen_report_id: Optional[str] = None
     referential_revision: Optional[str] = Field(
@@ -2282,6 +2284,7 @@ async def report_preview(
             objective=req.objective,
             objective_threshold=req.objective_threshold,
             objective_referential_revision=req.objective_referential_revision,
+            research_quantity=req.research_quantity,
         )
     except AuthorizationDenied as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
@@ -2312,6 +2315,7 @@ async def report_export(
             objective=req.objective,
             objective_threshold=req.objective_threshold,
             objective_referential_revision=req.objective_referential_revision,
+            research_quantity=req.research_quantity,
         )
         content, media_type, extension = cases.render_report_export(
             context, workspace_id, data, req.format

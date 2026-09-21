@@ -724,9 +724,11 @@ def test_report_groups_and_excel_keep_original_plus_editable_formula(price_case)
         data_only=False,
     )
     detail = workbook["Detalhamento dos Preços"]
-    assert detail["K2"].value == 96.0
-    assert detail["M2"].value == 120000.0
-    assert detail["N2"].value == "=M2/10.0/12.0"
-    assert detail["O2"].value.startswith("120000 / 10 / 12")
-    assert detail["A4"].value == "REFERÊNCIAS E NOTAS"
-    assert "* 120000 / 10 / 12" in detail["A5"].value
+    assert detail["A1"].value == "PREÇOS CALCULADOS A PARTIR DO VALOR GLOBAL"
+    assert detail["I3"].value == 120000.0
+    assert detail["J3"].value == "=I3/10.0/12.0"
+    assert detail["K3"].value == 96.0
+    assert detail["L3"].value == "Preços calculados a partir do valor global"
+    assert detail["M3"].value.startswith("120000 / 10 / 12")
+    assert detail["A6"].value == "REFERÊNCIAS E NOTAS"
+    assert "* 120000 / 10 / 12" in detail["A7"].value

@@ -119,7 +119,7 @@ def test_maestro_injects_its_model_into_domain_tools(monkeypatch):
 
 
 def test_legacy_report_values_are_not_report_evidence():
-    """The compatibility report tool must project PriceObservations only."""
+    """Candidate estimates never become report evidence without PriceObservations."""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(bind=engine)
     session = sessionmaker(bind=engine)()
@@ -143,6 +143,6 @@ def test_legacy_report_values_are_not_report_evidence():
         report = tools["gerar_relatorio_art23"]()
 
         assert report["total_analisados"] == 0
-        assert report["legacy_candidate_values_excluded"] is True
+        assert report["price_evidence"] is None
     finally:
         session.close()
