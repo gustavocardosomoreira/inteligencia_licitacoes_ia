@@ -41,7 +41,7 @@ Compare a candidate's cached extracted data against the active Research Referent
 - `50-79`: partial/analogous; expose the resolvable and non-resolvable mismatches.
 - `<50`: incompatible under this referential revision, while preserving the result for later revision/review.
 - Price magnitude or a desired upper/lower result is not a comparability dimension.
-- A future arithmetic normalization does not overwrite this score; it creates an auditable before/after derived assessment.
+- Price-basis relation (`same_basis`, `derived_from_global`, `converted_basis`, `unclear`) is revision-specific and does not overwrite this score. Any derived/converted value follows ADR-012 and #166 and remains separately auditable.
 
 ## Implementation Notes
 
@@ -69,3 +69,4 @@ Compare a candidate's cached extracted data against the active Research Referent
 - #68 — extrair_dados_documento (prerequisite)
 - #70 — ler_documento Quick Mode (prerequisite) ✅
 - #74 — Cross-Candidate Comparison (builds on this)
+- #166 — auditable price-basis transformations and revisioned price-basis relation

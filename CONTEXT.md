@@ -390,12 +390,19 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > bounded, or exploratory purpose that guides search and methodology without changing
 > evidence validity or hiding contrary evidence.
 
-> **`domain:normalizationProposal`** — Future, policy-scoped, reproducible arithmetic
-> transformation proposed to resolve a specific comparability mismatch while preserving
-> the original observation, formula, assumptions, and before/after scores.
+> **`domain:priceBasisRelation`** — Revision-specific relation between a Price Observation
+> and the basis requested by the Research Referential. Values are `same_basis`,
+> `derived_from_global`, `converted_basis`, and `unclear`. The relation is interpretation,
+> not a factual attribute of the source observation, and remains independent from the
+> overall comparability score.
 
-> **`domain:derivedComparableObservation`** — Result of an approved Normalization Proposal.
-> It remains visibly derived and cannot silently replace or count as direct evidence.
+> **`domain:priceBasisTransformation`** — Auditable transformation that preserves an
+> original Price Observation while producing a value on another explicitly stated basis.
+> `derived_from_global` reveals a basis already implicit in an evidenced global value;
+> `converted_basis` changes the observed commercial basis and requires explicit acceptance
+> before its result enters the primary statistical population.
+> _Avoid_: overwriting the source price, treating every unit spelling difference as a
+> conversion, or using one generic "normalization" label for semantically different acts.
 
 ---
 

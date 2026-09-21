@@ -96,6 +96,11 @@ Este arquivo não substitui:
 - **DECIDIDO** — o produto registra justificativa estruturada e evidência, não Chain-of-Thought privado do modelo.
 - **PRÁTICA** — um mesmo candidato pode fornecer zero, uma ou várias observações úteis; o total global da contratação não representa automaticamente um preço comparável.
 - **PRÁTICA** — valor unitário e valor global respondem perguntas diferentes. Só podem compartilhar uma visualização quando a base, unidade, quantidade e composição estão explicitamente reconciliadas.
+- **DECIDIDO** — a relação entre o preço observado e a base procurada é revisionada e possui quatro estados: `same_basis`, `derived_from_global`, `converted_basis` e `unclear`. Essa relação é ortogonal ao score High/Medium/Low de comparabilidade. Referência: ADR-012 e #166.
+- **DECIDIDO** — `derived_from_global` é restrito a valor global cujo próprio documento sustenta os divisores necessários (quantidade, período ou composição). A LLM decide se a decomposição é semanticamente válida e identifica os operandos; o backend executa a conta determinística. Não se inventa estrutura ausente com base apenas em costume ou conhecimento paramétrico.
+- **DECIDIDO** — `converted_basis` muda a base comercial observada, como caixa com 100 unidades -> unidade. O sistema pode propor/calcular e exibir automaticamente o original, o convertido e o motivo; aceitação explícita é exigida antes de o valor convertido entrar na população estatística primária.
+- **DECIDIDO** — o relatório de preços é um artefato de trabalho flexível e organiza três grupos metodológicos: preços na mesma base, preços calculados a partir do valor global e preços convertidos para a base de comparação. High/Medium/Low aparece por linha dentro desses grupos, sem criar nove tabelas.
+- **PRÁTICA** — este fluxo de Pesquisa de Preços não precisa de um mecanismo genérico para preços de tabelas oficiais de custos de obras/serviços de engenharia; esse caso permanece fora do recorte atual.
 
 ### Objetivo da pesquisa
 
@@ -123,7 +128,7 @@ Este arquivo não substitui:
 - **DECIDIDO** — o mapa deve separar claramente preço bruto/exploratório de `PriceObservation` auditável e de observação elegível para a estatística primária.
 - **DECIDIDO** — outlier estatístico é alerta para investigação; não é exclusão, não decide comparabilidade e não apaga o ponto.
 - **DECIDIDO** — o mapa é uma projeção reconstruível sobre Procurement e Price Research, não um segundo ledger de preços nem o relatório final congelado.
-- **PENDENTE** — decidir a população inicial, métodos oficiais, regras de unidade/normalização, overlays permitidos e semântica das animações. Tracker: #128.
+- **PENDENTE** — decidir a população visual inicial, overlays permitidos e semântica das animações do mapa. As relações de base e transformações seguem ADR-012/#166; o módulo estatístico compartilhado permanece na #131. Tracker: #128.
 
 ## 4. CATMAT/CATSER
 
@@ -174,6 +179,7 @@ Este arquivo não substitui:
 - [#129](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/129) — CATMAT/CATSER e interação com Maestro;
 - [#130](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/130) — descoberta progressiva além de 200.
 - [#131](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/131) — valores unitários e globais no módulo estatístico;
+- [#166](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/166) — transformação auditável da base de preço; bloqueia a conclusão da #131;
 - [#132](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/132) — encerrada como absorvida pelo modelo geral de Investigation da #94; os casos concretos permanecem neste caderno.
 - [#133](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/133) — edição auditável de mensagens anteriores;
 - [#134](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/134) — busca instantânea em metadados enriquecidos;
@@ -183,6 +189,7 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-09-19** — refinada a ADR-012: separadas `same_basis`, derivação fundamentada a partir de valor global e conversão da base comercial. A transformação pode ser mostrada sem aprovação; `converted_basis` exige aceitação antes de integrar a estatística primária. Criada a #166 como contrato bloqueador da conclusão da #131.
 - **2026-09-12** — dois protótipos lógicos validaram a #94: pesquisa transversal começa por batch e aprofunda incertezas seletivamente; crescimento por nova query/paginação preserva o Research Referential, deduplica candidatos, vincula cada síntese a uma população imutável e atualiza cobertura incrementalmente sem reabrir toda Investigation histórica.
 - **2026-09-12** — concluído o planejamento arquitetural e de UX de alto nível da #94: Investigation durável, profundidade adaptativa, trajetórias retomáveis/substituíveis, checkpoint semântico, Research Artifact como projeção, admissão auditável, Maestro como único integrador e shell Workspace-first adaptativa. Detalhes de engenharia e protótipo permaneceram explicitamente abertos.
 - **2026-09-12** — concluído o planejamento de engenharia de médio nível da #94: ownership/persistência de Investigation, vínculo com conversas/turnos/trajectories, successor por checkpoint quando retomada física não existe, steering ordenado sem segunda lease, admissão por capability, deleção de conversa, falhas/retry e matriz de evals. O layout final e o ledger de Benchmarking permanecem intencionalmente abertos.
