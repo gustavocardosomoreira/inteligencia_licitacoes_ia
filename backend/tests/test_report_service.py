@@ -97,9 +97,7 @@ def test_excel_generation_three_tabs():
                 "valor_total": 5000.0,
                 "quantidade": 1,
                 "unidade": "un",
-                "semantic_similarity": 0.92,
-                "semantic_triage": "MATCH",
-                "compatibilidade_referencia": "ALTA"
+                "comparability_score": 92.0,
             }
         ],
         "evidencias_citacoes": [
@@ -122,16 +120,16 @@ def test_excel_generation_three_tabs():
     sheet_names = wb.sheetnames
     assert "Resumo & Estatísticas" in sheet_names
     assert "Detalhamento dos Preços" in sheet_names
-    assert "Citações & Evidências" in sheet_names
+    assert "Citações & Evidências" not in sheet_names
 
     ws1 = wb["Resumo & Estatísticas"]
     assert "RELATÓRIO DE PESQUISA DE MERCADO" in str(ws1["A1"].value)
 
     ws2 = wb["Detalhamento dos Preços"]
     assert ws2.cell(row=2, column=1).value == "12345678000199-1-000001/2026"
-
-    ws3 = wb["Citações & Evidências"]
-    assert ws3.cell(row=2, column=4).value == "Desktop i7 32GB RAM"
+    assert ws2.cell(row=2, column=11).value == 92.0
+    assert ws2.cell(row=4, column=1).value == "REFERÊNCIAS E NOTAS"
+    assert "Desktop i7 32GB RAM" in ws2.cell(row=5, column=1).value
 
 def test_pdf_generation():
     service = ReportService()

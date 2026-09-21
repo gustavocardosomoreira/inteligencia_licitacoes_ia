@@ -771,58 +771,55 @@ def test_directional_objective_changes_estimator_only_and_preserves_contrary_evi
     assert upper["contrary_evidence_preserved"] is True
 
 
-def test_normalization_proposal_is_immutable_and_derived_output_is_isolated(db):
+def test_converted_basis_acceptance_does_not_mutate_source_observation(db):
     session, workspace, candidates = db
     service = PriceEvidenceService()
-    source = record(service, session, workspace, candidates[0], source="authority-year")
-    proposal = service.create_normalization_proposal(
+    source = record(service, session, workspace, candidates[0], source="authority-box")
+    assessment = service.assess_comparability(
         session,
         workspace.id,
-        input_observation_ids=[source.id],
-        description="Licença anual convertida para mensal",
-        source_unit="YEAR",
-        target_unit="MONTH",
-        formula="4500 / 12",
-        assumptions="Doze meses exatamente iguais.",
-        policy_scope="ETP-only",
-        before_score=65,
-        after_score=88,
-        provenance="doc:annex-a/page-4",
+        source.id,
+        referential_revision="rev-box",
+        score=92,
+        rationale="A fonte publica caixa e a referência exige unidade.",
+        price_basis_relation="converted_basis",
     )
-    assert proposal.approval_state == "proposed"
-    approved = service.approve_normalization_proposal(
+    transformation = service.create_price_basis_transformation(
         session,
         workspace.id,
-        proposal.id,
+        observation_id=source.id,
+        assessment_id=assessment.id,
+        relation="converted_basis",
+        source_basis="caixa",
+        target_basis="unidade",
+        source_value_field="unit_price",
+        divisors=[
+            {
+                "name": "conteúdo",
+                "value": 100,
+                "unit": "unidades",
+                "evidence": {
+                    "quote": source.evidence_quote,
+                    "page": source.evidence_page,
+                    "verification_state": "verified",
+                    "verification_details": "fixture already verified",
+                },
+            }
+        ],
+        rationale="Conversão determinística caixa -> unidade.",
+        provenance="test",
+    )
+    assert transformation.result == 45
+    service.accept_price_basis_transformation(
+        session,
+        workspace.id,
+        transformation.id,
         actor="user-1",
-        rationale="A conversão é permitida apenas no ETP.",
+        rationale="Conteúdo da caixa conferido.",
     )
-    assert approved.id != proposal.id
-    assert proposal.approval_state == "proposed"
-    assert approved.approval_state == "approved"
-
-    derived = service.create_derived_observation(
-        session,
-        workspace.id,
-        input_observation_ids=[source.id],
-        description="Licença mensal derivada",
-        unit="MONTH",
-        price=375,
-        formula="4500 / 12",
-        assumptions="Doze meses exatamente iguais.",
-        policy_scope="ETP-only",
-        approved_by="user-1",
-        normalization_proposal_id=approved.id,
-        before_score=approved.before_score,
-        after_score=approved.after_score,
-        provenance="proposal:" + approved.id,
-    )
-    assert derived.normalization_proposal_id == approved.id
-    assert derived.before_score == 65
-    assert derived.after_score == 88
-    assert derived.provenance == "proposal:" + approved.id
+    assert source.unit_price == 4500
     with pytest.raises(ValueError, match="imutável"):
-        proposal.assumptions = "changed"
+        source.unit_price = 45
         session.commit()
     session.rollback()
 
@@ -853,45 +850,59 @@ def test_failed_evidence_never_becomes_direct_and_legacy_values_are_not_promoted
     assert projection["legacy_candidate_values_excluded"] is True
 
 
-def test_derived_observation_is_separate_and_never_counts_as_direct(db):
+def test_frozen_sample_preserves_transformed_value_and_audit_record(db):
     session, workspace, candidates = db
     service = PriceEvidenceService()
-    source = record(service, session, workspace, candidates[0], source="authority-a")
-    service.assess_comparability(
+    source = record(service, session, workspace, candidates[0], source="authority-global")
+    assessment = service.assess_comparability(
         session,
         workspace.id,
         source.id,
         referential_revision="rev-1",
-        score=70,
-        rationale="Annual price requires explicit normalization.",
-    )
-
-    derived = service.create_derived_observation(
-        session,
-        workspace.id,
-        candidate_id=candidates[0].id,
-        input_observation_ids=[source.id],
-        description="Monthly equivalent",
-        unit="MONTH",
-        price=375,
-        formula="4500 / 12",
-        assumptions="Exactly twelve equal months.",
-        policy_scope="ETP-only",
-        approved_by="user-1",
-    )
-    assessment = service.assess_derived_comparability(
-        session,
-        workspace.id,
-        derived.id,
-        referential_revision="rev-1",
         score=95,
-        rationale="Derived score is retained for supplementary use.",
+        rationale="Valor global e quantidade são evidenciados.",
+        price_basis_relation="derived_from_global",
     )
-
-    assert derived.derived_from_observation_ids_json == json.dumps([source.id])
-    assert assessment.is_derived is True
-    assert assessment.eligible_for_statistics is False
-    assert service.latest_referential_revision(session, workspace.id) == "rev-1"
+    transformation = service.create_price_basis_transformation(
+        session,
+        workspace.id,
+        observation_id=source.id,
+        assessment_id=assessment.id,
+        relation="derived_from_global",
+        source_basis="global",
+        target_basis="unidade",
+        source_value_field="total_price",
+        divisors=[
+            {
+                "name": "quantidade",
+                "value": 10,
+                "unit": "unidades",
+                "evidence": {
+                    "quote": source.evidence_quote,
+                    "page": source.evidence_page,
+                    "verification_state": "verified",
+                    "verification_details": "fixture already verified",
+                },
+            }
+        ],
+        rationale="Decompõe o global pela quantidade evidenciada.",
+        provenance="test",
+    )
+    frozen = service.freeze_sample(
+        session,
+        workspace.id,
+        [assessment.id],
+        referential_revision="rev-1",
+    )
+    snapshot = service.get_frozen_sample(session, workspace.id, frozen.id)
+    assert snapshot["entries"][0]["transformation"]["id"] == transformation.id
+    compiled = ReportService().compilar_dados_candidatos(
+        session,
+        workspace.id,
+        frozen_report_id=frozen.id,
+    )
+    assert compiled["valores_para_estatistica"] == [450.0]
+    assert compiled["itens_tabela"][0]["transformed_value"] == 450.0
 
 
 def test_frozen_sample_keeps_observation_and_assessment_snapshots(db):
@@ -1108,10 +1119,25 @@ def test_price_evidence_migration_has_forward_and_rollback_paths():
         assert {
             "price_observations",
             "price_comparability_assessments",
-            "normalization_proposals",
-            "derived_comparable_observations",
+            "price_basis_transformations",
             "frozen_price_observations",
         }.issubset(tables)
+        assert "normalization_proposals" not in tables
+        assert "derived_comparable_observations" not in tables
+        assessment_columns = {
+            column["name"]
+            for column in inspect(engine).get_columns(
+                "price_comparability_assessments"
+            )
+        }
+        assert "price_basis_relation" in assessment_columns
+        assert "derived_observation_id" not in assessment_columns
+        assert "is_derived" not in assessment_columns
+        frozen_price_columns = {
+            column["name"]
+            for column in inspect(engine).get_columns("frozen_price_observations")
+        }
+        assert "transformation_snapshot_json" in frozen_price_columns
         frozen_columns = {
             column["name"] for column in inspect(engine).get_columns("frozen_reports")
         }
@@ -1129,8 +1155,7 @@ def test_price_evidence_migration_has_forward_and_rollback_paths():
         assert not {
             "price_observations",
             "price_comparability_assessments",
-            "normalization_proposals",
-            "derived_comparable_observations",
+            "price_basis_transformations",
             "frozen_price_observations",
         }.intersection(tables)
     finally:

@@ -2,7 +2,7 @@
 
 `tipo`: memória de trabalho durável / second brain do projeto
 
-`atualizado_em`: `2026-09-12`
+`atualizado_em`: `2026-09-19`
 
 Este caderno preserva conhecimentos práticos trazidos pelo usuário, ideias de produto e perguntas ainda abertas. Ele evita que decisões de licitações se percam entre conversas, sem misturar níveis de autoridade:
 
@@ -96,10 +96,17 @@ Este arquivo não substitui:
 - **DECIDIDO** — o produto registra justificativa estruturada e evidência, não Chain-of-Thought privado do modelo.
 - **PRÁTICA** — um mesmo candidato pode fornecer zero, uma ou várias observações úteis; o total global da contratação não representa automaticamente um preço comparável.
 - **PRÁTICA** — valor unitário e valor global respondem perguntas diferentes. Só podem compartilhar uma visualização quando a base, unidade, quantidade e composição estão explicitamente reconciliadas.
-- **DECIDIDO** — a relação entre o preço observado e a base procurada é revisionada e possui quatro estados: `same_basis`, `derived_from_global`, `converted_basis` e `unclear`. Essa relação é ortogonal ao score High/Medium/Low de comparabilidade. Referência: ADR-012 e #166.
+- **DECIDIDO** — a relação entre o preço observado e a base procurada é revisionada e possui quatro estados: `same_basis`, `derived_from_global`, `converted_basis` e `unclear`. Essa relação é ortogonal ao score de comparabilidade 0–100, apresentado como percentual ao usuário. Referência: ADR-012 e #166.
 - **DECIDIDO** — `derived_from_global` é restrito a valor global cujo próprio documento sustenta os divisores necessários (quantidade, período ou composição). A LLM decide se a decomposição é semanticamente válida e identifica os operandos; o backend executa a conta determinística. Não se inventa estrutura ausente com base apenas em costume ou conhecimento paramétrico.
 - **DECIDIDO** — `converted_basis` muda a base comercial observada, como caixa com 100 unidades -> unidade. O sistema pode propor/calcular e exibir automaticamente o original, o convertido e o motivo; aceitação explícita é exigida antes de o valor convertido entrar na população estatística primária.
-- **DECIDIDO** — o relatório de preços é um artefato de trabalho flexível e organiza três grupos metodológicos: preços na mesma base, preços calculados a partir do valor global e preços convertidos para a base de comparação. High/Medium/Low aparece por linha dentro desses grupos, sem criar nove tabelas.
+- **DECIDIDO** — o relatório de preços é um artefato de trabalho flexível e organiza três grupos metodológicos: preços na mesma base, preços calculados a partir do valor global e preços convertidos para a base de comparação. O score 0–100 aparece como percentual por linha dentro desses grupos; `direct`/`partial` são estados internos, não rótulos paralelos de score.
+- **DECIDIDO** — valores transformados aparecem como sugestão marcada com `*`. No app/visualizador, a nota associada mostra fórmula/motivo e miniaturas das evidências que sustentam os operandos; se vários operandos vierem do mesmo trecho, uma miniatura basta. O preço original continua ligado à sua evidência original. No Excel, as notas são textuais e ficam após as tabelas, com contratação/documento, página/locator e trechos verificados; não é necessária uma aba só de evidências.
+- **DECIDIDO** — no Excel de trabalho, o valor transformado sugerido pode ser projetado como fórmula editável. O registro persistido continua guardando o resultado calculado deterministicamente e sua proveniência.
+- **DECIDIDO** — média, mediana, quartis, dispersão e preço de referência são calculados somente sobre valores unitários comparáveis. Valor global nunca entra diretamente na série estatística; quando a fonte só oferece global, é necessário `derived_from_global`. Depois de definido o preço unitário de referência, o valor total da pesquisa é calculado separadamente como preço unitário adotado × quantidade requerida. A #131 é dona do módulo estatístico determinístico que consolidará essa regra.
+- **DECIDIDO** — evidence quotes usados em Price Observations/transformações passam por um módulo próprio e substituível de verificação. A implementação atual é deliberadamente um placeholder permissivo que retorna `true`; match normalizado serve apenas para localizar a página quando for trivial. A #167 medirá por evals se alucinações/OCR justificam verificação real e, se justificarem, decidirá entre exato, fuzzy e/ou recuperação por LLM leve configurável.
+- **DECIDIDO** — a aceitação de `converted_basis` vale para a transformação exata naquela revisão do Research Referential, mas #166 não criará um fluxo pesado de aprovação: o comportamento existente de sugestão/aceitação é suficiente para governar a entrada na estatística primária.
+- **DECIDIDO** — como `NormalizationProposal` e `DerivedComparableObservation` nunca entraram em uso, #166 os substitui integralmente por `PriceBasisTransformation`, sem camada de compatibilidade ou migração de dados históricos.
+- **PENDENTE** — o mockup visual completo da tabela/relatório com todos os cálculos fica fora da #166; deve ser tratado na etapa de visualização após o contrato de transformação e o módulo estatístico estarem estabilizados.
 - **PRÁTICA** — este fluxo de Pesquisa de Preços não precisa de um mecanismo genérico para preços de tabelas oficiais de custos de obras/serviços de engenharia; esse caso permanece fora do recorte atual.
 
 ### Objetivo da pesquisa
@@ -120,7 +127,7 @@ Este arquivo não substitui:
 
 - **IDEIA** — criar um mapa horizontal de pontos, inspirado apenas no experimento do AI Studio, com cada preço navegável até contratação, item e evidência.
 - **IDEIA** — renderizar o valor ou intervalo de referência como linha/banda de cor própria, nunca como ponto da distribuição.
-- **IDEIA** — permitir alternância entre valor unitário e valor global, sem misturar populações incompatíveis.
+- **IDEIA** — permitir alternância visual entre valor unitário e valor global como fatos de fonte, deixando claro que a população estatística da Pesquisa de Preços usa valor unitário.
 - **PRÁTICA** — o Manual de Orientação de Pesquisa de Preços do STJ (4ª edição) exemplifica o saneamento comparando cada preço com a média dos demais: excessivamente elevado quando supera 125% dessa média e, após retirar os elevados, inexequível quando fica abaixo de 75% da média dos demais. O manual declara o método exemplificativo e admite outros critérios fundamentados. Fonte: `docs/research/2026-09-10-price-statistics-catmat-catser-primary-sources.md`.
 - **PRÁTICA** — o STJ usa o coeficiente de variação como exemplo para escolher estimador: CV <= 25% indica média; CV > 25% indica mediana. Isso é diferente da regra de saneamento acima.
 - **IDEIA** — comparar visualmente média, mediana, quartis, CV e métodos saneados versionados. `Média ± 1 desvio-padrão` pode existir como overlay descritivo de dispersão, sem ser chamado de método do STJ nem de faixa automática de aceitabilidade.
@@ -180,6 +187,7 @@ Este arquivo não substitui:
 - [#130](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/130) — descoberta progressiva além de 200.
 - [#131](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/131) — valores unitários e globais no módulo estatístico;
 - [#166](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/166) — transformação auditável da base de preço; bloqueia a conclusão da #131;
+- [#167](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/167) — evals e eventual verificação real de `evidence_quote`; substitui o placeholder permissivo somente se os evals justificarem;
 - [#132](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/132) — encerrada como absorvida pelo modelo geral de Investigation da #94; os casos concretos permanecem neste caderno.
 - [#133](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/133) — edição auditável de mensagens anteriores;
 - [#134](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/134) — busca instantânea em metadados enriquecidos;
@@ -189,7 +197,8 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
-- **2026-09-19** — refinada a ADR-012: separadas `same_basis`, derivação fundamentada a partir de valor global e conversão da base comercial. A transformação pode ser mostrada sem aprovação; `converted_basis` exige aceitação antes de integrar a estatística primária. Criada a #166 como contrato bloqueador da conclusão da #131.
+- **2026-09-19** — refinada a ADR-012: separadas `same_basis`, derivação fundamentada a partir de valor global e conversão da base comercial. A transformação pode ser mostrada sem aprovação; `converted_basis` exige aceitação antes de integrar a estatística primária. Criada a #166 como contrato bloqueador da conclusão da #131. Fechado também o desenho mínimo de auditoria: `PriceBasisTransformation` substitui os modelos antigos nunca usados; transformações aparecem como sugestão com nota/fórmula e evidências por operando; Excel pode projetar a conta como fórmula editável; o mockup visual completo fica para a etapa posterior de visualização.
+- **2026-09-19** — revisão da #166 consolidou comparabilidade em percentual 0–100 e a regra de estatística somente sobre valor unitário, com total final calculado depois como preço unitário adotado × quantidade. Miniaturas pertencem ao visualizador do app; Excel usa notas/referências textuais após as tabelas. Em 2026-09-20 a verificação de `evidence_quote` foi simplificada para um módulo substituível com placeholder permissivo; a #167 decidirá por evals se exato, fuzzy ou LLM leve são necessários. A #131 deve retirar o cálculo estatístico provisório de `PriceEvidenceService` para um módulo único e preservar o desenho das três tabelas no layout final.
 - **2026-09-12** — dois protótipos lógicos validaram a #94: pesquisa transversal começa por batch e aprofunda incertezas seletivamente; crescimento por nova query/paginação preserva o Research Referential, deduplica candidatos, vincula cada síntese a uma população imutável e atualiza cobertura incrementalmente sem reabrir toda Investigation histórica.
 - **2026-09-12** — concluído o planejamento arquitetural e de UX de alto nível da #94: Investigation durável, profundidade adaptativa, trajetórias retomáveis/substituíveis, checkpoint semântico, Research Artifact como projeção, admissão auditável, Maestro como único integrador e shell Workspace-first adaptativa. Detalhes de engenharia e protótipo permaneceram explicitamente abertos.
 - **2026-09-12** — concluído o planejamento de engenharia de médio nível da #94: ownership/persistência de Investigation, vínculo com conversas/turnos/trajectories, successor por checkpoint quando retomada física não existe, steering ordenado sem segunda lease, admissão por capability, deleção de conversa, falhas/retry e matriz de evals. O layout final e o ledger de Benchmarking permanecem intencionalmente abertos.

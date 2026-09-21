@@ -1,6 +1,10 @@
-import re
 from typing import List, Optional
-from pydantic import BaseModel, Field
+
+from pydantic import BaseModel
+from app.services.evidence_verification import (
+    DEFAULT_EVIDENCE_QUOTE_VERIFIER,
+    normalize_evidence_text,
+)
 
 class VerificationResult(BaseModel):
     verified: bool
@@ -20,55 +24,19 @@ class ItemExtraido(BaseModel):
     pagina: Optional[int] = None
 
 def _normalize_text(text: str) -> str:
-    if not text:
-        return ""
-    
-    text = text.lower()
-    
-    import unicodedata
-    text = ''.join(c for c in unicodedata.normalize('NFD', text) if unicodedata.category(c) != 'Mn')
-    
-    # Remove R$ 
-    text = re.sub(r'r\$\s*', '', text)
-    
-    # Remove punctuation
-    text = re.sub(r'[^\w\s]', '', text)
-    
-    # Normalize whitespace
-    text = re.sub(r'\s+', ' ', text).strip()
-    
-    return text
+    return normalize_evidence_text(text)
+
 
 def _verificar_evidencia(quotes: List[str], pdf_text: str | dict) -> List[VerificationResult]:
-    results = []
-    
-    # Normalize the entire pdf text depending on its type
-    normalized_pages = {}
-    if isinstance(pdf_text, dict):
-        for page_num, text in pdf_text.items():
-            normalized_pages[page_num] = _normalize_text(text)
-    else:
-        normalized_pages[None] = _normalize_text(pdf_text)
-        
-    for quote in quotes:
-        norm_quote = _normalize_text(quote)
-        if not norm_quote:
-            results.append(VerificationResult(verified=False))
-            continue
-            
-        found = False
-        for page_num, norm_page_text in normalized_pages.items():
-            if norm_quote in norm_page_text:
-                results.append(VerificationResult(
-                    verified=True, 
-                    pagina=page_num,
-                    match_details=f"Matched on page {page_num}" if page_num else "Matched"
-                ))
-                found = True
-                break
-                
-        if not found:
-            results.append(VerificationResult(verified=False))
-            
-    return results
+    return [
+        VerificationResult(
+            verified=decision.verified,
+            pagina=decision.page,
+            match_details=decision.details,
+        )
+        for decision in (
+            DEFAULT_EVIDENCE_QUOTE_VERIFIER.verify(quote, pdf_text)
+            for quote in quotes
+        )
+    ]
 

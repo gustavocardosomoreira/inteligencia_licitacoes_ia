@@ -476,6 +476,183 @@ class PriceResearchCases:
         )
         return self._evidence.assessment_payload(assessment)
 
+    def create_price_basis_transformation(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        observation_id: str,
+        assessment_id: str,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.transformation.create",
+            workspace_id=workspace_id,
+            resource_kind="price_assessment",
+            resource_id=assessment_id,
+        )
+        assessment = self._evidence._assessment(db, workspace_id, assessment_id)
+        if assessment.observation_id != observation_id:
+            raise ValueError("Avaliação não pertence à observação")
+        observation = self._evidence._observation(db, workspace_id, observation_id)
+        self.require_active_revision(
+            db,
+            context,
+            workspace_id,
+            assessment.referential_revision,
+        )
+        verified_fields = dict(fields)
+        verified_fields["divisors"] = self._verify_transformation_divisors(
+            observation,
+            fields.get("divisors") or [],
+        )
+        transformation = self._evidence.create_price_basis_transformation(
+            db,
+            workspace_id,
+            observation_id=observation_id,
+            assessment_id=assessment_id,
+            **verified_fields,
+        )
+        return self._evidence.transformation_payload(transformation)
+
+    @staticmethod
+    def _verify_transformation_divisors(
+        observation: Any,
+        divisors: Sequence[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Ground every transformation operand in the observation source document."""
+        from app.domain.verification import _normalize_text, _verificar_evidencia
+        from app.services.pdf_extraction import extrair_de_arquivo
+
+        if observation.verification_state != "verified":
+            raise ValueError("Transformação exige PriceObservation previamente verificada")
+
+        source_quote = _normalize_text(observation.evidence_quote or "")
+        source_path = str(observation.evidence_pdf_path or "").strip()
+        page_text: Any = None
+        verified: list[dict[str, Any]] = []
+
+        for raw in divisors:
+            if not isinstance(raw, dict):
+                verified.append(raw)
+                continue
+            item = dict(raw)
+            evidence = dict(item.get("evidence") or {})
+            quote = str(evidence.get("quote") or "").strip()
+            normalized_quote = _normalize_text(quote)
+
+            if normalized_quote and normalized_quote == source_quote:
+                evidence.update(
+                    {
+                        "page": observation.evidence_page,
+                        "pdf_path": source_path or observation.evidence_pdf_path,
+                        "verification_state": "verified",
+                        "verification_details": "reused verified PriceObservation excerpt",
+                    }
+                )
+                item["evidence"] = evidence
+                verified.append(item)
+                continue
+
+            if not source_path:
+                raise ValueError(
+                    "Operando usa trecho distinto da observação, mas a fonte verificada não possui pdf_path"
+                )
+            if page_text is None:
+                extraction = extrair_de_arquivo(source_path)
+                pages = extraction.get("paginas") or []
+                page_text = (
+                    {
+                        page.get("pagina"): page.get("texto", "")
+                        for page in pages
+                        if page.get("pagina") is not None
+                    }
+                    or extraction.get("texto", "")
+                )
+
+            result = _verificar_evidencia([quote], page_text)[0]
+            if not result.verified:
+                raise ValueError(
+                    "Evidência do operando não localizada na fonte. "
+                    "Use uma evidence_quote literal do documento e tente novamente."
+                )
+            evidence.update(
+                {
+                    "page": (
+                        result.pagina
+                        if result.pagina is not None
+                        else evidence.get("page")
+                    ),
+                    "pdf_path": source_path,
+                    "verification_state": "verified",
+                    "verification_details": result.match_details,
+                }
+            )
+            item["evidence"] = evidence
+            verified.append(item)
+
+        return verified
+
+    def list_price_basis_transformations(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        **filters: Any,
+    ) -> list[dict[str, Any]]:
+        self._authorize(
+            context,
+            action="price_research.transformation.list",
+            workspace_id=workspace_id,
+        )
+        return [
+            self._evidence.transformation_payload(row)
+            for row in self._evidence.list_price_basis_transformations(
+                db,
+                workspace_id,
+                **filters,
+            )
+        ]
+
+    def accept_price_basis_transformation(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        transformation_id: str,
+        *,
+        client_actor: Optional[str],
+        rationale: str,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="price_research.transformation.accept",
+            workspace_id=workspace_id,
+            resource_kind="price_basis_transformation",
+            resource_id=transformation_id,
+        )
+        transformation = self._evidence._transformation(
+            db,
+            workspace_id,
+            transformation_id,
+        )
+        self.require_active_revision(
+            db,
+            context,
+            workspace_id,
+            transformation.referential_revision,
+            client_actor=client_actor,
+        )
+        accepted = self._evidence.accept_price_basis_transformation(
+            db,
+            workspace_id,
+            transformation_id,
+            actor=context.audit_actor(client_actor),
+            rationale=rationale,
+        )
+        return self._evidence.transformation_payload(accepted)
+
     def collection_status(
         self,
         db: Session,
@@ -562,133 +739,6 @@ class PriceResearchCases:
             resource_id=report_id,
         )
         return self._evidence.get_frozen_sample(db, workspace_id, report_id)
-
-    def create_normalization_proposal(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        **fields: Any,
-    ) -> dict[str, Any]:
-        self._authorize(
-            context,
-            action="price_research.normalization.create",
-            workspace_id=workspace_id,
-        )
-        proposal = self._evidence.create_normalization_proposal(
-            db, workspace_id, **fields
-        )
-        return self._evidence.normalization_proposal_payload(proposal)
-
-    def list_normalization_proposals(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        *,
-        approval_state: Optional[str] = None,
-    ) -> list[dict[str, Any]]:
-        self._authorize(
-            context,
-            action="price_research.normalization.list",
-            workspace_id=workspace_id,
-        )
-        return [
-            self._evidence.normalization_proposal_payload(row)
-            for row in self._evidence.list_normalization_proposals(
-                db, workspace_id, approval_state=approval_state
-            )
-        ]
-
-    def approve_normalization_proposal(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        proposal_id: str,
-        *,
-        client_actor: Optional[str],
-        rationale: str,
-    ) -> dict[str, Any]:
-        self._authorize(
-            context,
-            action="price_research.normalization.approve",
-            workspace_id=workspace_id,
-            resource_kind="normalization_proposal",
-            resource_id=proposal_id,
-        )
-        proposal = self._evidence.approve_normalization_proposal(
-            db,
-            workspace_id,
-            proposal_id,
-            actor=context.audit_actor(client_actor),
-            rationale=rationale,
-        )
-        return self._evidence.normalization_proposal_payload(proposal)
-
-    def create_derived_observation(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        **fields: Any,
-    ) -> dict[str, Any]:
-        self._authorize(
-            context,
-            action="price_research.derived.create",
-            workspace_id=workspace_id,
-        )
-        client_actor = fields.pop("approved_by", None)
-        derived = self._evidence.create_derived_observation(
-            db,
-            workspace_id,
-            approved_by=context.audit_actor(client_actor),
-            **fields,
-        )
-        return {
-            "id": derived.id,
-            "workspace_id": derived.workspace_id,
-            "candidate_id": derived.candidate_id,
-            "input_observation_ids": json.loads(derived.derived_from_observation_ids_json),
-            "description": derived.description,
-            "unit": derived.unit,
-            "price": derived.price,
-            "formula": derived.formula,
-            "assumptions": derived.assumptions,
-            "policy_scope": derived.policy_scope,
-            "approved_by": derived.approved_by,
-            "normalization_proposal_id": derived.normalization_proposal_id,
-            "source_unit": derived.source_unit,
-            "before_score": derived.before_score,
-            "after_score": derived.after_score,
-            "provenance": derived.provenance,
-        }
-
-    def assess_derived_observation(
-        self,
-        db: Session,
-        context: ExecutionContext,
-        workspace_id: str,
-        derived_observation_id: str,
-        **fields: Any,
-    ) -> dict[str, Any]:
-        self._authorize(
-            context,
-            action="price_research.derived.assess",
-            workspace_id=workspace_id,
-            resource_kind="derived_price_observation",
-            resource_id=derived_observation_id,
-        )
-        fields["referential_revision"] = self.require_active_revision(
-            db, context, workspace_id, fields["referential_revision"]
-        )
-        assessment = self._evidence.assess_derived_comparability(
-            db,
-            workspace_id,
-            derived_observation_id,
-            **fields,
-        )
-        return self._evidence.assessment_payload(assessment)
 
     def latest_referential_revision(
         self,

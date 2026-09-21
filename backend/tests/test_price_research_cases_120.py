@@ -389,7 +389,7 @@ def test_http_price_adapter_uses_shared_denying_policy(database):
     try:
         response = TestClient(app).post(
             "/api/workspace/ws-price-http-deny/price-observations",
-            json=_observation_fields(9999),
+            json={**_observation_fields(9999), "verification_state": "unverified"},
         )
         assert response.status_code == 403
     finally:

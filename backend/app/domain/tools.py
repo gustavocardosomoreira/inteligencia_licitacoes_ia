@@ -1644,22 +1644,24 @@ def create_domain_tools(
                 
             # 3. Verificação de Evidências
             quotes = [i.get("evidence_quote", "") for i in itens_extraidos]
-            verificacoes = _verificar_evidencia(quotes, texto_pdf)
+            page_text = {
+                page["pagina"]: page["texto"]
+                for page in pages
+                if page.get("pagina") is not None
+            }
+            verificacoes = _verificar_evidencia(quotes, page_text or texto_pdf)
             
             itens_finais = []
             algum_passou = False
             
             for i, item_raw in enumerate(itens_extraidos):
                 verificacao = verificacoes[i] if i < len(verificacoes) else None
-                literal_quote = " ".join(item_raw.get("evidence_quote", "").split())
-                source_page = next((
-                    page for page in pages
-                    if literal_quote and literal_quote in " ".join(page["texto"].split())
-                ), None)
-                # Preserve the existing verifier and additionally require literal
-                # source text (whitespace alone may differ). Never trust model page labels.
-                is_verified = bool(verificacao and verificacao.verified and source_page is not None)
-                pagina = source_page["pagina"] if is_verified else None
+                is_verified = bool(verificacao and verificacao.verified)
+                pagina = verificacao.pagina if is_verified else None
+                source_page = next(
+                    (page for page in pages if page.get("pagina") == pagina),
+                    None,
+                )
                 
                 if is_verified:
                     algum_passou = True
@@ -1679,7 +1681,11 @@ def create_domain_tools(
                 )
                 itens_finais.append({
                     **item_obj.model_dump(),
-                    "pdf_path": source_page["pdf_path"] if is_verified else None,
+                    "pdf_path": (
+                        source_page["pdf_path"]
+                        if is_verified and source_page is not None
+                        else resultado_leitura.get("pdf_path") if is_verified else None
+                    ),
                 })
             
             # Se a verificação falhar, tenta novamente com prompt mais estrito
@@ -1729,6 +1735,86 @@ def create_domain_tools(
                 referential_revision or default_referential_revision
             ),
         )
+
+    def registrar_comparabilidade_preco(
+        observation_id: str,
+        score: float,
+        rationale: str,
+        price_basis_relation: str = "same_basis",
+        referential_revision: Optional[str] = None,
+        dimension_scores: Optional[Dict[str, Any]] = None,
+        mismatches: Optional[List[str]] = None,
+        evidence_satisfied: Optional[bool] = None,
+        unit_understood: bool = True,
+        price_basis_accepted: bool = True,
+    ) -> Dict[str, Any]:
+        """Persist the LLM's revision-scoped semantic price comparability."""
+        revision = referential_revision or default_referential_revision
+        if not revision:
+            return {
+                "status": "erro",
+                "erro": "referential_revision confirmado é obrigatório",
+                "observation_id": observation_id,
+            }
+        try:
+            assessment = price_research_cases.assess_observation(
+                db,
+                tool_context,
+                workspace_id,
+                observation_id,
+                referential_revision=revision,
+                score=score,
+                rationale=rationale,
+                dimension_scores=dimension_scores or {},
+                mismatches=mismatches or [],
+                evidence_satisfied=evidence_satisfied,
+                unit_understood=unit_understood,
+                price_basis_accepted=price_basis_accepted,
+                price_basis_relation=price_basis_relation,
+            )
+        except (TypeError, ValueError) as exc:
+            return {
+                "status": "erro",
+                "erro": str(exc),
+                "observation_id": observation_id,
+            }
+        return {"status": "sucesso", "assessment": assessment}
+
+    def transformar_base_preco(
+        observation_id: str,
+        assessment_id: str,
+        relation: str,
+        source_basis: str,
+        target_basis: str,
+        source_value_field: str,
+        divisors: List[Dict[str, Any]],
+        rationale: str,
+        provenance: str = "maestro:price-basis:v1",
+    ) -> Dict[str, Any]:
+        """Execute evidenced arithmetic after semantic comparability was recorded."""
+        try:
+            transformation = price_research_cases.create_price_basis_transformation(
+                db,
+                tool_context,
+                workspace_id,
+                observation_id,
+                assessment_id,
+                relation=relation,
+                source_basis=source_basis,
+                target_basis=target_basis,
+                source_value_field=source_value_field,
+                divisors=divisors,
+                rationale=rationale,
+                provenance=provenance,
+            )
+        except (TypeError, ValueError) as exc:
+            return {
+                "status": "erro",
+                "erro": str(exc),
+                "observation_id": observation_id,
+                "assessment_id": assessment_id,
+            }
+        return {"status": "sucesso", "transformation": transformation}
 
     def comparar_candidato(
         candidate_id: int,
@@ -1914,6 +2000,8 @@ def create_domain_tools(
         buscar_pncp,
         buscar_evidencias_preco,
         extrair_tabela_de_precos,
+        registrar_comparabilidade_preco,
+        transformar_base_preco,
         comparar_candidato,
         *(
             [

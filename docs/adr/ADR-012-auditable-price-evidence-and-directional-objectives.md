@@ -17,22 +17,24 @@ The relation between an observed price and the price basis requested by a Resear
 - `converted_basis`: the transformation changes the observed commercial basis to another comparable basis, such as a box of 100 units to a per-unit price;
 - `unclear`: the evidence is insufficient to establish one of the relations above safely.
 
-This relation is orthogonal to the overall comparability score. A candidate may have a high, medium, or low score inside any methodological group because unit/period is only one dimension of comparability.
+This relation is orthogonal to the overall comparability score. Comparability is recorded on the existing 0–100 scale and presented to the user as a percentage inside any methodological group; unit/period is only one dimension of that score.
 
 ## Derived and converted prices
 
 A price-basis transformation is separately auditable and never overwrites Price Observation. The LLM may determine, from the document and the active referential, whether a transformation is semantically justified and identify the evidence-backed operands. Arithmetic is executed deterministically by the application and preserves the source observation, source and target bases, inputs, formula or recipe, result, rationale, evidence, provenance, and referential revision.
 
+Operand evidence goes through the same replaceable evidence-verification boundary used by grounded source extraction. The current runtime adapter is deliberately permissive and accepts every quote while #167 measures hallucinated quotes and legitimate OCR/layout mismatches. Normalized exact matching is currently only a best-effort locator; #167 will decide whether a stricter exact/fuzzy/recovery strategy is justified by evals.
+
 `derived_from_global` is intentionally narrow: it applies only when the document itself supports the global value and the divisors needed to expose the implicit target basis. Parametric knowledge may help interpret the document, but it is not enough to invent missing quantities, periods, or payment structure.
 
-`converted_basis` may be proposed, calculated, and displayed automatically when useful. The report shows the observed and converted values side by side with the transformation reason. Explicit user acceptance is required before a `converted_basis` value enters the primary statistical population. Creating or displaying the proposal itself does not require prior approval.
+`converted_basis` may be proposed, calculated, and displayed automatically when useful. The report shows the observed and converted values side by side with the transformation reason. Explicit user acceptance is required before a `converted_basis` value enters the primary statistical population. Creating or displaying the proposal itself does not require prior approval. Acceptance applies to that exact transformation under that Research Referential revision; a materially different formula/operand set or a new revision is a distinct transformation. This decision does not require a separate heavyweight approval workflow when the product's existing suggestion interaction can record the acceptance explicitly.
 
 Generic transformations such as inflation, foreign exchange, BDI, taxes, discounts, arbitrary service franchises, or official engineering-cost-table normalization are outside this decision unless separately specified.
 
 ## Statistical and reporting consequences
 
-No statistical series mixes unit and global measures row by row. Statistical populations must state their measure, included observations, exclusions, method/version, and transformation status. Direct same-basis values, values derived from a supported global total, and values converted to the comparison basis remain distinguishable even when a later policy allows them to participate in a broader population.
+Primary price statistics use the unit-price measure. Mean, median, quartiles, dispersion and the adopted reference price never use row-level global totals. A global value may be preserved and displayed as source evidence or used by a supported `derived_from_global` transformation; after the unit reference price is adopted, the estimated total for the research is calculated as unit reference price × research quantity. Statistical populations still state included observations, exclusions, method/version, and transformation status. Direct same-basis unit values, unit values derived from a supported global total, and accepted values converted to the comparison basis remain distinguishable in provenance.
 
-Reports are working artifacts rather than final prose. The price table may organize rows into three methodological groups — prices on the same basis, prices calculated from a global value, and prices converted to the comparison basis — while keeping High/Medium/Low comparability as a row-level signal instead of multiplying the report into separate score tables.
+Reports are working artifacts rather than final prose. The price table may organize rows into three methodological groups — prices on the same basis, prices calculated from a global value, and prices converted to the comparison basis — while keeping the 0–100 comparability percentage as the row-level signal instead of multiplying the report into separate score tables.
 
 This separation trades a simpler candidate-level price field for reproducibility, resistance to selection bias, and explicit control over how transformed prices enter statistical analysis.

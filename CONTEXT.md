@@ -294,13 +294,15 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > rationale, dimension scores, a numeric compatibility score (0-100), and a usable-item list.
 > _Avoid_: exposed or persisted private Chain-of-Thought.
 
-> **`domain:evidenceQuote`** — Verbatim quote extracted from the source PDF. Proven via
-> programmatic verification against `pdf_text`.
+> **`domain:evidenceQuote`** — Quote extracted from the source PDF and routed through the
+> shared evidence-verification boundary. Until #167 replaces or retires the permissive
+> verifier, `verified=true` is not independent proof that the quote was located.
 
-> **`domain:verificacaoProgramatica`** — Deterministic verification of `evidence_quote`
-> using exact substring matching followed by RapidFuzz sliding window fuzzy matching
-> (`token_set_ratio >= 85%` or `partial_ratio >= 85%`). Captures `pagina`, `pdf_path`,
-> `context_area`, and `motivo_falha`.
+> **`domain:verificacaoProgramatica`** — Replaceable evidence-verification seam used by
+> extraction and price-basis transformations. The current adapter is intentionally
+> permissive (`true` for every quote) pending #167 evals; normalized exact matching is
+> used only to recover a best-effort page locator when trivial. Future exact/fuzzy/LLM
+> recovery belongs behind this seam.
 
 > **`domain:criteriosAtuais`** — Compatibility name for the normalized comparison criteria
 > projected from the active Research Referential revision. It is not independently mutable.

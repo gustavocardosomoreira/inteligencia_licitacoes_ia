@@ -83,15 +83,13 @@ PRICE_RESEARCH_SUPPORTED_ROUTES = {
     "assess_price_observation",
     "list_price_assessments",
     "promote_price_assessment",
+    "create_price_basis_transformation",
+    "list_price_basis_transformations",
+    "accept_price_basis_transformation",
     "get_price_evidence_summary",
     "get_price_evidence_report_projection",
     "freeze_price_evidence",
     "get_frozen_price_evidence",
-    "create_normalization_proposal",
-    "list_normalization_proposals",
-    "approve_normalization_proposal",
-    "create_derived_price_observation",
-    "assess_derived_price_observation",
 }
 
 DOMAIN_TOOL_NAMES = {
@@ -108,6 +106,8 @@ DOMAIN_TOOL_NAMES = {
     "registrar_cobertura_investigacao",
     "registrar_sintese_pesquisa_precos",
     "extrair_tabela_de_precos",
+    "registrar_comparabilidade_preco",
+    "transformar_base_preco",
     "comparar_candidato",
 }
 

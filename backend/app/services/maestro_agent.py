@@ -725,6 +725,8 @@ class WorkspaceAgentRuntime:
             "obter_detalhes_candidato",
             "ler_documento",
             "extrair_tabela_de_precos",
+            "registrar_comparabilidade_preco",
+            "transformar_base_preco",
             "comparar_candidato",
             "buscar_evidencias_preco",
         }
@@ -802,9 +804,18 @@ class WorkspaceAgentRuntime:
                 "quando esse locator tiver sido comprovado pela ferramenta. "
                 "Extraia apenas evidências verificáveis "
                 "com extrair_tabela_de_precos, informando o price_basis explícito "
-                "da fonte e a referential_revision confirmada; depois use "
-                "comparar_candidato com a mesma revisão para registrar a "
-                "avaliação revisionada quando a capacidade ativa for Pesquisa de Preços. "
+                "da fonte e a referential_revision confirmada. Para cada Price Observation "
+                "relevante, decida semanticamente a price_basis_relation e registre-a com "
+                "registrar_comparabilidade_preco. Use same_basis para equivalência comercial; "
+                "derived_from_global somente quando quantidade/período/composição necessários "
+                "estiverem evidenciados; converted_basis quando houver mudança da base comercial; "
+                "unclear quando faltar evidência. Quando a relação exigir aritmética, identifique "
+                "os operandos a partir de trechos comprovados e chame transformar_base_preco; "
+                "não invente quantidade, período ou composição. O backend executará a conta; "
+                "preserve evidence_quote e página/trecho da fonte para auditoria. "
+                "converted_basis pode ser proposto e exibido, mas não deve ser tratado como "
+                "admitido em estatística antes do aceite explícito do usuário. Use "
+                "comparar_candidato apenas para a comparação geral do candidato. "
                 "Não use salvar_analise para estabelecer verdade canônica. Em Benchmarking, "
                 "antes da capacidade possuir seu ledger próprio, retorne apenas síntese "
                 "conversacional, hipóteses e fontes verificáveis, sem inventar Findings canônicos. "

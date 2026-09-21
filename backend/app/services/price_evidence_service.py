@@ -21,9 +21,8 @@ from sqlalchemy.orm import Session
 
 from app.db.candidate_decision_models import FrozenReport
 from app.db.price_evidence_models import (
-    DerivedComparableObservation,
     FrozenPriceObservation,
-    NormalizationProposal,
+    PriceBasisTransformation,
     PriceComparabilityAssessment,
     PriceObservation,
     PriceResearchFinding,
@@ -41,6 +40,9 @@ PARTIAL_SCORE_THRESHOLD = 50.0
 COLLECTION_TARGET = 5
 MINIMUM_USABLE_SAMPLE = 3
 RESEARCH_OBJECTIVES = frozenset({"neutral", "upper", "lower", "bounded", "exploratory"})
+PRICE_BASIS_RELATIONS = frozenset(
+    {"same_basis", "derived_from_global", "converted_basis", "unclear"}
+)
 
 _OBJECTIVE_ALIASES = {
     "central": "neutral",
@@ -142,6 +144,24 @@ def _positive_number(value: Any, field: str, *, required: bool = False) -> Optio
     if number <= 0:
         raise ValueError(f"{field} deve ser maior que zero")
     return number
+
+
+def _price_basis_relation(value: Any) -> str:
+    relation = _clean_text(
+        value or "same_basis",
+        required=True,
+        field="price_basis_relation",
+    ).lower()
+    if relation not in PRICE_BASIS_RELATIONS:
+        raise ValueError("price_basis_relation inválida")
+    return relation
+
+
+def _number_text(value: float) -> str:
+    number = float(value)
+    if number.is_integer():
+        return str(int(number))
+    return format(number, ".15g")
 
 
 def _json(value: Any, default: Any) -> str:
@@ -742,7 +762,7 @@ class PriceEvidenceService:
         evidence_satisfied: Optional[bool],
         unit_understood: bool,
         price_basis_accepted: bool,
-        is_derived: bool,
+        price_basis_relation: str,
         promotion_actor: Optional[str] = None,
         promotion_rationale: Optional[str] = None,
         promoted: bool = False,
@@ -755,6 +775,7 @@ class PriceEvidenceService:
         if not 0 <= numeric_score <= 100:
             raise ValueError("score deve estar entre 0 e 100")
         clean_rationale = _clean_text(rationale, required=True, field="rationale")
+        relation = _price_basis_relation(price_basis_relation)
         previous = (
             db.query(PriceComparabilityAssessment.created_at)
             .filter(
@@ -769,11 +790,7 @@ class PriceEvidenceService:
         verified = observation.verification_state == "verified"
         has_evidence = verified if evidence_satisfied is None else bool(evidence_satisfied) and verified
         basis_ok = bool(price_basis_accepted)
-        if is_derived:
-            status = "ineligible"
-            visibility = "hidden"
-            statistics = False
-        elif not has_evidence or not unit_understood or not basis_ok:
+        if not has_evidence or not unit_understood or not basis_ok:
             status = "ineligible"
             visibility = "hidden"
             statistics = False
@@ -797,6 +814,8 @@ class PriceEvidenceService:
             status = "incompatible"
             visibility = "hidden"
             statistics = False
+        if relation != "same_basis":
+            statistics = False
         assessment = PriceComparabilityAssessment(
             workspace_id=workspace_id,
             observation_id=observation.id,
@@ -808,7 +827,7 @@ class PriceEvidenceService:
             evidence_satisfied=has_evidence,
             unit_understood=bool(unit_understood),
             price_basis_accepted=basis_ok,
-            is_derived=is_derived,
+            price_basis_relation=relation,
             dimension_scores_json=_json(dimension_scores, {}),
             mismatches_json=_json(list(mismatches or ()), []),
             rationale=clean_rationale,
@@ -835,6 +854,7 @@ class PriceEvidenceService:
         evidence_satisfied: Optional[bool] = None,
         unit_understood: bool = True,
         price_basis_accepted: bool = True,
+        price_basis_relation: str = "same_basis",
     ) -> PriceComparabilityAssessment:
         observation = self._observation(db, workspace_id, observation_id)
         return self._new_assessment(
@@ -849,7 +869,7 @@ class PriceEvidenceService:
             evidence_satisfied=evidence_satisfied,
             unit_understood=unit_understood,
             price_basis_accepted=price_basis_accepted,
-            is_derived=False,
+            price_basis_relation=price_basis_relation,
         )
 
     def list_assessments(
@@ -901,291 +921,258 @@ class PriceEvidenceService:
             evidence_satisfied=prior.evidence_satisfied,
             unit_understood=prior.unit_understood,
             price_basis_accepted=prior.price_basis_accepted,
-            is_derived=prior.is_derived,
+            price_basis_relation=prior.price_basis_relation,
             promotion_actor=actor,
             promotion_rationale=rationale,
             promoted=True,
         )
 
     # ------------------------------------------------------------------
-    # Future normalization proposal storage (never a direct-evidence path)
+    # Auditable price-basis transformations
     # ------------------------------------------------------------------
     @staticmethod
-    def _proposal(db: Session, workspace_id: str, proposal_id: str) -> NormalizationProposal:
-        proposal = (
-            db.query(NormalizationProposal)
+    def _transformation(
+        db: Session,
+        workspace_id: str,
+        transformation_id: str,
+    ) -> PriceBasisTransformation:
+        transformation = (
+            db.query(PriceBasisTransformation)
             .filter(
-                NormalizationProposal.id == proposal_id,
-                NormalizationProposal.workspace_id == workspace_id,
+                PriceBasisTransformation.id == transformation_id,
+                PriceBasisTransformation.workspace_id == workspace_id,
             )
             .first()
         )
-        if proposal is None:
-            raise ValueError(f"Proposta de normalização {proposal_id} não encontrada")
-        return proposal
+        if transformation is None:
+            raise ValueError(f"Transformação {transformation_id} não encontrada")
+        return transformation
 
-    @staticmethod
-    def _bounded_score(value: Any, field: str) -> Optional[float]:
-        if value is None or value == "":
-            return None
-        try:
-            score = float(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"{field} deve ser numérico") from exc
-        if not 0 <= score <= 100:
-            raise ValueError(f"{field} deve estar entre 0 e 100")
-        return round(score, 4)
-
-    def create_normalization_proposal(
+    def create_price_basis_transformation(
         self,
         db: Session,
         workspace_id: str,
         *,
-        input_observation_ids: Sequence[str],
-        description: str,
-        source_unit: str,
-        target_unit: str,
-        formula: str,
-        assumptions: str,
-        policy_scope: str,
-        before_score: Any = None,
-        after_score: Any = None,
+        observation_id: str,
+        assessment_id: str,
+        relation: str,
+        source_basis: str,
+        target_basis: str,
+        source_value_field: str,
+        divisors: Sequence[dict[str, Any]],
+        rationale: str,
         provenance: str,
-        candidate_id: Optional[int] = None,
-    ) -> NormalizationProposal:
-        """Store a reproducible proposal without enabling normalization."""
-        self._workspace(db, workspace_id)
-        ids = list(dict.fromkeys(str(item) for item in input_observation_ids))
-        if not ids:
-            raise ValueError("proposta de normalização exige ao menos uma observação de origem")
-        for observation_id in ids:
-            self._observation(db, workspace_id, observation_id)
-        if candidate_id is not None:
-            self._candidate(db, workspace_id, candidate_id)
-        proposal = NormalizationProposal(
-            workspace_id=workspace_id,
-            candidate_id=candidate_id,
-            input_observation_ids_json=_json(ids, []),
-            description=_clean_text(description, required=True, field="description"),
-            source_unit=_clean_text(source_unit, required=True, field="source_unit"),
-            target_unit=_clean_text(target_unit, required=True, field="target_unit"),
-            formula=_clean_text(formula, required=True, field="formula"),
-            assumptions=_clean_text(assumptions, required=True, field="assumptions"),
-            policy_scope=_clean_text(policy_scope, required=True, field="policy_scope"),
-            before_score=self._bounded_score(before_score, "before_score"),
-            after_score=self._bounded_score(after_score, "after_score"),
-            provenance=_clean_text(provenance, required=True, field="provenance"),
-            approval_state="proposed",
-            created_at=self.clock(),
-        )
-        db.add(proposal)
-        db.commit()
-        db.refresh(proposal)
-        return proposal
+    ) -> PriceBasisTransformation:
+        observation = self._observation(db, workspace_id, observation_id)
+        assessment = self._assessment(db, workspace_id, assessment_id)
+        if observation.verification_state != "verified":
+            raise ValueError("Transformação exige PriceObservation previamente verificada")
+        normalized_relation = _price_basis_relation(relation)
+        if normalized_relation not in {"derived_from_global", "converted_basis"}:
+            raise ValueError(
+                "Transformação exige relation derived_from_global ou converted_basis"
+            )
+        if assessment.observation_id != observation.id:
+            raise ValueError("A transformação deve usar a observação da avaliação")
+        if assessment.price_basis_relation != normalized_relation:
+            raise ValueError("A relation da transformação deve coincidir com a avaliação")
 
-    def list_normalization_proposals(
+        field = _clean_text(
+            source_value_field,
+            required=True,
+            field="source_value_field",
+        )
+        if field not in {"unit_price", "total_price"}:
+            raise ValueError("source_value_field deve ser unit_price ou total_price")
+        if normalized_relation == "derived_from_global" and field != "total_price":
+            raise ValueError(
+                "derived_from_global exige source_value_field total_price"
+            )
+        source_value = _positive_number(
+            getattr(observation, field),
+            field,
+            required=True,
+        )
+
+        clean_divisors: list[dict[str, Any]] = []
+        if not divisors:
+            raise ValueError("Transformação exige ao menos um divisor com evidência")
+        for raw in divisors:
+            if not isinstance(raw, dict):
+                raise ValueError("Cada divisor deve ser estruturado e possuir evidência")
+            evidence = raw.get("evidence")
+            if not isinstance(evidence, dict) or not _clean_text(evidence.get("quote")):
+                raise ValueError("Cada divisor deve possuir evidência")
+            if _clean_text(evidence.get("verification_state")) != "verified":
+                raise ValueError("Cada divisor deve possuir evidência programaticamente verificada")
+            clean_divisors.append(
+                {
+                    "name": _clean_text(raw.get("name"), required=True, field="divisor.name"),
+                    "value": _positive_number(raw.get("value"), "divisor.value", required=True),
+                    "unit": _clean_text(raw.get("unit")),
+                    "evidence": {
+                        "quote": _clean_text(
+                            evidence.get("quote"),
+                            required=True,
+                            field="divisor.evidence.quote",
+                        ),
+                        "page": evidence.get("page"),
+                        "locator": _clean_text(evidence.get("locator")),
+                        "pdf_path": _clean_text(evidence.get("pdf_path")),
+                        "verification_state": "verified",
+                        "verification_details": _clean_text(
+                            evidence.get("verification_details")
+                        ),
+                    },
+                }
+            )
+
+        result = float(source_value)
+        for divisor in clean_divisors:
+            result /= float(divisor["value"])
+        formula = " / ".join(
+            [_number_text(source_value)]
+            + [_number_text(item["value"]) for item in clean_divisors]
+        )
+
+        evidence: list[dict[str, Any]] = [
+            {
+                "quote": observation.evidence_quote,
+                "page": observation.evidence_page,
+                "locator": observation.evidence_locator,
+                "pdf_path": observation.evidence_pdf_path,
+            }
+        ]
+        seen = {
+            (
+                observation.evidence_quote,
+                observation.evidence_page,
+                observation.evidence_locator,
+                observation.evidence_pdf_path,
+            )
+        }
+        for divisor in clean_divisors:
+            item = divisor["evidence"]
+            key = (item["quote"], item["page"], item["locator"], item["pdf_path"])
+            if key not in seen:
+                evidence.append(item)
+                seen.add(key)
+
+        previous = (
+            db.query(PriceBasisTransformation.created_at)
+            .filter(
+                PriceBasisTransformation.workspace_id == workspace_id,
+                PriceBasisTransformation.assessment_id == assessment.id,
+            )
+            .order_by(PriceBasisTransformation.created_at.desc())
+            .first()
+        )
+        transformation = PriceBasisTransformation(
+            workspace_id=workspace_id,
+            candidate_id=observation.candidate_id,
+            observation_id=observation.id,
+            assessment_id=assessment.id,
+            referential_revision=assessment.referential_revision,
+            relation=normalized_relation,
+            source_basis=_clean_text(source_basis, required=True, field="source_basis"),
+            target_basis=_clean_text(target_basis, required=True, field="target_basis"),
+            source_value_field=field,
+            source_value=float(source_value),
+            divisors_json=_json(clean_divisors, []),
+            formula=formula,
+            result=result,
+            rationale=_clean_text(rationale, required=True, field="rationale"),
+            evidence_json=_json(evidence, []),
+            provenance=_clean_text(provenance, required=True, field="provenance"),
+            statistical_admission_state=(
+                "automatic" if normalized_relation == "derived_from_global" else "pending"
+            ),
+            created_at=self._timestamp(after=previous[0] if previous else None),
+        )
+        db.add(transformation)
+        db.commit()
+        db.refresh(transformation)
+        return transformation
+
+    def list_price_basis_transformations(
         self,
         db: Session,
         workspace_id: str,
         *,
-        approval_state: Optional[str] = None,
-    ) -> list[NormalizationProposal]:
+        observation_id: Optional[str] = None,
+        assessment_id: Optional[str] = None,
+        referential_revision: Optional[str] = None,
+    ) -> list[PriceBasisTransformation]:
         self._workspace(db, workspace_id)
-        query = db.query(NormalizationProposal).filter_by(workspace_id=workspace_id)
-        if approval_state is not None:
-            state = _clean_text(approval_state, required=True, field="approval_state").lower()
-            if state not in {"proposed", "approved", "rejected"}:
-                raise ValueError("approval_state inválido")
-            query = query.filter_by(approval_state=state)
+        query = db.query(PriceBasisTransformation).filter_by(workspace_id=workspace_id)
+        if observation_id is not None:
+            self._observation(db, workspace_id, observation_id)
+            query = query.filter_by(observation_id=observation_id)
+        if assessment_id is not None:
+            self._assessment(db, workspace_id, assessment_id)
+            query = query.filter_by(assessment_id=assessment_id)
+        if referential_revision is not None:
+            query = query.filter_by(referential_revision=referential_revision)
         return query.order_by(
-            NormalizationProposal.created_at.asc(), NormalizationProposal.id.asc()
+            PriceBasisTransformation.created_at.asc(),
+            PriceBasisTransformation.id.asc(),
         ).all()
 
-    def approve_normalization_proposal(
+    def accept_price_basis_transformation(
         self,
         db: Session,
         workspace_id: str,
-        proposal_id: str,
+        transformation_id: str,
         *,
         actor: str,
         rationale: str,
-    ) -> NormalizationProposal:
-        """Append an approval version; the submitted proposal is unchanged."""
-        proposal = self._proposal(db, workspace_id, proposal_id)
-        if proposal.approval_state != "proposed":
-            raise ValueError("Apenas uma proposta pendente pode ser aprovada")
-        approver = _clean_text(actor, required=True, field="actor")
-        approval_rationale = _clean_text(rationale, required=True, field="rationale")
-        approved = NormalizationProposal(
-            workspace_id=proposal.workspace_id,
-            candidate_id=proposal.candidate_id,
-            input_observation_ids_json=proposal.input_observation_ids_json,
-            description=proposal.description,
-            source_unit=proposal.source_unit,
-            target_unit=proposal.target_unit,
-            formula=proposal.formula,
-            assumptions=proposal.assumptions,
-            policy_scope=proposal.policy_scope,
-            before_score=proposal.before_score,
-            after_score=proposal.after_score,
-            provenance=proposal.provenance,
-            approval_state="approved",
-            approved_by=approver,
-            approval_rationale=approval_rationale,
-            approved_at=self.clock(),
-            supersedes_proposal_id=proposal.id,
-            created_at=self.clock(),
+    ) -> PriceBasisTransformation:
+        transformation = self._transformation(db, workspace_id, transformation_id)
+        if transformation.relation != "converted_basis":
+            raise ValueError("Apenas converted_basis exige aceite explícito")
+        if transformation.statistical_admission_state != "pending":
+            raise ValueError("A transformação não está pendente de aceite")
+        transformation.statistical_admission_state = "accepted"
+        transformation.accepted_by = _clean_text(actor, required=True, field="actor")
+        transformation.acceptance_rationale = _clean_text(
+            rationale,
+            required=True,
+            field="rationale",
         )
-        db.add(approved)
+        transformation.accepted_at = self.clock()
         db.commit()
-        db.refresh(approved)
-        return approved
+        db.refresh(transformation)
+        return transformation
 
     @staticmethod
-    def normalization_proposal_payload(proposal: NormalizationProposal) -> dict[str, Any]:
+    def transformation_payload(
+        transformation: PriceBasisTransformation,
+    ) -> dict[str, Any]:
         return {
-            "id": proposal.id,
-            "workspace_id": proposal.workspace_id,
-            "candidate_id": proposal.candidate_id,
-            "input_observation_ids": _loads(proposal.input_observation_ids_json, []),
-            "description": proposal.description,
-            "source_unit": proposal.source_unit,
-            "target_unit": proposal.target_unit,
-            "formula": proposal.formula,
-            "assumptions": proposal.assumptions,
-            "policy_scope": proposal.policy_scope,
-            "before_score": proposal.before_score,
-            "after_score": proposal.after_score,
-            "provenance": proposal.provenance,
-            "approval_state": proposal.approval_state,
-            "approved_by": proposal.approved_by,
-            "approval_rationale": proposal.approval_rationale,
-            "approved_at": proposal.approved_at,
-            "supersedes_proposal_id": proposal.supersedes_proposal_id,
-            "created_at": proposal.created_at,
+            "id": transformation.id,
+            "workspace_id": transformation.workspace_id,
+            "candidate_id": transformation.candidate_id,
+            "observation_id": transformation.observation_id,
+            "assessment_id": transformation.assessment_id,
+            "referential_revision": transformation.referential_revision,
+            "relation": transformation.relation,
+            "source_basis": transformation.source_basis,
+            "target_basis": transformation.target_basis,
+            "source_value_field": transformation.source_value_field,
+            "source_value": transformation.source_value,
+            "divisors": _loads(transformation.divisors_json, []),
+            "formula": transformation.formula,
+            "result": transformation.result,
+            "rationale": transformation.rationale,
+            "evidence": _loads(transformation.evidence_json, []),
+            "provenance": transformation.provenance,
+            "statistical_admission_state": transformation.statistical_admission_state,
+            "accepted_by": transformation.accepted_by,
+            "acceptance_rationale": transformation.acceptance_rationale,
+            "accepted_at": transformation.accepted_at,
+            "marker": "*",
+            "created_at": transformation.created_at,
         }
-
-    # ------------------------------------------------------------------
-    # Derived observation isolation
-    # ------------------------------------------------------------------
-    def create_derived_observation(
-        self,
-        db: Session,
-        workspace_id: str,
-        *,
-        input_observation_ids: Sequence[str],
-        description: str,
-        unit: str,
-        price: Any,
-        formula: str,
-        assumptions: str,
-        policy_scope: str,
-        approved_by: str,
-        candidate_id: Optional[int] = None,
-        normalization_proposal_id: Optional[str] = None,
-        source_unit: Optional[str] = None,
-        before_score: Any = None,
-        after_score: Any = None,
-        provenance: str = "explicit_user_request",
-    ) -> DerivedComparableObservation:
-        self._workspace(db, workspace_id)
-        ids = list(dict.fromkeys(str(item) for item in input_observation_ids))
-        if not ids:
-            raise ValueError("derived observation exige ao menos uma observação de origem")
-        for observation_id in ids:
-            self._observation(db, workspace_id, observation_id)
-        if candidate_id is not None:
-            self._candidate(db, workspace_id, candidate_id)
-        proposal = None
-        if normalization_proposal_id is not None:
-            proposal = self._proposal(db, workspace_id, normalization_proposal_id)
-            if proposal.approval_state != "approved":
-                raise ValueError("A observação derivada exige uma proposta aprovada")
-            proposal_ids = _loads(proposal.input_observation_ids_json, [])
-            if set(ids) != set(str(item) for item in proposal_ids):
-                raise ValueError("Entradas derivadas devem coincidir com a proposta aprovada")
-            if source_unit is None:
-                source_unit = proposal.source_unit
-            if before_score is None:
-                before_score = proposal.before_score
-            if after_score is None:
-                after_score = proposal.after_score
-            if provenance == "explicit_user_request":
-                provenance = proposal.provenance
-        derived = DerivedComparableObservation(
-            workspace_id=workspace_id,
-            candidate_id=candidate_id,
-            derived_from_observation_ids_json=_json(ids, []),
-            description=_clean_text(description, required=True, field="description"),
-            unit=_clean_text(unit, required=True, field="unit"),
-            price=_positive_number(price, "price", required=True),
-            formula=_clean_text(formula, required=True, field="formula"),
-            assumptions=_clean_text(assumptions, required=True, field="assumptions"),
-            policy_scope=_clean_text(policy_scope, required=True, field="policy_scope"),
-            approved_by=_clean_text(approved_by, required=True, field="approved_by"),
-            normalization_proposal_id=normalization_proposal_id,
-            source_unit=_clean_text(source_unit),
-            before_score=self._bounded_score(before_score, "before_score"),
-            after_score=self._bounded_score(after_score, "after_score"),
-            provenance=_clean_text(provenance, required=True, field="provenance"),
-            approved_at=self.clock(),
-            created_at=self.clock(),
-        )
-        db.add(derived)
-        db.commit()
-        db.refresh(derived)
-        return derived
-
-    def assess_derived_comparability(
-        self,
-        db: Session,
-        workspace_id: str,
-        derived_observation_id: str,
-        *,
-        referential_revision: str,
-        score: Any,
-        rationale: str,
-        dimension_scores: Optional[dict[str, Any]] = None,
-        mismatches: Optional[Sequence[str]] = None,
-    ) -> PriceComparabilityAssessment:
-        derived = (
-            db.query(DerivedComparableObservation)
-            .filter_by(id=derived_observation_id, workspace_id=workspace_id)
-            .first()
-        )
-        if derived is None:
-            raise ValueError(f"Observação derivada {derived_observation_id} não encontrada")
-        # Assessments refer to the original observation FK only for direct
-        # observations.  Derived observations use their own FK and are marked
-        # is_derived so all primary queries exclude them.
-        try:
-            numeric_score = float(score)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("score deve ser numérico") from exc
-        if not 0 <= numeric_score <= 100:
-            raise ValueError("score deve estar entre 0 e 100")
-        assessment = PriceComparabilityAssessment(
-            workspace_id=workspace_id,
-            observation_id=None,
-            derived_observation_id=derived.id,
-            referential_revision=_clean_text(referential_revision, required=True, field="referential_revision"),
-            score=round(numeric_score, 4),
-            comparability_status="ineligible",
-            report_visibility="hidden",
-            eligible_for_statistics=False,
-            evidence_satisfied=False,
-            unit_understood=True,
-            price_basis_accepted=False,
-            is_derived=True,
-            dimension_scores_json=_json(dimension_scores, {}),
-            mismatches_json=_json(list(mismatches or ()), []),
-            rationale=_clean_text(rationale, required=True, field="rationale"),
-            created_at=self.clock(),
-        )
-        db.add(assessment)
-        db.commit()
-        db.refresh(assessment)
-        return assessment
 
     # ------------------------------------------------------------------
     # Policy, collection, and report projection
@@ -1199,11 +1186,92 @@ class PriceEvidenceService:
         # select the first row in reverse chronology so fixed clocks cannot
         # make an older assessment overwrite a later promotion.
         for row in reversed(rows):
-            if row.is_derived:
-                continue
             if row.observation_id not in latest:
                 latest[row.observation_id] = row
         return latest
+
+    def _latest_transformations(
+        self,
+        db: Session,
+        workspace_id: str,
+        referential_revision: str,
+    ) -> dict[str, PriceBasisTransformation]:
+        rows = self.list_price_basis_transformations(
+            db,
+            workspace_id,
+            referential_revision=referential_revision,
+        )
+        latest: dict[str, PriceBasisTransformation] = {}
+        for row in reversed(rows):
+            if row.assessment_id not in latest:
+                latest[row.assessment_id] = row
+        return latest
+
+    @staticmethod
+    def _raw_price_value(observation: PriceObservation) -> Optional[float]:
+        value = observation.unit_price
+        return float(value) if value is not None else None
+
+    @staticmethod
+    def statistical_value_from_snapshots(
+        observation: dict[str, Any],
+        assessment: dict[str, Any],
+        transformation: Optional[dict[str, Any]] = None,
+    ) -> Optional[float]:
+        if assessment.get("comparability_status") != "direct":
+            return None
+        relation = assessment.get("price_basis_relation") or "same_basis"
+        if relation == "same_basis":
+            if not assessment.get("eligible_for_statistics"):
+                return None
+            value = observation.get("unit_price")
+            return float(value) if value is not None else None
+        if relation == "unclear" or not transformation:
+            return None
+        if transformation.get("observation_id") != observation.get("id"):
+            return None
+        if transformation.get("assessment_id") != assessment.get("id"):
+            return None
+        if (
+            transformation.get("referential_revision")
+            != assessment.get("referential_revision")
+        ):
+            return None
+        if transformation.get("relation") != relation:
+            return None
+        result = transformation.get("result")
+        if result is None:
+            return None
+        if relation == "derived_from_global":
+            return (
+                float(result)
+                if transformation.get("statistical_admission_state") == "automatic"
+                else None
+            )
+        if relation == "converted_basis":
+            return (
+                float(result)
+                if transformation.get("statistical_admission_state") == "accepted"
+                else None
+            )
+        return None
+
+    def _statistical_value(
+        self,
+        observation: PriceObservation,
+        assessment: PriceComparabilityAssessment,
+        transformations: dict[str, PriceBasisTransformation],
+    ) -> Optional[float]:
+        transformation = transformations.get(assessment.id)
+        return self.statistical_value_from_snapshots(
+            self.observation_payload(observation),
+            self.assessment_payload(assessment),
+            (
+                self.transformation_payload(transformation)
+                if transformation is not None
+                else None
+            ),
+        )
 
     def latest_referential_revision(
         self, db: Session, workspace_id: str
@@ -1212,7 +1280,7 @@ class PriceEvidenceService:
         self._workspace(db, workspace_id)
         row = (
             db.query(PriceComparabilityAssessment.referential_revision)
-            .filter_by(workspace_id=workspace_id, is_derived=False)
+            .filter_by(workspace_id=workspace_id)
             .order_by(
                 PriceComparabilityAssessment.created_at.desc(),
                 PriceComparabilityAssessment.id.desc(),
@@ -1231,6 +1299,11 @@ class PriceEvidenceService:
         candidate_ids: Optional[set[int]] = None,
     ) -> list[tuple[PriceObservation, PriceComparabilityAssessment]]:
         latest = self._latest_assessments(db, workspace_id, referential_revision)
+        transformations = self._latest_transformations(
+            db,
+            workspace_id,
+            referential_revision,
+        )
         observations = {
             observation.id: observation
             for observation in self.list_observations(db, workspace_id)
@@ -1241,8 +1314,12 @@ class PriceEvidenceService:
             for observation_id, assessment in latest.items()
             if observation_id in observations
             and assessment.comparability_status == "direct"
-            and assessment.eligible_for_statistics
-            and not assessment.is_derived
+            and self._statistical_value(
+                observations[observation_id],
+                assessment,
+                transformations,
+            )
+            is not None
         ]
         # One source contributes at most one observation to a primary sample;
         # preserve deterministic first-seen ordering for the rest.
@@ -1411,7 +1488,6 @@ class PriceEvidenceService:
             "id": assessment.id,
             "workspace_id": assessment.workspace_id,
             "observation_id": assessment.observation_id,
-            "derived_observation_id": assessment.derived_observation_id,
             "referential_revision": assessment.referential_revision,
             "score": assessment.score,
             "comparability_status": assessment.comparability_status,
@@ -1420,7 +1496,7 @@ class PriceEvidenceService:
             "evidence_satisfied": assessment.evidence_satisfied,
             "unit_understood": assessment.unit_understood,
             "price_basis_accepted": assessment.price_basis_accepted,
-            "is_derived": assessment.is_derived,
+            "price_basis_relation": assessment.price_basis_relation,
             "dimension_scores": _loads(assessment.dimension_scores_json, {}),
             "mismatches": _loads(assessment.mismatches_json, []),
             "rationale": assessment.rationale,
@@ -1483,6 +1559,11 @@ class PriceEvidenceService:
             candidate_ids=candidate_ids,
         )[: self.policy.target_direct_observations]
         latest = self._latest_assessments(db, workspace_id, referential_revision)
+        transformations = self._latest_transformations(
+            db,
+            workspace_id,
+            referential_revision,
+        )
         observations = {
             row.id: row
             for row in self.list_observations(db, workspace_id)
@@ -1506,58 +1587,43 @@ class PriceEvidenceService:
                 visible.append((observation, assessment))
         visible.sort(key=lambda pair: (pair[0].created_at or self.clock(), pair[0].id))
         primary_ids = {observation.id for observation, _ in selected_pairs}
-        primary_values = [
-            observation.total_price if observation.total_price is not None else observation.unit_price
-            for observation, assessment in selected_pairs
-            if assessment.eligible_for_statistics
-            and observation.id in primary_ids
-            and (observation.total_price is not None or observation.unit_price is not None)
-        ]
-        primary_values_by_basis = {
-            "homologated": [
-                float(
-                    observation.total_price
-                    if observation.total_price is not None
-                    else observation.unit_price
-                )
-                for observation, assessment in selected_pairs
-                if observation.price_basis == "homologated"
-                and assessment.eligible_for_statistics
-                and (observation.total_price is not None or observation.unit_price is not None)
-            ],
-            "estimated": [
-                float(
-                    observation.total_price
-                    if observation.total_price is not None
-                    else observation.unit_price
-                )
-                for observation, assessment in selected_pairs
-                if observation.price_basis == "estimated"
-                and assessment.eligible_for_statistics
-                and (observation.total_price is not None or observation.unit_price is not None)
-            ],
+        primary_values: list[float] = []
+        for observation, assessment in selected_pairs:
+            value = self._statistical_value(
+                observation,
+                assessment,
+                transformations,
+            )
+            if value is not None:
+                primary_values.append(float(value))
+        primary_values_by_basis: dict[str, list[float]] = {
+            "homologated": [],
+            "estimated": [],
         }
+        for observation, assessment in selected_pairs:
+            value = self._statistical_value(
+                observation,
+                assessment,
+                transformations,
+            )
+            if value is not None:
+                primary_values_by_basis.setdefault(
+                    observation.price_basis,
+                    [],
+                ).append(float(value))
         primary_statistics = _primary_statistics(primary_values)
         partial_values = [
-            float(
-                observation.total_price
-                if observation.total_price is not None
-                else observation.unit_price
-            )
+            float(observation.unit_price)
             for observation, assessment in visible
             if assessment.comparability_status == "partial"
-            and (observation.total_price is not None or observation.unit_price is not None)
+            and observation.unit_price is not None
         ]
         estimated_values = [
-            float(
-                observation.total_price
-                if observation.total_price is not None
-                else observation.unit_price
-            )
+            float(observation.unit_price)
             for observation, assessment in visible
             if observation.price_basis == "estimated"
             and observation.id not in primary_ids
-            and (observation.total_price is not None or observation.unit_price is not None)
+            and observation.unit_price is not None
         ]
         sensitivity = {
             "primary_direct": primary_statistics,
@@ -1585,14 +1651,43 @@ class PriceEvidenceService:
                 f"A amostra contém {status['direct_observations']} observações diretamente válidas "
                 f"de fontes distintas, abaixo da meta de {status['target_direct_observations']}."
             )
+        projected_observations = [
+            {
+                **self.observation_payload(observation),
+                "assessment": self.assessment_payload(assessment),
+                "methodological_group": (
+                    assessment.price_basis_relation
+                    if assessment.price_basis_relation
+                    in {"same_basis", "derived_from_global", "converted_basis"}
+                    else None
+                ),
+                "transformation": (
+                    self.transformation_payload(transformations[assessment.id])
+                    if assessment.id in transformations
+                    else None
+                ),
+                "primary_sample": observation.id in primary_ids,
+            }
+            for observation, assessment in visible
+        ]
+        group_labels = {
+            "same_basis": "Preços na mesma base",
+            "derived_from_global": "Preços calculados a partir do valor global",
+            "converted_basis": "Preços convertidos para a base de comparação",
+        }
         return {
-            "observations": [
+            "observations": projected_observations,
+            "methodological_groups": [
                 {
-                    **self.observation_payload(observation),
-                    "assessment": self.assessment_payload(assessment),
-                    "primary_sample": observation.id in primary_ids,
+                    "key": key,
+                    "label": label,
+                    "observations": [
+                        row
+                        for row in projected_observations
+                        if row.get("methodological_group") == key
+                    ],
                 }
-                for observation, assessment in visible
+                for key, label in group_labels.items()
             ],
             "primary_values": [float(value) for value in primary_values],
             "primary_statistics": primary_statistics,
@@ -1624,7 +1719,7 @@ class PriceEvidenceService:
                 "partial_visibility": "visible_outside_primary_statistics",
                 "price_basis": status["search_policy"],
                 "objective_effect": "search_priority_and_estimator_only",
-                "derived_observations": "excluded_from_direct_statistics",
+                "price_basis_transformations": "revision_scoped_and_auditable",
             },
         }
 
@@ -1668,16 +1763,16 @@ class PriceEvidenceService:
             assessment = self._assessment(db, workspace_id, assessment_id)
             if assessment.referential_revision != revision:
                 raise ValueError("Todas as avaliações congeladas devem usar a mesma referential revision")
-            if assessment.is_derived:
-                raise ValueError("Observação derivada não pode integrar amostra direta congelada")
             self._observation(db, workspace_id, assessment.observation_id)
             ordered_ids.append(assessment_id)
             seen.add(assessment_id)
         reasons = exclusion_reasons or {}
+        transformations = self._latest_transformations(db, workspace_id, revision)
         entries: list[dict[str, Any]] = []
         for position, assessment_id in enumerate(ordered_ids):
             assessment = self._assessment(db, workspace_id, assessment_id)
             observation = self._observation(db, workspace_id, assessment.observation_id)
+            transformation = transformations.get(assessment.id)
             reason = reasons.get(assessment_id)
             entries.append(
                 {
@@ -1688,6 +1783,16 @@ class PriceEvidenceService:
                     "exclusion_reason": reason,
                     "observation": self.observation_payload(observation),
                     "assessment": self.assessment_payload(assessment),
+                    "transformation": (
+                        self.transformation_payload(transformation)
+                        if transformation is not None
+                        else None
+                    ),
+                    "statistical_value": self._statistical_value(
+                        observation,
+                        assessment,
+                        transformations,
+                    ),
                 }
             )
         direct_values: list[float] = []
@@ -1705,8 +1810,9 @@ class PriceEvidenceService:
                 continue
             numeric_value = float(value)
             assessment_data = entry["assessment"]
-            if assessment_data.get("eligible_for_statistics"):
-                direct_values.append(numeric_value)
+            statistical_value = entry.get("statistical_value")
+            if statistical_value is not None:
+                direct_values.append(float(statistical_value))
                 direct_ids.add(str(entry["observation_id"]))
             if assessment_data.get("comparability_status") == "partial":
                 partial_values.append(numeric_value)
@@ -1765,6 +1871,16 @@ class PriceEvidenceService:
                     exclusion_reason=entry["exclusion_reason"],
                     observation_snapshot_json=json.dumps(entry["observation"], ensure_ascii=False, sort_keys=True, default=str),
                     assessment_snapshot_json=json.dumps(entry["assessment"], ensure_ascii=False, sort_keys=True, default=str),
+                    transformation_snapshot_json=(
+                        json.dumps(
+                            entry["transformation"],
+                            ensure_ascii=False,
+                            sort_keys=True,
+                            default=str,
+                        )
+                        if entry.get("transformation") is not None
+                        else None
+                    ),
                     created_at=self.clock(),
                 )
             )
@@ -1796,6 +1912,10 @@ class PriceEvidenceService:
                     "exclusion_reason": row.exclusion_reason,
                     "observation": _loads(row.observation_snapshot_json, {}),
                     "assessment": _loads(row.assessment_snapshot_json, {}),
+                    "transformation": _loads(
+                        row.transformation_snapshot_json,
+                        None,
+                    ),
                 }
             )
         return {

@@ -236,7 +236,21 @@ class ReportService:
             primary_entries = []
             primary_sources = set()
             for entry in evidence_entries:
-                if not entry["assessment"].get("eligible_for_statistics"):
+                statistical_value = (
+                    self.price_evidence_service.statistical_value_from_snapshots(
+                        entry["observation"],
+                        entry["assessment"],
+                        entry.get("transformation"),
+                    )
+                )
+                entry["statistical_value"] = statistical_value
+                entry["methodological_group"] = (
+                    entry["assessment"].get("price_basis_relation")
+                    if entry["assessment"].get("price_basis_relation")
+                    in {"same_basis", "derived_from_global", "converted_basis"}
+                    else None
+                )
+                if statistical_value is None:
                     entry["primary_sample"] = False
                     continue
                 source_identity = entry["observation"].get("source_identity")
@@ -252,40 +266,36 @@ class ReportService:
             }
             for entry in primary_entries:
                 observation = entry["observation"]
-                value = (
-                    observation.get("total_price")
-                    if observation.get("total_price") is not None
-                    else observation.get("unit_price")
-                )
+                value = entry.get("statistical_value")
                 if value is not None and observation.get("price_basis") in frozen_values_by_basis:
                     frozen_values_by_basis[observation["price_basis"]].append(float(value))
+            frozen_primary_values = [
+                float(entry["statistical_value"])
+                for entry in primary_entries
+                if entry.get("statistical_value") is not None
+            ]
+            group_labels = {
+                "same_basis": "Preços na mesma base",
+                "derived_from_global": "Preços calculados a partir do valor global",
+                "converted_basis": "Preços convertidos para a base de comparação",
+            }
             evidence_projection = {
                 "observations": evidence_entries,
-                "primary_values": [
-                    float(
-                        entry["observation"].get("total_price")
-                        if entry["observation"].get("total_price") is not None
-                        else entry["observation"].get("unit_price")
-                    )
-                    for entry in primary_entries
-                    if (
-                        entry["observation"].get("total_price") is not None
-                        or entry["observation"].get("unit_price") is not None
-                    )
+                "methodological_groups": [
+                    {
+                        "key": key,
+                        "label": label,
+                        "observations": [
+                            entry
+                            for entry in evidence_entries
+                            if entry.get("methodological_group") == key
+                        ],
+                    }
+                    for key, label in group_labels.items()
                 ],
+                "primary_values": frozen_primary_values,
                 "primary_statistics": calcular_estatisticas_art23(
-                    [
-                        float(
-                            entry["observation"].get("total_price")
-                            if entry["observation"].get("total_price") is not None
-                            else entry["observation"].get("unit_price")
-                        )
-                        for entry in primary_entries
-                        if (
-                            entry["observation"].get("total_price") is not None
-                            or entry["observation"].get("unit_price") is not None
-                        )
-                    ]
+                    frozen_primary_values
                 ),
                 "collection": {
                     "referential_revision": frozen_price_report["referential_revision"],
@@ -463,6 +473,7 @@ class ReportService:
         for item in projection.get("observations", []):
             observation = item.get("observation", item)
             assessment = item.get("assessment", {})
+            transformation = item.get("transformation")
             candidate_id = observation.get("candidate_id")
             candidate = candidate_by_id.get(candidate_id)
             unit_price = observation.get("unit_price")
@@ -495,6 +506,30 @@ class ReportService:
                 "report_visibility": assessment.get("report_visibility", "hidden"),
                 "comparability_score": assessment.get("score"),
                 "mismatches": assessment.get("mismatches", []),
+                "price_basis_relation": assessment.get("price_basis_relation", "same_basis"),
+                "methodological_group": item.get("methodological_group"),
+                "price_basis_transformation": transformation,
+                "transformation_source_value": (
+                    transformation.get("source_value") if transformation else None
+                ),
+                "transformed_value": (
+                    transformation.get("result") if transformation else None
+                ),
+                "transformation_formula": (
+                    transformation.get("formula") if transformation else None
+                ),
+                "transformation_rationale": (
+                    transformation.get("rationale") if transformation else None
+                ),
+                "transformation_evidence": (
+                    transformation.get("evidence", []) if transformation else []
+                ),
+                "transformation_divisors": (
+                    transformation.get("divisors", []) if transformation else []
+                ),
+                "transformation_source_value_field": (
+                    transformation.get("source_value_field") if transformation else None
+                ),
                 # Regular projections explicitly mark the source-deduped
                 # primary sample.  Do not infer primary membership from
                 # eligibility: a second item from the same source is eligible
@@ -521,6 +556,8 @@ class ReportService:
                     "documento_nome": observation.get("source_document_name")
                     or observation.get("source_reference")
                     or "Fonte não informada",
+                    "source_reference": observation.get("source_reference"),
+                    "source_url": observation.get("source_url"),
                     "trecho_citacao": observation.get("evidence_quote"),
                     "evidence_page": observation.get("evidence_page"),
                     "evidence_locator": observation.get("evidence_locator"),
@@ -530,6 +567,17 @@ class ReportService:
                     "price_basis": observation.get("price_basis"),
                     "price_origin": observation.get("price_origin"),
                     "verification_state": observation.get("verification_state"),
+                    "methodological_group": item.get("methodological_group"),
+                    "transformation_marker": "*" if transformation else None,
+                    "transformation_formula": (
+                        transformation.get("formula") if transformation else None
+                    ),
+                    "transformation_rationale": (
+                        transformation.get("rationale") if transformation else None
+                    ),
+                    "transformation_evidence": (
+                        transformation.get("evidence", []) if transformation else []
+                    ),
                     "is_legacy_candidate_value": False,
                 }
             )
@@ -786,10 +834,12 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
 
     def gerar_planilha_excel(self, relatorio_data: Dict[str, Any]) -> io.BytesIO:
         """
-        Gera um arquivo Excel (.xlsx) estruturado em 3 abas estilizadas com openpyxl.
+        Gera um arquivo Excel (.xlsx) estruturado em 2 abas estilizadas com openpyxl.
         - Aba 1: Resumo & Estatísticas
         - Aba 2: Detalhamento dos Preços
-        - Aba 3: Citações & Evidências
+
+        Citações, notas de transformação e referências ficam ao final da aba de
+        detalhamento para evitar uma terceira aba apenas de apontadores.
         """
         wb = Workbook()
         
@@ -910,7 +960,9 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
         headers_aba2 = [
             "Nº PNCP / Ata", "Objeto / Título", "Órgão / Ente", "UF",
             "Data Publicação", "Tipo", "Valor Estimado Total", "Preço Unitário",
-            "Qtd", "Unid", "Similaridade (%)", "Avaliação Semântica", "Compatibilidade"
+            "Qtd", "Unid", "Comparabilidade (%)", "Grupo Metodológico",
+            "Valor Original", "Valor Transformado *", "Fórmula / Razão",
+            "Admissão Estatística"
         ]
 
         for col_idx, h in enumerate(headers_aba2, 1):
@@ -940,60 +992,106 @@ Responda ESTRITAMENTE em formato JSON com as chaves:
             ws2.cell(row=row_idx, column=9, value=item.get("quantidade")).alignment = align_right
             ws2.cell(row=row_idx, column=10, value=item.get("unidade")).alignment = align_center
             
-            sim_pct = round((item.get("semantic_similarity") or 0.5) * 100, 1)
-            ws2.cell(row=row_idx, column=11, value=f"{sim_pct}%").alignment = align_center
-            ws2.cell(row=row_idx, column=12, value=item.get("semantic_triage")).alignment = align_center
-            ws2.cell(row=row_idx, column=13, value=item.get("compatibilidade_referencia")).alignment = align_center
+            comparability_score = item.get("comparability_score")
+            c_score = ws2.cell(
+                row=row_idx,
+                column=11,
+                value=(
+                    float(comparability_score)
+                    if comparability_score is not None
+                    else None
+                ),
+            )
+            c_score.number_format = '0.0"%"'
+            c_score.alignment = align_center
+            ws2.cell(row=row_idx, column=12, value=item.get("methodological_group")).alignment = align_center
+            original_value = item.get("transformation_source_value")
+            if original_value is None:
+                original_value = item.get("valor_unitario")
+            if original_value is None:
+                original_value = item.get("valor_total")
+            c_original = ws2.cell(row=row_idx, column=13, value=original_value)
+            c_original.number_format = 'R$ #,##0.00'
+            c_original.alignment = align_right
+            transformation = item.get("price_basis_transformation") or {}
+            if transformation:
+                excel_formula = f"=M{row_idx}"
+                for divisor in item.get("transformation_divisors", []):
+                    excel_formula += f"/{divisor.get('value')}"
+                c_transformed = ws2.cell(row=row_idx, column=14, value=excel_formula)
+                c_transformed.number_format = 'R$ #,##0.00'
+                c_transformed.alignment = align_right
+                ws2.cell(
+                    row=row_idx,
+                    column=15,
+                    value=(
+                        f"{item.get('transformation_formula')} — "
+                        f"{item.get('transformation_rationale')}"
+                    ),
+                ).alignment = align_left
+                ws2.cell(
+                    row=row_idx,
+                    column=16,
+                    value=transformation.get("statistical_admission_state"),
+                ).alignment = align_center
 
-            for c in range(1, 14):
+            for c in range(1, 17):
                 ws2.cell(row=row_idx, column=c).border = thin_border
                 ws2.cell(row=row_idx, column=c).font = font_normal
 
             row_idx += 1
 
-        for c in range(1, 14):
+        for c in range(1, 17):
             ws2.column_dimensions[get_column_letter(c)].width = 18
         ws2.column_dimensions['B'].width = 35
         ws2.column_dimensions['C'].width = 30
+        ws2.column_dimensions['O'].width = 45
 
         # ----------------------------------------------------
-        # ABA 3: CITAÇÕES & EVIDÊNCIAS
+        # REFERÊNCIAS E NOTAS — ao final da tabela, sem aba separada
         # ----------------------------------------------------
-        ws3 = wb.create_sheet(title="Citações & Evidências")
-        ws3.views.sheetView[0].showGridLines = True
-
-        headers_aba3 = [
-            "Nº PNCP / Ata", "Órgão / Ente", "Documento Fonte",
-            "Trecho / Citação Literal Extraída", "Justificativa de Compatibilidade", "Similaridade"
-        ]
-
-        for col_idx, h in enumerate(headers_aba3, 1):
-            cell = ws3.cell(row=1, column=col_idx, value=h)
-            cell.fill = fill_header
-            cell.font = font_header
-            cell.alignment = align_center
-
-        row_idx = 2
+        row_idx += 1
+        ws2.cell(row=row_idx, column=1, value="REFERÊNCIAS E NOTAS").fill = fill_subheader
+        ws2.cell(row=row_idx, column=1).font = font_subheader
+        ws2.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=16)
+        row_idx += 1
         for ev in relatorio_data.get("evidencias_citacoes", []):
-            ws3.cell(row=row_idx, column=1, value=ev.get("numero_controle_pncp")).alignment = align_center
-            ws3.cell(row=row_idx, column=2, value=f"{ev.get('orgao_nome')} ({ev.get('uf')})").alignment = align_left
-            ws3.cell(row=row_idx, column=3, value=ev.get("documento_nome")).alignment = align_left
-            ws3.cell(row=row_idx, column=4, value=ev.get("trecho_citacao")).alignment = align_left
-            ws3.cell(row=row_idx, column=5, value=ev.get("justificativa_compatibilidade")).alignment = align_left
-            ws3.cell(row=row_idx, column=6, value=f"{ev.get('similaridade_pct')}%").alignment = align_center
-
-            for c in range(1, 7):
-                ws3.cell(row=row_idx, column=c).border = thin_border
-                ws3.cell(row=row_idx, column=c).font = font_normal
-
+            reference = " — ".join(
+                part
+                for part in (
+                    str(ev.get("numero_controle_pncp") or "").strip(),
+                    f"{ev.get('orgao_nome')} ({ev.get('uf')})".strip(),
+                    str(ev.get("documento_nome") or "").strip(),
+                    (
+                        f"p. {ev.get('evidence_page')}"
+                        if ev.get("evidence_page") is not None
+                        else ""
+                    ),
+                    str(ev.get("source_url") or ev.get("source_reference") or "").strip(),
+                )
+                if part
+            )
+            note_parts = [reference]
+            if ev.get("trecho_citacao"):
+                note_parts.append(str(ev.get("trecho_citacao")))
+            if ev.get("transformation_formula"):
+                note_parts.append(
+                    f"* {ev.get('transformation_formula')} — "
+                    f"{ev.get('transformation_rationale')}"
+                )
+                for evidence in ev.get("transformation_evidence", []):
+                    locator = (
+                        f"p. {evidence.get('page')}"
+                        if evidence.get("page") is not None
+                        else "trecho verificado"
+                    )
+                    note_parts.append(f"{locator}: {evidence.get('quote')}")
+            note = "\n".join(part for part in note_parts if part)
+            cell = ws2.cell(row=row_idx, column=1, value=note)
+            cell.alignment = align_left
+            cell.font = font_normal
+            ws2.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=16)
             row_idx += 1
-
-        ws3.column_dimensions['A'].width = 22
-        ws3.column_dimensions['B'].width = 28
-        ws3.column_dimensions['C'].width = 25
-        ws3.column_dimensions['D'].width = 45
-        ws3.column_dimensions['E'].width = 40
-        ws3.column_dimensions['F'].width = 15
 
         output = io.BytesIO()
         wb.save(output)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -46,7 +46,9 @@ class PriceObservationRequest(BaseModel):
     evidence_page: Optional[int] = None
     evidence_locator: Optional[str] = None
     evidence_pdf_path: Optional[str] = None
-    verification_state: str = "unverified"
+    # Server-managed. Public callers may create an unverified observation, but
+    # cannot promote their own payload to verified evidence.
+    verification_state: Literal["unverified"] = "unverified"
     verification_reason: Optional[str] = None
     discovery_referential_revision: Optional[str] = None
     price_origin: str = "source_document"
@@ -61,6 +63,7 @@ class PriceAssessmentRequest(BaseModel):
     evidence_satisfied: Optional[bool] = None
     unit_understood: bool = True
     price_basis_accepted: bool = True
+    price_basis_relation: str = "same_basis"
 
 
 class PartialPromotionRequest(BaseModel):
@@ -68,29 +71,19 @@ class PartialPromotionRequest(BaseModel):
     rationale: str
 
 
-class DerivedObservationRequest(BaseModel):
-    candidate_id: Optional[int] = None
-    input_observation_ids: list[str] = Field(min_length=1)
-    description: str
-    unit: str
-    price: float = Field(gt=0)
-    formula: str
-    assumptions: str
-    policy_scope: str
-    approved_by: str
-    normalization_proposal_id: Optional[str] = None
-    source_unit: Optional[str] = None
-    before_score: Optional[float] = Field(default=None, ge=0, le=100)
-    after_score: Optional[float] = Field(default=None, ge=0, le=100)
-    provenance: str = "explicit_user_request"
-
-
-class DerivedAssessmentRequest(BaseModel):
-    referential_revision: str
-    score: float = Field(ge=0, le=100)
+class PriceBasisTransformationRequest(BaseModel):
+    relation: str
+    source_basis: str
+    target_basis: str
+    source_value_field: str
+    divisors: list[dict[str, Any]] = Field(min_length=1)
     rationale: str
-    dimension_scores: dict[str, Any] = Field(default_factory=dict)
-    mismatches: list[str] = Field(default_factory=list)
+    provenance: str
+
+
+class PriceBasisTransformationAcceptanceRequest(BaseModel):
+    actor: str
+    rationale: str
 
 
 class FreezeEvidenceRequest(BaseModel):
@@ -104,25 +97,6 @@ class FreezeEvidenceRequest(BaseModel):
     objective_referential_revision: Optional[str] = None
     limitation: Optional[str] = None
     sensitivity_analysis: Optional[dict[str, Any]] = None
-
-
-class NormalizationProposalRequest(BaseModel):
-    candidate_id: Optional[int] = None
-    input_observation_ids: list[str] = Field(min_length=1)
-    description: str
-    source_unit: str
-    target_unit: str
-    formula: str
-    assumptions: str
-    policy_scope: str
-    before_score: Optional[float] = Field(default=None, ge=0, le=100)
-    after_score: Optional[float] = Field(default=None, ge=0, le=100)
-    provenance: str
-
-
-class NormalizationApprovalRequest(BaseModel):
-    actor: str
-    rationale: str
 
 
 def get_price_research_cases(
@@ -202,7 +176,6 @@ def get_price_observation(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-
 @router.post(
     "/{workspace_id}/price-observations/{observation_id}/assessments",
     summary="Avaliar comparabilidade de observação",
@@ -278,6 +251,84 @@ def promote_price_assessment(
             workspace_id,
             observation_id,
             assessment_id,
+            client_actor=request.actor,
+            rationale=request.rationale,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        raise _error(exc) from exc
+
+
+@router.post(
+    "/{workspace_id}/price-observations/{observation_id}/assessments/{assessment_id}/price-basis-transformations",
+    summary="Executar transformação auditável da base de preço",
+)
+def create_price_basis_transformation(
+    workspace_id: str,
+    observation_id: str,
+    assessment_id: str,
+    request: PriceBasisTransformationRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: PriceResearchCases = Depends(get_price_research_cases),
+):
+    try:
+        return cases.create_price_basis_transformation(
+            db,
+            context,
+            workspace_id,
+            observation_id,
+            assessment_id,
+            **request.model_dump(),
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        raise _error(exc) from exc
+
+
+@router.get(
+    "/{workspace_id}/price-basis-transformations",
+    summary="Listar transformações auditáveis da base de preço",
+)
+def list_price_basis_transformations(
+    workspace_id: str,
+    observation_id: Optional[str] = Query(default=None),
+    assessment_id: Optional[str] = Query(default=None),
+    referential_revision: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: PriceResearchCases = Depends(get_price_research_cases),
+):
+    try:
+        rows = cases.list_price_basis_transformations(
+            db,
+            context,
+            workspace_id,
+            observation_id=observation_id,
+            assessment_id=assessment_id,
+            referential_revision=referential_revision,
+        )
+        return {"workspace_id": workspace_id, "transformations": rows}
+    except (AuthorizationDenied, ValueError) as exc:
+        raise _error(exc) from exc
+
+
+@router.post(
+    "/{workspace_id}/price-basis-transformations/{transformation_id}/accept",
+    summary="Aceitar conversão de base para admissão estatística",
+)
+def accept_price_basis_transformation(
+    workspace_id: str,
+    transformation_id: str,
+    request: PriceBasisTransformationAcceptanceRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: PriceResearchCases = Depends(get_price_research_cases),
+):
+    try:
+        return cases.accept_price_basis_transformation(
+            db,
+            context,
+            workspace_id,
+            transformation_id,
             client_actor=request.actor,
             rationale=request.rationale,
         )
@@ -387,112 +438,3 @@ def get_frozen_price_evidence(
         raise _error(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-@router.post("/{workspace_id}/normalization-proposals", summary="Registrar proposta futura de normalização")
-def create_normalization_proposal(
-    workspace_id: str,
-    request: NormalizationProposalRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
-):
-    try:
-        return cases.create_normalization_proposal(
-            db, context, workspace_id, **request.model_dump()
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        raise _error(exc) from exc
-
-
-@router.get("/{workspace_id}/normalization-proposals", summary="Listar propostas de normalização")
-def list_normalization_proposals(
-    workspace_id: str,
-    approval_state: Optional[str] = Query(default=None),
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
-):
-    try:
-        proposals = cases.list_normalization_proposals(
-            db, context, workspace_id, approval_state=approval_state
-        )
-    except AuthorizationDenied as exc:
-        raise _error(exc) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {
-        "workspace_id": workspace_id,
-        "proposals": proposals,
-    }
-
-
-@router.post(
-    "/{workspace_id}/normalization-proposals/{proposal_id}/approve",
-    summary="Aprovar proposta de normalização sem ativar evidência direta",
-)
-def approve_normalization_proposal(
-    workspace_id: str,
-    proposal_id: str,
-    request: NormalizationApprovalRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
-):
-    try:
-        return cases.approve_normalization_proposal(
-            db,
-            context,
-            workspace_id,
-            proposal_id,
-            client_actor=request.actor,
-            rationale=request.rationale,
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        raise _error(exc) from exc
-
-
-@router.post("/{workspace_id}/derived-price-observations", summary="Registrar observação derivada auditável")
-def create_derived_price_observation(
-    workspace_id: str,
-    request: DerivedObservationRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
-):
-    try:
-        return cases.create_derived_observation(
-            db, context, workspace_id, **request.model_dump()
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        raise _error(exc) from exc
-
-
-def json_loads(value: str) -> Any:
-    import json
-
-    try:
-        return json.loads(value)
-    except (TypeError, ValueError):
-        return []
-
-
-@router.post("/{workspace_id}/derived-price-observations/{derived_observation_id}/assessments", summary="Avaliar observação derivada")
-def assess_derived_price_observation(
-    workspace_id: str,
-    derived_observation_id: str,
-    request: DerivedAssessmentRequest,
-    db: Session = Depends(get_db),
-    context: ExecutionContext = Depends(get_execution_context),
-    cases: PriceResearchCases = Depends(get_price_research_cases),
-):
-    try:
-        return cases.assess_derived_observation(
-            db,
-            context,
-            workspace_id,
-            derived_observation_id,
-            **request.model_dump(),
-        )
-    except (AuthorizationDenied, ValueError) as exc:
-        raise _error(exc) from exc

@@ -111,13 +111,7 @@ class PriceComparabilityAssessment(Base):
     observation_id = Column(
         String,
         ForeignKey("price_observations.id", ondelete="CASCADE"),
-        nullable=True,
-        index=True,
-    )
-    derived_observation_id = Column(
-        String,
-        ForeignKey("derived_comparable_observations.id", ondelete="CASCADE"),
-        nullable=True,
+        nullable=False,
         index=True,
     )
     referential_revision = Column(String, nullable=False)
@@ -128,7 +122,7 @@ class PriceComparabilityAssessment(Base):
     evidence_satisfied = Column(Boolean, nullable=False, default=False)
     unit_understood = Column(Boolean, nullable=False, default=False)
     price_basis_accepted = Column(Boolean, nullable=False, default=False)
-    is_derived = Column(Boolean, nullable=False, default=False)
+    price_basis_relation = Column(String, nullable=False, default="same_basis")
     dimension_scores_json = Column(Text, nullable=False, default="{}")
     mismatches_json = Column(Text, nullable=False, default="[]")
     rationale = Column(Text, nullable=False)
@@ -187,18 +181,16 @@ class PriceResearchFinding(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
-class NormalizationProposal(Base):
-    """Future, policy-scoped arithmetic transformation proposal.
+class PriceBasisTransformation(Base):
+    """Executed, auditable arithmetic between an observed and target price basis."""
 
-    Proposals are immutable versions.  Approval creates a new approved row,
-    retaining the original proposal and its input evidence.  Nothing in the
-    current report path consumes this table as direct evidence.
-    """
-
-    __tablename__ = "normalization_proposals"
+    __tablename__ = "price_basis_transformations"
     __table_args__ = (
-        Index("ix_normalization_proposals_workspace", "workspace_id"),
-        Index("ix_normalization_proposals_candidate", "candidate_id"),
+        Index(
+            "ix_price_basis_transformations_observation_revision",
+            "observation_id",
+            "referential_revision",
+        ),
     )
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -206,65 +198,33 @@ class NormalizationProposal(Base):
         String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
     )
     candidate_id = Column(
-        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=True, index=True
+        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    input_observation_ids_json = Column(Text, nullable=False)
-    description = Column(Text, nullable=False)
-    source_unit = Column(String, nullable=False)
-    target_unit = Column(String, nullable=False)
-    formula = Column(Text, nullable=False)
-    assumptions = Column(Text, nullable=False)
-    policy_scope = Column(String, nullable=False)
-    before_score = Column(Float, nullable=True)
-    after_score = Column(Float, nullable=True)
-    provenance = Column(Text, nullable=False)
-    approval_state = Column(String, nullable=False, default="proposed")  # proposed | approved | rejected
-    approved_by = Column(String, nullable=True)
-    approval_rationale = Column(Text, nullable=True)
-    approved_at = Column(DateTime(timezone=True), nullable=True)
-    supersedes_proposal_id = Column(String, nullable=True, index=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
-
-
-class DerivedComparableObservation(Base):
-    """Auditable output of an approved arithmetic normalization proposal.
-
-    It is a separate table instead of a flag on ``PriceObservation`` so a
-    derived value cannot accidentally enter a direct-evidence query.
-    """
-
-    __tablename__ = "derived_comparable_observations"
-    __table_args__ = (
-        Index("ix_derived_observations_workspace", "workspace_id"),
-        Index("ix_derived_observations_candidate", "candidate_id"),
+    observation_id = Column(
+        String, ForeignKey("price_observations.id", ondelete="CASCADE"), nullable=False, index=True
     )
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    workspace_id = Column(
-        String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    candidate_id = Column(
-        Integer, ForeignKey("workspace_candidates.id", ondelete="CASCADE"), nullable=True, index=True
-    )
-    derived_from_observation_ids_json = Column(Text, nullable=False)
-    description = Column(Text, nullable=False)
-    unit = Column(String, nullable=False)
-    price = Column(Float, nullable=False)
-    formula = Column(Text, nullable=False)
-    assumptions = Column(Text, nullable=False)
-    policy_scope = Column(String, nullable=False)
-    approved_by = Column(String, nullable=False)
-    normalization_proposal_id = Column(
+    assessment_id = Column(
         String,
-        ForeignKey("normalization_proposals.id", ondelete="RESTRICT"),
-        nullable=True,
+        ForeignKey("price_comparability_assessments.id", ondelete="CASCADE"),
+        nullable=False,
         index=True,
     )
-    source_unit = Column(String, nullable=True)
-    before_score = Column(Float, nullable=True)
-    after_score = Column(Float, nullable=True)
-    provenance = Column(Text, nullable=False, default="explicit_user_request")
-    approved_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    referential_revision = Column(String, nullable=False)
+    relation = Column(String, nullable=False)
+    source_basis = Column(String, nullable=False)
+    target_basis = Column(String, nullable=False)
+    source_value_field = Column(String, nullable=False)
+    source_value = Column(Float, nullable=False)
+    divisors_json = Column(Text, nullable=False, default="[]")
+    formula = Column(Text, nullable=False)
+    result = Column(Float, nullable=False)
+    rationale = Column(Text, nullable=False)
+    evidence_json = Column(Text, nullable=False, default="[]")
+    provenance = Column(Text, nullable=False)
+    statistical_admission_state = Column(String, nullable=False)
+    accepted_by = Column(String, nullable=True)
+    acceptance_rationale = Column(Text, nullable=True)
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
@@ -287,6 +247,7 @@ class FrozenPriceObservation(Base):
     exclusion_reason = Column(Text, nullable=True)
     observation_snapshot_json = Column(Text, nullable=False)
     assessment_snapshot_json = Column(Text, nullable=True)
+    transformation_snapshot_json = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
 
@@ -298,15 +259,13 @@ def _reject_immutable_delete(mapper, connection, target) -> None:
     raise ValueError(f"{target.__class__.__name__} é imutável; a remoção não é permitida")
 
 
-# Facts, interpretations, derived proposals, and frozen snapshots are
-# append-only domain records.  Reassessment and correction happen by adding a
-# new row (with its own revision/rationale), never by rewriting audit history.
+# Facts, interpretations, and frozen snapshots are append-only domain records.
+# Transformation acceptance is the one controlled state transition on its
+# exact audit record.
 for _immutable_model in (
     PriceObservation,
     PriceResearchFinding,
-    NormalizationProposal,
     PriceComparabilityAssessment,
-    DerivedComparableObservation,
     FrozenPriceObservation,
 ):
     event.listen(_immutable_model, "before_update", _reject_immutable_update)

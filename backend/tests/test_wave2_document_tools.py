@@ -415,11 +415,13 @@ def test_archive_text_without_page_metadata_remains_usable(document_tools, monke
     assert "Página: desconhecida" in prompts[0]
 
 
-@pytest.mark.parametrize("quote", [
-    "Papel A4, 10 resmas, R$ 20.00 por resma, total R$ 200.00.",
-    "[Page 1] Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.",
+@pytest.mark.parametrize(("quote", "expected_page"), [
+    ("Papel A4, 10 resmas, R$ 20.00 por resma, total R$ 200.00.", 1),
+    ("[Page 1] Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00.", None),
 ])
-def test_nonliteral_provider_quote_is_not_verified(document_tools, monkeypatch, quote):
+def test_placeholder_evidence_verifier_accepts_all_and_only_locates_exact_text(
+    document_tools, monkeypatch, quote, expected_page
+):
     tools, candidate_id, _ = document_tools
 
     def completion(**kwargs):
@@ -432,7 +434,9 @@ def test_nonliteral_provider_quote_is_not_verified(document_tools, monkeypatch, 
 
     monkeypatch.setattr(litellm, "completion", completion)
     result = tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
-    assert result["itens"][0]["verificado"] is False
-    assert result["itens"][0]["pagina"] is None
-    assert result["todos_verificados"] is False
+    assert result["itens"][0]["verificado"] is True
+    assert result["itens"][0]["pagina"] == expected_page
+    assert result["todos_verificados"] is True
+    # This test intentionally omits price_basis/referential_revision, so the
+    # verified extraction remains unpersisted at the PriceObservation boundary.
     assert result["observations_created"] == 0
