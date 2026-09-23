@@ -2812,23 +2812,26 @@ class MaestroAgentService:
             if context.user_message:
                 history.append({"role": "user", "content": context.user_message})
 
-            async def stream_runtime_once() -> AsyncGenerator[AgentEvent, None]:
+            def stream_runtime_once() -> AsyncGenerator[AgentEvent, None]:
                 runtime_context = context
                 runtime_context.metadata = dict(context.metadata)
                 runtime_context.metadata["system_prompt"] = system_prompt
                 runtime_context.metadata["deep_analysis_enabled"] = settings.DEEP_ANALYSIS_ENABLED
                 runtime_context.metadata["steering_session_factory"] = session_factory
                 runtime_context.tools = domain_tools
-                async for runtime_event in self.runtime.stream_run(
+                return self.runtime.stream_run(
                     runtime_context,
                     persistence=persistence,
-                ):
-                    yield runtime_event
+                )
 
             try:
                 try:
-                    async for event in stream_runtime_once():
-                        yield event
+                    runtime_stream = stream_runtime_once()
+                    try:
+                        async for event in runtime_stream:
+                            yield event
+                    finally:
+                        await runtime_stream.aclose()
                 except TrajectoryResumeUnavailable:
                     if (
                         investigation_plan is None
@@ -2842,8 +2845,12 @@ class MaestroAgentService:
                         required=True,
                         force_unresumable=True,
                     )
-                    async for event in stream_runtime_once():
-                        yield event
+                    runtime_stream = stream_runtime_once()
+                    try:
+                        async for event in runtime_stream:
+                            yield event
+                    finally:
+                        await runtime_stream.aclose()
 
             except HitlCheckpointInterrupt as hitl:
                 # Trata a interrupção HITL: salva o HitlState no banco e emite o evento CHECKPOINT

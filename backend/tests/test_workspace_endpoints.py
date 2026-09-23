@@ -783,10 +783,14 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
         }
     )
     never = asyncio.Event()
+    runtime_closed = asyncio.Event()
 
     async def agy_stream(_context, *, db, execution_context=None):
-        yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro evento"})
-        await never.wait()
+        try:
+            yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro evento"})
+            await never.wait()
+        finally:
+            runtime_closed.set()
 
     with patch("app.services.maestro_agent.MaestroAgentService") as agent_service:
         agent_service.return_value.stream_run = agy_stream
@@ -809,6 +813,7 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
         assert first["event"] == "message"
         await iterator.aclose()
 
+    assert runtime_closed.is_set()
     turn = db_session.query(WorkspaceTurn).one()
     assert turn.outcome_status == "stopped"
     assert turn.completed_at is not None

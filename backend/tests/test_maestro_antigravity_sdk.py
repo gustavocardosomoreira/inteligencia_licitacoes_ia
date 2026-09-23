@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
-from app.domain.agent_contract import AgentInputContext, AgentEventType
+from app.domain.agent_contract import AgentEvent, AgentInputContext, AgentEventType
 from app.domain.hitl import HitlCheckpointInterrupt, HitlState
 from app.services.maestro_agent import (
     AgentStorageConfigurationError,
@@ -695,6 +695,48 @@ async def test_stream_run_catches_hitl_interrupt(db_session):
     assert db_ws.hitl_state_json is not None
     restored_state = HitlState.model_validate_json(db_ws.hitl_state_json)
     assert restored_state.pergunta == "Aprovar contratação parcial?"
+
+
+@pytest.mark.asyncio
+async def test_maestro_stream_close_closes_workspace_runtime(db_session):
+    ws = Workspace(
+        id="ws-runtime-close",
+        descricao_necessidade="Aquisição de notebooks",
+        criterios_json='{"objeto": "notebook"}',
+    )
+    db_session.add(ws)
+    db_session.commit()
+
+    context = AgentInputContext(
+        workspace_id=ws.id,
+        workspace_type="pesquisa_precos",
+        descricao_necessidade=ws.descricao_necessidade,
+        criterios={"objeto": "notebook"},
+        maestro_instructions="",
+        user_message="Pesquise",
+    )
+    runtime_closed = asyncio.Event()
+    never = asyncio.Event()
+
+    class Runtime:
+        async def stream_run(self, *_args, **_kwargs):
+            try:
+                yield AgentEvent(
+                    AgentEventType.MESSAGE,
+                    {"text": "primeiro evento"},
+                )
+                await never.wait()
+            finally:
+                runtime_closed.set()
+
+    service = MaestroAgentService(runtime=Runtime())
+    stream = service.stream_run(context, db=db_session)
+
+    first = await anext(stream)
+    assert first.event_type is AgentEventType.MESSAGE
+    await stream.aclose()
+
+    assert runtime_closed.is_set()
 
 
 @pytest.mark.asyncio

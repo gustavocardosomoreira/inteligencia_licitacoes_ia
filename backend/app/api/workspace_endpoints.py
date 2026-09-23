@@ -1440,6 +1440,7 @@ async def run_agent_task(
     events: list[dict[str, Any]] = []
     response_text: list[str] = []
     turn_status = "completed"
+    runtime_stream = None
 
     def append_compat_event(agent_event, activity_row) -> None:
         nonlocal turn_status
@@ -1486,14 +1487,16 @@ async def run_agent_task(
         await lease.start()
         from app.services.maestro_agent import MaestroAgentService
 
-        async for agent_event in MaestroAgentService(
+        agent_service = MaestroAgentService(
             session_factory=activity_sessions,
             authorization_policy=authorization_policy,
-        ).stream_run(
+        )
+        runtime_stream = agent_service.stream_run(
             agent_context,
             db=None,
             execution_context=execution_context,
-        ):
+        )
+        async for agent_event in runtime_stream:
             with activity_sessions() as activity_db:
                 activity_row = TurnActivityService(activity_db).record_event(
                     workspace_id,
@@ -1510,24 +1513,28 @@ async def run_agent_task(
             })
         return {"events": events}
     finally:
-        control = turn_execution_registry.get(turn_id)
-        if control is not None and control.cancel_requested:
-            turn_status = "stopped"
-        with activity_sessions() as activity_db:
-            TurnActivityService(activity_db).finish_turn(
-                workspace_id,
-                turn_id,
-                status=turn_status,
-                conversation_id=conversation_id,
-            )
-            _promote_unapplied_steering(
-                activity_db,
-                workspace_id,
-                turn_id,
-                conversation_id,
-            )
-        turn_execution_registry.unregister(turn_id)
-        await lease.close()
+        try:
+            if runtime_stream is not None:
+                await runtime_stream.aclose()
+        finally:
+            control = turn_execution_registry.get(turn_id)
+            if control is not None and control.cancel_requested:
+                turn_status = "stopped"
+            with activity_sessions() as activity_db:
+                TurnActivityService(activity_db).finish_turn(
+                    workspace_id,
+                    turn_id,
+                    status=turn_status,
+                    conversation_id=conversation_id,
+                )
+                _promote_unapplied_steering(
+                    activity_db,
+                    workspace_id,
+                    turn_id,
+                    conversation_id,
+                )
+            turn_execution_registry.unregister(turn_id)
+            await lease.close()
 
 def _workspace_turn_context(
     ws,
@@ -1677,16 +1684,19 @@ async def workspace_chat(
         db.rollback()
     turn_status = "completed"
     text = []
+    runtime_stream = None
     try:
         await lease.start()
-        async for event in MaestroAgentService(
+        agent_service = MaestroAgentService(
             session_factory=activity_sessions,
             authorization_policy=authorization_policy,
-        ).stream_run(
+        )
+        runtime_stream = agent_service.stream_run(
             agent_context,
             db=None,
             execution_context=execution_context,
-        ):
+        )
+        async for event in runtime_stream:
             with activity_sessions() as activity_db:
                 activity = TurnActivityService(activity_db)
                 activity.record_event(workspace_id, turn_id, event)
@@ -1719,24 +1729,28 @@ async def workspace_chat(
                 text.append(event.payload.get("text", ""))
         return {"response": "".join(text)}
     finally:
-        control = turn_execution_registry.get(turn_id)
-        if control is not None and control.cancel_requested:
-            turn_status = "stopped"
-        with activity_sessions() as activity_db:
-            TurnActivityService(activity_db).finish_turn(
-                workspace_id,
-                turn_id,
-                status=turn_status,
-                conversation_id=conversation_id,
-            )
-            _promote_unapplied_steering(
-                activity_db,
-                workspace_id,
-                turn_id,
-                conversation_id,
-            )
-        turn_execution_registry.unregister(turn_id)
-        await lease.close()
+        try:
+            if runtime_stream is not None:
+                await runtime_stream.aclose()
+        finally:
+            control = turn_execution_registry.get(turn_id)
+            if control is not None and control.cancel_requested:
+                turn_status = "stopped"
+            with activity_sessions() as activity_db:
+                TurnActivityService(activity_db).finish_turn(
+                    workspace_id,
+                    turn_id,
+                    status=turn_status,
+                    conversation_id=conversation_id,
+                )
+                _promote_unapplied_steering(
+                    activity_db,
+                    workspace_id,
+                    turn_id,
+                    conversation_id,
+                )
+            turn_execution_registry.unregister(turn_id)
+            await lease.close()
 
 @router.post("/{workspace_id}/chat/stream", summary="Chat streaming via SSE")
 async def workspace_chat_stream(
@@ -1826,16 +1840,18 @@ async def workspace_chat_stream(
 
         turn_status = "completed"
         stream_exhausted = False
+        runtime_stream = None
         try:
             agent_service = e2e_agent or MaestroAgentService(
                 session_factory=activity_sessions,
                 authorization_policy=authorization_policy
             )
-            async for event in agent_service.stream_run(
+            runtime_stream = agent_service.stream_run(
                 agent_context,
                 db=None,
                 execution_context=execution_context,
-            ):
+            )
+            async for event in runtime_stream:
                 with activity_sessions() as activity_db:
                     activity = TurnActivityService(activity_db)
                     activity_row = activity.record_event(
@@ -1891,25 +1907,29 @@ async def workspace_chat_stream(
             turn_status = "stopped"
             raise
         finally:
-            if not stream_exhausted and turn_status == "completed":
-                turn_status = "stopped"
-            control = turn_execution_registry.get(turn_id)
-            if control is not None and control.cancel_requested:
-                turn_status = "stopped"
-            with activity_sessions() as activity_db:
-                TurnActivityService(activity_db).finish_turn(
-                    workspace_id,
-                    turn_id,
-                    status=turn_status,
-                    conversation_id=conversation_id,
-                )
-                _promote_unapplied_steering(
-                    activity_db,
-                    workspace_id,
-                    turn_id,
-                    conversation_id,
-                )
-            turn_execution_registry.unregister(turn_id)
+            try:
+                if runtime_stream is not None:
+                    await runtime_stream.aclose()
+            finally:
+                if not stream_exhausted and turn_status == "completed":
+                    turn_status = "stopped"
+                control = turn_execution_registry.get(turn_id)
+                if control is not None and control.cancel_requested:
+                    turn_status = "stopped"
+                with activity_sessions() as activity_db:
+                    TurnActivityService(activity_db).finish_turn(
+                        workspace_id,
+                        turn_id,
+                        status=turn_status,
+                        conversation_id=conversation_id,
+                    )
+                    _promote_unapplied_steering(
+                        activity_db,
+                        workspace_id,
+                        turn_id,
+                        conversation_id,
+                    )
+                turn_execution_registry.unregister(turn_id)
 
     return EventSourceResponse(
         leased_event_stream(lease, chat_event_generator()),
