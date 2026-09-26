@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Workspace compacto — estados UX</title>
+  <style>
+    * { box-sizing: border-box; }
+    :root {
+      --ink:#10253f; --muted:#66778b; --line:#d9e1e8; --soft:#f4f7f9;
+      --blue:#0c4f7c; --blue2:#e9f2f8; --green:#16794d; --green2:#eaf7ef;
+      --amber:#9b6108; --amber2:#fff6df; --red:#a43b3b; --panel:#ffffff;
+    }
+    html,body { margin:0; background:#e9eef2; color:var(--ink); font-family:Arial, Helvetica, sans-serif; }
+    body { padding:34px; }
+    h1 { margin:0 0 8px; font-size:30px; letter-spacing:-.4px; }
+    .intro { margin:0 0 26px; color:#53677d; font-size:15px; }
+    .board { display:grid; grid-template-columns:1fr 1fr; gap:28px; min-width:1640px; }
+    .case { background:#dfe6eb; border:1px solid #c6d0d8; border-radius:16px; padding:14px; }
+    .case-title { display:flex; align-items:baseline; gap:10px; padding:2px 2px 11px; }
+    .case-title b { font-size:19px; }
+    .case-title span { color:#647487; font-size:13px; }
+    .screen { height:820px; background:#f8fafb; border:1px solid #bfc9d2; border-radius:11px; overflow:hidden; box-shadow:0 7px 24px rgba(20,35,50,.10); display:flex; flex-direction:column; }
+    .top { height:58px; background:white; border-bottom:1px solid var(--line); display:flex; align-items:center; padding:0 18px; gap:12px; flex:0 0 auto; }
+    .back { width:32px; height:32px; border:1px solid #cad4dd; border-radius:7px; display:grid; place-items:center; font-size:17px; }
+    .workspace-name { font-weight:700; font-size:15px; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .top .count { color:#5b6e82; font-size:12px; background:#f2f5f7; border:1px solid #dbe2e8; padding:5px 8px; border-radius:999px; }
+    .icon-btn { border:1px solid #d0dae2; background:white; border-radius:7px; height:32px; padding:0 10px; font-size:12px; color:#41566c; display:flex; align-items:center; gap:5px; }
+    .mainbar { background:white; border-bottom:1px solid var(--line); min-height:52px; display:flex; align-items:center; gap:10px; padding:8px 18px; flex-wrap:wrap; }
+    .tabs { display:flex; border:1px solid #cbd6df; border-radius:8px; overflow:hidden; }
+    .tab { padding:7px 12px; font-size:12px; color:#506478; background:#fff; }
+    .tab.active { background:#eaf2f8; color:#064d7d; font-weight:700; }
+    .search { flex:1; min-width:220px; border:1px solid #cbd6df; border-radius:8px; height:34px; padding:0 11px; color:#7a8998; font-size:12px; display:flex; align-items:center; }
+    .density { display:flex; align-items:center; gap:6px; font-size:11px; color:#6d7c8c; }
+    .pill { padding:6px 9px; border-radius:999px; font-size:11px; border:1px solid #ccd7df; background:white; color:#506376; white-space:nowrap; }
+    .pill.active { border-color:#7ea6bf; background:#edf5fa; color:#0a507d; font-weight:700; }
+    .body { flex:1; min-height:0; display:flex; }
+    .content { flex:1; min-width:0; display:flex; flex-direction:column; padding:12px 16px 0; }
+    .filter-summary { display:flex; gap:7px; align-items:center; padding-bottom:8px; color:#697a8c; font-size:11px; min-height:28px; }
+    .filter-summary .quiet { margin-left:auto; }
+    .list { flex:1; min-height:0; overflow:hidden; }
+    .card { background:#fff; border:1px solid #ccd6de; border-radius:7px; margin-bottom:8px; box-shadow:0 1px 3px rgba(24,43,60,.05); position:relative; cursor:pointer; }
+    .card:hover { border-color:#8ca9bd; box-shadow:0 2px 7px rgba(24,43,60,.08); }
+    .card.focused { border-color:#5f9d7d; box-shadow:0 0 0 2px rgba(57,132,91,.10); }
+    .card.selected { border-color:#4e86ad; background:#fbfdff; }
+    .card-main { padding:9px 12px 8px 13px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; }
+    .title-row { display:flex; gap:8px; align-items:center; min-width:0; }
+    .card-title { font-size:13px; font-weight:700; color:#0d4f7a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .focus-dot { flex:0 0 auto; font-size:10px; background:var(--green2); color:var(--green); border:1px solid #b9dfc8; padding:3px 6px; border-radius:999px; }
+    .select-check { width:16px; height:16px; border:1px solid #9bb0bf; border-radius:4px; display:grid; place-items:center; font-size:11px; color:white; background:#28719f; }
+    .meta { margin-top:4px; display:flex; flex-wrap:wrap; gap:3px 12px; font-size:10.5px; color:#5f7082; }
+    .meta strong { color:#40566c; font-weight:700; }
+    .object { margin-top:4px; font-size:11.5px; color:#354b60; line-height:1.32; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+    .object strong { color:#213b53; }
+    .more { width:30px; height:30px; border:1px solid transparent; border-radius:6px; color:#65788b; display:grid; place-items:center; font-weight:bold; font-size:17px; align-self:start; }
+    .more:hover { background:#f0f4f7; border-color:#d7e0e7; }
+    .card-foot { display:flex; align-items:center; gap:6px; border-top:1px solid #edf1f4; padding:5px 12px; font-size:10px; color:#6c7d8e; min-height:28px; }
+    .status { display:flex; align-items:center; gap:4px; }
+    .dot { width:7px; height:7px; border-radius:50%; background:#7c94a8; }
+    .dot.loading { border:2px solid #86a2b5; border-top-color:transparent; background:transparent; }
+    .dot.ok { background:#2c8a5e; }
+    .dot.warn { background:#d49a23; }
+    .card-foot .spacer { flex:1; }
+    .state-badge { border-radius:999px; padding:3px 6px; background:#f2f5f7; border:1px solid #dde4e9; }
+    .expanded .object { display:block; overflow:visible; }
+    .items { border-top:1px solid #dfe6eb; padding:0 10px 9px; }
+    table { width:100%; border-collapse:collapse; font-size:10px; }
+    th { color:#5d7084; background:#f5f7f9; font-weight:700; text-align:left; padding:6px 7px; border-bottom:1px solid #dbe2e8; }
+    td { padding:6px 7px; border-bottom:1px solid #eef2f4; color:#44596e; }
+    .composer { height:62px; border-top:1px solid #d3dce4; background:white; display:flex; align-items:center; gap:8px; padding:8px 16px; flex:0 0 auto; }
+    .focus-chip { display:flex; align-items:center; gap:6px; max-width:300px; padding:7px 9px; border-radius:8px; background:#eef7f2; border:1px solid #bcdcca; color:#246546; font-size:11px; }
+    .focus-chip .x { width:17px; height:17px; display:grid; place-items:center; border-radius:4px; color:#46685a; background:#dfeee6; }
+    .composer-box { flex:1; height:39px; border:1px solid #c9d4dd; border-radius:9px; display:flex; align-items:center; padding:0 11px; font-size:11px; color:#8794a1; }
+    .send { width:36px; height:36px; display:grid; place-items:center; border-radius:8px; background:#0d527f; color:white; font-size:15px; }
+    .selection-rail { width:270px; border-left:1px solid #d4dde4; background:white; padding:13px; flex:0 0 auto; }
+    .rail-head { display:flex; align-items:center; margin-bottom:10px; }
+    .rail-head b { font-size:13px; }
+    .rail-head span { margin-left:auto; font-size:10px; color:#6d7d8c; }
+    .sel-item { display:flex; gap:8px; align-items:flex-start; padding:8px 7px; border:1px solid #e0e6eb; border-radius:7px; margin-bottom:6px; font-size:10.5px; }
+    .sel-n { width:20px; height:20px; border-radius:5px; background:#e8f2f8; color:#0e567f; display:grid; place-items:center; font-weight:bold; }
+    .sel-copy { min-width:0; flex:1; }
+    .sel-copy b { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .sel-copy small { color:#788796; }
+    .rail-actions { margin-top:12px; display:grid; gap:7px; }
+    .rail-action { height:34px; border-radius:7px; border:1px solid #c8d5de; background:white; color:#2d536e; font-size:11px; font-weight:700; }
+    .rail-action.primary { background:#0e557f; color:white; border-color:#0e557f; }
+    .stats { background:white; border:1px solid #d1dbe3; border-radius:8px; margin-bottom:9px; padding:9px 11px; }
+    .stats-head { display:flex; align-items:center; gap:8px; margin-bottom:7px; }
+    .stats-head b { font-size:12px; }
+    .stats-head small { color:#718292; }
+    .stats-head .spacer { flex:1; }
+    .mini-tabs { display:flex; border:1px solid #d2dce4; border-radius:6px; overflow:hidden; }
+    .mini-tab { padding:4px 7px; font-size:9.5px; }
+    .mini-tab.active { background:#edf4f8; color:#0d557f; font-weight:700; }
+    .axis { height:54px; position:relative; margin:0 8px; }
+    .axis-line { position:absolute; top:27px; left:0; right:0; height:2px; background:#bdcad3; }
+    .tick { position:absolute; top:18px; width:1px; height:19px; background:#c9d3db; }
+    .point { position:absolute; top:19px; width:16px; height:16px; border:3px solid white; border-radius:50%; box-shadow:0 0 0 1px #67869a; background:#4d7993; transform:translateX(-50%); }
+    .point.audit { background:#28855b; box-shadow:0 0 0 1px #24744f; }
+    .point.partial { background:#d39724; box-shadow:0 0 0 1px #9b721f; }
+    .ref { position:absolute; top:7px; bottom:7px; width:3px; background:#7d4daa; left:57%; }
+    .ref-label { position:absolute; top:0; left:calc(57% + 5px); font-size:9px; color:#704494; }
+    .legend { display:flex; gap:13px; font-size:9.5px; color:#6c7d8d; }
+    .legend span { display:flex; align-items:center; gap:4px; }
+    .legend i { width:8px; height:8px; border-radius:50%; display:inline-block; background:#4d7993; }
+    .legend i.g { background:#28855b; } .legend i.y { background:#d39724; } .legend i.p { background:#7d4daa; border-radius:0; width:3px; }
+    .note { margin:10px 0 0; color:#607387; font-size:10px; line-height:1.35; }
+  </style>
+</head>
+<body>
+  <h1>Workspace — densidade compacta, mesma navegação</h1>
+  <p class="intro">Quatro estados do mesmo desktop. Clique no card continua sendo abrir/recolher a contratação; não existe seta de expansão.</p>
+  <div class="board">
+
+    <section class="case">
+      <div class="case-title"><b>C1 · Repouso</b><span>fila PNCP compacta, nenhuma lateral</span></div>
+      <div class="screen">
+        <div class="top"><div class="back">‹</div><div class="workspace-name">Aquisição de equipamentos de informática</div><span class="count">128 contratações</span><button class="icon-btn">Filtros</button><button class="icon-btn">Atualizar</button></div>
+        <div class="mainbar"><div class="tabs"><div class="tab active">Contratações</div><div class="tab">Atas</div></div><div class="search">⌕ Buscar por objeto, órgão, PNCP, UF…</div><div class="density">Densidade <span class="pill active">Compacta</span></div><span class="pill">Mapa estatístico</span></div>
+        <div class="body"><div class="content"><div class="filter-summary"><span class="pill">RJ ×</span><span class="pill">Pregão eletrônico ×</span><span>31 visíveis de 128</span><span class="quiet">Limpar filtros</span></div>
+          <div class="list">
+            <div class="card"><div class="card-main"><div><div class="title-row"><span class="card-title">Pregão 90012/2026 — Prefeitura Municipal de Niterói</span></div><div class="meta"><span><strong>PNCP</strong> 12345678000199-1-000112/2026</span><span><strong>Estimado</strong> R$ 428.000</span><span><strong>Local</strong> Niterói/RJ</span><span><strong>Modalidade</strong> Pregão eletrônico</span></div><div class="object"><strong>Objeto:</strong> aquisição de notebooks corporativos, monitores e acessórios, com garantia on-site e entrega parcelada.</div></div><div class="more">⋯</div></div><div class="card-foot"><span class="status"><i class="dot ok"></i>Metadados carregados</span><span class="spacer"></span><span class="state-badge">Neutro</span></div></div>
+            <div class="card"><div class="card-main"><div><div class="title-row"><span class="card-title">Pregão 90081/2026 — Tribunal Regional Federal</span></div><div class="meta"><span><strong>PNCP</strong> 98765432000110-1-000081/2026</span><span><strong>Estimado</strong> R$ 515.600</span><span><strong>Local</strong> Rio de Janeiro/RJ</span><span><strong>Modalidade</strong> Pregão eletrônico</span></div><div class="object"><strong>Objeto:</strong> registro de preços para aquisição de microcomputadores e estações de trabalho com suporte técnico.</div></div><div class="more">⋯</div></div><div class="card-foot"><span class="status"><i class="dot loading"></i>Carregando itens</span><span class="spacer"></span><span class="state-badge">Neutro</span></div></div>
+            <div class="card"><div class="card-main"><div><div class="title-row"><span class="card-title">Concorrência 0044/2026 — Universidade Federal Fluminense</span></div><div class="meta"><span><strong>PNCP</strong> 33445566000121-1-000044/2026</span><span><strong>Estimado</strong> R$ 0,00 publicado</span><span><strong>Local</strong> Niterói/RJ</span><span><strong>Modalidade</strong> Concorrência</span></div><div class="object"><strong>Objeto:</strong> fornecimento de equipamentos e serviços de instalação para laboratórios de ensino e pesquisa.</div></div><div class="more">⋯</div></div><div class="card-foot"><span class="status"><i class="dot ok"></i>PNCP retornou valor zero</span><span class="spacer"></span><span class="state-badge">Neutro</span></div></div>
+            <div class="card"><div class="card-main"><div><div class="title-row"><span class="card-title">Pregão 0019/2026 — Ministério Público do Estado do Rio de Janeiro</span></div><div class="meta"><span><strong>PNCP</strong> 11223344000188-1-000019/2026</span><span><strong>Estimado</strong> —</span><span><strong>Local</strong> Rio de Janeiro/RJ</span><span><strong>Modalidade</strong> Pregão eletrônico</span></div><div class="object"><strong>Objeto:</strong> aquisição de estações de trabalho, monitores ultrawide, docking stations e periféricos.</div></div><div class="more">⋯</div></div><div class="card-foot"><span class="status"><i class="dot warn"></i>Valor ainda não hidratado</span><span class="spacer"></span><span class="state-badge">Neutro</span></div></div>
+          </div>
+        </div></div>
+        <div class="composer"><div class="composer-box">Pergunte ou dê uma instrução ao Maestro…</div><div class="send">↑</div></div>
+      </div>
+    </section>
+
+    <section class="case">
+      <div class="case-title"><b>C2 · Contratação aberta</b><span>clique no card abre itens e informa o Maestro</span></div>
+      <div class="screen">
+        <div class="top"><div class="back">‹</div><div class="workspace-name">Aquisição de equipamentos de informática</div><span class="count">128 contratações</span><button class="icon-btn">Filtros</button><button class="icon-btn">Atualizar</button></div>
+        <div class="mainbar"><div class="tabs"><div class="tab active">Contratações</div><div class="tab">Atas</div></div><div class="search">⌕ Buscar por objeto, órgão, PNCP, UF…</div><div class="density">Densidade <span class="pill active">Compacta</span></div><span class="pill">Mapa estatístico</span></div>
+        <div class="body"><div class="content"><div class="filter-summary"><span class="pill">RJ ×</span><span>31 visíveis de 128</span><span class="quiet">Clique novamente no card para recolher</span></div>
+          <div class="list">
+            <div class="card expanded focused"><div class="card-main"><div><div class="title-row"><span class="card-title">Pregão 90012/2026 — Prefeitura Municipal de Niterói</span><span class="focus-dot">Em foco no Maestro</span></div><div class="meta"><span><strong>PNCP</strong> 12345678000199-1-000112/2026</span><span><strong>Estimado</strong> R$ 428.000</span><span><strong>Homologado</strong> R$ 411.820</span><span><strong>Local</strong> Niterói/RJ</span></div><div class="object"><strong>Objeto:</strong> aquisição de notebooks corporativos, monitores e acessórios, com garantia on-site mínima de 36 meses, entrega parcelada em até 30 dias, assistência técnica autorizada e suporte durante todo o período de garantia.</div></div><div class="more">⋯</div></div><div class="items"><table><thead><tr><th>#</th><th>Descrição</th><th>Qtd.</th><th>Unidade</th><th>Valor unit.</th><th>Valor total</th></tr></thead><tbody><tr><td>1</td><td>Notebook corporativo i7, 16 GB, SSD 512 GB</td><td>120</td><td>UN</td><td>R$ 6.180</td><td>R$ 741.600</td></tr><tr><td>2</td><td>Monitor 27" QHD com ajuste de altura</td><td>180</td><td>UN</td><td>R$ 1.540</td><td>R$ 277.200</td></tr><tr><td>3</td><td>Docking station USB-C</td><td>100</td><td>UN</td><td>R$ 890</td><td>R$ 89.000</td></tr></tbody></table></div><div class="card-foot"><span class="status"><i class="dot ok"></i>Itens carregados</span><span class="spacer"></span><span class="state-badge">Neutro</span></div></div>
+            <div class="card"><div class="card-main"><div><div class="title-row"><span class="card-title">Pregão 90081/2026 — Tribunal Regional Federal</span></div><div class="meta"><span><strong>PNCP</strong> 98765432000110-1-000081/2026</span><span><strong>Estimado</strong> R$ 515.600</span><span><strong>Local</strong> Rio de Janeiro/RJ</span></div><div class="object"><strong>Objeto:</strong> registro de preços para aquisição de microcomputadores e estações de trabalho com suporte técnico.</div></div><div class="more">⋯</div></div><div class="card-foot"><span class="status"><i class="dot ok"></i>Metadados carregados</span><span class="spacer"></span><span class="state-badge">Neutro</span></div></div>
+          </div>
+        </div></div>
+        <div class="composer"><div class="focus-chip"><b>@</b> Pregão 90012/2026 — Notebooks <span class="x">×</span></div><div class="composer-box">Pergunte sobre esta contratação ou continue navegando…</div><div class="send">↑</div></div>
+      </div>
+    </section>
+
+    <section class="case">
+      <div class="case-title"><b>C3 · Ctrl + multisseleção</b><span>a lateral só nasce a partir da segunda seleção</span></div>
+      <div class="screen">
+        <div class="top"><div class="back">‹</div><div class="workspace-name">Aquisição de equipamentos de informática</div><span class="count">128 contratações</span><button class="icon-btn">Filtros</button><button class="icon-btn">Atualizar</button></div>
+        <div class="mainbar"><div class="tabs"><div class="tab active">Contratações</div><div class="tab">Atas</div></div><div class="search">⌕ Buscar por objeto, órgão, PNCP, UF…</div><div class="density">Densidade <span class="pill active">Compacta</span></div><span class="pill">Mapa estatístico</span></div>
+        <div class="body"><div class="content"><div class="filter-summary"><span class="pill active">3 selecionadas</span><span>Ctrl+clique adiciona/remove</span><span class="quiet">Esc limpa a seleção</span></div>
+          <div class="list">
+            <div class="card selected focused"><div class="card-main"><div><div class="title-row"><span class="select-check">✓</span><span class="card-title">Pregão 90012/2026 — Prefeitura Municipal de Niterói</span><span class="focus-dot">Foco</span></div><div class="meta"><span><strong>Estimado</strong> R$ 428.000</span><span><strong>Local</strong> Niterói/RJ</span><span><strong>Modalidade</strong> Pregão eletrônico</span></div><div class="object"><strong>Objeto:</strong> aquisição de notebooks corporativos, monitores e acessórios com garantia on-site.</div></div><div class="more">⋯</div></div></div>
+            <div class="card selected"><div class="card-main"><div><div class="title-row"><span class="select-check">✓</span><span class="card-title">Pregão 90081/2026 — Tribunal Regional Federal</span></div><div class="meta"><span><strong>Estimado</strong> R$ 515.600</span><span><strong>Local</strong> Rio de Janeiro/RJ</span><span><strong>Modalidade</strong> Pregão eletrônico</span></div><div class="object"><strong>Objeto:</strong> registro de preços para aquisição de microcomputadores e estações de trabalho.</div></div><div class="more">⋯</div></div></div>
+            <div class="card selected"><div class="card-main"><div><div class="title-row"><span class="select-check">✓</span><span class="card-title">Pregão 0019/2026 — Ministério Público do Estado do Rio de Janeiro</span></div><div class="meta"><span><strong>Estimado</strong> R$ 690.000</span><span><strong>Local</strong> Rio de Janeiro/RJ</span><span><strong>Modalidade</strong> Pregão eletrônico</span></div><div class="object"><strong>Objeto:</strong> aquisição de estações de trabalho, monitores, docking stations e periféricos.</div></div><div class="more">⋯</div></div></div>
+            <div class="card"><div class="card-main"><div><div class="title-row"><span class="card-title">Concorrência 0044/2026 — Universidade Federal Fluminense</span></div><div class="meta"><span><strong>Estimado</strong> R$ 0,00 publicado</span><span><strong>Local</strong> Niterói/RJ</span></div><div class="object"><strong>Objeto:</strong> fornecimento de equipamentos e serviços de instalação para laboratórios.</div></div><div class="more">⋯</div></div></div>
+          </div>
+        </div><aside class="selection-rail"><div class="rail-head"><b>Seleção</b><span>3 contratações</span></div><div class="sel-item"><span class="sel-n">1</span><div class="sel-copy"><b>Pregão 90012/2026</b><small>Prefeitura de Niterói</small></div>×</div><div class="sel-item"><span class="sel-n">2</span><div class="sel-copy"><b>Pregão 90081/2026</b><small>Tribunal Regional Federal</small></div>×</div><div class="sel-item"><span class="sel-n">3</span><div class="sel-copy"><b>Pregão 0019/2026</b><small>MPRJ</small></div>×</div><div class="rail-actions"><button class="rail-action primary">Referenciar as 3 no Maestro</button><button class="rail-action">Analisar em conjunto…</button><button class="rail-action">Baixar anexos</button><button class="rail-action">Limpar seleção</button></div><p class="note">Foco conversacional continua sendo uma coisa; seleção de trabalho é outra. O usuário pode ter um foco e várias selecionadas.</p></aside></div>
+        <div class="composer"><div class="focus-chip"><b>@</b> Pregão 90012/2026 — Notebooks <span class="x">×</span></div><div class="composer-box">Maestro continua focado em uma contratação até você trocar ou apagar o chip…</div><div class="send">↑</div></div>
+      </div>
+    </section>
+
+    <section class="case">
+      <div class="case-title"><b>C4 · Mapa estatístico independente</b><span>faixa horizontal, não vinculada à densidade compacta</span></div>
+      <div class="screen">
+        <div class="top"><div class="back">‹</div><div class="workspace-name">Aquisição de equipamentos de informática</div><span class="count">128 contratações</span><button class="icon-btn">Filtros</button><button class="icon-btn">Atualizar</button></div>
+        <div class="mainbar"><div class="tabs"><div class="tab active">Contratações</div><div class="tab">Atas</div></div><div class="search">⌕ Buscar por objeto, órgão, PNCP, UF…</div><div class="density">Densidade <span class="pill active">Compacta</span></div><span class="pill active">Mapa estatístico aberto</span></div>
+        <div class="body"><div class="content"><div class="stats"><div class="stats-head"><b>Mapa de preços</b><small>12 sinais · 6 observações auditáveis · 4 comparáveis</small><span class="spacer"></span><div class="mini-tabs"><span class="mini-tab active">Heurística</span><span class="mini-tab">Conclusões do Maestro</span></div><span class="pill">Unitário</span></div><div class="axis"><div class="axis-line"></div><i class="tick" style="left:8%"></i><i class="tick" style="left:28%"></i><i class="tick" style="left:48%"></i><i class="tick" style="left:68%"></i><i class="tick" style="left:88%"></i><span class="point" style="left:12%"></span><span class="point audit" style="left:22%"></span><span class="point audit" style="left:31%"></span><span class="point partial" style="left:44%"></span><span class="point audit" style="left:53%"></span><span class="point" style="left:65%"></span><span class="point audit" style="left:76%"></span><span class="point" style="left:88%"></span><span class="ref"></span><span class="ref-label">referência</span></div><div class="legend"><span><i></i>sinal exploratório</span><span><i class="g"></i>observação auditável</span><span><i class="y"></i>parcial</span><span><i class="p"></i>valor de referência</span><span style="margin-left:auto">Clique num ponto → abre a contratação/item</span></div></div><div class="filter-summary"><span class="pill">RJ ×</span><span class="pill">Pregão eletrônico ×</span><span>31 visíveis de 128</span></div>
+          <div class="list">
+            <div class="card"><div class="card-main"><div><div class="title-row"><span class="card-title">Pregão 90012/2026 — Prefeitura Municipal de Niterói</span></div><div class="meta"><span><strong>Estimado</strong> R$ 428.000</span><span><strong>Local</strong> Niterói/RJ</span><span><strong>Modalidade</strong> Pregão eletrônico</span></div><div class="object"><strong>Objeto:</strong> aquisição de notebooks corporativos, monitores e acessórios, com garantia on-site.</div></div><div class="more">⋯</div></div></div>
+            <div class="card"><div class="card-main"><div><div class="title-row"><span class="card-title">Pregão 90081/2026 — Tribunal Regional Federal</span></div><div class="meta"><span><strong>Estimado</strong> R$ 515.600</span><span><strong>Local</strong> Rio de Janeiro/RJ</span><span><strong>Modalidade</strong> Pregão eletrônico</span></div><div class="object"><strong>Objeto:</strong> registro de preços para aquisição de microcomputadores e estações de trabalho.</div></div><div class="more">⋯</div></div></div>
+            <div class="card"><div class="card-main"><div><div class="title-row"><span class="card-title">Pregão 0019/2026 — Ministério Público do Estado do Rio de Janeiro</span></div><div class="meta"><span><strong>Estimado</strong> R$ 690.000</span><span><strong>Local</strong> Rio de Janeiro/RJ</span></div><div class="object"><strong>Objeto:</strong> aquisição de estações de trabalho, monitores ultrawide, docking stations e periféricos.</div></div><div class="more">⋯</div></div></div>
+          </div>
+        </div></div>
+        <div class="composer"><div class="composer-box">Pergunte ao Maestro — o mapa não cria uma segunda navegação nem altera a fila…</div><div class="send">↑</div></div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

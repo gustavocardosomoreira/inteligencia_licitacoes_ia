@@ -1,0 +1,384 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useWorkspaceStore } from './workspaceStore';
+
+afterEach(() => {
+  useWorkspaceStore.getState().pncpQueueEngine.reset();
+  vi.unstubAllGlobals();
+});
+
+describe('workspace candidate metadata hydration', () => {
+  it('uses values in metadata when the candidate projection is blank', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      candidates: [{ id: 1, metadata_json: null, valor_estimado: null, valor_homologado: null }],
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidate: { id: 1, valor_estimado: null, valor_homologado: null, sigiloso: false },
+        metadata: {
+          valorTotalEstimado: null,
+          valorTotalHomologado: 8798,
+          itens: [{ descricao: 'Item hidratado' }],
+        },
+      }),
+    }));
+
+    await useWorkspaceStore.getState().pncpQueueEngine.fetchOnDemand(1);
+
+    const candidate = useWorkspaceStore.getState().candidates[0];
+    expect(candidate.valor_estimado).toBeNull();
+    expect(candidate.valor_homologado).toBe(8798);
+    expect(candidate.metadata_json).toEqual({
+      valorTotalEstimado: null,
+      valorTotalHomologado: 8798,
+      itens: [{ descricao: 'Item hidratado' }],
+    });
+  });
+
+  it('hydrates independent candidate decision dimensions without replacing card data', async () => {
+    useWorkspaceStore.setState({
+      candidates: [
+        { id: 1, title: 'Mantido', semantic_triage: 'MATCH' },
+        { id: 2, title: 'Sem projeção', semantic_triage: null },
+      ],
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [{
+        candidate_id: 1,
+        semantic_triage: 'PARTIAL',
+        user_disposition: 'prioritized',
+        analysis_lifecycle: 'completed',
+        evidence_eligibility: 'eligible',
+      }],
+    }));
+
+    const states = await useWorkspaceStore.getState().loadCandidateDecisionStates('workspace-1');
+    const candidates = useWorkspaceStore.getState().candidates;
+    expect(states[1].semantic_triage).toBe('PARTIAL');
+    expect(candidates[0]).toMatchObject({
+      id: 1,
+      title: 'Mantido',
+      user_disposition: 'prioritized',
+      analysis_lifecycle: 'completed',
+      evidence_eligibility: 'eligible',
+    });
+    expect(candidates[1]).toMatchObject({
+      id: 2,
+      title: 'Sem projeção',
+      user_disposition: 'neutral',
+      analysis_lifecycle: 'not_started',
+      evidence_eligibility: 'unknown',
+    });
+  });
+
+  it('updates only user disposition through the modern candidate-decisions endpoint', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      candidateDecisionStates: {
+        1: {
+          candidate_id: 1,
+          semantic_triage: 'MATCH',
+          user_disposition: 'neutral',
+          evidence_eligibility: 'eligible',
+          current_referential_revision: 'rev-7',
+        },
+      },
+      candidates: [{
+        id: 1,
+        title: 'Servidor A',
+        semantic_triage: 'MATCH',
+        user_disposition: 'neutral',
+        evidence_eligibility: 'eligible',
+      }],
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidate_id: 1,
+        semantic_triage: 'MATCH',
+        user_disposition: 'excluded',
+        disposition_reason: 'Fora do escopo confirmado',
+        disposition_actor: 'user',
+        evidence_eligibility: 'eligible',
+        current_referential_revision: 'rev-7',
+      }),
+    }));
+
+    await useWorkspaceStore.getState().setCandidateDisposition(
+      1,
+      'excluded',
+      'Fora do escopo confirmado',
+    );
+
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/workspace/workspace-1/candidate-decisions/disposition',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          candidate_id: 1,
+          disposition: 'excluded',
+          reason: 'Fora do escopo confirmado',
+          actor: 'user',
+          referential_revision: 'rev-7',
+        }),
+      }),
+    );
+    expect(useWorkspaceStore.getState().candidates[0]).toMatchObject({
+      semantic_triage: 'MATCH',
+      user_disposition: 'excluded',
+      evidence_eligibility: 'eligible',
+    });
+  });
+
+  it('uses the workspace active referential revision for a candidate without prior decision state', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      candidateDecisionStates: {
+        1: {
+          candidate_id: 1,
+          current_referential_revision: 'rev-shared',
+          user_disposition: 'neutral',
+        },
+      },
+      candidates: [
+        { id: 1, title: 'Com estado', user_disposition: 'neutral' },
+        { id: 2, title: 'Sem estado', user_disposition: 'neutral' },
+      ],
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidate_id: 2,
+        user_disposition: 'prioritized',
+        current_referential_revision: 'rev-shared',
+      }),
+    }));
+
+    await useWorkspaceStore.getState().setCandidateDisposition(
+      2,
+      'prioritized',
+      'Selecionado para revisão prioritária',
+    );
+
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
+      candidate_id: 2,
+      disposition: 'prioritized',
+      referential_revision: 'rev-shared',
+    });
+  });
+
+  it('never reactivates retired automatic triage from persisted workspace flags', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: {
+        id: 'workspace-1',
+        llm_batch_enabled: true,
+        llm_batch_size: 10,
+      },
+      candidates: [],
+      evaluatingCandidateIds: [],
+    });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [{
+          id: 1,
+          metadata_json: {},
+          valor_estimado: 100,
+          user_disposition: 'neutral',
+        }],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [],
+      }));
+
+    await useWorkspaceStore.getState().loadCandidates('workspace-1');
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls.map(([url]) => String(url))).not.toEqual(
+      expect.arrayContaining([expect.stringContaining('/evaluate-batch')]),
+    );
+    expect(useWorkspaceStore.getState().evaluateBatch).toBeUndefined();
+    expect(useWorkspaceStore.getState().toggleAutoTriage).toBeUndefined();
+    expect(useWorkspaceStore.getState().toggleLlmBatch).toBeUndefined();
+  });
+});
+
+describe('consolidated Deep Analysis intent', () => {
+  it('routes a candidate action into the normal Maestro composer contract without a legacy request', () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-deep-151' },
+      pendingMaestroIntent: null,
+    });
+
+    useWorkspaceStore.getState().startDeepAnalysis([37, 37], 'Qual candidato atende melhor?');
+
+    const intent = useWorkspaceStore.getState().pendingMaestroIntent;
+    expect(intent.question).toBe('Qual candidato atende melhor?');
+    expect(intent.message).toContain('Qual candidato atende melhor?');
+    expect(intent.message).toContain('@candidate-37');
+    expect(intent.message.match(/@candidate-37/g)).toHaveLength(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(useWorkspaceStore.getState().consumeMaestroIntent()).toEqual(intent);
+    expect(useWorkspaceStore.getState().consumeMaestroIntent()).toBeNull();
+  });
+
+  it('expresses wide analysis as batch-first Maestro work instead of a fixed child fan-out', () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-wide-151' },
+      pendingMaestroIntent: null,
+    });
+
+    useWorkspaceStore.getState().startDeepAnalysis(null, 'Quais riscos existem no Workspace?');
+
+    const intent = useWorkspaceStore.getState().pendingMaestroIntent;
+    expect(intent.question).toBe('Quais riscos existem no Workspace?');
+    expect(intent.message).toContain('cobertura em lote');
+    expect(intent.message).toContain('fan-out seletivo');
+    expect(intent.message).toContain('uma única síntese do Maestro');
+  });
+
+  it('does not create a Deep Analysis intent without a human question', () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-required-question' },
+      pendingMaestroIntent: null,
+    });
+
+    expect(useWorkspaceStore.getState().startDeepAnalysis([37], '   ')).toBeNull();
+    expect(useWorkspaceStore.getState().pendingMaestroIntent).toBeNull();
+  });
+});
+
+describe('durable workspace conversation lifecycle', () => {
+  afterEach(() => {
+    window.localStorage.clear();
+    useWorkspaceStore.setState({
+      currentWorkspace: null,
+      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'default',
+      error: null,
+    });
+  });
+
+  it('creates and renames a server conversation before selecting it', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'default',
+    });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 'conversation-2', title: 'Nova', created_at: null, sdk_conversation_id: null }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 'conversation-2', title: 'Renomeada', updated_at: null }),
+      }));
+
+    const created = await useWorkspaceStore.getState().createThread('Nova');
+    expect(created.id).toBe('conversation-2');
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
+    await useWorkspaceStore.getState().renameThread('conversation-2', 'Renomeada');
+    expect(useWorkspaceStore.getState().threads[1].title).toBe('Renomeada');
+    expect(fetch).toHaveBeenNthCalledWith(1, '/api/workspace/workspace-1/conversations', expect.objectContaining({ method: 'POST' }));
+    expect(fetch).toHaveBeenNthCalledWith(2, '/api/workspace/workspace-1/conversations/conversation-2', expect.objectContaining({ method: 'PATCH' }));
+  });
+
+  it('uses the server replacement when deleting the final conversation', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      threads: [{ id: 'conversation-1', title: 'Última', messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'conversation-1',
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        deleted_conversation_id: 'conversation-1',
+        replacement_conversation: {
+          id: 'conversation-2', title: 'Conversa Principal', created_at: null, sdk_conversation_id: null,
+        },
+      }),
+    }));
+
+    await useWorkspaceStore.getState().deleteThread('conversation-1');
+    expect(useWorkspaceStore.getState().threads).toHaveLength(1);
+    expect(useWorkspaceStore.getState().threads[0].id).toBe('conversation-2');
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
+  });
+
+  it('hydrates the durable default conversation when creating a workspace', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: null,
+      candidates: [],
+      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'default',
+      conversationsLoadedForWorkspace: null,
+    });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 'workspace-1' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ([
+          {
+            id: 'conversation-1',
+            title: 'Conversa Principal',
+            created_at: null,
+            updated_at: null,
+            sdk_conversation_id: null,
+          },
+        ]),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ([]),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ([]),
+      }));
+
+    const workspace = await useWorkspaceStore.getState().createWorkspace(
+      'Água mineral',
+      { objeto: 'água mineral' },
+      10,
+      'editais',
+    );
+
+    expect(workspace.id).toBe('workspace-1');
+    expect(useWorkspaceStore.getState().threads).toEqual([
+      expect.objectContaining({ id: 'conversation-1', title: 'Conversa Principal' }),
+    ]);
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-1');
+    expect(fetch).toHaveBeenNthCalledWith(2, '/api/workspace/workspace-1/conversations');
+  });
+
+  it('restores the last selected conversation for the workspace after a browser reload', async () => {
+    window.localStorage.setItem('maestro_active_conversation:workspace-1', 'conversation-2');
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-1' },
+      threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
+      activeThreadId: 'default',
+      conversationsLoadedForWorkspace: null,
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ([
+        { id: 'conversation-1', title: 'Conversa Principal', created_at: null, updated_at: null, sdk_conversation_id: null },
+        { id: 'conversation-2', title: 'Nova Conversa', created_at: null, updated_at: null, sdk_conversation_id: null },
+      ]),
+    }));
+
+    await useWorkspaceStore.getState().loadConversations('workspace-1');
+
+    expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-2');
+  });
+});

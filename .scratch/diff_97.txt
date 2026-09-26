@@ -1,0 +1,728 @@
+diff --git a/backend/app/api/endpoints.py b/backend/app/api/endpoints.py
+index 4b46d34..ac6de9a 100644
+--- a/backend/app/api/endpoints.py
++++ b/backend/app/api/endpoints.py
+@@ -15,6 +15,7 @@ from app.db.models import (
+ )
+ from app.domain.models import (
+     AGYProviderProbeRequest,
++    LLMProviderPublicSchema,
+     LLMProviderSchema,
+     LLMProviderOrderSchema,
+     LLMToggleSchema,
+@@ -78,7 +79,7 @@ def disparar_backup(background_tasks: BackgroundTasks):
+ # LLM Providers Config Endpoints
+ # ==========================================
+ 
+-@router.get("/config/llm", response_model=List[LLMProviderSchema])
++@router.get("/config/llm", response_model=List[LLMProviderPublicSchema])
+ def listar_provedores_llm(db: Session = Depends(get_db)):
+     """
+     Retorna a lista de provedores de LLM cadastrados, ordenados por prioridade.
+@@ -134,7 +135,7 @@ async def testar_compatibilidade_agy(
+             detail=f"Falha ao executar probe AGY: {sanitize_probe_error(exc)}",
+         ) from exc
+ 
+-@router.post("/config/llm", response_model=LLMProviderSchema)
++@router.post("/config/llm", response_model=LLMProviderPublicSchema)
+ def criar_provedor_llm(provider: LLMProviderSchema, db: Session = Depends(get_db)):
+     """
+     Cadastra um novo provedor de LLM.
+@@ -177,7 +178,7 @@ def reordenar_provedores_llm(order: LLMProviderOrderSchema, db: Session = Depend
+     db.commit()
+     return {"message": "Ordenação atualizada com sucesso"}
+ 
+-@router.put("/config/llm/{provider_id}", response_model=LLMProviderSchema)
++@router.put("/config/llm/{provider_id}", response_model=LLMProviderPublicSchema)
+ def atualizar_provedor_llm(provider_id: int, provider: LLMProviderSchema, db: Session = Depends(get_db)):
+     """
+     Atualiza as configurações de um provedor de LLM existente.
+@@ -188,7 +189,8 @@ def atualizar_provedor_llm(provider_id: int, provider: LLMProviderSchema, db: Se
+ 
+     db_provider.name = provider.name
+     db_provider.model = provider.model
+-    db_provider.api_key = provider.api_key
++    if provider.api_key and provider.api_key.strip():
++        db_provider.api_key = provider.api_key
+     db_provider.api_base = provider.api_base
+     db_provider.input_token_limit = provider.input_token_limit
+     db_provider.output_token_limit = provider.output_token_limit
+@@ -209,7 +211,7 @@ def atualizar_provedor_llm(provider_id: int, provider: LLMProviderSchema, db: Se
+     return db_provider
+ 
+ 
+-@router.patch("/config/llm/{provider_id}/toggle", response_model=LLMProviderSchema)
++@router.patch("/config/llm/{provider_id}/toggle", response_model=LLMProviderPublicSchema)
+ def toggle_provedor_llm(provider_id: int, payload: LLMToggleSchema, db: Session = Depends(get_db)):
+     """
+     Alterna rapidamente o status enabled (ativo/inativo) de um provedor LLM.
+diff --git a/backend/app/core/config.py b/backend/app/core/config.py
+index 52ac8a4..9662ae3 100644
+--- a/backend/app/core/config.py
++++ b/backend/app/core/config.py
+@@ -14,9 +14,9 @@ class Settings(BaseSettings):
+     # workspace and persists that exact path alongside the conversation ID.
+     AGY_STORAGE_DIR: Optional[str] = None
+ 
+-    # Temporary product gate while #94/#95/#97 are reconciled and accepted on
+-    # Railway DEV. Keep the normal Maestro chat available while deep document
+-    # analysis is explicitly out of scope for the current Wave 2 acceptance.
++    # Operational feature gate for adaptive Investigation/deep-analysis child
++    # trajectories. The #94 architecture is implemented; environments may keep
++    # the capability disabled until their runtime/cutover acceptance is complete.
+     DEEP_ANALYSIS_ENABLED: bool = False
+     
+     # Origens de CORS permitidas (separadas por vírgula)
+diff --git a/backend/app/domain/models.py b/backend/app/domain/models.py
+index 4c60f3a..9178285 100644
+--- a/backend/app/domain/models.py
++++ b/backend/app/domain/models.py
+@@ -29,11 +29,10 @@ class DocumentoLicitatorio(BaseModel):
+     score_relevancia: int = 0
+     baixado_em: Optional[datetime] = None
+ 
+-class LLMProviderSchema(BaseModel):
++class LLMProviderPublicSchema(BaseModel):
+     id: Optional[int] = None
+     name: str
+     model: str
+-    api_key: Optional[str] = None
+     api_base: Optional[str] = None
+     input_token_limit: Optional[int] = None
+     output_token_limit: Optional[int] = None
+@@ -54,6 +53,10 @@ class LLMProviderSchema(BaseModel):
+     class Config:
+         from_attributes = True
+ 
++
++class LLMProviderSchema(LLMProviderPublicSchema):
++    api_key: Optional[str] = None
++
+ class LLMProviderOrderSchema(BaseModel):
+     ids: List[int]
+ 
+diff --git a/backend/app/investigation/cases.py b/backend/app/investigation/cases.py
+index c4549c9..5498560 100644
+--- a/backend/app/investigation/cases.py
++++ b/backend/app/investigation/cases.py
+@@ -58,6 +58,7 @@ from .models import (
+     WideCoverageDisposition,
+     WideCoverageProgressEntry,
+ )
++from .checkpoint_safety import safe_checkpoint_mission, safe_checkpoint_state_payload
+ from .persistence import (
+     InvestigationCandidateLink,
+     InvestigationCheckpointRow,
+@@ -1105,8 +1106,8 @@ class InvestigationCases:
+         reason = self._clean_required(request.reason, "checkpoint reason")[:80]
+         payload_json = json.dumps(
+             {
+-                "mission": investigation.mission,
+-                "state": asdict(request.state),
++                "mission": safe_checkpoint_mission(investigation.mission),
++                "state": safe_checkpoint_state_payload(request.state),
+             },
+             ensure_ascii=False,
+             sort_keys=True,
+@@ -2001,7 +2002,7 @@ class InvestigationCases:
+     @staticmethod
+     def _checkpoint_view(row: InvestigationCheckpointRow) -> InvestigationCheckpointView:
+         payload = json.loads(row.payload_json)
+-        state_payload = dict(payload["state"])
++        state_payload = safe_checkpoint_state_payload(payload.get("state"))
+         tuple_fields = (
+             "current_candidate_ids",
+             "scope_changes",
+diff --git a/backend/app/investigation/checkpoint_safety.py b/backend/app/investigation/checkpoint_safety.py
+new file mode 100644
+index 0000000..50110bf
+--- /dev/null
++++ b/backend/app/investigation/checkpoint_safety.py
+@@ -0,0 +1,117 @@
++"""Safety boundary for application-owned Investigation checkpoints.
++
++Checkpoint state is resumability context, not a provider transcript.  Keep the
++schema allow-listed and remove sensitive fields/values before persistence or a
++public projection, including when reading legacy rows.
++"""
++
++from __future__ import annotations
++
++import re
++from dataclasses import asdict, is_dataclass
++from typing import Any, Mapping, Optional
++
++
++CHECKPOINT_FIELDS = (
++    "current_scope_snapshot_id",
++    "current_candidate_ids",
++    "scope_changes",
++    "progress",
++    "decisions",
++    "constraints",
++    "attempted_paths",
++    "open_hypotheses",
++    "open_questions",
++    "important_source_refs",
++    "admitted_evidence_refs",
++    "admitted_finding_refs",
++    "synthesis_claims",
++    "next_steps",
++    "limitations",
++)
++
++_DROP = object()
++_SENSITIVE_PARTS = (
++    "api_key",
++    "access_token",
++    "authorization",
++    "cookie",
++    "credential",
++    "password",
++    "secret",
++    "signature",
++    "provider_payload",
++    "raw_provider",
++    "raw_tool",
++    "tool_argument",
++    "tool_result",
++    "chain_of_thought",
++    "hidden_reasoning",
++    "raciocinio",
++)
++_KEY_SEPARATOR = re.compile(r"[^a-z0-9]+")
++_SENSITIVE_TEXT = re.compile(
++    r"(?i)(?:bearer\s+\S+|"
++    r"(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret)\s*[:=]\s*\S+|"
++    r"\"(?:api[_ -]?key|access[_ -]?token|authorization|provider[_ -]*payload|"
++    r"raw[_ -]*(?:provider|tool)|chain[_ -]*of[_ -]*thought|hidden[_ -]*reasoning)\"\s*:"
++    r")"
++)
++
++
++def _key(value: Any) -> str:
++    return _KEY_SEPARATOR.sub("_", str(value).lower()).strip("_")
++
++
++def _safe(value: Any, field_name: Optional[str] = None, *, depth: int = 0) -> Any:
++    if depth > 8:
++        return _DROP
++    if field_name is not None:
++        normalized = _key(field_name)
++        if any(part in normalized for part in _SENSITIVE_PARTS):
++            return _DROP
++    if isinstance(value, Mapping):
++        projected: dict[str, Any] = {}
++        for index, (raw_name, raw_value) in enumerate(value.items()):
++            if index >= 256:
++                break
++            safe_value = _safe(raw_value, str(raw_name), depth=depth + 1)
++            if safe_value is not _DROP:
++                projected[str(raw_name)] = safe_value
++        return projected
++    if isinstance(value, (list, tuple)):
++        projected = []
++        for item in value[:512]:
++            safe_value = _safe(item, depth=depth + 1)
++            if safe_value is not _DROP:
++                projected.append(safe_value)
++        return projected
++    if isinstance(value, str):
++        if value.lstrip().startswith(("{", "[")) and _SENSITIVE_TEXT.search(value):
++            return _DROP
++        return _SENSITIVE_TEXT.sub("[redigido]", value)[:8_000]
++    if value is None or isinstance(value, (int, float, bool)):
++        return value
++    isoformat = getattr(value, "isoformat", None)
++    if callable(isoformat):
++        return isoformat()
++    return str(value)[:8_000]
++
++
++def safe_checkpoint_state_payload(state: Any) -> dict[str, Any]:
++    """Return only bounded, non-sensitive, application-owned checkpoint state."""
++    if is_dataclass(state):
++        raw = asdict(state)
++    elif isinstance(state, Mapping):
++        raw = state
++    else:
++        raw = {}
++    allow_listed = {field: raw.get(field) for field in CHECKPOINT_FIELDS}
++    projected = _safe(allow_listed)
++    return projected if isinstance(projected, dict) else {}
++
++
++def safe_checkpoint_mission(value: Any) -> str:
++    """Bound mission text without letting sensitive content cross the seam."""
++    projected = _safe(value)
++    return projected if isinstance(projected, str) else "Missão indisponível."
+diff --git a/backend/app/investigation/projection.py b/backend/app/investigation/projection.py
+index a703626..953666b 100644
+--- a/backend/app/investigation/projection.py
++++ b/backend/app/investigation/projection.py
+@@ -18,6 +18,7 @@ from app.workspace_core.execution import AuthorizationPolicy, ExecutionContext
+ from app.workspace_core.read_ports import WorkspaceCoreReadPort, WorkspaceReadPort
+ 
+ from .cases import InvestigationCases
++from .checkpoint_safety import safe_checkpoint_state_payload
+ from .models import (
+     InvestigationCheckpointView,
+     InvestigationScopeSnapshot,
+@@ -61,30 +62,33 @@ class InvestigationProjectionService:
+     ) -> Optional[dict[str, Any]]:
+         if checkpoint is None:
+             return None
++        state = safe_checkpoint_state_payload(checkpoint.state)
++        claims = state.get("synthesis_claims") or []
+         return {
+             "id": checkpoint.id,
+             "sequence": checkpoint.sequence,
+             "schema_version": checkpoint.schema_version,
+             "reason": checkpoint.reason,
+             "created_at": checkpoint.created_at,
+-            "scope_snapshot_id": checkpoint.state.current_scope_snapshot_id,
+-            "progress": list(checkpoint.state.progress),
+-            "decisions": list(checkpoint.state.decisions),
+-            "constraints": list(checkpoint.state.constraints),
+-            "open_questions": list(checkpoint.state.open_questions),
+-            "next_steps": list(checkpoint.state.next_steps),
+-            "limitations": list(checkpoint.state.limitations),
+-            "important_source_refs": list(checkpoint.state.important_source_refs),
+-            "admitted_evidence_refs": list(checkpoint.state.admitted_evidence_refs),
+-            "admitted_finding_refs": list(checkpoint.state.admitted_finding_refs),
++            "scope_snapshot_id": state.get("current_scope_snapshot_id"),
++            "progress": state.get("progress", []),
++            "decisions": state.get("decisions", []),
++            "constraints": state.get("constraints", []),
++            "open_questions": state.get("open_questions", []),
++            "next_steps": state.get("next_steps", []),
++            "limitations": state.get("limitations", []),
++            "important_source_refs": state.get("important_source_refs", []),
++            "admitted_evidence_refs": state.get("admitted_evidence_refs", []),
++            "admitted_finding_refs": state.get("admitted_finding_refs", []),
+             "synthesis_claims": [
+                 {
+-                    "text": claim.text,
+-                    "candidate_id": claim.candidate_id,
+-                    "evidence_ids": list(claim.evidence_refs),
+-                    "finding_id": claim.finding_ref,
++                    "text": claim.get("text"),
++                    "candidate_id": claim.get("candidate_id"),
++                    "evidence_ids": list(claim.get("evidence_refs") or []),
++                    "finding_id": claim.get("finding_ref"),
+                 }
+-                for claim in checkpoint.state.synthesis_claims
++                for claim in claims
++                if isinstance(claim, dict)
+             ],
+         }
+ 
+diff --git a/backend/app/services/maestro_agent.py b/backend/app/services/maestro_agent.py
+index cb48bcf..416e632 100644
+--- a/backend/app/services/maestro_agent.py
++++ b/backend/app/services/maestro_agent.py
+@@ -640,6 +640,19 @@ def validate_agy_storage_configuration() -> str:
+     return str(root)
+ 
+ 
++def check_agy_storage_readiness() -> str:
++    """Check AGY storage without mutating it, for recurring health probes."""
++    root = _configured_sdk_storage_root()
++    try:
++        if not root.is_dir() or not os.access(root, os.W_OK):
++            raise OSError(str(root))
++    except (OSError, ValueError) as exc:
++        raise AgentStorageConfigurationError(
++            "O armazenamento AGY não está disponível para gravação."
++        ) from exc
++    return str(root)
++
++
+ def default_agent_skills_path() -> str:
+     """Return the repository-owned micro-skill directory for AGY agents."""
+     return str((Path(__file__).resolve().parents[1] / "skills").resolve())
+diff --git a/backend/main.py b/backend/main.py
+index ebb24c7..1a7995d 100644
+--- a/backend/main.py
++++ b/backend/main.py
+@@ -14,7 +14,11 @@ from app.api.e2e_endpoints import router as e2e_router
+ from app.db.session import engine, inicializar_banco
+ from app.core.config import settings
+ from app.services.scheduler import scheduler
+-from app.services.maestro_agent import validate_agy_storage_configuration
++from app.services.maestro_agent import (
++    AgentStorageConfigurationError,
++    check_agy_storage_readiness,
++    validate_agy_storage_configuration,
++)
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -65,6 +69,26 @@ def read_root():
+ @app.get("/health")
+ def health_check():
+     """Health check endpoint for Railway liveness/readiness probes."""
++    deploy_sha = (
++        os.environ.get("APP_COMMIT_SHA")
++        or os.environ.get("RAILWAY_GIT_COMMIT_SHA")
++        or "local"
++    )
++    try:
++        check_agy_storage_readiness()
++    except AgentStorageConfigurationError:
++        logger.exception("AGY storage readiness check failed")
++        return JSONResponse(
++            status_code=503,
++            content={
++                "status": "unavailable",
++                "version": app.version,
++                "sha": deploy_sha,
++                "database": "unknown",
++                "agy_storage": "unavailable",
++            },
++        )
++
+     try:
+         with engine.connect() as connection:
+             connection.execute(text("SELECT 1"))
+@@ -72,10 +96,22 @@ def health_check():
+         logger.exception("Database readiness check failed")
+         return JSONResponse(
+             status_code=503,
+-            content={"status": "unavailable", "version": app.version, "database": "unavailable"},
++            content={
++                "status": "unavailable",
++                "version": app.version,
++                "sha": deploy_sha,
++                "database": "unavailable",
++                "agy_storage": "ready",
++            },
+         )
+ 
+-    return {"status": "ok", "version": app.version, "database": "ready"}
++    return {
++        "status": "ok",
++        "version": app.version,
++        "sha": deploy_sha,
++        "database": "ready",
++        "agy_storage": "ready",
++    }
+ 
+ @app.on_event("shutdown")
+ def shutdown_event():
+diff --git a/backend/tests/test_api_endpoints.py b/backend/tests/test_api_endpoints.py
+index ac3c8be..24f807a 100644
+--- a/backend/tests/test_api_endpoints.py
++++ b/backend/tests/test_api_endpoints.py
+@@ -39,6 +39,7 @@ def client_with_db():
+ 
+ def test_api_config_llm_crud(client_with_db):
+     client, db = client_with_db
++    secret = "unit-test-provider-secret"
+     
+     # Verify initial listing is returned successfully
+     response = client.get("/api/config/llm")
+@@ -49,7 +50,7 @@ def test_api_config_llm_crud(client_with_db):
+     payload = {
+         "name": "Test API Provider",
+         "model": "openai/gpt-4o",
+-        "api_key": "test-key-api",
++        "api_key": secret,
+         "enabled": True,
+         "priority": 10
+     }
+@@ -58,16 +59,39 @@ def test_api_config_llm_crud(client_with_db):
+     created = response.json()
+     assert created["name"] == "Test API Provider"
+     assert created["id"] is not None
++    assert "api_key" not in created
++    assert secret not in response.text
+     
+-    # Update LLM provider details
++    # Edit without re-entering the credential: blank must preserve the stored key.
+     payload["name"] = "Updated API Provider Name"
++    payload["api_key"] = ""
+     response = client.put(f"/api/config/llm/{created['id']}", json=payload)
+     assert response.status_code == 200
+-    assert response.json()["name"] == "Updated API Provider Name"
++    updated = response.json()
++    assert updated["name"] == "Updated API Provider Name"
++    assert "api_key" not in updated
++    assert secret not in response.text
++    db.expire_all()
++    stored = db.query(LLMProvider).filter(LLMProvider.id == created["id"]).one()
++    assert stored.api_key == secret
+     
+     # List after creation
+     response = client.get("/api/config/llm")
+-    assert len(response.json()) == initial_count + 1
++    listed = response.json()
++    assert len(listed) == initial_count + 1
++    assert all("api_key" not in provider for provider in listed)
++    assert secret not in response.text
++
++    # Toggle response must use the same public projection.
++    response = client.patch(f"/api/config/llm/{created['id']}/toggle", json={"enabled": False})
++    assert response.status_code == 200
++    toggled = response.json()
++    assert toggled["enabled"] is False
++    assert "api_key" not in toggled
++    assert secret not in response.text
++    db.expire_all()
++    stored = db.query(LLMProvider).filter(LLMProvider.id == created["id"]).one()
++    assert stored.api_key == secret
+     
+     # Update order/priority of providers
+     order_payload = {"ids": [created["id"]]}
+diff --git a/backend/tests/test_checkpoint_safety_97.py b/backend/tests/test_checkpoint_safety_97.py
+new file mode 100644
+index 0000000..62d87ae
+--- /dev/null
++++ b/backend/tests/test_checkpoint_safety_97.py
+@@ -0,0 +1,81 @@
++import json
++from datetime import datetime, timezone
++
++from app.investigation.checkpoint_safety import safe_checkpoint_state_payload
++from app.investigation.models import (
++    CheckpointState,
++    InvestigationCheckpointView,
++    InvestigationSynthesisClaim,
++)
++from app.investigation.projection import InvestigationProjectionService
++
++
++PRIVATE_VALUES = (
++    "Bearer top-secret",
++    "api_key=unit-test-provider-secret",
++    '"provider_payload": {"request": "private"}',
++)
++
++
++def _checkpoint() -> InvestigationCheckpointView:
++    state = CheckpointState(
++        progress=(
++            "Estado seguro",
++            "Secretaria de Saúde",
++            "Podemos conversar sobre secret, credential e signature sem bloquear o assunto.",
++            "Contexto antes api_key=unit-test-provider-secret e contexto depois.",
++            *PRIVATE_VALUES,
++        ),
++        decisions=(
++            {"summary": "Decisão segura", "credential": "credential-value"},
++        ),
++        synthesis_claims=(
++            InvestigationSynthesisClaim(
++                text="Conclusão segura",
++                evidence_refs=("evidence-1",),
++                candidate_id=1,
++                finding_ref="finding-1",
++            ),
++        ),
++    )
++    return InvestigationCheckpointView(
++        id="checkpoint-1",
++        investigation_id="investigation-1",
++        workspace_id="workspace-1",
++        sequence=1,
++        schema_version=1,
++        reason="turn_complete",
++        mission="Comparar preços",
++        state=state,
++        trajectory_id=None,
++        conversation_id=None,
++        turn_id=None,
++        created_at=datetime.now(timezone.utc),
++    )
++
++
++def test_checkpoint_persistence_payload_drops_private_values_and_unknown_state():
++    payload = safe_checkpoint_state_payload(_checkpoint().state)
++    encoded = json.dumps(payload, ensure_ascii=False)
++
++    assert "Estado seguro" in encoded
++    assert "Secretaria de Saúde" in encoded
++    assert "Podemos conversar sobre secret" in encoded
++    assert "Contexto antes" in encoded
++    assert "contexto depois" in encoded
++    assert "[redigido]" in encoded
++    assert all(value not in encoded for value in PRIVATE_VALUES)
++    assert "credential-value" not in encoded
++
++
++def test_checkpoint_public_projection_reapplies_the_same_safety_boundary():
++    payload = InvestigationProjectionService._checkpoint_payload(_checkpoint())
++    encoded = json.dumps(payload, ensure_ascii=False, default=str)
++
++    assert "Conclusão segura" in encoded
++    assert "Secretaria de Saúde" in encoded
++    assert "Podemos conversar sobre secret" in encoded
++    assert "Contexto antes" in encoded
++    assert "contexto depois" in encoded
++    assert all(value not in encoded for value in PRIVATE_VALUES)
++    assert "credential-value" not in encoded
+diff --git a/backend/tests/test_health.py b/backend/tests/test_health.py
+index 1bd14e0..b230606 100644
+--- a/backend/tests/test_health.py
++++ b/backend/tests/test_health.py
+@@ -1,7 +1,9 @@
++import json
+ from unittest.mock import MagicMock, patch
+ 
+ from sqlalchemy.exc import OperationalError
+ 
++from app.services.maestro_agent import AgentStorageConfigurationError
+ from main import health_check
+ 
+ 
+@@ -10,18 +12,53 @@ def test_health_check_reports_database_ready():
+     context_manager = MagicMock()
+     context_manager.__enter__.return_value = connection
+ 
+-    with patch("main.engine.connect", return_value=context_manager):
++    with (
++        patch("main.check_agy_storage_readiness", return_value="/durable/agy"),
++        patch("main.engine.connect", return_value=context_manager),
++        patch.dict("main.os.environ", {"RAILWAY_GIT_COMMIT_SHA": "abc123"}, clear=False),
++    ):
+         response = health_check()
+ 
+-    assert response == {"status": "ok", "version": "0.3.0", "database": "ready"}
++    assert response == {
++        "status": "ok",
++        "version": "0.3.0",
++        "sha": "abc123",
++        "database": "ready",
++        "agy_storage": "ready",
++    }
+     connection.execute.assert_called_once()
+ 
+ 
+ def test_health_check_returns_503_when_database_is_unavailable():
+     error = OperationalError("SELECT 1", {}, Exception("connection refused"))
+ 
+-    with patch("main.engine.connect", side_effect=error):
++    with (
++        patch("main.check_agy_storage_readiness", return_value="/durable/agy"),
++        patch("main.engine.connect", side_effect=error),
++    ):
+         response = health_check()
+ 
+     assert response.status_code == 503
+-    assert b'"status":"unavailable"' in response.body
++    payload = json.loads(response.body)
++    assert payload["status"] == "unavailable"
++    assert payload["database"] == "unavailable"
++    assert payload["agy_storage"] == "ready"
++
++
++def test_health_check_returns_503_when_agy_storage_is_unavailable():
++    with (
++        patch(
++            "main.check_agy_storage_readiness",
++            side_effect=AgentStorageConfigurationError("secret storage path"),
++        ),
++        patch("main.engine.connect") as connect,
++    ):
++        response = health_check()
++
++    assert response.status_code == 503
++    payload = json.loads(response.body)
++    assert payload["status"] == "unavailable"
++    assert payload["database"] == "unknown"
++    assert payload["agy_storage"] == "unavailable"
++    assert b"secret storage path" not in response.body
++    connect.assert_not_called()
+diff --git a/docs/guides/INSTALL.md b/docs/guides/INSTALL.md
+index 1f8b63c..314ee63 100644
+--- a/docs/guides/INSTALL.md
++++ b/docs/guides/INSTALL.md
+@@ -97,7 +97,9 @@ do diretório ou volume sem permissão faz o processo falhar com uma mensagem
+ explícita. Não use o filesystem efêmero para retomadas.
+ 
+ O ciclo de cutover é: (1) executar o `preDeployCommand` de Alembic; (2) esperar
+-`/health` com banco e storage prontos; (3) validar `/api/config/llm`; e (4)
++`/health` com `database: "ready"` e `agy_storage: "ready"`; (3) conferir o
++`sha` retornado pelo health contra o commit esperado quando o deploy vier do Git;
++(4) validar `/api/config/llm`; e (5)
+ executar o smoke abaixo no frontend Railway. Regular chat e análise profunda
+ entram pelo `WorkspaceAgentRuntime`; o bridge loopback apenas encaminha a
+ inferência ao `RouterLLM`. A activity enviada ao navegador é somente a
+@@ -107,24 +109,51 @@ O antigo endpoint de lote `deep_mode` e o subagente Cross-Examiner não fazem
+ parte da superfície de produção; comparações devem ser solicitadas ao loop
+ principal AGY, que mantém a mesma conversa e a mesma trilha segura.
+ 
+-Smoke mínimo pós-deploy:
+-
+-- iniciar um chat, recarregar/trocar a conversa e enviar o segundo turno;
+-- abrir `/api/workspace/{id}/activity`, conferir hidratação segura e excluir a
+-  conversa, confirmando que sua pasta AGY também foi removida;
+-- iniciar análise profunda, conferir o filho estático na atividade, cancelar um
+-  turno e responder um checkpoint de entrada;
++Smoke mínimo pós-deploy da #97:
++
++- iniciar um chat, recarregar/trocar a conversa e enviar um segundo turno,
++  confirmando retomada da mesma identidade AGY e ausência de resposta duplicada;
++- abrir `/api/workspace/{id}/activity` após reload e conferir que mensagens,
++  activity, steering e estados terminais mantêm ordem e atribuição seguras;
++- iniciar uma Investigation por chat/ação de análise profunda. O Maestro pode
++  resolver com leitura limitada ou abrir trajetória filha conforme a necessidade;
++  quando houver filho, usar **Inspecionar** e confirmar vínculo pai/filho e estado
++  somente leitura sem IDs/payloads privados do provider;
++- durante um turno ativo, enviar steering pelo composer e confirmar que ele é
++  aplicado/encaminhado sem abrir um segundo root turn; depois cancelar outro turno
++  e confirmar `Stopped` persistente após reload;
++- responder um checkpoint HITL e confirmar continuação no mesmo turno. Após
++  reinício do processo, não esperar retomada do handle HITL em memória: iniciar um
++  novo turno preservando a continuidade AGY/investigativa disponível;
++- excluir uma conversa inativa vinculada a uma Investigation aberta e confirmar
++  que a retenção/checkpoint ocorre antes da remoção do storage daquela conversa e
++  que a Investigation continua disponível. Não apagar/resetar storage manualmente
++  no DEV para simular falha; a perda de provider-storage e o successor por
++  checkpoint são cobertos deterministicamente pela suíte backend;
++- produzir um resultado com evidência admitida e conferir no Research Artifact que
++  a fonte/candidato correspondem ao claim; claim sem suporte ou com atribuição
++  incorreta deve ser rejeitado pelos contratos de evidence admission;
+ - redimensionar o painel flutuante e o painel lateral, verificando que o layout
+   é restaurado após recarregar;
+ - confirmar nos logs que não há payloads de provider ou pensamentos privados.
+ 
++Antes desse smoke, execute localmente os contratos herméticos que não devem ser
++provocados de forma destrutiva no Railway DEV: `test_railway_agy_runtime.py` cobre
++bridge inference, continuação após custom tool, resume, compactação, cancelamento e
++trajetória filha; os testes de Investigation cobrem provider-storage loss/successor,
++retention, steering, child inspection e evidence admission. O smoke DEV confirma a
++integração do artefato implantado, não substitui esses contratos determinísticos.
++
+ As interações ao vivo (cancelamento e entrada) usam handles em memória do
+ processo. Após reinício, um turno suspenso não pode ser respondido; deve-se
+-iniciar um novo turno, embora o contexto da conversa AGY possa ser retomado.
+-Subagentes suportados são de um nível, com a trajetória profunda declarada
+-estaticamente; subagentes aninhados e retomada de um HITL vivo entre réplicas
+-não são suportados. O volume deve seguir o ciclo de vida do workspace e ser
+-copiado/retido conforme a política operacional antes de sua exclusão.
++iniciar um novo turno, embora o contexto da conversa AGY e os checkpoints de
++Investigation possam sustentar a continuidade. O AGY `0.1.8` não oferece uma
++operação de aplicação endereçável para “enviar mensagem à trajetória filha X”;
++quando a retomada direta não puder ser comprovada, o runtime cria um successor
++ligado ao checkpoint em vez de fingir que retomou o mesmo agente físico. Filhos
++continuam limitados a um nível; filhos aninhados e retomada de um HITL vivo entre
++réplicas não são suportados. O volume deve seguir o ciclo de vida do workspace e
++ser copiado/retido conforme a política operacional antes de sua exclusão.
+ 
+ ```text
+ https://<dominio-backend>/health
+@@ -132,9 +161,10 @@ https://<dominio-backend>/api/config/llm
+ https://<dominio-frontend>/api/config/llm
+ ```
+ 
+-O primeiro deve retornar `database: "ready"`; os outros dois devem retornar
+-JSON. HTML, `502` ou `503` no último endereço indica configuração do proxy ou
+-indisponibilidade do backend, não um erro da chave OpenRouter.
++O primeiro deve retornar `database: "ready"`, `agy_storage: "ready"` e a identidade
++`sha` do artefato quando disponível; os outros dois devem retornar JSON. HTML,
++`502` ou `503` no último endereço indica configuração do proxy ou indisponibilidade
++do backend, não um erro da chave OpenRouter.
+ 
+ ---
+ 

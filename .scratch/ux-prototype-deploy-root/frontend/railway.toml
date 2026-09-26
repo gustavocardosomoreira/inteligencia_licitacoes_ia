@@ -1,0 +1,12 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3
+
+# NOTE: Auto-sleep (minReplicas=0) must be set via Railway dashboard
+# Service → Settings → Autoscaling → Min replicas = 0

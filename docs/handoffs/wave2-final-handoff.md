@@ -1,6 +1,6 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-09-15
+`updated`: 2026-09-16
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
 
@@ -51,13 +51,10 @@ seven agent-sized tracer bullets. The high-level spec remains the mandatory pare
 - PR #156 integrated durable active-turn steering (#149).
 - The cumulative base used for #151 contains the completed #153 wide-investigation
   behavior and #150 Research Artifact/trajectory UX.
-- #151 is implemented and validated in the dedicated
-  `codex/issue-151-consolidation` branch. The independent review corrections are
-  applied and final validation is green; integration/CI remain the closing gate. It
-  removes the superseded parallel Deep Analysis transport, consolidates product evals
-  and normalizes provider launch attribution.
-- #97 is now the only remaining Railway DEV runtime cutover proof for #94 after #151
-  is reviewed and integrated.
+- The complete #94 implementation trail (#147, #152, #148, #149, #153, #150 and
+  #151) is implemented, reviewed, closed and consolidated in `main` at `3cf845a`
+  (`feat: complete investigation workflow (#150 #151 #153)`).
+- #97 is now the only remaining Railway DEV runtime cutover proof for #94.
 - New work should start from current `main`; the Candidate Dossier follow-up is complete and its dedicated branch is no longer needed.
 
 Wave 2 is already contained in `main`. There is no pending Wave 2 merge.
@@ -79,16 +76,16 @@ Issues already closed after stabilization include #84, #87, #88, #95, #99, #110,
 The post-refactor decision supersedes the earlier sequencing recorded in this handoff:
 
 1. **Candidate Dossier is complete**, with the canonical focused candidate record and bounded projections consumed by `Focus Packet` and `obter_detalhes_candidato` integrated in PR #140.
-2. **#94 is the active feature; its high-level plan and post-recovery engineering audit are accepted.** Deep Analysis is an adaptive investigation intent coordinated through a durable `Investigation`; Maestro remains the sole root and evidence remains application-owned.
-3. **#151 is review-ready.** The cumulative #147/#152/#148/#149/#153/#150 behavior is
-   exercised as one Investigation product path; fixed Deep Analysis endpoints/stream
-   transport are gone, product evidence evals hard-fail unsafe provenance, and public
-   provider launch attribution is normalized even when AGY omits accepted launches
-   from its ordinary step stream.
-4. **#97 is the only remaining #94 runtime gate:** final end-to-end Railway DEV
-   validation/cutover after #151 review/integration. It is not a second Deep Analysis
-   implementation issue. RAG (#62), NotebookLM (#63) and external long-research
-   harnesses remain replaceable future strategies unless separately selected by evals.
+2. **#94 is complete and closed in `main` at `3cf845a`.** Its accepted behavior,
+   engineering contract, implementation trail and review evidence remain canonical.
+   Deep Analysis is an adaptive investigation intent coordinated through a durable
+   `Investigation`; Maestro remains the sole root and evidence remains
+   application-owned.
+3. **#97 is the only remaining #94 runtime gate:** final end-to-end Railway DEV
+   validation/cutover. It is not a second Deep Analysis implementation issue and is
+   the next work item before unrelated backlog work.
+4. RAG (#62), NotebookLM (#63) and external long-research harnesses remain
+   replaceable future strategies unless separately selected by evals.
 
 Backlog cleanup completed with this planning pass: #64 (old Document Intelligence PRD), #101 (parallel durable intent model) and #132 (ad-hoc investigation map) are superseded by #94; #62/#63/#100 are no longer `ready-for-agent`; old Benchmarking/ETP issues #5–#7 retain product ideas but must be re-specified against the current canonical architecture before implementation.
 
@@ -229,10 +226,10 @@ When this area is changed again, tests should cover HATEOAS `itens`, actual item
 
 ## Current future queue
 
-- #94 — implementation is complete through the review-ready #151 consolidation; close
-  only after #151 receives commit/test/review evidence.
+- #94 — complete and closed; the full child trail is consolidated in `main` at
+  `3cf845a`.
 - #97 — the only remaining runtime proof: end-to-end Railway DEV
-  verification/cutover after #151 integration, not a competing implementation track.
+  verification/cutover for the completed #94 feature.
 - #111 — provider-aware reasoning effort / thinking level.
 - #112 — preserve independently expandable reasoning spans interleaved with tool calls and reload.
 

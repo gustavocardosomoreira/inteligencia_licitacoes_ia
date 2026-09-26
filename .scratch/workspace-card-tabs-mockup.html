@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mockup — abas do card da contratação</title>
+  <style>
+    *{box-sizing:border-box}
+    :root{--ink:#163047;--muted:#66788a;--line:#d4dee6;--soft:#f5f8fa;--blue:#0a5685;--blue2:#eaf3f8;--green:#247451;--green2:#eaf6ef}
+    html,body{margin:0;background:#e8eef2;color:var(--ink);font-family:Arial,Helvetica,sans-serif}
+    body{padding:30px}
+    h1{margin:0 0 7px;font-size:28px}
+    .lead{margin:0 0 24px;color:#607386;font-size:14px}
+    .board{display:grid;grid-template-columns:1fr 1fr;gap:26px;min-width:1600px}
+    .case{background:#dfe6eb;border:1px solid #c9d3db;border-radius:15px;padding:14px}
+    .case-head{display:flex;align-items:baseline;gap:9px;padding:2px 2px 10px}
+    .case-head b{font-size:18px}.case-head span{font-size:12px;color:#6c7d8d}
+    .screen{height:760px;background:#f8fafb;border:1px solid #bdc9d3;border-radius:10px;overflow:hidden;box-shadow:0 6px 22px rgba(28,45,60,.09);display:flex;flex-direction:column}
+    .top{height:54px;display:flex;align-items:center;gap:10px;padding:0 16px;background:white;border-bottom:1px solid var(--line)}
+    .back{width:30px;height:30px;display:grid;place-items:center;border:1px solid #ccd6de;border-radius:7px}
+    .title{font-weight:700;font-size:14px;flex:1}.count{font-size:11px;color:#607386;padding:5px 8px;border:1px solid #d9e1e7;background:#f5f7f9;border-radius:999px}
+    .toolbar{min-height:48px;display:flex;align-items:center;gap:9px;padding:7px 16px;background:white;border-bottom:1px solid var(--line)}
+    .mode{display:flex;border:1px solid #cbd6de;border-radius:7px;overflow:hidden}.mode span{padding:6px 10px;font-size:11px}.mode .on{background:#eaf3f8;color:#0a5685;font-weight:700}
+    .search{flex:1;height:32px;border:1px solid #cbd6de;border-radius:7px;display:flex;align-items:center;padding:0 10px;color:#8794a1;font-size:11px}
+    .pill{font-size:10px;border:1px solid #cbd6de;border-radius:999px;padding:5px 8px;color:#52687a;background:white}
+    .content{flex:1;min-height:0;padding:11px 15px;overflow:hidden}
+    .filter{height:28px;display:flex;align-items:center;gap:7px;color:#6d7d8c;font-size:10.5px}
+    .card{background:white;border:1px solid #9db8c9;border-radius:8px;overflow:hidden;box-shadow:0 1px 4px rgba(20,40,55,.06)}
+    .card-main{padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr) 32px;gap:9px}
+    .card-title{font-weight:700;color:#0b5685;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .focus{margin-left:6px;font-size:9.5px;color:var(--green);background:var(--green2);border:1px solid #b9dbc8;padding:2px 6px;border-radius:999px}
+    .meta{margin-top:4px;display:flex;flex-wrap:wrap;gap:3px 11px;color:#5f7183;font-size:10.5px}.meta strong{color:#405a70}
+    .obj{margin-top:4px;color:#354e63;font-size:11.5px;line-height:1.35}.more{width:30px;height:30px;display:grid;place-items:center;color:#6d7e8e;font-weight:bold;font-size:17px;border-radius:6px}
+    .tabs{height:40px;display:flex;align-items:end;padding:0 12px;border-top:1px solid #e1e7ec;border-bottom:1px solid #cfd9e1;background:#fbfcfd}
+    .tab{height:39px;display:flex;align-items:center;gap:5px;padding:0 13px;font-size:11.5px;color:#607286;border-bottom:3px solid transparent}
+    .tab.active{color:#0a5685;font-weight:700;border-bottom-color:#0a5685;background:white}
+    .badge{font-size:9px;min-width:18px;height:18px;padding:0 5px;display:inline-grid;place-items:center;border-radius:999px;background:#edf1f4;color:#5d7183}
+    .tab.active .badge{background:#dfeef6;color:#0a5685}
+    .panel{padding:10px 12px 12px;background:white;min-height:260px}
+    table{width:100%;border-collapse:collapse;font-size:10.5px}th{text-align:left;color:#607286;background:#f5f7f9;padding:7px;border-bottom:1px solid #dbe3e9}td{padding:7px;border-bottom:1px solid #edf1f4;color:#455b6e}
+    .docrow{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:9px;align-items:center;padding:9px 10px;border:1px solid #e0e7ec;border-radius:8px;margin-bottom:7px;background:#fff}
+    .docrow.primary{border-color:#9dbfd4;background:#fbfdff}.fileicon{width:32px;height:36px;border:1px solid #bfd0dc;border-radius:5px;display:grid;place-items:center;font-size:10px;font-weight:700;color:#0b5b8b;background:#f2f8fb}
+    .docname{font-size:11.5px;font-weight:700;color:#194d70}.docmeta{margin-top:2px;color:#788796;font-size:9.5px}.tag{display:inline-block;margin-right:5px;padding:2px 5px;border-radius:999px;background:#e9f3f8;color:#0b5a87;font-size:9px}
+    .open{border:1px solid #90b3c9;background:white;color:#0a5685;border-radius:6px;padding:6px 9px;font-size:10.5px;font-weight:700}
+    .doc-tools{display:flex;gap:6px}.icon{width:30px;height:30px;border:1px solid #d2dde5;border-radius:6px;display:grid;place-items:center;color:#607386;font-size:13px}
+    .section-title{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:#7b8b99;margin:2px 0 7px}
+    .entity{border:1px solid #dee6eb;border-radius:8px;padding:9px 10px;margin-bottom:7px}.entity-top{display:flex;align-items:center;gap:8px}.entity b{font-size:11.5px;color:#294f6a}.entity small{color:#748493;margin-left:auto}.entity p{margin:5px 0 0;color:#53687a;font-size:10.5px;line-height:1.35}
+    .empty{padding:36px 15px;text-align:center;color:#718293;font-size:11px}.empty b{display:block;color:#496177;margin-bottom:5px}
+    .other-card{margin-top:8px;background:white;border:1px solid #d7e0e7;border-radius:7px;padding:9px 11px}.other-card b{font-size:11.5px;color:#0b5685}.other-card p{margin:4px 0 0;font-size:10.5px;color:#607386;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .composer{height:58px;display:flex;align-items:center;gap:8px;padding:8px 15px;background:white;border-top:1px solid var(--line)}
+    .chip{font-size:10px;color:#286849;background:#eef7f2;border:1px solid #bfdecf;border-radius:7px;padding:7px 8px}.composebox{flex:1;height:38px;border:1px solid #cad6df;border-radius:8px;display:flex;align-items:center;padding:0 10px;color:#8a96a1;font-size:10.5px}.send{width:34px;height:34px;border-radius:8px;background:#0a5685;color:white;display:grid;place-items:center}
+    .callout{margin-top:8px;padding:7px 9px;border-radius:7px;background:#fff7df;border:1px solid #ecdca8;color:#705925;font-size:9.8px}
+  </style>
+</head>
+<body>
+  <h1>Card expandido — abas da contratação</h1>
+  <p class="lead">Acesso direto a itens, documentos, atas e contratos dentro do próprio card. Nenhuma dessas ações fica escondida em “⋯”.</p>
+  <div class="board">
+
+    <section class="case">
+      <div class="case-head"><b>D1 · Itens</b><span>estado padrão ao abrir o card</span></div>
+      <div class="screen">
+        <div class="top"><div class="back">‹</div><div class="title">Aquisição de equipamentos de informática</div><span class="count">128 contratações</span><span class="pill">Filtros</span></div>
+        <div class="toolbar"><div class="mode"><span class="on">Contratações</span><span>Atas</span></div><div class="search">⌕ Buscar na lista…</div><span class="pill">Compacto</span></div>
+        <div class="content"><div class="filter"><span class="pill">RJ ×</span><span>31 visíveis</span></div>
+          <div class="card">
+            <div class="card-main"><div><div class="card-title">Pregão 90012/2026 — Prefeitura Municipal de Niterói <span class="focus">Em foco no Maestro</span></div><div class="meta"><span><strong>PNCP</strong> 12345678000199-1-000112/2026</span><span><strong>Estimado</strong> R$ 428.000</span><span><strong>Local</strong> Niterói/RJ</span></div><div class="obj"><strong>Objeto:</strong> aquisição de notebooks corporativos, monitores e acessórios, com garantia on-site e entrega parcelada.</div></div><div class="more">⋯</div></div>
+            <div class="tabs"><div class="tab active">Itens <span class="badge">12</span></div><div class="tab">Documentos <span class="badge">7</span></div><div class="tab">Atas <span class="badge">2</span></div><div class="tab">Contratos <span class="badge">1</span></div></div>
+            <div class="panel"><table><thead><tr><th>#</th><th>Descrição</th><th>Qtd.</th><th>Un.</th><th>Valor unit.</th><th>Valor total</th></tr></thead><tbody><tr><td>1</td><td>Notebook corporativo i7, 16 GB, SSD 512 GB</td><td>120</td><td>UN</td><td>R$ 6.180</td><td>R$ 741.600</td></tr><tr><td>2</td><td>Monitor 27” QHD com ajuste de altura</td><td>180</td><td>UN</td><td>R$ 1.540</td><td>R$ 277.200</td></tr><tr><td>3</td><td>Docking station USB-C</td><td>100</td><td>UN</td><td>R$ 890</td><td>R$ 89.000</td></tr><tr><td>4</td><td>Mouse sem fio corporativo</td><td>250</td><td>UN</td><td>R$ 118</td><td>R$ 29.500</td></tr></tbody></table></div>
+          </div>
+          <div class="other-card"><b>Pregão 90081/2026 — Tribunal Regional Federal</b><p>Registro de preços para aquisição de microcomputadores e estações de trabalho com suporte técnico.</p></div>
+        </div>
+        <div class="composer"><span class="chip">@ Pregão 90012/2026 ×</span><div class="composebox">Pergunte ao Maestro…</div><div class="send">↑</div></div>
+      </div>
+    </section>
+
+    <section class="case">
+      <div class="case-head"><b>D2 · Documentos</b><span>o edital fica visível e abrível em um clique</span></div>
+      <div class="screen">
+        <div class="top"><div class="back">‹</div><div class="title">Aquisição de equipamentos de informática</div><span class="count">128 contratações</span><span class="pill">Filtros</span></div>
+        <div class="toolbar"><div class="mode"><span class="on">Contratações</span><span>Atas</span></div><div class="search">⌕ Buscar na lista…</div><span class="pill">Compacto</span></div>
+        <div class="content"><div class="filter"><span class="pill">RJ ×</span><span>31 visíveis</span></div>
+          <div class="card">
+            <div class="card-main"><div><div class="card-title">Pregão 90012/2026 — Prefeitura Municipal de Niterói <span class="focus">Em foco no Maestro</span></div><div class="meta"><span><strong>PNCP</strong> 12345678000199-1-000112/2026</span><span><strong>Estimado</strong> R$ 428.000</span><span><strong>Local</strong> Niterói/RJ</span></div><div class="obj"><strong>Objeto:</strong> aquisição de notebooks corporativos, monitores e acessórios, com garantia on-site e entrega parcelada.</div></div><div class="more">⋯</div></div>
+            <div class="tabs"><div class="tab">Itens <span class="badge">12</span></div><div class="tab active">Documentos <span class="badge">7</span></div><div class="tab">Atas <span class="badge">2</span></div><div class="tab">Contratos <span class="badge">1</span></div></div>
+            <div class="panel">
+              <div class="section-title">Principal</div>
+              <div class="docrow primary"><div class="fileicon">PDF</div><div><div class="docname"><span class="tag">EDITAL</span>Edital PE 90012/2026</div><div class="docmeta">PDF · 84 páginas · publicado em 12/08/2026</div></div><button class="open">Abrir edital</button></div>
+              <div class="section-title">Documentos da contratação</div>
+              <div class="docrow"><div class="fileicon">PDF</div><div><div class="docname">Termo de Referência</div><div class="docmeta">PDF · 47 páginas · Anexo I</div></div><div class="doc-tools"><button class="open">Abrir</button><span class="icon">↓</span></div></div>
+              <div class="docrow"><div class="fileicon">PDF</div><div><div class="docname">Estudo Técnico Preliminar</div><div class="docmeta">PDF · 22 páginas · Anexo II</div></div><div class="doc-tools"><button class="open">Abrir</button><span class="icon">↓</span></div></div>
+              <div class="docrow"><div class="fileicon">XLS</div><div><div class="docname">Planilha de preços estimados</div><div class="docmeta">XLSX · 118 KB · Anexo IV</div></div><div class="doc-tools"><button class="open">Abrir</button><span class="icon">↓</span></div></div>
+              <div class="callout">Clique no nome ou em “Abrir” → preview/leitura. Download fica como ação secundária; “⋯” não é necessário para chegar ao documento.</div>
+            </div>
+          </div>
+        </div>
+        <div class="composer"><span class="chip">@ Pregão 90012/2026 ×</span><div class="composebox">Pergunte sobre a contratação ou sobre o documento aberto…</div><div class="send">↑</div></div>
+      </div>
+    </section>
+
+    <section class="case">
+      <div class="case-head"><b>D3 · Atas</b><span>entidades relacionadas, sem misturar com “Documentos”</span></div>
+      <div class="screen">
+        <div class="top"><div class="back">‹</div><div class="title">Aquisição de equipamentos de informática</div><span class="count">128 contratações</span><span class="pill">Filtros</span></div>
+        <div class="toolbar"><div class="mode"><span class="on">Contratações</span><span>Atas</span></div><div class="search">⌕ Buscar na lista…</div><span class="pill">Compacto</span></div>
+        <div class="content"><div class="filter"><span class="pill">RJ ×</span><span>31 visíveis</span></div>
+          <div class="card">
+            <div class="card-main"><div><div class="card-title">Pregão 90012/2026 — Prefeitura Municipal de Niterói <span class="focus">Em foco no Maestro</span></div><div class="meta"><span><strong>PNCP</strong> 12345678000199-1-000112/2026</span><span><strong>Estimado</strong> R$ 428.000</span><span><strong>Local</strong> Niterói/RJ</span></div><div class="obj"><strong>Objeto:</strong> aquisição de notebooks corporativos, monitores e acessórios, com garantia on-site e entrega parcelada.</div></div><div class="more">⋯</div></div>
+            <div class="tabs"><div class="tab">Itens <span class="badge">12</span></div><div class="tab">Documentos <span class="badge">7</span></div><div class="tab active">Atas <span class="badge">2</span></div><div class="tab">Contratos <span class="badge">1</span></div></div>
+            <div class="panel">
+              <div class="entity"><div class="entity-top"><b>Ata de Registro de Preços nº 42/2026</b><small>vigente até 14/09/2027</small><button class="open">Abrir ata</button></div><p>Fornecedor: Tecnologia Brasil S.A. · valor registrado: R$ 411.820 · situação: vigente.</p></div>
+              <div class="entity"><div class="entity-top"><b>Ata de Registro de Preços nº 43/2026</b><small>vigente até 14/09/2027</small><button class="open">Abrir ata</button></div><p>Fornecedor: Office Devices Ltda. · lote de monitores e docking stations · situação: vigente.</p></div>
+              <div class="callout">A aba “Atas” mostra as atas ligadas à contratação. O documento PDF da própria ata pode ser aberto a partir daqui, mas a entidade “Ata” continua distinta de um arquivo genérico.</div>
+            </div>
+          </div>
+          <div class="other-card"><b>Pregão 90081/2026 — Tribunal Regional Federal</b><p>Registro de preços para aquisição de microcomputadores e estações de trabalho.</p></div>
+        </div>
+        <div class="composer"><span class="chip">@ Pregão 90012/2026 ×</span><div class="composebox">Pergunte ao Maestro…</div><div class="send">↑</div></div>
+      </div>
+    </section>
+
+    <section class="case">
+      <div class="case-head"><b>D4 · Contratos</b><span>mesma lógica; zero contratos não desaparece silenciosamente</span></div>
+      <div class="screen">
+        <div class="top"><div class="back">‹</div><div class="title">Aquisição de equipamentos de informática</div><span class="count">128 contratações</span><span class="pill">Filtros</span></div>
+        <div class="toolbar"><div class="mode"><span class="on">Contratações</span><span>Atas</span></div><div class="search">⌕ Buscar na lista…</div><span class="pill">Compacto</span></div>
+        <div class="content"><div class="filter"><span class="pill">RJ ×</span><span>31 visíveis</span></div>
+          <div class="card">
+            <div class="card-main"><div><div class="card-title">Pregão 90012/2026 — Prefeitura Municipal de Niterói <span class="focus">Em foco no Maestro</span></div><div class="meta"><span><strong>PNCP</strong> 12345678000199-1-000112/2026</span><span><strong>Estimado</strong> R$ 428.000</span><span><strong>Local</strong> Niterói/RJ</span></div><div class="obj"><strong>Objeto:</strong> aquisição de notebooks corporativos, monitores e acessórios, com garantia on-site e entrega parcelada.</div></div><div class="more">⋯</div></div>
+            <div class="tabs"><div class="tab">Itens <span class="badge">12</span></div><div class="tab">Documentos <span class="badge">7</span></div><div class="tab">Atas <span class="badge">2</span></div><div class="tab active">Contratos <span class="badge">1</span></div></div>
+            <div class="panel">
+              <div class="entity"><div class="entity-top"><b>Contrato nº 118/2026</b><small>assinado em 02/09/2026</small><button class="open">Abrir contrato</button></div><p>Contratada: Tecnologia Brasil S.A. · valor: R$ 286.400 · vigência: 36 meses · origem: Ata nº 42/2026.</p></div>
+              <div class="callout">Quando não houver contrato, a aba permanece com contagem “0” e mostra “Nenhum contrato localizado”. Assim ausência real e dado ainda não consultado podem ter estados diferentes.</div>
+            </div>
+          </div>
+          <div class="other-card"><b>Pregão 90081/2026 — Tribunal Regional Federal</b><p>Registro de preços para aquisição de microcomputadores e estações de trabalho.</p></div>
+        </div>
+        <div class="composer"><span class="chip">@ Pregão 90012/2026 ×</span><div class="composebox">Pergunte ao Maestro…</div><div class="send">↑</div></div>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

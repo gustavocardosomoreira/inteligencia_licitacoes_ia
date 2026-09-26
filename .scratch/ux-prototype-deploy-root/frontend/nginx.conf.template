@@ -1,0 +1,76 @@
+pid /tmp/nginx.pid;
+error_log /dev/stderr notice;
+
+events {}
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log /dev/stdout;
+
+    # Resolve Railway private DNS at runtime. Static proxy_pass hostnames are
+    # resolved only during Nginx startup and retain obsolete backend IPs after
+    # a replacement deployment.
+    resolver ${DNS_RESOLVER} valid=10s ipv6=on;
+    resolver_timeout 5s;
+
+    # Every runtime-writable path lives under /tmp so the image works with
+    # both its declared nginx user and Railway-assigned non-root UIDs.
+    client_body_temp_path /tmp/client_temp;
+    proxy_temp_path /tmp/proxy_temp;
+    fastcgi_temp_path /tmp/fastcgi_temp;
+    uwsgi_temp_path /tmp/uwsgi_temp;
+    scgi_temp_path /tmp/scgi_temp;
+
+    server {
+    listen 8080;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+
+    # Gzip compression
+    gzip on;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
+    gzip_min_length 256;
+
+    # API reverse proxy — forwards /api/* to the backend service
+    # ${BACKEND_URL}, ${BACKEND_PORT}, and ${DNS_RESOLVER} are substituted at
+    # container startup. The variable proxy target triggers runtime DNS lookups.
+    location /api/ {
+        set $backend_upstream "${BACKEND_URL}:${BACKEND_PORT}";
+        proxy_pass http://$backend_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # SSE support — disable buffering for real-time streaming
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+
+        # Required for SSE keep-alive
+        proxy_set_header Connection '';
+        chunked_transfer_encoding off;
+    }
+
+    # SPA fallback — serve index.html for all non-file routes
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # Cache static assets
+    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+    }
+}

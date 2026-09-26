@@ -186,6 +186,23 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > presentation state, never candidate disposition, evidence eligibility, or deletion.
 > _Avoid_: execution queue, chat replacement, implicit exclusion by filter.
 
+> **`domain:discoveryOrigin`** — Provenance that records which PNCP query and source
+> occurrence (`editais` or `atas`) led to a candidate or related entity entering the
+> Workspace. It does not define candidate identity, the active browser view, or research
+> eligibility. Multiple origins may resolve to the same canonical candidate.
+> _Avoid_: candidate type, active tab, duplicated candidate, mutable display filter.
+
+> **`domain:workspaceProcurementView`** — Default Candidate Browser projection with one
+> card per canonical contratação candidate, including candidates discovered only through
+> an ata occurrence. Related atas do not duplicate the contratação in this view.
+> _Avoid_: editais-only population, discovery-source filter, one candidate per ata.
+
+> **`domain:workspaceAtaView`** — Alternate Candidate Browser projection with one row/card
+> per ata related to the Workspace's canonical contratação candidates. Selecting an ata
+> resolves and focuses its parent candidate; it does not create another candidate,
+> Candidate Dossier, or Workspace Directory entry.
+> _Avoid_: candidate-identity mode, second dossier, mixed contratação/ata list.
+
 > **`domain:candidatePopulationSnapshot`** — Immutable scope reference to the exact
 > Workspace candidate population considered by a cross-candidate synthesis. It preserves
 > reproducibility when later queries or pagination grow the directory without owning

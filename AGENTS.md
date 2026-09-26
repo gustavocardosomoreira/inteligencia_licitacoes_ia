@@ -15,13 +15,20 @@
 - Use the provider/API configuration already stored in `dev`; do not rotate, replace, or expose credentials unless the user explicitly requests that exact action.
 - Do not access or modify any other Railway project visible in the account.
 
+## Tool-call efficiency
+
+- Before each tool phase, identify all operations that can run from the current evidence without depending on one another. Issue those calls together in the same model turn when the runtime supports parallel tool calls.
+- Prefer one native call that naturally accepts multiple files, paths, patterns, or arguments over repeated micro-calls.
+- Reuse results already present in context. Re-read unchanged files or ranges only when a concrete uncertainty requires it.
+- Consolidate related edits before validation. Run independent checks in the same tool phase when possible, and rerun only checks affected by a later change or a failure investigation.
+- Keep real dependencies sequential. Do not create extra calls or artificial parallelism merely to satisfy these rules.
+
 ## Shell execution
 
-- Prefer efficient native commands that batch multiple files, paths, or arguments in one invocation.
-- Do not combine multiple shell actions into one script block when separate executor calls can perform them.
-- Run independent commands as separate calls in parallel when possible.
-- Do not split a single efficient command merely because it processes multiple inputs.
-- If the executor rejects a compound command, immediately retry using simple independent calls.
+- Prefer efficient native commands that batch multiple files, paths, or arguments when that is one natural shell operation.
+- For independent shell actions, prefer separate `exec_command` calls issued in the same tool phase when possible instead of packing unrelated work into one command string.
+- Compound commands and pipelines are allowed when they express one coherent shell operation; do not combine unrelated actions with `;`, `&&`, or `||` merely to reduce model-to-tool transitions.
+- If the executor rejects a command, use the failure as evidence and reformulate it into simpler independent calls rather than retrying the same blocked form.
 
 ## Subagent communication and completion
 
