@@ -6,7 +6,7 @@ import { AgentChatWindow } from '../components/AgentChatWindow';
 import { CandidateQueue } from '../components/CandidateQueue';
 import { PreviewPanel } from '../components/PreviewPanel';
 import { ReportModal } from '../components/ReportModal';
-import { ArrowLeft, RefreshCw, EyeOff, Eye, Sparkles, FileText, X } from 'lucide-react';
+import { ArrowLeft, RefreshCw, EyeOff, Eye, Sparkles, FileText } from 'lucide-react';
 
 
 
@@ -29,21 +29,7 @@ export function WorkspacePage() {
   const cancelDeepAnalysis = useWorkspaceStore((state) => state.cancelDeepAnalysis);
 
   const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(true);
-  const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
   const [layoutMode, setLayoutMode] = useState('idea4');
-
-  useEffect(() => {
-    if (!isMobileFiltersOpen) return undefined;
-
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') {
-        setIsMobileFiltersOpen(false);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isMobileFiltersOpen]);
 
   // Silent 10s auto-sync for background metadata & estimated values updates
   useEffect(() => {
@@ -152,22 +138,11 @@ export function WorkspacePage() {
 
           <button
             onClick={() => setIsPanelsCollapsed(!isPanelsCollapsed)}
-            className="codex-pill-btn codex-pill-btn-secondary workspace-filters-desktop"
+            className="codex-pill-btn codex-pill-btn-secondary"
             style={{ padding: '3px 8px', fontSize: '11px' }}
             title="Alternar exibição do painel lateral de critérios e filtros de busca"
           >
             {isPanelsCollapsed ? <Eye size={12} /> : <EyeOff size={12} />} {isPanelsCollapsed ? 'Filtros' : 'Ocultar Filtros'}
-          </button>
-
-          <button
-            onClick={() => setIsMobileFiltersOpen((open) => !open)}
-            className="codex-pill-btn codex-pill-btn-secondary workspace-filters-mobile"
-            style={{ padding: '3px 8px', fontSize: '11px' }}
-            aria-expanded={isMobileFiltersOpen}
-            aria-controls="workspace-mobile-filters"
-            title="Abrir filtros e critérios"
-          >
-            {isMobileFiltersOpen ? <EyeOff size={12} /> : <Eye size={12} />} {isMobileFiltersOpen ? 'Fechar filtros' : 'Filtros'}
           </button>
 
           <button
@@ -194,39 +169,6 @@ export function WorkspacePage() {
         </div>
 
       </div>
-
-      {isMobileFiltersOpen && (
-        <div className="workspace-mobile-drawer-layer">
-          <button
-            type="button"
-            className="workspace-mobile-drawer-scrim"
-            aria-label="Fechar filtros"
-            onClick={() => setIsMobileFiltersOpen(false)}
-          />
-          <aside
-            id="workspace-mobile-filters"
-            className="workspace-mobile-drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Filtros e critérios"
-          >
-            <div className="workspace-mobile-drawer-header">
-              <strong>Filtros e critérios</strong>
-              <button
-                type="button"
-                className="codex-pill-btn codex-pill-btn-secondary workspace-mobile-drawer-close"
-                aria-label="Fechar filtros"
-                onClick={() => setIsMobileFiltersOpen(false)}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="workspace-mobile-drawer-content">
-              <CriteriaPanel />
-            </div>
-          </aside>
-        </div>
-      )}
 
       {/* Floating or Overlay Drawer Agent Chat Window */}
       <AgentChatWindow displayMode={layoutMode === 'idea4' ? 'floating' : 'drawer'} />

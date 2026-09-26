@@ -905,14 +905,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   // ── Active Chat Window: Mobile Bottom Sheet vs Desktop Floating / Drawer ──
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      {isMobile && (
-        <button
-          type="button"
-          className="maestro-mobile-scrim"
-          aria-label="Fechar Maestro"
-          onClick={() => setIsMinimized(true)}
-        />
-      )}
       <div
         data-testid="active-chat-window"
         ref={panelRef}
