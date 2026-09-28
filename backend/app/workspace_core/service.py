@@ -46,10 +46,12 @@ class WorkspaceCoreService:
         ingestion_service: Optional[IngestionService] = None,
         decision_service: Optional[CandidateDecisionService] = None,
         default_storage_path_provider: Optional[Callable[[str], str]] = None,
+        candidate_commit_notifier: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._ingestion_service = ingestion_service
         self._decisions = decision_service or CandidateDecisionService()
         self._default_storage_path_provider = default_storage_path_provider
+        self._candidate_commit_notifier = candidate_commit_notifier
 
     def get_ingestion_service(self, db: Optional[Session] = None) -> IngestionService:
         if self._ingestion_service is not None:
@@ -106,6 +108,7 @@ class WorkspaceCoreService:
             if identity
         }
         next_rank = len(existing_identities) + 1
+        eligible_candidate_added = False
         for payload in candidates:
             identity = payload.get("numero_controle_pncp")
             if not identity or identity in existing_identities:
@@ -113,6 +116,9 @@ class WorkspaceCoreService:
             rank = next_rank
             next_rank += 1
             existing_identities.add(identity)
+            eligible_candidate_added = eligible_candidate_added or bool(
+                payload.get("tem_resultado", False)
+            )
             db.add(
                 WorkspaceCandidate(
                     workspace_id=workspace.id,
@@ -175,6 +181,8 @@ class WorkspaceCoreService:
         workspace.status = "ready"
         db.commit()
         db.refresh(workspace)
+        if eligible_candidate_added and self._candidate_commit_notifier is not None:
+            self._candidate_commit_notifier(workspace_id)
         return workspace
 
     @staticmethod
@@ -366,6 +374,11 @@ class WorkspaceCoreService:
             db.commit()
             for row in new_rows:
                 db.refresh(row)
+            if (
+                self._candidate_commit_notifier is not None
+                and any(bool(row.tem_resultado) for row in new_rows)
+            ):
+                self._candidate_commit_notifier(workspace_id)
 
         return [
             {

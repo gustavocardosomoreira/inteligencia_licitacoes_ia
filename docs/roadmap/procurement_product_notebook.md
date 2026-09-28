@@ -156,6 +156,7 @@ Este arquivo não substitui:
 
 ## 5. Escala e cobertura PNCP
 
+- **DECIDIDO — hidratação serverless (#169/#170, 2026-09-28):** a hidratação automática de metadados permanece obrigatória enquanto o backend estiver acordado, mas o scheduler segue `wake -> drain -> idle`: startup, abertura do Workspace e candidato elegível commitado acordam um único coordenador; Workspace ativo tem prioridade, a ordenação 70/15/15 é determinística e falhas esgotadas ficam adiadas somente até um wake natural posterior. Em idle não existe timer/poll próprio; Railway decide scale-to-zero. A prioridade operacional de foreground e o acknowledgement público pertencem à #171.
 - **DECIDIDO** — 200 é o orçamento operacional inicial do app, não o tamanho da amostra auditável e não deve ser apresentado como mercado completo.
 - **DECIDIDO** — o default permanece 200 por enquanto.
 - **DECIDIDO** — o Workspace acumula a união deduplicada dos candidatos obtidos pela busca inicial, novas queries, paginação e outras vias autorizadas. Query é proveniência de descoberta, não identidade do Workspace.

@@ -1,6 +1,6 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-09-15
+`updated`: 2026-09-28
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
 
@@ -33,6 +33,14 @@ seven agent-sized tracer bullets. The high-level spec remains the mandatory pare
 #147 may now start from the audited trail.
 
 ## Current repository state
+
+- **Serverless hydration trail #169–#171 (2026-09-28):** work is isolated on the
+  shared branch `codex/serverless-hydration-169-171`, which must remain separate
+  from `main` until the full trail is complete. #169 is the parent specification.
+  #170 now has an implemented, fully validated, and independently reviewed
+  `wake -> drain -> idle` background coordinator; #171 remains the next implementation
+  slice for foreground admission priority and the bounded public wake/status contract.
+  Do not merge this branch after #170 alone.
 
 - The accepted #94 high-level architecture/UX pass, recovery and scenario decisions
   are committed on `codex/issue-94-engineering-spec`; throwaway prototype sources are

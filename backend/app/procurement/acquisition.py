@@ -134,6 +134,28 @@ class ProcurementAcquisition:
             )
         return HydrationResult(numero_controle_pncp=numero_controle_pncp, resources=results)
 
+    def local_state(
+        self,
+        db: Session,
+        numero_controle_pncp: str,
+        resources: Iterable[ResourceRef | ResourceKind],
+    ) -> HydrationResult:
+        """Project cache/resource state without performing remote I/O."""
+        refs = [r if isinstance(r, ResourceRef) else ResourceRef(r) for r in resources]
+        store = self._store_factory(db)
+        now = self._clock()
+        results: dict[str, ResourceResult] = {}
+        for ref in refs:
+            cached = store.read(numero_controle_pncp, ref)
+            results[ref.key] = self._cached_result(ref, cached, now) or ResourceResult(
+                ref=ref,
+                state=ResourceState.UNATTEMPTED,
+            )
+        return HydrationResult(
+            numero_controle_pncp=numero_controle_pncp,
+            resources=results,
+        )
+
     def _hydrate_one(
         self,
         store: SQLAlchemyProcurementCacheStore,

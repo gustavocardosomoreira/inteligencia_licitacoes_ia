@@ -3,10 +3,11 @@
 Seams under test:
 1. set_active_workspace_id / get_active_workspace_id (thread-safe)
 2. _get_delay (3-stage delay constants)
-3. _determine_fetch_type (70/15/15 weighting)
-4. _get_candidates_needing_enrichment (DB query)
-5. _enrich_one_candidate (orchestrates one fetch cycle)
-6. _poll_once (single poll iteration)
+3. _get_candidates_needing_enrichment (DB query)
+4. _enrich_one_candidate (shared Procurement composition)
+
+Deterministic 70/15/15 selection and wake/drain/idle lifecycle are covered by
+test_hydration_coordinator_170.py; the former random selector is superseded.
 """
 
 import pytest
@@ -84,27 +85,6 @@ class TestGetDelay:
 
     def test_boundary_30_is_stage_3(self, scheduler):
         assert scheduler._get_delay(30) == 10.0
-
-
-class TestDetermineFetchType:
-    """Seam: _determine_fetch_type(random_val) → which data type to fetch."""
-
-    def test_metadata_range(self, scheduler):
-        assert scheduler._determine_fetch_type(0.5) == "metadata"
-
-    def test_atas_range(self, scheduler):
-        assert scheduler._determine_fetch_type(0.80) == "atas"
-
-    def test_contratos_range(self, scheduler):
-        assert scheduler._determine_fetch_type(0.95) == "contratos"
-
-    def test_boundary_metadata_to_atas(self, scheduler):
-        assert scheduler._determine_fetch_type(0.69) == "metadata"
-        assert scheduler._determine_fetch_type(0.70) == "atas"
-
-    def test_boundary_atas_to_contratos(self, scheduler):
-        assert scheduler._determine_fetch_type(0.84) == "atas"
-        assert scheduler._determine_fetch_type(0.85) == "contratos"
 
 
 class TestGetCandidatesNeedingEnrichment:

@@ -53,7 +53,7 @@ def startup_event():
     validate_agy_storage_configuration()
     inicializar_banco()
     if os.environ.get("E2E_TEST_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:
-        scheduler.start()
+        scheduler.wake(reason="startup")
 
 # Registra os endpoints no app
 app.include_router(api_router)
