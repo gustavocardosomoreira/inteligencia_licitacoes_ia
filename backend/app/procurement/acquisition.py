@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -92,6 +93,31 @@ class ProcurementTransport(Protocol):
     def fetch(self, numero_controle_pncp: str, ref: ResourceRef) -> Any: ...
 
 
+class _AcquisitionAdmission:
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._foreground_count = 0
+
+    @contextmanager
+    def foreground(self):
+        with self._condition:
+            self._foreground_count += 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._foreground_count -= 1
+                if self._foreground_count == 0:
+                    self._condition.notify_all()
+
+    @contextmanager
+    def background(self):
+        with self._condition:
+            while self._foreground_count:
+                self._condition.wait()
+        yield
+
+
 class ProcurementAcquisition:
     """Deep metadata interface hiding cache-aside coordination from callers."""
 
@@ -115,6 +141,7 @@ class ProcurementAcquisition:
         self._correlation_id_factory = correlation_id_factory or (lambda: uuid.uuid4().hex)
         self._inflight_lock = threading.Lock()
         self._inflight: dict[tuple[str, str, str], threading.Event] = {}
+        self._admission = _AcquisitionAdmission()
 
     def hydrate(
         self,
@@ -127,13 +154,24 @@ class ProcurementAcquisition:
         refs = [r if isinstance(r, ResourceRef) else ResourceRef(r) for r in resources]
         store = self._store_factory(db)
         results: dict[str, ResourceResult] = {}
-        for ref in refs:
-            results[ref.key] = self._hydrate_one(
-                store,
-                numero_controle_pncp,
-                ref,
-                execution_class,
-            )
+        if execution_class is ExecutionClass.FOREGROUND:
+            with self._admission.foreground():
+                for ref in refs:
+                    results[ref.key] = self._hydrate_one(
+                        store,
+                        numero_controle_pncp,
+                        ref,
+                        execution_class,
+                    )
+        else:
+            for ref in refs:
+                with self._admission.background():
+                    results[ref.key] = self._hydrate_one(
+                        store,
+                        numero_controle_pncp,
+                        ref,
+                        execution_class,
+                    )
         return HydrationResult(numero_controle_pncp=numero_controle_pncp, resources=results)
 
     def read_cached_batch(

@@ -5,13 +5,20 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.db.models import Base
+from app.db.models import Base, CacheContratacao
 from app.db.workspace_models import Workspace, WorkspaceCandidate
-from app.procurement import ProcurementAcquisition, ResourceKind, ResourceRef, ResourceState
+from app.procurement import (
+    ExecutionClass,
+    ProcurementAcquisition,
+    ResourceKind,
+    ResourceRef,
+    ResourceState,
+)
 from app.procurement.cache_store import SQLAlchemyProcurementCacheStore
 from app.services.scheduler import (
     HydrationCoordinator,
     HydrationLifecycle,
+    HydrationWakeStatus,
     choose_weighted_track,
 )
 from app.workspace_core.service import WorkspaceCoreService
@@ -81,6 +88,16 @@ class FinalScanBarrierAcquisition(ProcurementAcquisition):
         return result
 
 
+class ObservedWaitCondition(threading.Condition):
+    def __init__(self):
+        super().__init__()
+        self.wait_started = threading.Event()
+
+    def wait(self, timeout=None):
+        self.wait_started.set()
+        return super().wait(timeout)
+
+
 @pytest.fixture
 def sessions(tmp_path):
     engine = create_engine(
@@ -100,16 +117,66 @@ def test_empty_wake_reaches_idle_complete_without_polling(sessions):
         sleep_fn=sleeps.append,
     )
 
-    started = coordinator.wake(reason="startup")
+    acknowledgement = coordinator.wake(reason="startup")
 
-    assert started.state is HydrationLifecycle.DRAINING
-    assert started.session_id
+    assert acknowledgement.status is HydrationWakeStatus.IDLE
+    assert acknowledgement.state is HydrationLifecycle.IDLE_COMPLETE
+    assert acknowledgement.session_id
     assert coordinator.wait_for_idle(timeout=2)
     idle = coordinator.snapshot()
     assert idle.state is HydrationLifecycle.IDLE_COMPLETE
-    assert idle.session_id == started.session_id
+    assert idle.session_id == acknowledgement.session_id
     assert transport.calls == []
     assert sleeps == []
+
+
+def test_wake_acknowledges_idle_without_starting_a_worker(sessions):
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(FakeTransport()),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    acknowledgement = coordinator.wake(reason="frontend")
+
+    assert acknowledgement.status is HydrationWakeStatus.IDLE
+    assert acknowledgement.state is HydrationLifecycle.IDLE_COMPLETE
+    assert acknowledgement.session_id
+    assert coordinator.wait_for_idle(timeout=0)
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
+
+
+def test_worker_selection_failure_releases_lifecycle_for_a_later_wake(sessions):
+    class FlakySelectionCoordinator(HydrationCoordinator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.selection_calls = 0
+            self.selection_lock = threading.Lock()
+
+        def _next_work_item(self, db):
+            with self.selection_lock:
+                self.selection_calls += 1
+                call = self.selection_calls
+            if call <= 2:
+                raise RuntimeError("controlled selection failure")
+            return None
+
+    coordinator = FlakySelectionCoordinator(
+        procurement_acquisition=ProcurementAcquisition(FakeTransport()),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    first = coordinator.wake(reason="startup")
+    assert first.status is HydrationWakeStatus.STARTED
+    assert coordinator.wait_for_idle(timeout=2)
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_DEFERRED
+
+    second = coordinator.wake(reason="retry")
+    assert second.status is HydrationWakeStatus.IDLE
+    assert second.session_id != first.session_id
+    assert coordinator.wait_for_idle(timeout=0)
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
 
 
 def _candidate(sessions, workspace_id="ws-170", ncp="ncp-170", *, rank=1):
@@ -212,8 +279,10 @@ def test_repeated_wake_reuses_worker_and_later_wake_starts_new_session(sessions)
     )
 
     first = coordinator.wake(reason="startup")
+    assert first.status is HydrationWakeStatus.STARTED
     assert transport.started.wait(2)
     repeated = coordinator.wake(reason="candidate_committed")
+    assert repeated.status is HydrationWakeStatus.ALREADY_RUNNING
     assert repeated.session_id == first.session_id
     transport.release.set()
     assert coordinator.wait_for_idle(timeout=2)
@@ -224,6 +293,105 @@ def test_repeated_wake_reuses_worker_and_later_wake_starts_new_session(sessions)
     assert coordinator.wait_for_idle(timeout=2)
     assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
     assert len(transport.calls) == 5
+
+
+def test_foreground_interrupts_admission_then_background_resumes_to_idle(sessions):
+    _candidate(sessions, "ws-priority-171", "ncp-priority-171")
+    background_started = threading.Event()
+    release_background = threading.Event()
+    foreground_started = threading.Event()
+    release_foreground = threading.Event()
+    next_background_started = threading.Event()
+
+    class PriorityTransport:
+        def __init__(self):
+            self.calls = []
+            self._lock = threading.Lock()
+
+        def fetch(self, numero_controle_pncp, ref):
+            with self._lock:
+                self.calls.append((numero_controle_pncp, ref.key))
+            if ref.kind is ResourceKind.METADATA:
+                background_started.set()
+                assert release_background.wait(timeout=3)
+                return {"objetoCompra": "priority"}
+            if ref.kind is ResourceKind.ATA_ENTITIES:
+                foreground_started.set()
+                assert release_foreground.wait(timeout=3)
+                return []
+            if ref.kind is ResourceKind.ITEMS:
+                next_background_started.set()
+                return [{"numeroItem": 1}]
+            return []
+
+    transport = PriorityTransport()
+    acquisition = ProcurementAcquisition(transport)
+    observed_condition = ObservedWaitCondition()
+    acquisition._admission._condition = observed_condition
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=acquisition,
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+    first = coordinator.wake(
+        reason="startup",
+        active_workspace_id="ws-priority-171",
+    )
+    assert first.status is HydrationWakeStatus.STARTED
+    assert background_started.wait(timeout=3)
+
+    foreground_errors = []
+
+    def run_foreground():
+        try:
+            with sessions() as db:
+                acquisition.hydrate(
+                    db,
+                    "ncp-priority-171",
+                    [ResourceKind.ATA_ENTITIES],
+                    execution_class=ExecutionClass.FOREGROUND,
+                )
+        except Exception as exc:
+            foreground_errors.append(exc)
+
+    foreground = threading.Thread(target=run_foreground)
+    foreground.start()
+    assert foreground_started.wait(timeout=3)
+
+    repeated = coordinator.wake(
+        reason="workspace_opened",
+        active_workspace_id="ws-priority-171",
+    )
+    assert repeated.status is HydrationWakeStatus.ALREADY_RUNNING
+    assert repeated.session_id == first.session_id
+
+    release_background.set()
+    assert observed_condition.wait_started.wait(timeout=3)
+    assert not next_background_started.is_set()
+
+    release_foreground.set()
+    assert next_background_started.wait(timeout=3)
+    foreground.join(timeout=3)
+    assert not foreground.is_alive()
+    assert foreground_errors == []
+    assert coordinator.wait_for_idle(timeout=3)
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
+
+    assert [key for _ncp, key in transport.calls] == [
+        "metadata",
+        "ata_entities",
+        "items",
+        "contratacao_files",
+        "contrato_entities",
+    ]
+    with sessions() as db:
+        cached = (
+            db.query(CacheContratacao)
+            .filter_by(numero_controle_pncp="ncp-priority-171")
+            .all()
+        )
+    assert len(cached) == 5
+    assert len({row.source_type for row in cached}) == 5
 
 
 def test_failed_resource_is_deferred_once_per_session_and_recovers_later(sessions):

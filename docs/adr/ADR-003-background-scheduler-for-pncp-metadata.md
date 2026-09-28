@@ -39,7 +39,11 @@ Queue construction performs local-only Procurement state inspection. `FRESH` and
 
 The 70/15/15 policy is deterministic and dynamic across metadata/items/contratação file metadata, Atas, and Contratos. It uses satisfied coverage to choose the largest weighted deficit, with stable track ties, then prefers never-attempted work and the established natural candidate order. The ratio controls ordering only: an exhausted track never prevents the others from finishing. The active Workspace drains before inactive Workspaces, which retain the existing global recency order.
 
-The coordinator never terminates FastAPI and never calls Railway scaling controls. Railway observes the resulting lack of application activity and remains responsible for scale-to-zero. #171 adds foreground admission priority and the bounded public wake acknowledgement without changing this background lifecycle.
+The coordinator never terminates FastAPI and never calls Railway scaling controls. Railway observes the resulting lack of application activity and remains responsible for scale-to-zero.
+
+#171 completes foreground admission without duplicating transport policy. A foreground Procurement acquisition registers its presence for the duration of the call; background acquisition requests admission before each resource operation. Background I/O that was already admitted continues safely when foreground arrives, but no later background resource starts until all foreground work has finished. The same Procurement interface remains authoritative for cache preference, in-flight coalescing, retry/backoff, `Retry-After`, terminal responses, and shared PNCP cooldown.
+
+#171 also publishes a bounded application contract. `POST /api/hydration/wake` returns only the wake acknowledgement (`started`, `already_running`, or `idle`), lifecycle (`draining`, `idle_complete`, or `idle_deferred`), and drain-session correlation identifier. `GET /api/hydration/status` projects only lifecycle and drain-session correlation for on-demand observability. Neither endpoint creates a heartbeat, timer, or scheduler poll; clients are not required to poll the status route.
 
 ## Consequences
 

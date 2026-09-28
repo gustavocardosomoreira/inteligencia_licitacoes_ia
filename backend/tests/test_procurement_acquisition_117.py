@@ -22,6 +22,16 @@ from app.procurement import (
 NCP = "00000000000191-1-000001/2026"
 
 
+class ObservedWaitCondition(threading.Condition):
+    def __init__(self):
+        super().__init__()
+        self.wait_started = threading.Event()
+
+    def wait(self, timeout=None):
+        self.wait_started.set()
+        return super().wait(timeout)
+
+
 class FakeClock:
     def __init__(self, value=None):
         self.value = value or datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc)
@@ -386,6 +396,81 @@ def test_foreground_bypasses_inflight_background_and_failed_background_cannot_re
         warm = acquisition.hydrate(db, NCP, [ResourceKind.METADATA])
     assert warm.get(ResourceKind.METADATA).state == ResourceState.FRESH
     assert warm.get(ResourceKind.METADATA).data == {"objetoCompra": "foreground"}
+
+
+def test_foreground_admission_pauses_next_background_resource(sessions):
+    background_first_started = threading.Event()
+    release_background_first = threading.Event()
+    foreground_started = threading.Event()
+    release_foreground = threading.Event()
+    background_second_started = threading.Event()
+
+    class OrderedTransport:
+        def fetch(self, _ncp, ref):
+            if ref.kind is ResourceKind.METADATA:
+                background_first_started.set()
+                assert release_background_first.wait(timeout=3)
+                return {"objetoCompra": "background"}
+            if ref.kind is ResourceKind.ATA_ENTITIES:
+                foreground_started.set()
+                assert release_foreground.wait(timeout=3)
+                return []
+            if ref.kind is ResourceKind.ITEMS:
+                background_second_started.set()
+                return [{"numeroItem": 1}]
+            raise AssertionError(f"unexpected resource: {ref.kind}")
+
+    acquisition = ProcurementAcquisition(OrderedTransport())
+    observed_condition = ObservedWaitCondition()
+    acquisition._admission._condition = observed_condition
+    errors = []
+
+    def run_background():
+        try:
+            with sessions() as db:
+                acquisition.hydrate(
+                    db,
+                    NCP,
+                    [ResourceKind.METADATA, ResourceKind.ITEMS],
+                    execution_class=ExecutionClass.BACKGROUND,
+                )
+        except Exception as exc:
+            errors.append(exc)
+
+    def run_foreground():
+        try:
+            with sessions() as db:
+                acquisition.hydrate(
+                    db,
+                    NCP,
+                    [ResourceKind.ATA_ENTITIES],
+                    execution_class=ExecutionClass.FOREGROUND,
+                )
+        except Exception as exc:
+            errors.append(exc)
+
+    background = threading.Thread(target=run_background)
+    foreground = threading.Thread(target=run_foreground)
+    background.start()
+    assert background_first_started.wait(timeout=3)
+
+    foreground.start()
+    assert foreground_started.wait(timeout=3), "foreground waited behind in-flight background"
+
+    release_background_first.set()
+    assert observed_condition.wait_started.wait(timeout=3)
+    assert not background_second_started.is_set(), (
+        "background admitted another resource while foreground was active"
+    )
+
+    release_foreground.set()
+    assert background_second_started.wait(timeout=3)
+    foreground.join(timeout=3)
+    background.join(timeout=3)
+
+    assert not foreground.is_alive()
+    assert not background.is_alive()
+    assert errors == []
 
 
 def test_shared_pncp_client_cooldown_gate_uses_fake_clock():

@@ -37,8 +37,21 @@ class HydrationLifecycle(str, Enum):
     IDLE_DEFERRED = "idle_deferred"
 
 
+class HydrationWakeStatus(str, Enum):
+    STARTED = "started"
+    ALREADY_RUNNING = "already_running"
+    IDLE = "idle"
+
+
 @dataclass(frozen=True)
 class HydrationSnapshot:
+    state: HydrationLifecycle
+    session_id: Optional[str]
+
+
+@dataclass(frozen=True)
+class HydrationWakeAcknowledgement:
+    status: HydrationWakeStatus
     state: HydrationLifecycle
     session_id: Optional[str]
 
@@ -145,34 +158,69 @@ class HydrationCoordinator:
         *,
         reason: str,
         active_workspace_id: Optional[str] = None,
-    ) -> HydrationSnapshot:
+    ) -> HydrationWakeAcknowledgement:
         """Wake one reconstructible drain session, reusing an active worker."""
         del reason  # retained for the public seam/correlation added by #171
         with self._lock:
             if active_workspace_id is not None:
                 self._active_workspace_id = active_workspace_id
             self._wake_generation += 1
-            if (
-                self._state is HydrationLifecycle.DRAINING
-                and self._thread is not None
-                and self._thread.is_alive()
-            ):
-                return HydrationSnapshot(self._state, self._session_id)
+            if self._state is HydrationLifecycle.DRAINING:
+                return HydrationWakeAcknowledgement(
+                    HydrationWakeStatus.ALREADY_RUNNING,
+                    self._state,
+                    self._session_id,
+                )
 
             self._state = HydrationLifecycle.DRAINING
             self._session_id = uuid.uuid4().hex
             self._deferred_resources.clear()
             self._idle_event.clear()
             self._stop_event.clear()
-            started = HydrationSnapshot(self._state, self._session_id)
-            worker = threading.Thread(
-                target=self._drain_loop,
-                daemon=True,
-                name="metadata-hydration-drain",
-            )
-            self._thread = worker
-            worker.start()
-            return started
+
+        while True:
+            with self._lock:
+                observed_generation = self._wake_generation
+
+            try:
+                has_work = self._has_immediately_eligible_work()
+            except Exception:
+                logger.exception("Failed to inspect hydration backlog before wake")
+                has_work = True
+
+            with self._lock:
+                if not has_work and observed_generation != self._wake_generation:
+                    continue
+
+                if has_work:
+                    try:
+                        worker = threading.Thread(
+                            target=self._drain_loop,
+                            daemon=True,
+                            name="metadata-hydration-drain",
+                        )
+                        self._thread = worker
+                        worker.start()
+                    except Exception:
+                        self._thread = None
+                        self._state = HydrationLifecycle.IDLE_DEFERRED
+                        self._idle_event.set()
+                        logger.exception("Failed to start hydration drain worker")
+                        raise
+                    return HydrationWakeAcknowledgement(
+                        HydrationWakeStatus.STARTED,
+                        self._state,
+                        self._session_id,
+                    )
+
+                self._state = HydrationLifecycle.IDLE_COMPLETE
+                self._thread = None
+                self._idle_event.set()
+                return HydrationWakeAcknowledgement(
+                    HydrationWakeStatus.IDLE,
+                    self._state,
+                    self._session_id,
+                )
 
     def wait_for_idle(self, timeout: Optional[float] = None) -> bool:
         """Wait on the lifecycle transition without polling or sleeping."""
@@ -181,33 +229,51 @@ class HydrationCoordinator:
     def _drain_loop(self) -> None:
         """Drain reconstructible work until the current wake generation is empty."""
         completed_units = 0
-        while not self._stop_event.is_set():
-            with self._lock:
-                observed_generation = self._wake_generation
+        current_worker = threading.current_thread()
+        try:
+            while not self._stop_event.is_set():
+                with self._lock:
+                    observed_generation = self._wake_generation
 
-            db = self._session_factory()
-            try:
-                work = self._next_work_item(db)
-            finally:
-                db.close()
+                db = self._session_factory()
+                try:
+                    work = self._next_work_item(db)
+                finally:
+                    db.close()
 
-            if work is not None:
-                self._execute_work_item(work)
-                self._wait_between_units(completed_units)
-                completed_units += 1
-                continue
-
-            with self._lock:
-                if observed_generation != self._wake_generation:
+                if work is not None:
+                    self._execute_work_item(work)
+                    self._wait_between_units(completed_units)
+                    completed_units += 1
                     continue
-                self._state = (
-                    HydrationLifecycle.IDLE_DEFERRED
-                    if self._deferred_resources
-                    else HydrationLifecycle.IDLE_COMPLETE
-                )
-                self._thread = None
-                self._idle_event.set()
-                return
+
+                with self._lock:
+                    if observed_generation != self._wake_generation:
+                        continue
+                    self._state = (
+                        HydrationLifecycle.IDLE_DEFERRED
+                        if self._deferred_resources
+                        else HydrationLifecycle.IDLE_COMPLETE
+                    )
+                    self._thread = None
+                    self._idle_event.set()
+                    return
+        except Exception:
+            logger.exception("Hydration drain worker failed")
+        finally:
+            with self._lock:
+                if self._thread is current_worker:
+                    if self._state is HydrationLifecycle.DRAINING:
+                        self._state = HydrationLifecycle.IDLE_DEFERRED
+                    self._thread = None
+                    self._idle_event.set()
+
+    def _has_immediately_eligible_work(self) -> bool:
+        db = self._session_factory()
+        try:
+            return self._next_work_item(db) is not None
+        finally:
+            db.close()
 
     def start(self):
         """Compatibility startup seam: one natural wake, never a polling daemon."""

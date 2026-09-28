@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.endpoints import router as api_router
+from app.api.hydration_endpoints import router as hydration_router
 from app.api.workspace_endpoints import router as workspace_router
 from app.api.price_evidence_endpoints import router as price_evidence_router
 from app.api.e2e_endpoints import router as e2e_router
@@ -57,6 +58,7 @@ def startup_event():
 
 # Registra os endpoints no app
 app.include_router(api_router)
+app.include_router(hydration_router)
 app.include_router(workspace_router)
 app.include_router(price_evidence_router)
 app.include_router(e2e_router)
