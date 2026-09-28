@@ -263,7 +263,12 @@ def get_candidate_decision_service() -> CandidateDecisionService:
 
 
 def get_workspace_core(db: Session = Depends(get_db)) -> WorkspaceCoreService:
-    return WorkspaceCoreService(ingestion_service=IngestionService(db_session=db))
+    from app.services.scheduler import wake_after_candidate_commit
+
+    return WorkspaceCoreService(
+        ingestion_service=IngestionService(db_session=db),
+        candidate_commit_notifier=wake_after_candidate_commit,
+    )
 
 
 def get_workspace_context_service(
@@ -590,13 +595,13 @@ def get_workspace(
     cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
 ):
     from app.services.scheduler import scheduler
-    scheduler.set_active_workspace_id(workspace_id)
     try:
         ws = cases.get(db, context, workspace_id)
     except AuthorizationDenied as exc:
         _raise_case_error(exc)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    scheduler.wake(reason="workspace_opened", active_workspace_id=workspace_id)
     return ws
 
 

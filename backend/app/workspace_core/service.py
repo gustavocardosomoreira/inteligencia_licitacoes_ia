@@ -68,10 +68,12 @@ class WorkspaceCoreService:
         ingestion_service: Optional[IngestionService] = None,
         decision_service: Optional[CandidateDecisionService] = None,
         default_storage_path_provider: Optional[Callable[[str], str]] = None,
+        candidate_commit_notifier: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._ingestion_service = ingestion_service
         self._decisions = decision_service or CandidateDecisionService()
         self._default_storage_path_provider = default_storage_path_provider
+        self._candidate_commit_notifier = candidate_commit_notifier
 
     @staticmethod
     def _candidate_write_dialect(db: Session) -> str:
@@ -207,6 +209,7 @@ class WorkspaceCoreService:
             (int(candidate.es_rank or 0) for candidate in candidates_by_identity.values()),
             default=0,
         ) + 1
+        eligible_candidate_added = False
         for payload in candidates:
             identity = payload.get("numero_controle_pncp")
             if not identity:
@@ -215,6 +218,9 @@ class WorkspaceCoreService:
             if candidate is None:
                 rank = next_rank
                 next_rank += 1
+                eligible_candidate_added = eligible_candidate_added or bool(
+                    payload.get("tem_resultado", False)
+                )
                 candidate = WorkspaceCandidate(
                     workspace_id=workspace.id,
                     numero_controle_pncp=payload["numero_controle_pncp"],
@@ -313,6 +319,8 @@ class WorkspaceCoreService:
         workspace.status = "ready"
         db.commit()
         db.refresh(workspace)
+        if eligible_candidate_added and self._candidate_commit_notifier is not None:
+            self._candidate_commit_notifier(workspace_id)
         return workspace
 
     def _canonicalize_legacy_ata_candidates(
@@ -672,6 +680,14 @@ class WorkspaceCoreService:
         for item in projections:
             row = item["row"]
             db.refresh(row)
+        if (
+            self._candidate_commit_notifier is not None
+            and any(
+                item["new_candidate"] and bool(item["row"].tem_resultado)
+                for item in projections
+            )
+        ):
+            self._candidate_commit_notifier(workspace_id)
 
         return [
             {

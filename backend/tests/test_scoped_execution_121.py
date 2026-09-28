@@ -271,10 +271,12 @@ def test_scheduler_global_fallback_requires_separate_authorization(database):
         sleep_fn=lambda _seconds: None,
     )
     scheduler.set_active_workspace_id("ws-active-121")
-    scheduler._running = True
-
-    with pytest.raises(AuthorizationDenied, match="fallback global negado"):
-        scheduler._poll_once()
+    session = database()
+    try:
+        with pytest.raises(AuthorizationDenied, match="fallback global negado"):
+            scheduler._next_work_item(session)
+    finally:
+        session.close()
 
     assert [call[1]["workspace_id"] for call in policy.calls[:2]] == [
         "ws-active-121",
