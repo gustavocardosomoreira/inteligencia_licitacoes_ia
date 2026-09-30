@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LICITAÇÕES IA — Início atual (baseline UX)</title>
+  <link rel="stylesheet" href="home-baseline.css?v=1" />
+</head>
+<body>
+  <div class="app-container">
+    <a class="skip-to-content" href="#main-content">Ir para o conteúdo principal</a>
+
+    <header class="codex-header">
+      <button type="button" class="codex-brand codex-brand-button" aria-label="Ir para o início">
+        <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/>
+          <path d="M5 3v4M19 17v4M3 5h4M17 19h4"/>
+        </svg>
+        <span class="brand-name">LICITAÇÕES IA</span>
+        <span class="pncp-badge">PNCP</span>
+      </button>
+
+      <div class="llm-status-bar" aria-label="Status dos modelos">
+        <button class="llm-status-dot-trigger" type="button" aria-label="Modelos configurados">
+          <span class="llm-status-trigger-visual"><span class="llm-status-dot"></span></span>
+        </button>
+      </div>
+
+      <nav class="codex-nav" aria-label="Navegação principal">
+        <button type="button" class="codex-pill-btn" aria-current="page">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+          <span class="codex-nav-label">Início</span>
+        </button>
+        <button type="button" class="codex-pill-btn codex-pill-btn-secondary">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1v.1H9.6V21a1.7 1.7 0 0 0-.4-1 1.7 1.7 0 0 0-1-.6 1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 3.8 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1-.4H2V9.6h.1a1.7 1.7 0 0 0 1-.4 1.7 1.7 0 0 0 .6-1 1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 8.1 3.8a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1V2h4v.1a1.7 1.7 0 0 0 .4 1 1.7 1.7 0 0 0 1 .6 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 20.2 8.1a1.7 1.7 0 0 0 .6 1 1.7 1.7 0 0 0 1 .4h.1v4h-.1a1.7 1.7 0 0 0-1 .4 1.7 1.7 0 0 0-.6 1Z"/></svg>
+          <span class="codex-nav-label">Configurações</span>
+        </button>
+      </nav>
+    </header>
+
+    <main id="main-content" class="app-main" tabindex="-1">
+      <div class="home-page">
+        <section class="hero" aria-labelledby="home-title">
+          <h1 id="home-title">Levantamento de Mercado PNCP &amp; Atas RP</h1>
+          <p>Pesquise editais e atas de registro de preços no PNCP com estruturação agêntica, extração automatizada de metadados e relatório estatístico (Art. 23 da Lei 14.133/2021).</p>
+        </section>
+
+        <section class="codex-card input-card" aria-label="Criar workspace">
+          <form id="baselineForm">
+            <label for="needInput">Objeto ou Necessidade da Contratação</label>
+            <textarea id="needInput" rows="3" placeholder="Ex: Contratação de empresa especializada para prestação de serviços de limpeza predial e conservação para 50 postos de trabalho..."></textarea>
+
+            <div class="home-search-actions">
+              <div class="home-scope-controls" role="group" aria-label="Âmbito da busca">
+                <span class="scope-label">Âmbito:</span>
+                <button type="button" class="codex-pill-btn scope-btn" data-scope="editais" aria-pressed="true">📄 Editais Vivos</button>
+                <button type="button" class="codex-pill-btn codex-pill-btn-secondary scope-btn" data-scope="atas" aria-pressed="false">📜 Atas de RP</button>
+                <button type="button" class="codex-pill-btn codex-pill-btn-secondary scope-btn" data-scope="ambos" aria-pressed="false">🔀 Ambos</button>
+              </div>
+
+              <button type="submit" class="codex-pill-btn create-btn" id="createWorkspaceBtn" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/></svg>
+                Criar Workspace
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              </button>
+            </div>
+            <p class="baseline-action-note" id="baselineActionNote" hidden>Baseline visual: a criação real de Workspace está desativada neste protótipo.</p>
+          </form>
+        </section>
+
+        <section class="recent-section" aria-labelledby="recent-title">
+          <h2 id="recent-title">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+            Workspaces Recentes
+          </h2>
+
+          <div class="workspace-grid">
+            <button type="button" class="codex-card home-workspace-card">
+              <span class="workspace-card-top"><span class="codex-badge">31 editais</span><span class="workspace-source">EDITAIS</span></span>
+              <span class="workspace-title">Aquisição de equipamentos de informática, notebooks e monitores</span>
+              <span class="workspace-footer"><span>27/09/2026</span><span class="open-link">Abrir →</span></span>
+            </button>
+            <button type="button" class="codex-card home-workspace-card">
+              <span class="workspace-card-top"><span class="codex-badge">18 editais</span><span class="workspace-source">AMBOS</span></span>
+              <span class="workspace-title">Serviços continuados de limpeza predial e conservação</span>
+              <span class="workspace-footer"><span>24/09/2026</span><span class="open-link">Abrir →</span></span>
+            </button>
+            <button type="button" class="codex-card home-workspace-card">
+              <span class="workspace-card-top"><span class="codex-badge">12 editais</span><span class="workspace-source">ATAS</span></span>
+              <span class="workspace-title">Registro de preços para materiais de expediente</span>
+              <span class="workspace-footer"><span>19/09/2026</span><span class="open-link">Abrir →</span></span>
+            </button>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <aside class="prototype-baseline-bar" aria-label="Controles do protótipo">
+      <strong>PROTÓTIPO · BASELINE DA HOME ATUAL</strong>
+      <span>cópia visual estática; sem backend</span>
+      <a href="index.html">Abrir protótipo do Workspace</a>
+    </aside>
+  </div>
+
+  <script src="home-baseline.js?v=1"></script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LICITA.IA — protótipo UX da página Início</title>
+  <link rel="stylesheet" href="home-prototype.css?v=12" />
+</head>
+<body>
+  <div class="app-container">
+    <a class="skip-to-content" href="#main-content">Ir para o conteúdo principal</a>
+    <header class="codex-header">
+      <button type="button" class="codex-brand codex-brand-button" aria-label="Ir para o início">
+        <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/><path d="M5 3v4M19 17v4M3 5h4M17 19h4"/></svg>
+        <span class="brand-name">LICITA.IA</span>
+      </button>
+      <div class="llm-status" title="Modelos configurados"><span></span></div>
+      <nav class="codex-nav clean-nav" aria-label="Navegação principal">
+        <button type="button" class="codex-pill-btn codex-pill-btn-secondary"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z"/></svg><span>Início</span></button>
+        <button type="button" class="codex-pill-btn codex-pill-btn-secondary" onclick="location.href='config-prototype.html'"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6.3 1.5 1.7-.1 1.7.1.4 1.5 1.1.5 1.4-.7 1.2 1.2-.7 1.4.5 1.1 1.5.4v1.7l-1.5.4-.5 1.1.7 1.4-1.2 1.2-1.4-.7-1.1.5-.4 1.5-1.7.1-1.7-.1-.4-1.5-1.1-.5-1.4.7-1.2-1.2.7-1.4-.5-1.1-1.5-.4V6.9l1.5-.4.5-1.1-.7-1.4L3.8 2.8l1.4.7 1.1-.5.4-1.5ZM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></svg><span>Configurações</span></button>
+      </nav>
+    </header>
+
+    <main id="main-content" class="app-main" tabindex="-1">
+      <div id="variantHost" class="home-prototype-page"></div>
+    </main>
+
+    <aside class="prototype-switcher" aria-label="Controles de comparação do protótipo">
+      <a class="prototype-link" href="home-baseline.html">Baseline atual</a>
+      <strong>INÍCIO · PROPOSTA REVISADA</strong>
+      <label>Estado
+        <select id="stateControl">
+          <option value="entry">Entrada</option>
+          <option value="interpreting">Interpretando · transitório</option>
+          <option value="file-error">Falha parcial</option>
+          <option value="price-review">Revisão · Preços</option>
+          <option value="benchmark-review">Benchmarking</option>
+          <option value="create-error">Falha ao criar Workspace</option>
+          <option value="first-use">Primeiro uso</option>
+        </select>
+      </label>
+      <a class="prototype-link" href="index.html">Workspace</a>
+      <a class="prototype-link" href="config-prototype.html">Configurações</a>
+    </aside>
+  </div>
+  <script src="home-prototype.js?v=8"></script>
+</body>
+</html>

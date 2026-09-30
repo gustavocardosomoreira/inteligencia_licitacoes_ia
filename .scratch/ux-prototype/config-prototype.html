@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LICITA.IA — protótipo UX de Configurações</title>
+  <link rel="stylesheet" href="config-prototype.css?v=4" />
+</head>
+<body>
+  <div class="app-container view-clean view-theme-clean view-theme-clean-hover">
+    <a class="skip-to-content" href="#main-content">Ir para o conteúdo principal</a>
+    <header class="codex-header">
+      <button type="button" class="codex-brand codex-brand-button" id="goHome" aria-label="Ir para o início"><svg class="lucide brand-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/></svg><span>LICITA.IA</span></button>
+      <div class="llm-status" title="Modelos configurados"><span></span></div>
+      <nav class="codex-nav clean-nav" aria-label="Navegação principal">
+        <button type="button" class="codex-pill-btn codex-pill-btn-secondary" id="navHome"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z"/></svg><span>Início</span></button>
+        <button type="button" class="codex-pill-btn codex-pill-btn-secondary" aria-current="page"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6.3 1.5 1.7-.1 1.7.1.4 1.5 1.1.5 1.4-.7 1.2 1.2-.7 1.4.5 1.1 1.5.4v1.7l-1.5.4-.5 1.1.7 1.4-1.2 1.2-1.4-.7-1.1.5-.4 1.5-1.7.1-1.7-.1-.4-1.5-1.1-.5-1.4.7-1.2-1.2.7-1.4-.5-1.1-1.5-.4V6.9l1.5-.4.5-1.1-.7-1.4L3.8 2.8l1.4.7 1.1-.5.4-1.5ZM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></svg><span>Configurações</span></button>
+      </nav>
+    </header>
+
+    <main id="main-content" class="app-main" tabindex="-1">
+      <div class="config-prototype-page">
+      <div class="config-flow">
+      <section class="config-settings-root config-screen" id="settingsRoot" aria-labelledby="config-title">
+        <header class="config-settings-head">
+          <h1 id="config-title">Configurações</h1>
+          <p>Ajuste a aparência do Workspace, o comportamento do Maestro e os modelos usados pelo aplicativo.</p>
+        </header>
+
+        <div class="work-panel config-panel">
+        <section class="config-settings-section" aria-labelledby="appearance-title">
+          <div class="config-section-copy">
+            <h2 id="appearance-title">Aparência</h2>
+            <p>Como as contratações e seus detalhes aparecem no Workspace.</p>
+          </div>
+          <div class="config-settings-list">
+            <div class="config-setting-row">
+              <div class="config-setting-main">
+                <div class="config-setting-label">
+                  <strong>Visual das contratações</strong>
+                  <span>Escolha entre o visual atual e a lista inspirada no PNCP.</span>
+                </div>
+              </div>
+              <div class="config-setting-control config-segmented" data-setting="appearance">
+                <button type="button" data-value="normal">Normal</button>
+                <button type="button" class="is-selected" data-value="clean">Clean PNCP</button>
+              </div>
+            </div>
+
+            <div class="config-setting-row">
+              <div class="config-setting-main">
+                <div class="config-setting-label">
+                  <strong>Detalhes da contratação</strong>
+                  <span>Defina onde Itens, Documentos, Atas e Contratos abrem.</span>
+                </div>
+              </div>
+              <div class="config-setting-control config-segmented" data-setting="detail">
+                <button type="button" data-value="below">Abaixo</button>
+                <button type="button" class="is-selected" data-value="lateral">Lateral quando houver espaço</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="config-settings-section" aria-labelledby="agent-title">
+          <div class="config-section-copy">
+            <h2 id="agent-title">Agente</h2>
+            <p>Comportamento do assistente durante a conversa.</p>
+          </div>
+          <div class="config-settings-list">
+            <div class="config-setting-row">
+              <div class="config-setting-main">
+                <div class="config-setting-label">
+                  <strong>Exibir raciocínio</strong>
+                  <span>Mostra as etapas internas do agente durante a conversa.</span>
+                </div>
+              </div>
+              <div class="config-setting-control">
+                <span class="config-value-text" id="reasoningValue">Desativado</span>
+                <button type="button" class="config-switch" id="reasoningToggle" role="switch" aria-checked="false" aria-label="Ativar exibição de raciocínio"></button>
+              </div>
+            </div>
+
+            <div class="config-setting-row">
+              <div class="config-setting-main">
+                <div class="config-setting-label">
+                  <strong>Abertura do chat</strong>
+                  <span>Como o assistente abre por padrão no computador.</span>
+                </div>
+              </div>
+              <div class="config-setting-control config-segmented" data-setting="chat">
+                <button type="button" class="is-selected" data-value="drawer">Painel lateral</button>
+                <button type="button" data-value="floating">Janela central inferior</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="config-settings-section" aria-labelledby="routing-title">
+          <div class="config-section-copy">
+            <h2 id="routing-title">Modelos e roteamento</h2>
+            <p>Disponibilidade, prioridade e fallback dos modelos.</p>
+          </div>
+          <div class="config-router-card">
+            <div class="config-router-card-head">
+              <div class="config-router-card-title">
+                <div class="config-setting-label">
+                  <strong>RouterLLM</strong>
+                  <span>Ordem, disponibilidade e fallback.</span>
+                </div>
+              </div>
+              <div class="config-router-card-meta">
+                <strong>3 ativos</strong>
+                <span class="config-router-health"><i></i> Operacional</span>
+                <button type="button" class="config-kebab" id="openRouter" aria-label="Abrir configurações completas do RouterLLM">⋯</button>
+              </div>
+            </div>
+            <div class="config-router-mini-list">
+              <div class="config-router-mini-row"><span>#1</span><div><strong>OpenAI</strong><small>gpt-5.6</small></div><em><i></i> Saudável</em><button type="button" class="config-mini-switch is-on" aria-label="Desativar OpenAI"></button><button type="button" class="config-kebab" aria-label="Mais configurações para OpenAI">⋯</button></div>
+              <div class="config-router-mini-row"><span>#2</span><div><strong>Gemini</strong><small>gemini-2.5-pro</small></div><em><i></i> Saudável</em><button type="button" class="config-mini-switch is-on" aria-label="Desativar Gemini"></button><button type="button" class="config-kebab" aria-label="Mais configurações para Gemini">⋯</button></div>
+              <div class="config-router-mini-row"><span>#3</span><div><strong>Anthropic</strong><small>claude-sonnet</small></div><em><i></i> Saudável</em><button type="button" class="config-mini-switch is-on" aria-label="Desativar Anthropic"></button><button type="button" class="config-kebab" aria-label="Mais configurações para Anthropic">⋯</button></div>
+            </div>
+          </div>
+        </section>
+        </div>
+      </section>
+
+      <section class="config-router-view config-screen" id="routerView" aria-labelledby="router-title" hidden>
+        <button type="button" class="config-back" id="closeRouter">← Configurações</button>
+        <header class="config-router-head">
+          <div>
+            <h1 id="router-title">RouterLLM</h1>
+            <p><span class="config-router-health"><i></i> Operacional</span> <strong>3 ativos</strong> · Ordem, disponibilidade e fallback dos modelos.</p>
+          </div>
+          <div class="config-router-actions"><button type="button">Testar Router</button><button type="button" class="primary">+ Adicionar</button></div>
+        </header>
+        <section class="router-prototype-panel">
+          <div class="router-prototype-heading"><div><h2>Prioridade de fallback</h2><p>Arraste no desktop ou use as setas para alterar a ordem.</p></div><span>3 cadastrados</span></div>
+          <div class="router-row"><b>#1</b><div><strong>OpenAI</strong><small>gpt-5.6 · Maestro</small></div><span class="healthy">● Saudável</span><button>Editar</button><button>⋯</button></div>
+          <div class="router-row"><b>#2</b><div><strong>Gemini</strong><small>gemini-2.5-pro · Worker</small></div><span class="healthy">● Saudável</span><button>Editar</button><button>⋯</button></div>
+          <div class="router-row"><b>#3</b><div><strong>Anthropic</strong><small>claude-sonnet · Any</small></div><span class="healthy">● Saudável</span><button>Editar</button><button>⋯</button></div>
+        </section>
+      </section>
+      </div>
+      </div>
+    </main>
+
+    <aside class="prototype-switcher" aria-label="Controles de comparação do protótipo">
+      <a class="prototype-link" href="home-prototype.html">Início</a>
+      <strong>CONFIGURAÇÕES · PROPOSTA</strong>
+      <a class="prototype-link" href="index.html">Workspace</a>
+    </aside>
+  </div>
+  <script src="config-prototype.js?v=1"></script>
+</body>
+</html>
