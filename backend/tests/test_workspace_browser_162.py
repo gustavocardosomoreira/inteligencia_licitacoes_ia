@@ -678,3 +678,149 @@ def test_browser_http_exposes_local_page_and_does_not_leak_foreign_target():
             assert invalid.status_code == 422
         finally:
             app.dependency_overrides.clear()
+
+
+def test_browser_references_find_ata_outside_visible_page_as_canonical_parent_without_network():
+    factory = _session_factory()
+    transport = _NoNetworkTransport()
+    procurement = ProcurementAcquisition(transport)
+    with factory() as db:
+        workspace = Workspace(
+            id="ws-references",
+            descricao_necessidade="equipamentos",
+            criterios_json="{}",
+        )
+        db.add(workspace)
+        db.flush()
+
+        candidates = []
+        for index in range(1, 62):
+            candidate = WorkspaceCandidate(
+                workspace_id=workspace.id,
+                numero_controle_pncp=f"00394411000109-1-{index:06d}/2026",
+                title=f"Edital {index}/2026",
+                description=f"Objeto {index}",
+                es_rank=index,
+            )
+            db.add(candidate)
+            candidates.append(candidate)
+        db.flush()
+
+        parent = candidates[60]
+        ata_id = f"{parent.numero_controle_pncp}-000007"
+        db.add(
+            _occurrence(
+                workspace.id,
+                parent.id,
+                ata_id,
+                {
+                    "numero_ata": "ARP 61/2026",
+                    "objeto": "Registro de preços para notebooks",
+                },
+            )
+        )
+        db.commit()
+
+        browser = WorkspaceBrowserCases(
+            WorkspaceCoreService(),
+            PermitAllAuthorizationPolicy(),
+            procurement,
+        )
+        result = browser.references(
+            db,
+            ExecutionContext.http(workspace_id=workspace.id),
+            workspace.id,
+            q=ata_id,
+            limit=20,
+            offset=0,
+        )
+
+        assert result["total"] == 1
+        assert result["results"] == [
+            {
+                "candidate_id": parent.id,
+                "title": "Edital 61/2026",
+                "numero_controle_pncp": parent.numero_controle_pncp,
+                "reference": f"@candidate-{parent.id}",
+                "ata_pncp_id": ata_id,
+                "ata_numero": "ARP 61/2026",
+            }
+        ]
+        assert transport.calls == []
+
+
+def test_browser_references_http_is_scoped_and_local():
+    factory = _session_factory()
+    transport = _NoNetworkTransport()
+    procurement = ProcurementAcquisition(transport)
+    with factory() as db:
+        own_workspace = Workspace(
+            id="ws-ref-http",
+            descricao_necessidade="equipamentos",
+            criterios_json="{}",
+        )
+        foreign_workspace = Workspace(
+            id="ws-ref-foreign",
+            descricao_necessidade="outro",
+            criterios_json="{}",
+        )
+        db.add_all([own_workspace, foreign_workspace])
+        db.flush()
+        own = WorkspaceCandidate(
+            workspace_id=own_workspace.id,
+            numero_controle_pncp="00394411000109-1-000091/2026",
+            title="Edital 91/2026",
+            es_rank=1,
+        )
+        foreign = WorkspaceCandidate(
+            workspace_id=foreign_workspace.id,
+            numero_controle_pncp="00394411000109-1-000092/2026",
+            title="Edital estrangeiro",
+            es_rank=1,
+        )
+        db.add_all([own, foreign])
+        db.flush()
+        own_ata = f"{own.numero_controle_pncp}-000001"
+        foreign_ata = f"{foreign.numero_controle_pncp}-000001"
+        db.add(_occurrence(own_workspace.id, own.id, own_ata, {"numero_ata": "ARP 91/2026"}))
+        db.add(
+            _occurrence(
+                foreign_workspace.id,
+                foreign.id,
+                foreign_ata,
+                {"numero_ata": "ARP secreta 92/2026"},
+            )
+        )
+        db.commit()
+
+        browser = WorkspaceBrowserCases(
+            WorkspaceCoreService(),
+            PermitAllAuthorizationPolicy(),
+            procurement,
+        )
+        from main import app
+
+        def override_db():
+            yield db
+
+        app.dependency_overrides[get_db] = override_db
+        app.dependency_overrides[get_workspace_browser_cases] = lambda: browser
+        try:
+            client = TestClient(app)
+            response = client.get(
+                "/api/workspace/ws-ref-http/browser/references?q=ARP%2091&limit=20&offset=0"
+            )
+            assert response.status_code == 200
+            payload = response.json()
+            assert payload["total"] == 1
+            assert payload["results"][0]["candidate_id"] == own.id
+            assert payload["results"][0]["ata_pncp_id"] == own_ata
+
+            foreign_response = client.get(
+                f"/api/workspace/ws-ref-http/browser/references?q={foreign_ata}"
+            )
+            assert foreign_response.status_code == 200
+            assert foreign_response.json()["results"] == []
+            assert transport.calls == []
+        finally:
+            app.dependency_overrides.clear()

@@ -58,6 +58,21 @@ export function extractUserText(userContent) {
   return String(userContent).trim();
 }
 
+function extractCandidateIds(userContent) {
+  if (!userContent || typeof userContent !== 'object' || Array.isArray(userContent)) return [];
+  const rawIds = userContent.candidateIds ?? userContent.candidate_ids;
+  if (!Array.isArray(rawIds)) return [];
+  const ids = [];
+  const seen = new Set();
+  for (const rawId of rawIds) {
+    const candidateId = Number(rawId);
+    if (!Number.isInteger(candidateId) || candidateId < 1 || seen.has(candidateId)) continue;
+    seen.add(candidateId);
+    ids.push(candidateId);
+  }
+  return ids;
+}
+
 export function buildCheckpointInputPayload(checkpointId, response) {
   const payload = { checkpoint_id: checkpointId };
   if (response && typeof response === 'object') {
@@ -1145,6 +1160,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
   const onNewMessage = useCallback(
     async (userContent) => {
       const text = extractUserText(userContent);
+      const candidateIds = extractCandidateIds(userContent);
       const streamWorkspaceId = workspaceId;
       const initialStoreState = useWorkspaceStore.getState();
       const showReasoning = initialStoreState.showThinking === true;
@@ -1417,6 +1433,7 @@ export function useMaestroRuntimeAdapter({ workspaceId, apiBase = API_BASE }) {
               message: text,
               show_reasoning: showReasoning,
               client_message_id: clientMessageId,
+              ...(candidateIds.length > 0 ? { candidate_ids: candidateIds } : {}),
               ...(durableConversationId ? { conversation_id: durableConversationId } : {}),
             }),
             signal: abortController.signal,

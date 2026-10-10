@@ -616,6 +616,65 @@ describe('MaestroRuntimeAdapter - provider-visible reasoning stream', () => {
       turn_id: 'turn-reasoning',
     });
   });
+
+  it('sends deduplicated canonical candidate ids selected by the composer', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-ata-reference' },
+      conversationsLoadedForWorkspace: 'ws-ata-reference',
+      activeThreadId: 'default',
+      threads: [{
+        id: 'default',
+        title: 'Conversa Principal',
+        createdAt: Date.now(),
+        messages: [],
+        thoughts: [],
+        activity: [],
+        turns: [],
+        sdkConversationId: null,
+      }],
+    });
+    const streamChunk = new TextEncoder().encode(
+      'event: message\r\ndata: {"turn_id":"turn-ata-ref","text":"OK","complete":true}\r\n\r\n'
+      + 'event: pipeline_step\r\ndata: {"turn_id":"turn-ata-ref","step":"agent_run","status":"completed"}\r\n\r\n'
+    );
+    let streamBody = null;
+    global.fetch = vi.fn(async (url, options = {}) => {
+      if (url === 'http://test-api/workspace/ws-ata-reference/chat/stream' && options.method === 'POST') {
+        streamBody = JSON.parse(options.body);
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: vi.fn()
+                .mockResolvedValueOnce({ done: false, value: streamChunk })
+                .mockResolvedValueOnce({ done: true, value: undefined }),
+            }),
+          },
+        };
+      }
+      if (url === 'http://test-api/workspace/ws-ata-reference/chat' && options.method === 'PUT') {
+        return { ok: true };
+      }
+      throw new Error(`Unexpected fetch: ${options.method || 'GET'} ${url}`);
+    });
+
+    const { result } = renderHook(() => useMaestroRuntimeAdapter({
+      workspaceId: 'ws-ata-reference',
+      apiBase: 'http://test-api',
+    }));
+    await act(async () => {
+      await result.current.onNewMessage({
+        text: '@candidate-61 [Ata ARP 61/2026] compare os documentos',
+        candidateIds: [61, 61],
+      });
+    });
+
+    expect(streamBody).toMatchObject({
+      message: '@candidate-61 [Ata ARP 61/2026] compare os documentos',
+      candidate_ids: [61],
+    });
+  });
 });
 
 describe('MaestroRuntimeAdapter - cancellation race', () => {

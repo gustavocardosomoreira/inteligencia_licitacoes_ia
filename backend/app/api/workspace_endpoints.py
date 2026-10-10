@@ -2,7 +2,7 @@ import logging
 import json
 import asyncio
 import re
-from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
+from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Sequence
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
@@ -139,6 +139,23 @@ class WorkspaceBrowserResponse(BaseModel):
     limit: int
     next_offset: Optional[int] = None
     target: Optional[WorkspaceBrowserTarget] = None
+
+
+class WorkspaceBrowserReference(BaseModel):
+    candidate_id: int
+    title: Optional[str] = None
+    numero_controle_pncp: str
+    reference: str
+    ata_pncp_id: Optional[str] = None
+    ata_numero: Optional[str] = None
+
+
+class WorkspaceBrowserReferencesResponse(BaseModel):
+    results: List[WorkspaceBrowserReference]
+    total: int
+    offset: int
+    limit: int
+    next_offset: Optional[int] = None
 
 
 class CandidateBaseError(BaseModel):
@@ -490,6 +507,33 @@ def get_workspace_browser(
             offset=offset,
             target_candidate_id=target_candidate_id,
             target_ata_pncp_id=target_ata_pncp_id,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found="não encontrado" in str(exc))
+
+
+@router.get(
+    "/{workspace_id}/browser/references",
+    response_model=WorkspaceBrowserReferencesResponse,
+    summary="Pesquisar referências locais de contratações e atas",
+)
+def get_workspace_browser_references(
+    workspace_id: str,
+    q: Optional[str] = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    browser: WorkspaceBrowserCases = Depends(get_workspace_browser_cases),
+):
+    try:
+        return browser.references(
+            db,
+            context,
+            workspace_id,
+            q=q,
+            limit=limit,
+            offset=offset,
         )
     except (AuthorizationDenied, ValueError) as exc:
         _raise_case_error(exc, not_found="não encontrado" in str(exc))
@@ -1297,6 +1341,7 @@ class AgentTaskRequest(BaseModel):
 
 class WorkspaceChatRequest(BaseModel):
     candidate_id: Optional[int] = None
+    candidate_ids: List[int] = Field(default_factory=list, max_length=20)
     autonomous_candidate_id: Optional[int] = None
     investigation_id: Optional[str] = None
     message: str
@@ -1767,6 +1812,7 @@ def _workspace_turn_context(
     execution_context: Optional[ExecutionContext] = None,
     autonomous_candidate_id: Optional[int] = None,
     investigation_id: Optional[str] = None,
+    referenced_candidate_ids: Optional[Sequence[int]] = None,
 ):
     from app.domain.agent_contract import AgentInputContext
 
@@ -1780,13 +1826,24 @@ def _workspace_turn_context(
     if investigation_id:
         metadata["investigation_id"] = investigation_id
     if db is not None and context_service is not None:
+        canonical_reference_ids = context_service.resolve_candidate_ids(
+            db,
+            ws.id,
+            referenced_candidate_ids or (),
+        )
+        if canonical_reference_ids:
+            metadata["referenced_candidate_ids"] = list(canonical_reference_ids)
         at_reference = _candidate_reference_from_message(message)
         workspace_context = context_service.build_workspace_turn_context(
             db,
             ws.id,
             context=execution_context,
             at_reference=at_reference,
-            selected_candidate_id=candidate_id,
+            selected_candidate_id=(
+                candidate_id
+                if candidate_id is not None
+                else canonical_reference_ids[0] if canonical_reference_ids else None
+            ),
             autonomous_candidate_id=autonomous_candidate_id,
         )
         metadata["workspace_context"] = workspace_context
@@ -1823,6 +1880,18 @@ def _validate_workspace_conversation(ws, conversation) -> None:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _validated_chat_reference_ids(
+    context_service: WorkspaceContextService,
+    db: Session,
+    workspace_id: str,
+    candidate_ids: Sequence[int],
+) -> tuple[int, ...]:
+    try:
+        return context_service.resolve_candidate_ids(db, workspace_id, candidate_ids)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Referência de candidato não encontrada no Workspace") from exc
+
+
 @router.post("/{workspace_id}/chat", summary="Chat com o agente do workspace")
 async def workspace_chat(
     workspace_id: str,
@@ -1857,6 +1926,12 @@ async def workspace_chat(
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     _validate_workspace_conversation(ws, conversation)
     conversation_id = conversation.id
+    canonical_reference_ids = _validated_chat_reference_ids(
+        context_service,
+        db,
+        workspace_id,
+        req.candidate_ids,
+    )
 
     from app.domain.agent_contract import AgentEventType
     from app.services.maestro_agent import MaestroAgentService
@@ -1898,6 +1973,7 @@ async def workspace_chat(
         turn_id=turn_id,
         autonomous_candidate_id=req.autonomous_candidate_id,
         investigation_id=req.investigation_id,
+        referenced_candidate_ids=canonical_reference_ids,
     )
     if db.in_transaction():
         db.rollback()
@@ -2010,6 +2086,12 @@ async def workspace_chat_stream(
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     _validate_workspace_conversation(ws, conversation)
     conversation_id = conversation.id
+    canonical_reference_ids = _validated_chat_reference_ids(
+        context_service,
+        db,
+        workspace_id,
+        req.candidate_ids,
+    )
 
     try:
         lease = acquire_workspace_lease(
@@ -2048,6 +2130,7 @@ async def workspace_chat_stream(
         turn_id=turn_id,
         autonomous_candidate_id=req.autonomous_candidate_id,
         investigation_id=req.investigation_id,
+        referenced_candidate_ids=canonical_reference_ids,
     )
     if db.in_transaction():
         db.rollback()

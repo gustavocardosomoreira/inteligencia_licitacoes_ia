@@ -625,6 +625,25 @@ export const useWorkspaceStore = create((set, get) => ({
     });
   },
 
+  searchBrowserReferences: async (query) => {
+    const workspaceId = get().currentWorkspace?.id;
+    if (!workspaceId) return [];
+    const params = new URLSearchParams({
+      q: String(query || '').trim(),
+      limit: '20',
+      offset: '0',
+    });
+    const res = await fetch(
+      `${API_BASE}/workspace/${workspaceId}/browser/references?${params.toString()}`,
+    );
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({}));
+      throw new Error(detail.detail || `Erro ao pesquisar referências: ${res.status}`);
+    }
+    const data = await res.json();
+    return Array.isArray(data.results) ? data.results : [];
+  },
+
   switchBrowserView: async (view) => {
     if (!['editais', 'atas'].includes(view)) return null;
     get().cancelBrowserNavigation();

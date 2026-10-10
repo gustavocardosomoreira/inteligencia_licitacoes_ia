@@ -1025,6 +1025,100 @@ class WorkspaceBrowserCases(_ScopedCases):
             "target": target,
         }
 
+    def references(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        *,
+        q: Optional[str] = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="workspace.browser.references.read",
+            workspace_id=workspace_id,
+        )
+        if limit < 1 or limit > 100:
+            raise ValueError("limit deve estar entre 1 e 100")
+        if offset < 0:
+            raise ValueError("offset deve ser não negativo")
+        if self._service.get_workspace(db, workspace_id) is None:
+            raise ValueError(f"Workspace {workspace_id} não encontrado")
+
+        candidates = (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
+            .order_by(WorkspaceCandidate.es_rank.asc().nullslast(), WorkspaceCandidate.id.asc())
+            .all()
+        )
+        snapshots = self._procurement.read_cached_batch(
+            db,
+            [candidate.numero_controle_pncp for candidate in candidates],
+            [ResourceKind.METADATA, ResourceKind.ATA_ENTITIES],
+        )
+        editais_rows = self._editais_rows(candidates, snapshots)
+        editais_by_candidate = {row["candidate_id"]: row for row in editais_rows}
+        atas_rows = self._atas_rows(candidates, editais_by_candidate, snapshots)
+
+        needle = self._searchable(q).strip()
+        ata_only = needle == "ata"
+        if needle.startswith("ata "):
+            needle = needle[4:].strip()
+            ata_only = True
+
+        results: list[dict[str, Any]] = []
+        if not ata_only:
+            for row in editais_rows:
+                searchable = " ".join(
+                    str(row.get(key) or "")
+                    for key in ("title", "objeto", "numero_controle_pncp")
+                )
+                if needle and needle not in self._searchable(searchable):
+                    continue
+                results.append(
+                    {
+                        "candidate_id": row["candidate_id"],
+                        "title": row["title"],
+                        "numero_controle_pncp": row["numero_controle_pncp"],
+                        "reference": f'@candidate-{row["candidate_id"]}',
+                        "ata_pncp_id": None,
+                        "ata_numero": None,
+                    }
+                )
+
+        for row in atas_rows:
+            searchable = " ".join(
+                str(row.get(key) or "")
+                for key in ("numero_ata", "ata_pncp_id", "objeto")
+            )
+            if needle and needle not in self._searchable(searchable):
+                continue
+            parent = editais_by_candidate[row["candidate_id"]]
+            results.append(
+                {
+                    "candidate_id": row["candidate_id"],
+                    "title": parent["title"],
+                    "numero_controle_pncp": parent["numero_controle_pncp"],
+                    "reference": f'@candidate-{row["candidate_id"]}',
+                    "ata_pncp_id": row["ata_pncp_id"],
+                    "ata_numero": row["numero_ata"],
+                }
+            )
+
+        page = results[offset : offset + limit]
+        next_offset = offset + limit
+        if next_offset >= len(results):
+            next_offset = None
+        return {
+            "results": page,
+            "total": len(results),
+            "offset": offset,
+            "limit": limit,
+            "next_offset": next_offset,
+        }
+
 
 class ConversationCases(_ScopedCases):
     def __init__(
