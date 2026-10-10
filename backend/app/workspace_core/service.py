@@ -656,7 +656,7 @@ class WorkspaceCoreService:
                 next_rank += 1
                 db.add(row)
                 existing[identity] = row
-            else:
+            elif record.get("source_type") != "ata":
                 for field in (
                     "title",
                     "description",

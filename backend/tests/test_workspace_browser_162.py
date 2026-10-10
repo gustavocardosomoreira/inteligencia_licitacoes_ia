@@ -156,6 +156,87 @@ def test_candidate_discovery_appends_after_highest_rank_and_rediscovery_keeps_po
         assert rediscovered.description == "Objeto atualizado"
 
 
+def test_ata_rediscovery_does_not_replace_authoritative_edital_candidate_facts():
+    factory = _session_factory()
+    identity = "00394411000109-1-000015/2026"
+    with factory() as db:
+        workspace = Workspace(
+            id="ws-authoritative-edital",
+            descricao_necessidade="equipamentos",
+            criterios_json="{}",
+        )
+        candidate = WorkspaceCandidate(
+            workspace_id=workspace.id,
+            numero_controle_pncp=identity,
+            title="Pregão Eletrônico 15/2026",
+            description="Aquisição de notebooks",
+            valor_estimado=250000.0,
+            valor_homologado=240000.0,
+            sigiloso=True,
+            orgao_nome="Órgão da contratação",
+            uf="RJ",
+            data_publicacao="2026-09-01",
+            tipo_documento="edital",
+            tem_resultado=True,
+            situacao="divulgada",
+            es_rank=1,
+        )
+        db.add_all([workspace, candidate])
+        db.flush()
+        db.add(
+            CandidateDiscoveryOccurrence(
+                workspace_id=workspace.id,
+                candidate_id=candidate.id,
+                source_type="edital",
+                source_entity_id=identity,
+                query_text="equipamentos",
+                source_rank=1,
+                criteria_json='{"document_type":"edital"}',
+                payload_json="{}",
+            )
+        )
+        db.commit()
+
+        cases = _lifecycle_cases()
+        cases.upsert_candidate_discoveries(
+            db,
+            ExecutionContext.http(workspace_id=workspace.id),
+            workspace.id,
+            [
+                {
+                    "numero_controle_pncp": identity,
+                    "source_type": "ata",
+                    "source_entity_id": f"{identity}-000001",
+                    "title": f"Contratação {identity}",
+                    "description": None,
+                    "valor_estimado": None,
+                    "valor_homologado": None,
+                    "sigiloso": False,
+                    "orgao_nome": None,
+                    "uf": None,
+                    "data_publicacao": None,
+                    "tipo_documento": "edital",
+                    "permite_adesao": None,
+                    "data_encerramento_proposta": None,
+                    "tem_resultado": False,
+                    "situacao": None,
+                }
+            ],
+        )
+
+        rediscovered = db.get(WorkspaceCandidate, candidate.id)
+        assert rediscovered.title == "Pregão Eletrônico 15/2026"
+        assert rediscovered.description == "Aquisição de notebooks"
+        assert rediscovered.valor_estimado == 250000.0
+        assert rediscovered.valor_homologado == 240000.0
+        assert rediscovered.sigiloso is True
+        assert rediscovered.orgao_nome == "Órgão da contratação"
+        assert rediscovered.uf == "RJ"
+        assert rediscovered.data_publicacao == "2026-09-01"
+        assert rediscovered.tem_resultado is True
+        assert rediscovered.situacao == "divulgada"
+
+
 def test_ata_only_workspace_creation_exposes_parent_and_ata_before_any_hydration():
     factory = _session_factory()
     transport = _NoNetworkTransport()
