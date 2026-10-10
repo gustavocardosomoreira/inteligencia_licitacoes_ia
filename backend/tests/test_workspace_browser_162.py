@@ -237,6 +237,50 @@ def test_ata_rediscovery_does_not_replace_authoritative_edital_candidate_facts()
         assert rediscovered.situacao == "divulgada"
 
 
+def test_new_ata_only_candidate_wakes_hydration_even_without_result_flag():
+    factory = _session_factory()
+    wakes = []
+    decisions = CandidateDecisionService()
+    core = WorkspaceCoreService(
+        decision_service=decisions,
+        candidate_commit_notifier=wakes.append,
+    )
+    cases = WorkspaceLifecycleCases(
+        core,
+        PermitAllAuthorizationPolicy(),
+        ReferentialRevisionService(decisions),
+    )
+    identity = "00394411000109-1-000016/2026"
+
+    with factory() as db:
+        db.add(
+            Workspace(
+                id="ws-ata-wake",
+                descricao_necessidade="equipamentos",
+                criterios_json="{}",
+            )
+        )
+        db.commit()
+
+        result = cases.upsert_candidate_discoveries(
+            db,
+            ExecutionContext.http(workspace_id="ws-ata-wake"),
+            "ws-ata-wake",
+            [
+                {
+                    "numero_controle_pncp": identity,
+                    "source_type": "ata",
+                    "source_entity_id": f"{identity}-000001",
+                    "title": f"Contratação {identity}",
+                    "tem_resultado": False,
+                }
+            ],
+        )
+
+    assert result[0]["new_candidate"] is True
+    assert wakes == ["ws-ata-wake"]
+
+
 def test_ata_only_workspace_creation_exposes_parent_and_ata_before_any_hydration():
     factory = _session_factory()
     transport = _NoNetworkTransport()

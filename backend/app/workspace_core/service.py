@@ -682,10 +682,7 @@ class WorkspaceCoreService:
             db.refresh(row)
         if (
             self._candidate_commit_notifier is not None
-            and any(
-                item["new_candidate"] and bool(item["row"].tem_resultado)
-                for item in projections
-            )
+            and any(item["new_candidate"] for item in projections)
         ):
             self._candidate_commit_notifier(workspace_id)
 
