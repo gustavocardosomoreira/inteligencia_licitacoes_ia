@@ -1,10 +1,10 @@
 ## Status — plano de implementação
 
-**Atualizado em 2026-10-10. Funcionalidade/UX aprovada; desenho de implementação especificado; implementação real não iniciada.**
+**Atualizado em 2026-10-10. Funcionalidade/UX aprovada; execução iniciada em branch dedicada; entregas e revisão cumulativa pendentes.**
 
 Esta issue agora contém o contrato funcional e o plano de engenharia derivados da leitura da base `e977ee4` (#161). Os requisitos funcionais abaixo permanecem vinculantes. A seção de implementação define módulos, contratos HTTP, persistência, prioridade, navegação, arquivos, contexto e testes.
 
-Pronta para execução em branch dedicada que inclua a #161. Não trabalhar sobre o worktree sujo do protótipo; não interpretar esta atualização como merge, deploy ou início da implementação. Implementar em quatro entregas verificáveis na mesma issue, depois revisão cumulativa Spec/Standards.
+Execução autorizada na branch codex/workspace-browser-162, que inclui #161 (e977ee4) e a referência aprovada 34804be (origem c0135d4). Preservar o worktree do protótipo. Implementar quatro entregas com TDD e um commit por etapa, depois revisão cumulativa Spec/Standards; merge/push/deploy não fazem parte desta autorização. Reconciliar o scheduler já entregue por #170/#171 antes da Etapa 2.
 
 Spec local correspondente: `docs/architecture/workspace_browser_editais_atas_spec.md`. O plano completo está também inline nesta issue para não depender de arquivo ainda não publicado em branch remota.
 
@@ -166,13 +166,33 @@ Referências: #161, #127, ADR-011, ADR-014, ADR-016, `CONTEXT.md`, `docs/roadmap
 
 ## Plano de implementação
 
-`status`: SPECIFIED — plano de implementação; código de produção não iniciado
+`status`: IMPLEMENTING — execução autorizada e iniciada; entregas e revisão cumulativa pendentes
 
 `data`: 2026-10-10
 
 `tracker`: #162; contrato funcional e protótipo aprovados no HUB de UX
 
 `base_inspecionada`: e977ee4, branch codex/pncp-metadata-stage1 (#161)
+
+`base_de_execução`: codex/workspace-browser-162 inclui #161 e a referência de UX 34804be. Antes de alterar hidratação na Etapa 2, integrar/reconciliar o scheduler entregue em ecbb11d (#170) e efd0a07 (#171), preservando as duas linhas de trabalho.
+
+### Distribuição de escopo — DECIDIDO em 2026-10-10
+
+Esta distribuição registra o plano; não marca entregas futuras como concluídas.
+
+| Issue | Entrega existente ou planejada | Escopo que continua próprio |
+| --- | --- | --- |
+| #161 — fechada | Implementação em e977ee4: identidade canônica, proveniência, quotas/paginação independentes por fonte e integração de recursos relacionados ao Dossier. | Não reabrir a implementação concluída para incorporar a nova UX. Limites de validação permanecem registrados no encerramento. |
+| #162 — em execução | Ordem/persistência robusta, browser local Editais/Atas, busca textual na população inteira, contagens/paginação/localização, arquivos específicos da ata, navegação/preparo e alias @ata. | Entregar e revisar os quatro estágios antes de declarar conclusão. |
+| #134 — aberta | Consome o browser/busca/contagens planejados na #162 e a aquisição entregue na #161. | Facetas específicas, combinações, chips/resumo e restauração dos filtros; integração da seleção de fontes na criação quando aplicável. |
+| #107 — aberta | Consome estados e valores preservados pela #161 e a apresentação contextual planejada na #162. | Conferir o problema original zero versus ausência e as superfícies não cobertas; fechamento só após cobertura comprovada. |
+| #141 — aberta | Referências explícitas reconhecíveis e alias @ata passam pelo contrato planejado da #162. | Cobertura integral de seletor/composer/histórico, múltiplas referências, remoção, teclado/toque e isolamento. Seleção do card não cria foco persistente. |
+| #130 — aberta | Reutiliza aquisição inicial #161 e navegação da população já persistida #162. | Expansão remota além do orçamento inicial, gatilhos, cursores, custos e cobertura. Paginação local não a conclui. |
+| #169 / #170 / #171 — fechadas | Coordenador wake–drain–idle e prioridade foreground já entregues; #169 é pai de #170/#171. | A #162 integra/reutiliza esses contratos; não reconstrói o scheduler anterior. |
+| #168 — planning | Companion frontend do backend já entregue em #169–#171. | Cold start, política geral de requests/retries/SSE e inventário de tráfego passivo; não são absorvidos integralmente pela #162. |
+| #127 — fechada; mapa #98 | Dossier existente continua sendo a montagem focal única. | #162 adiciona a leitura scoped/paginada de arquivos da ata no módulo existente; não cria Dossier por ata nem implementa Benchmarking. |
+
+Ao concluir #162, atualizar os critérios efetivamente atendidos das issues relacionadas com commits e validações, retirar tarefas duplicadas e preservar o escopo residual. Uma previsão de cobertura não basta para fechar outra issue.
 
 ### Objetivo e contrato de produto
 
@@ -197,8 +217,10 @@ preferências de aparência. A infraestrutura de leitura de Benchmarking fica se
    resumo atual de ata não conserva todos os sete campos de apresentação.
 3. A listagem de candidatos faz hidratação foreground para cada linha da página.
    O navegador novo não pode repetir essa operação a cada troca de visão/poll.
-4. O scheduler já seleciona candidatos também sem resultado e respeita pacing.
-   A escolha aleatória 70/15/15 não é garantia de aquecer primeiro o dado-base.
+4. A inspeção de e977ee4 encontrou o scheduler anterior, com seleção aleatória 70/15/15.
+   Essa descrição é histórica: #169/#170/#171 já entregaram wake–drain–idle,
+   seleção determinística e prioridade foreground em outra branch. A execução deve
+   incorporar/reconciliar essa base, não reconstruir a política anterior.
 5. ProcurementAcquisition coalesce chamadas por contratação/recurso/execution_class.
    Background e foreground podem, portanto, duplicar a aquisição do mesmo recurso.
 6. Candidate Dossier já agrega metadados, itens e arquivos com identidade composta.
@@ -213,7 +235,9 @@ preferências de aparência. A infraestrutura de leitura de Benchmarking fica se
    candidate_id canônico.
 
 Esta leitura não valida PNCP ao vivo, PostgreSQL ou a implementação futura.
-O código da #161 deve ser incluído na base de trabalho antes de executar este plano.
+O código da #161 está incluído no worktree dedicado. A integração dos commits de
+#170/#171 é pré-requisito interno da Etapa 2; o fechamento dessas issues não prova
+que seus commits já estejam presentes em todo checkout ou deployment.
 
 ### Histórias verificáveis
 
@@ -353,9 +377,10 @@ Prioridade máxima usa o caminho foreground já aprovado pelas ADR-003/014: bypa
 do pacing de prefetch, com os mesmos limites de transporte, timeout e cooldown PNCP.
 Não adicionar broker, Redis, fila durável ou operação/polling de jobs para este caso.
 
-No scheduler existente, aquecer METADATA de candidatos cujo dado-base falta antes
-de gastar essa visita em famílias complementares. Depois manter a política de
-background existente. Candidatos de origem Atas e sem tem_resultado continuam
+No coordenador entregue por #170/#171, aquecer METADATA de candidatos cujo dado-base
+falta antes de gastar essa visita em famílias complementares. Preservar wake–drain–idle,
+admissão foreground, deferimento por sessão e seleção determinística; não reintroduzir
+o daemon periódico nem outra infraestrutura de prioridade. Candidatos de origem Atas e sem tem_resultado continuam
 elegíveis. O scheduler não baixa bytes nem processa arquivos/LLM.
 
 Para METADATA, unificar single-flight pela identidade remota da contratação e recurso,
@@ -422,11 +447,15 @@ Busca instantânea passa q para a leitura local paginada; não pesquisa somente 
 Reutilizar paginação de 50 e eventos Maestro já existentes, adicionando a mesma resolução
 de página para os eventos de revelar/rolar candidato fora da página.
 
-Atualização progressiva reaproveita polling frontend: enquanto o Workspace está visível,
-atualizar página/contagens a cada 10s e depois das ações, sem fetch de detalhe por card.
-Verificar estados, não apenas valor_estimado nulo: valores podem ser legitimamente nulos
-ou sigilosos. Pausar quando oculto e ignorar resposta de Workspace/visão anterior.
-Esse poll só lê browser; não exige SSE novo ou outra fila de frontend.
+Atualização progressiva faz leituras locais de página/contagens depois das ações e,
+quando necessário, em intervalo de até 10s somente enquanto houver hidratação ativa
+(draining) e o Workspace estiver visível. Consumir a projeção pública do coordenador
+existente na resposta/contrato já disponível, sem nova aquisição ou wake causado por
+leitura. Encerrar a atualização automática em idle_complete/idle_deferred, pausar
+quando oculto e ignorar respostas de Workspace/visão anterior. Não manter polling
+permanente apenas porque um valor é nulo ou sigiloso, nem criar heartbeat de status
+que acorde o backend. A política geral de cold start/retries/SSE e demais polls do
+aplicativo permanece na #168; esta regra limita os requests novos da #162.
 
 O state técnico deve ser renderizado junto da unidade afetada, sem uma página de fila.
 Troca manual de Editais/Atas não chama prepare-base nem busca remota.
@@ -471,8 +500,9 @@ não substituir por endpoints do manual nesta issue.
 
 ### Sequência executável na mesma issue/branch
 
-0. Preparação: iniciar branch de implementação dedicada com e977ee4 incluído;
-   preservar o worktree sujo do protótipo e não mergear main por esta etapa.
+0. Preparação: usar a branch dedicada com e977ee4 e referência de UX incluídos;
+   preservar o worktree sujo do protótipo. Reconciliar/incluir ecbb11d/efd0a07 antes
+   da Etapa 2. Não mergear main por esta etapa.
 1. Entrega vertical: Editais/Atas com leitura local, campos, ordem/deduplicação,
    contagens e paginação. Demonstrar pais vindos só de Atas antes de clique.
 2. Entrega vertical: vínculo e preparo do dado-base, background aquecido e foreground
@@ -516,6 +546,8 @@ Frontend:
 - Navegação mantém Atas até ready + página de destino, inclusive falha de página,
   resposta atrasada, duplo clique, mudança de Workspace e filtro ocultando alvo.
 - Atualização preserva ordem/scroll; não faz request de Dossier para cada card.
+- Atualização automática do browser para em idle_complete/idle_deferred e quando
+  oculto; a leitura não acorda o coordenador nem reacende um ciclo de polling.
 - Alias da ata fora da página envia um candidate_id canônico; explorar card não envia foco.
 - Identificação/valores nullable, sete linhas, órgão/local rotulados, PNCP, todos os
   arquivos paginados e acessibilidade funcionam nas duas aparências e capacidades.

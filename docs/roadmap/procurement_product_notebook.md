@@ -1,5 +1,21 @@
 # Caderno de produto e prática de licitações
 
+**DECIDIDO (2026-10-10 — divisão de entregas entre issues)** — #161 está fechada
+com implementação e977ee4; seu encerramento registra limites de validação. #162 está
+em execução autorizada e absorve apenas os contratos planejados de browser local,
+busca textual/paginação/contagens, apresentação de estados e referências @ata.
+#134 conserva facetas e composição de filtros; #107 conserva verificação de zero
+versus ausência e superfícies residuais; #141 passa a @ explícito, sem foco automático
+pelo card nem botões adicionais, e conserva cobertura residual de composer/histórico.
+#130 conserva expansão remota além do orçamento inicial. Cobertura prevista não fecha
+outras issues: após #162, marcar somente o que os commits/testes efetivamente entregarem.
+#169 é pai de #170/#171, já fechadas (ecbb11d/efd0a07): reconciliar essa linha antes
+da Etapa 2 da #162, reutilizando wake–drain–idle e prioridade foreground. Cold start,
+SSE e política geral de tráfego passivo continuam na #168. #127 permanece fechado
+no mapa textual #98; arquivos da ata usam seu Dossier existente. Os registros antigos
+de #162 não iniciada/needs-triage são supersedidos por este checkpoint e pela spec
+workspace_browser_editais_atas_spec.md; não comprovam integração ou deploy.
+
 `tipo`: memória de trabalho durável / second brain do projeto
 
 `atualizado_em`: `2026-10-09`
