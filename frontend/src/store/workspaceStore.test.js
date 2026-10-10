@@ -380,6 +380,20 @@ describe('durable workspace conversation lifecycle', () => {
       })
       .mockResolvedValueOnce({
         ok: true,
+        json: async () => ({
+          view: 'editais',
+          rows: [],
+          total: 0,
+          total_candidates: 0,
+          total_atas: 0,
+          offset: 0,
+          limit: 50,
+          next_offset: null,
+          target: null,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
         json: async () => ([]),
       })
       .mockResolvedValueOnce({
@@ -401,7 +415,7 @@ describe('durable workspace conversation lifecycle', () => {
     expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-1');
     expect(fetch).toHaveBeenNthCalledWith(2, '/api/workspace/workspace-1/conversations');
     expect(fetch.mock.calls[2][0]).toBe(
-      '/api/workspace/workspace-1/candidates?limit=50&offset=0',
+      '/api/workspace/workspace-1/browser?view=editais&limit=50&offset=0',
     );
     expect(useWorkspaceStore.getState().candidatePageOffset).toBe(0);
   });

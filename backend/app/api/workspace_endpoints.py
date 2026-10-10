@@ -117,6 +117,8 @@ class WorkspaceBrowserAtaRow(BaseModel):
     parent_summary: WorkspaceBrowserEditalRow
     resource_state: str
     metadata_source: str
+    pncp_url: Optional[str] = None
+    source_url: Optional[str] = None
     position: int
 
 
@@ -164,6 +166,19 @@ class CandidatePrepareBaseResponse(BaseModel):
     base_state: str
     candidate_summary: CandidateBaseSummary
     error: Optional[CandidateBaseError] = None
+
+
+class CandidateAtaFilesResponse(BaseModel):
+    candidate_id: int
+    ata_pncp_id: str
+    files: List[Dict[str, Any]]
+    state: str
+    freshness: Optional[Dict[str, Any]] = None
+    total_count: int
+    included_count: int
+    omitted_count: int
+    next_cursor: Optional[str] = None
+    errors: Dict[str, str] = Field(default_factory=dict)
 
 
 class FinishInvestigationRequest(BaseModel):
@@ -519,6 +534,39 @@ def prepare_candidate_base(
     except AuthorizationDenied as exc:
         _raise_case_error(exc)
     except CandidateNavigationNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        _raise_case_error(exc)
+
+
+@router.get(
+    "/{workspace_id}/candidate/{candidate_id}/ata-files",
+    response_model=CandidateAtaFilesResponse,
+    summary="Listar arquivos paginados de uma ata vinculada ao candidato",
+)
+def get_candidate_ata_files(
+    workspace_id: str,
+    candidate_id: int,
+    ata_pncp_id: str = Query(..., min_length=1),
+    limit: int = Query(default=50, ge=1, le=100),
+    cursor: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    dossier_cases: CandidateDossierCases = Depends(get_candidate_dossier_cases),
+):
+    try:
+        return dossier_cases.ata_files_page(
+            db,
+            context,
+            workspace_id,
+            candidate_id,
+            ata_pncp_id=ata_pncp_id,
+            limit=limit,
+            cursor=cursor,
+        )
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    except CandidateDossierNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         _raise_case_error(exc)

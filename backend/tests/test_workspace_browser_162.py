@@ -449,6 +449,7 @@ def test_browser_cases_are_local_deduplicate_atas_and_locate_targets_across_popu
                     "unidadeOrgao": {"municipioNome": "Niterói", "ufSigla": "RJ"},
                     "permiteAdesao": True,
                     "objetoContratacao": "Objeto atualizado no cache",
+                    "link_sistema_origem": "https://origem.example/ata/1",
                 },
                 {
                     "numeroControlePNCPAta": f"{edital_parent.numero_controle_pncp}-000003",
@@ -519,6 +520,8 @@ def test_browser_cases_are_local_deduplicate_atas_and_locate_targets_across_popu
         assert first["objeto"] == "Objeto atualizado no cache"
         assert first["permite_adesao"] is True
         assert first["data_atualizacao"] == "2026-03-03"
+        assert first["pncp_url"] == "https://pncp.gov.br/atas/00394411000109/2026/1/1"
+        assert first["source_url"] == "https://origem.example/ata/1"
         fallback = atas["rows"][2]
         assert fallback["objeto"] == "Segunda ata descoberta"
         assert fallback["resource_state"] == "failed"

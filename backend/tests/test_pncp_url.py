@@ -1,4 +1,5 @@
 from app.integrations.pncp import (
+    build_pncp_ata_url,
     build_pncp_edital_url,
     canonicalizar_numero_controle_compra,
     parse_numero_controle_ata_pncp,
@@ -45,3 +46,10 @@ def test_build_pncp_edital_url():
     assert url2 == "https://pncp.gov.br/app/editais/04629697000115/2025/125"
 
     assert build_pncp_edital_url(None) is None
+
+
+def test_build_pncp_ata_url_uses_current_portal_route():
+    assert build_pncp_ata_url("00394411000109-1-000042/2026-000017") == (
+        "https://pncp.gov.br/atas/00394411000109/2026/42/17"
+    )
+    assert build_pncp_ata_url("00394411000109-1-000042/2026") is None

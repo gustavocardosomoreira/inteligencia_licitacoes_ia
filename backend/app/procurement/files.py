@@ -251,6 +251,38 @@ class ProcurementFileService:
             legacy_sources=frozenset(source.name for source in legacy_files),
         )
 
+    def list_entity_files(
+        self,
+        db: Session,
+        numero_controle_pncp: str,
+        *,
+        source: PNCPFileSource,
+        entity_id: str,
+        execution_class: ExecutionClass = ExecutionClass.FOREGROUND,
+    ) -> FileAcquisitionResult:
+        """Acquire one related entity's file metadata without hydrating siblings."""
+        if source == PNCPFileSource.compra:
+            raise ValueError("list_entity_files requires ata or contrato source")
+        entity_id = str(entity_id or "").strip()
+        if not entity_id:
+            raise ValueError("entity_id is required")
+
+        ref = ResourceRef(_SOURCE_KIND[source], entity_id=entity_id)
+        hydration = self._acquisition.hydrate(
+            db,
+            numero_controle_pncp,
+            [ref],
+            execution_class=execution_class,
+        )
+        result = hydration.resources.get(ref.key)
+        normalized: list[dict[str, Any]] = []
+        if result and result.usable and isinstance(result.data, list):
+            normalized = self._normalize_files(result.data, source, entity_id)
+        return FileAcquisitionResult(
+            files=self._deduplicate_and_assign_ids(normalized),
+            resources=hydration.resources,
+        )
+
     @staticmethod
     def resolve_file(files: list[dict[str, Any]], raw_id: str | int) -> Optional[dict[str, Any]]:
         raw = str(raw_id)

@@ -3,6 +3,79 @@ import { PNCPQueueEngine } from '../services/pncpQueueEngine';
 import { API_BASE } from '../config/api';
 
 const ACTIVE_CONVERSATION_STORAGE_PREFIX = 'maestro_active_conversation:';
+const WORKSPACE_BROWSER_APPEARANCE_KEY = 'workspace_browser_appearance';
+const WORKSPACE_DETAIL_PLACEMENT_KEY = 'workspace_detail_placement';
+
+let browserNavigationController = null;
+
+function readPreference(key, allowed, fallback) {
+  if (typeof window === 'undefined' || !window.localStorage) return fallback;
+  try {
+    const value = window.localStorage.getItem(key);
+    return allowed.includes(value) ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function persistPreference(key, value) {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Presentation preferences are best-effort local UI state.
+  }
+}
+
+function browserUrl(workspaceId, {
+  view = 'editais',
+  query = '',
+  offset = 0,
+  limit = 50,
+  targetCandidateId = null,
+  targetAtaPncpId = null,
+} = {}) {
+  const params = new URLSearchParams({
+    view,
+    limit: String(limit),
+    offset: String(Math.max(0, Number(offset) || 0)),
+  });
+  if (String(query || '').trim()) params.set('q', String(query).trim());
+  if (targetCandidateId !== null && targetCandidateId !== undefined) {
+    params.set('target_candidate_id', String(targetCandidateId));
+  }
+  if (targetAtaPncpId) params.set('target_ata_pncp_id', String(targetAtaPncpId));
+  return `${API_BASE}/workspace/${workspaceId}/browser?${params.toString()}`;
+}
+
+async function requestBrowserPage(workspaceId, options, signal) {
+  const res = await fetch(browserUrl(workspaceId, options), { signal });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    throw new Error(detail.detail || `Erro ao carregar navegador: ${res.status}`);
+  }
+  return res.json();
+}
+
+function editalRowsAsCandidates(rows, currentCandidates = []) {
+  const currentById = new Map(currentCandidates.map((candidate) => [String(candidate.id), candidate]));
+  return (rows || []).map((row) => ({
+    ...(currentById.get(String(row.candidate_id)) || {}),
+    id: row.candidate_id,
+    numero_controle_pncp: row.numero_controle_pncp,
+    title: row.title,
+    description: row.objeto,
+    orgao_nome: row.orgao_nome,
+    local: row.local,
+    modalidade_nome: row.modalidade,
+    valor_estimado: row.valor_estimado,
+    valor_homologado: row.valor_homologado,
+    data_publicacao: row.data_atualizacao,
+    pncp_url: row.pncp_url,
+    base_state: row.base_state,
+    browser_position: row.position,
+  }));
+}
 
 function activeConversationStorageKey(workspaceId) {
   return `${ACTIVE_CONVERSATION_STORAGE_PREFIX}${workspaceId}`;
@@ -82,6 +155,22 @@ export const useWorkspaceStore = create((set, get) => ({
   candidates: [],
   candidatePageOffset: 0,
   candidatePageSize: 50,
+  browserView: 'editais',
+  browserRows: [],
+  browserQuery: '',
+  browserOffset: 0,
+  browserPageSize: 50,
+  browserTotals: { editais: 0, atas: 0, filtered: 0 },
+  browserRevealLens: null,
+  browserScrollTarget: null,
+  browserScrollPositions: { editais: 0, atas: 0 },
+  browserNavigationRequestId: 0,
+  pendingNavigation: null,
+  isLoadingBrowser: false,
+  hydrationLifecycle: null,
+  ataFilesByKey: {},
+  expandedAtaPncpId: null,
+  isFetchingAtaFiles: false,
   candidateDecisionStates: {},
   selectedCandidateDetail: null,
   isPreviewOpen: false,
@@ -148,15 +237,32 @@ export const useWorkspaceStore = create((set, get) => ({
   setActiveTab: (tab) => {
     if (tab === 'home') {
       get().pncpQueueEngine.reset();
+      get().cancelBrowserNavigation();
     }
     set({ activeTab: tab });
   },
   closeWorkspace: () => {
     get().pncpQueueEngine.reset();
+    if (browserNavigationController) {
+      browserNavigationController.abort();
+      browserNavigationController = null;
+    }
     set({
       currentWorkspace: null,
       candidates: [],
       candidatePageOffset: 0,
+      browserView: 'editais',
+      browserRows: [],
+      browserQuery: '',
+      browserOffset: 0,
+      browserTotals: { editais: 0, atas: 0, filtered: 0 },
+      browserRevealLens: null,
+      browserScrollTarget: null,
+      browserScrollPositions: { editais: 0, atas: 0 },
+      pendingNavigation: null,
+      hydrationLifecycle: null,
+      ataFilesByKey: {},
+      expandedAtaPncpId: null,
       candidateDecisionStates: {},
       activeTab: 'home',
       selectedCandidateDetail: null,
@@ -336,6 +442,7 @@ export const useWorkspaceStore = create((set, get) => ({
   },
 
   createWorkspace: async (descricaoNecessidade, criterios, maxResults = 200, tipoBusca = 'editais') => {
+    get().cancelBrowserNavigation();
     set({ isLoadingWorkspace: true, error: null });
     try {
       const res = await fetch(`${API_BASE}/workspace`, {
@@ -358,6 +465,13 @@ export const useWorkspaceStore = create((set, get) => ({
         currentWorkspace: ws,
         candidates: [],
         candidatePageOffset: 0,
+        browserView: 'editais',
+        browserRows: [],
+        browserQuery: '',
+        browserOffset: 0,
+        browserRevealLens: null,
+        pendingNavigation: null,
+        hydrationLifecycle: null,
         candidateDecisionStates: {},
         isLoadingWorkspace: false,
         activeTab: 'workspace',
@@ -366,7 +480,8 @@ export const useWorkspaceStore = create((set, get) => ({
         conversationsLoadedForWorkspace: null,
       });
       await get().loadConversations(ws.id);
-      await get().loadCandidates(ws.id, 0);
+      await get().loadBrowserPage(ws.id, { view: 'editais', offset: 0, query: '' });
+      await get().loadCandidateDecisionStates(ws.id);
       get().fetchWorkspacesHistory();
       return ws;
     } catch (err) {
@@ -376,6 +491,7 @@ export const useWorkspaceStore = create((set, get) => ({
   },
 
   loadWorkspace: async (workspaceId) => {
+    get().cancelBrowserNavigation();
     set({ isLoadingWorkspace: true, error: null });
     try {
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}`);
@@ -385,6 +501,13 @@ export const useWorkspaceStore = create((set, get) => ({
         currentWorkspace: ws,
         candidates: [],
         candidatePageOffset: 0,
+        browserView: 'editais',
+        browserRows: [],
+        browserQuery: '',
+        browserOffset: 0,
+        browserRevealLens: null,
+        pendingNavigation: null,
+        hydrationLifecycle: null,
         candidateDecisionStates: {},
         isLoadingWorkspace: false,
         activeTab: 'workspace',
@@ -393,7 +516,8 @@ export const useWorkspaceStore = create((set, get) => ({
         conversationsLoadedForWorkspace: null,
       });
       await get().loadConversations(workspaceId);
-      await get().loadCandidates(workspaceId, 0);
+      await get().loadBrowserPage(workspaceId, { view: 'editais', offset: 0, query: '' });
+      await get().loadCandidateDecisionStates(workspaceId);
     } catch (err) {
       set({ error: err.message, isLoadingWorkspace: false });
     }
@@ -417,6 +541,367 @@ export const useWorkspaceStore = create((set, get) => ({
       }
     } catch (err) {
       console.error("Error silently reloading candidates:", err);
+    }
+  },
+
+  loadBrowserPage: async (workspaceId = get().currentWorkspace?.id, options = {}) => {
+    if (!workspaceId) return null;
+    const state = get();
+    const view = options.view || state.browserView || 'editais';
+    const query = options.query !== undefined
+      ? options.query
+      : (state.browserRevealLens ? '' : state.browserQuery);
+    const offset = options.offset !== undefined ? options.offset : state.browserOffset;
+    const limit = options.limit || state.browserPageSize || 50;
+    if (options.loading !== false) set({ isLoadingBrowser: true });
+    try {
+      const data = await requestBrowserPage(workspaceId, {
+        view,
+        query,
+        offset,
+        limit,
+        targetCandidateId: options.targetCandidateId,
+        targetAtaPncpId: options.targetAtaPncpId,
+      }, options.signal);
+      if (options.apply === false) return data;
+      set((current) => ({
+        browserView: view,
+        browserRows: Array.isArray(data.rows) ? data.rows : [],
+        browserOffset: Number(data.offset) || 0,
+        candidatePageOffset: view === 'editais' ? (Number(data.offset) || 0) : current.candidatePageOffset,
+        browserTotals: {
+          editais: Number(data.total_candidates) || 0,
+          atas: Number(data.total_atas) || 0,
+          filtered: Number(data.total) || 0,
+        },
+        candidates: view === 'editais'
+          ? editalRowsAsCandidates(data.rows, current.candidates)
+          : current.candidates,
+        isLoadingBrowser: false,
+      }));
+      return data;
+    } catch (err) {
+      if (err?.name === 'AbortError') return null;
+      if (options.apply !== false) {
+        set({ isLoadingBrowser: false, error: err.message });
+      }
+      if (options.suppressError) return null;
+      throw err;
+    }
+  },
+
+  cancelBrowserNavigation: () => {
+    if (browserNavigationController) {
+      browserNavigationController.abort();
+      browserNavigationController = null;
+    }
+    set((state) => ({
+      browserNavigationRequestId: state.browserNavigationRequestId + 1,
+      pendingNavigation: null,
+    }));
+  },
+
+  setBrowserScrollPosition: (view, scrollTop) => set((state) => ({
+    browserScrollPositions: {
+      ...state.browserScrollPositions,
+      [view]: Math.max(0, Number(scrollTop) || 0),
+    },
+  })),
+
+  consumeBrowserScrollTarget: () => {
+    const target = get().browserScrollTarget;
+    if (target !== null && target !== undefined) set({ browserScrollTarget: null });
+    return target;
+  },
+
+  searchBrowser: async (query) => {
+    get().cancelBrowserNavigation();
+    const normalized = String(query || '');
+    set({ browserQuery: normalized, browserRevealLens: null, browserOffset: 0 });
+    return get().loadBrowserPage(get().currentWorkspace?.id, {
+      view: get().browserView,
+      query: normalized,
+      offset: 0,
+    });
+  },
+
+  switchBrowserView: async (view) => {
+    if (!['editais', 'atas'].includes(view)) return null;
+    get().cancelBrowserNavigation();
+    set({ browserView: view, browserRevealLens: null, browserOffset: 0 });
+    return get().loadBrowserPage(get().currentWorkspace?.id, {
+      view,
+      query: get().browserQuery,
+      offset: 0,
+    });
+  },
+
+  navigateToParent: async (candidateId) => {
+    const workspaceId = get().currentWorkspace?.id;
+    if (!workspaceId || candidateId === null || candidateId === undefined) return false;
+    if (browserNavigationController) browserNavigationController.abort();
+    const controller = new AbortController();
+    browserNavigationController = controller;
+    const requestId = get().browserNavigationRequestId + 1;
+    const sourceRow = get().browserRows.find((row) => (
+      row?.kind === 'ata' && String(row.candidate_id) === String(candidateId)
+    ));
+    let baseState = sourceRow?.parent_summary?.base_state || 'not_available';
+    set({
+      browserNavigationRequestId: requestId,
+      pendingNavigation: {
+        candidateId,
+        ataPncpId: sourceRow?.ata_pncp_id || null,
+        status: 'preparing',
+        reason: null,
+        retryable: false,
+      },
+    });
+
+    try {
+      if (!['fresh', 'stale'].includes(baseState)) {
+        const prepareResponse = await fetch(
+          `${API_BASE}/workspace/${workspaceId}/candidate/${candidateId}/prepare-base`,
+          { method: 'POST', signal: controller.signal },
+        );
+        if (!prepareResponse.ok) {
+          const detail = await prepareResponse.json().catch(() => ({}));
+          throw new Error(detail.detail || `prepare_base_${prepareResponse.status}`);
+        }
+        const prepared = await prepareResponse.json();
+        if (get().browserNavigationRequestId !== requestId || controller.signal.aborted) return false;
+        baseState = prepared.base_state;
+        if (!prepared.ready) {
+          set({
+            pendingNavigation: {
+              candidateId,
+              ataPncpId: sourceRow?.ata_pncp_id || null,
+              status: 'failed',
+              reason: prepared.error?.reason || 'metadata_unavailable',
+              retryable: Boolean(prepared.error?.retryable),
+            },
+          });
+          return false;
+        }
+      }
+
+      const query = get().browserQuery;
+      let destination = await requestBrowserPage(workspaceId, {
+        view: 'editais',
+        query,
+        limit: get().browserPageSize,
+        offset: 0,
+        targetCandidateId: candidateId,
+      }, controller.signal);
+      if (get().browserNavigationRequestId !== requestId || controller.signal.aborted) return false;
+      let revealLens = null;
+      if (destination.target?.hidden_by_filter) {
+        destination = await requestBrowserPage(workspaceId, {
+          view: 'editais',
+          query: '',
+          limit: get().browserPageSize,
+          offset: 0,
+          targetCandidateId: candidateId,
+        }, controller.signal);
+        revealLens = { query, candidateId };
+      }
+      if (get().browserNavigationRequestId !== requestId || controller.signal.aborted) return false;
+      if (destination.target && destination.target.found === false) {
+        throw new Error('contratacao_nao_encontrada_no_workspace');
+      }
+
+      set((current) => ({
+        browserView: 'editais',
+        browserRows: Array.isArray(destination.rows) ? destination.rows : [],
+        browserOffset: Number(destination.offset) || 0,
+        candidatePageOffset: Number(destination.offset) || 0,
+        browserTotals: {
+          editais: Number(destination.total_candidates) || 0,
+          atas: Number(destination.total_atas) || 0,
+          filtered: Number(destination.total) || 0,
+        },
+        browserRevealLens: revealLens,
+        candidates: editalRowsAsCandidates(destination.rows, current.candidates),
+        expandedCandidateId: candidateId,
+        browserScrollTarget: candidateId,
+        pendingNavigation: null,
+        isLoadingBrowser: false,
+      }));
+      browserNavigationController = null;
+      return true;
+    } catch (err) {
+      if (err?.name === 'AbortError' || get().browserNavigationRequestId !== requestId) return false;
+      set({
+        pendingNavigation: {
+          candidateId,
+          ataPncpId: sourceRow?.ata_pncp_id || null,
+          status: 'failed',
+          reason: err.message || 'navigation_failed',
+          retryable: true,
+        },
+      });
+      browserNavigationController = null;
+      return false;
+    }
+  },
+
+  retryParentNavigation: () => {
+    const candidateId = get().pendingNavigation?.candidateId;
+    return candidateId === null || candidateId === undefined
+      ? Promise.resolve(false)
+      : get().navigateToParent(candidateId);
+  },
+
+  revealCandidate: async (candidateId) => {
+    const workspaceId = get().currentWorkspace?.id;
+    if (!workspaceId || candidateId === null || candidateId === undefined) return false;
+    if (browserNavigationController) browserNavigationController.abort();
+    const controller = new AbortController();
+    browserNavigationController = controller;
+    const requestId = get().browserNavigationRequestId + 1;
+    set({ browserNavigationRequestId: requestId, pendingNavigation: null });
+    try {
+      const query = get().browserQuery;
+      let page = await requestBrowserPage(workspaceId, {
+        view: 'editais',
+        query,
+        limit: get().browserPageSize,
+        offset: 0,
+        targetCandidateId: candidateId,
+      }, controller.signal);
+      if (get().browserNavigationRequestId !== requestId || controller.signal.aborted) return false;
+      let revealLens = null;
+      if (page.target?.hidden_by_filter) {
+        page = await requestBrowserPage(workspaceId, {
+          view: 'editais',
+          query: '',
+          limit: get().browserPageSize,
+          offset: 0,
+          targetCandidateId: candidateId,
+        }, controller.signal);
+        revealLens = { query, candidateId };
+      }
+      if (page.target && page.target.found === false) return false;
+      if (get().browserNavigationRequestId !== requestId || controller.signal.aborted) return false;
+      set((current) => ({
+        browserView: 'editais',
+        browserRows: Array.isArray(page.rows) ? page.rows : [],
+        browserOffset: Number(page.offset) || 0,
+        candidatePageOffset: Number(page.offset) || 0,
+        browserTotals: {
+          editais: Number(page.total_candidates) || 0,
+          atas: Number(page.total_atas) || 0,
+          filtered: Number(page.total) || 0,
+        },
+        browserRevealLens: revealLens,
+        candidates: editalRowsAsCandidates(page.rows, current.candidates),
+        expandedCandidateId: candidateId,
+        browserScrollTarget: candidateId,
+      }));
+      browserNavigationController = null;
+      return true;
+    } catch (err) {
+      if (err?.name !== 'AbortError' && get().browserNavigationRequestId === requestId) {
+        set({ error: err.message });
+      }
+      return false;
+    }
+  },
+
+  restoreBrowserFilter: async () => {
+    const lens = get().browserRevealLens;
+    if (!lens) return null;
+    set({ browserRevealLens: null, browserOffset: 0 });
+    return get().loadBrowserPage(get().currentWorkspace?.id, {
+      view: get().browserView,
+      query: lens.query,
+      offset: 0,
+    });
+  },
+
+  loadAtaFiles: async (candidateId, ataPncpId, { cursor = null, limit = 50 } = {}) => {
+    const workspaceId = get().currentWorkspace?.id;
+    if (!workspaceId || !candidateId || !ataPncpId) return null;
+    const key = `${candidateId}:${ataPncpId}`;
+    set({ isFetchingAtaFiles: true });
+    try {
+      const params = new URLSearchParams({
+        ata_pncp_id: String(ataPncpId),
+        limit: String(limit),
+      });
+      if (cursor !== null && cursor !== undefined) params.set('cursor', String(cursor));
+      const res = await fetch(
+        `${API_BASE}/workspace/${workspaceId}/candidate/${candidateId}/ata-files?${params.toString()}`,
+      );
+      if (!res.ok) {
+        const detail = await res.json().catch(() => ({}));
+        throw new Error(detail.detail || `Erro ao carregar arquivos da ata: ${res.status}`);
+      }
+      const page = await res.json();
+      set((state) => {
+        const previous = state.ataFilesByKey[key];
+        const files = cursor && previous
+          ? [...(previous.files || []), ...(page.files || [])]
+          : (page.files || []);
+        return {
+          ataFilesByKey: {
+            ...state.ataFilesByKey,
+            [key]: { ...page, files },
+          },
+          isFetchingAtaFiles: false,
+        };
+      });
+      return page;
+    } catch (err) {
+      set((state) => ({
+        ataFilesByKey: {
+          ...state.ataFilesByKey,
+          [key]: {
+            ...(state.ataFilesByKey[key] || {}),
+            candidate_id: candidateId,
+            ata_pncp_id: ataPncpId,
+            state: 'failed',
+            files: state.ataFilesByKey[key]?.files || [],
+            errors: { request: err.message },
+          },
+        },
+        isFetchingAtaFiles: false,
+      }));
+      return null;
+    }
+  },
+
+  setExpandedAta: async (candidateId, ataPncpId) => {
+    const isClosing = get().expandedAtaPncpId === ataPncpId;
+    set({ expandedAtaPncpId: isClosing ? null : ataPncpId });
+    if (isClosing) return null;
+    const key = `${candidateId}:${ataPncpId}`;
+    if (get().ataFilesByKey[key]) return get().ataFilesByKey[key];
+    return get().loadAtaFiles(candidateId, ataPncpId);
+  },
+
+  refreshHydrationLifecycle: async ({ visible = true, refreshPage = false } = {}) => {
+    if (!visible) return null;
+    const known = get().hydrationLifecycle;
+    if (known && known !== 'draining') return known;
+    try {
+      const res = await fetch(`${API_BASE}/hydration/status`);
+      if (!res.ok) return known;
+      const payload = await res.json();
+      const lifecycle = payload.lifecycle_state || null;
+      set({ hydrationLifecycle: lifecycle });
+      if (refreshPage && lifecycle === 'draining' && get().currentWorkspace?.id) {
+        await get().loadBrowserPage(get().currentWorkspace.id, {
+          view: get().browserView,
+          query: get().browserRevealLens ? '' : get().browserQuery,
+          offset: get().browserOffset,
+          loading: false,
+          suppressError: true,
+        });
+      }
+      return lifecycle;
+    } catch {
+      return known;
     }
   },
 
@@ -809,6 +1294,18 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   })(),
 
+  workspaceBrowserAppearance: readPreference(
+    WORKSPACE_BROWSER_APPEARANCE_KEY,
+    ['clean', 'normal'],
+    'clean',
+  ),
+
+  workspaceDetailPlacement: readPreference(
+    WORKSPACE_DETAIL_PLACEMENT_KEY,
+    ['below', 'side'],
+    'below',
+  ),
+
   setShowThinking: (show) => {
     try {
       localStorage.setItem('maestro_show_thinking', String(show));
@@ -821,6 +1318,18 @@ export const useWorkspaceStore = create((set, get) => ({
       localStorage.setItem('maestro_default_chat_layout', layout);
     } catch {}
     set({ defaultChatLayout: layout });
+  },
+
+  setWorkspaceBrowserAppearance: (appearance) => {
+    if (!['clean', 'normal'].includes(appearance)) return;
+    persistPreference(WORKSPACE_BROWSER_APPEARANCE_KEY, appearance);
+    set({ workspaceBrowserAppearance: appearance });
+  },
+
+  setWorkspaceDetailPlacement: (placement) => {
+    if (!['below', 'side'].includes(placement)) return;
+    persistPreference(WORKSPACE_DETAIL_PLACEMENT_KEY, placement);
+    set({ workspaceDetailPlacement: placement });
   }
 }));
 

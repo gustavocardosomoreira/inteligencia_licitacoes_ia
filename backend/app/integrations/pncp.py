@@ -119,6 +119,20 @@ def build_pncp_edital_url(numero_controle_pncp: str) -> Optional[str]:
     return f"https://pncp.gov.br/app/editais/{numero_controle_pncp.strip()}"
 
 
+def build_pncp_ata_url(numero_controle_pncp: str) -> Optional[str]:
+    """Return the current PNCP portal route for one ATA identity."""
+    if not numero_controle_pncp:
+        return None
+    cnpj, ano, compra_sequencial, ata_sequencial = parse_numero_controle_ata_pncp(
+        numero_controle_pncp
+    )
+    if not (cnpj and ano and compra_sequencial is not None and ata_sequencial is not None):
+        return None
+    return (
+        f"https://pncp.gov.br/atas/{cnpj}/{ano}/{compra_sequencial}/{ata_sequencial}"
+    )
+
+
 class PNCPClient:
     """
     Cliente de integração de alta resiliência com o PNCP.

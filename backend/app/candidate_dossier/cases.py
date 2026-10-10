@@ -173,6 +173,104 @@ class CandidateDossierCases:
         )
         return self._detail_projection(dossier)
 
+    def ata_files_page(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+        *,
+        ata_pncp_id: str,
+        limit: int = 50,
+        cursor: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """List one known ata's files without assembling or widening the Dossier."""
+        self._authorize(
+            context,
+            workspace_id,
+            candidate_id,
+            action="candidate_dossier.ata_files.read",
+        )
+        if limit < 1 or limit > 100:
+            raise ValueError("ata files limit must be between 1 and 100")
+        try:
+            offset = int(cursor or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ata files cursor must be a non-negative offset") from exc
+        if offset < 0:
+            raise ValueError("ata files cursor must be a non-negative offset")
+
+        ata_id = str(ata_pncp_id or "").strip()
+        if not ata_id:
+            raise ValueError("ata_pncp_id is required")
+        snapshot = self._source_snapshot(db, context, workspace_id, candidate_id)
+        numero_controle_pncp = str(snapshot["numero_controle_pncp"])
+        if canonicalizar_numero_controle_compra(ata_id) != numero_controle_pncp:
+            raise CandidateDossierNotFound("Ata não pertence ao candidato solicitado")
+
+        occurrence_match = any(
+            occurrence.get("source_type") == "ata"
+            and str(occurrence.get("source_entity_id") or "") == ata_id
+            for occurrence in snapshot.get("discovery_occurrences", [])
+            if isinstance(occurrence, Mapping)
+        )
+        cache_match = False
+        if not occurrence_match:
+            local = self._procurement.local_state(
+                db,
+                numero_controle_pncp,
+                [ResourceKind.ATA_ENTITIES],
+            )
+            ata_entities = local.get(ResourceKind.ATA_ENTITIES)
+            if ata_entities and ata_entities.usable and isinstance(ata_entities.data, list):
+                cache_match = any(
+                    self._ata_entity_id(entity) == ata_id
+                    for entity in ata_entities.data
+                )
+        if not occurrence_match and not cache_match:
+            raise CandidateDossierNotFound("Ata não encontrada neste candidato")
+
+        if db.in_transaction():
+            db.rollback()
+        acquired = self._files.list_entity_files(
+            db,
+            numero_controle_pncp,
+            source=PNCPFileSource.ata,
+            entity_id=ata_id,
+            execution_class=ExecutionClass.FOREGROUND,
+        )
+        ref = ResourceRef(ResourceKind.ATA_FILES, entity_id=ata_id)
+        resource = acquired.resources.get(ref.key)
+        files = acquired.public_files()
+        page_files = files[offset : offset + limit]
+        next_offset = offset + len(page_files)
+        next_cursor = str(next_offset) if next_offset < len(files) else None
+        freshness = None
+        if resource is not None:
+            freshness = {
+                "fetched_at": (
+                    resource.fetched_at.isoformat() if resource.fetched_at is not None else None
+                ),
+                "attempted_at": (
+                    resource.attempted_at.isoformat() if resource.attempted_at is not None else None
+                ),
+                "from_cache": bool(resource.from_cache),
+            }
+        return {
+            "candidate_id": int(snapshot["candidate_id"]),
+            "ata_pncp_id": ata_id,
+            "files": page_files,
+            "state": (
+                resource.state.value if resource is not None else ResourceState.UNATTEMPTED.value
+            ),
+            "freshness": freshness,
+            "total_count": len(files),
+            "included_count": len(page_files),
+            "omitted_count": max(0, len(files) - len(page_files)),
+            "next_cursor": next_cursor,
+            "errors": acquired.errors,
+        }
+
     def archive_manifest_page(
         self,
         db: Session,

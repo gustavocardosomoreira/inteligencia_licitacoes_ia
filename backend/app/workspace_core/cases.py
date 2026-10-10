@@ -19,7 +19,11 @@ from app.db.workspace_models import (
     Workspace,
     WorkspaceCandidate,
 )
-from app.integrations.pncp import build_pncp_edital_url, canonicalizar_numero_controle_compra
+from app.integrations.pncp import (
+    build_pncp_ata_url,
+    build_pncp_edital_url,
+    canonicalizar_numero_controle_compra,
+)
 from app.procurement import (
     ExecutionClass,
     ProcurementAcquisition,
@@ -755,6 +759,9 @@ class WorkspaceBrowserCases(_ScopedCases):
             "objeto": cls._text(
                 cls._first(entity, "objeto", "objetoContratacao", "objetoCompra", "description")
             ),
+            "source_url": cls._text(
+                cls._first(entity, "link_sistema_origem", "linkSistemaOrigem")
+            ),
         }
 
     @classmethod
@@ -867,6 +874,7 @@ class WorkspaceBrowserCases(_ScopedCases):
                     "parent_summary": editais_by_candidate[candidate.id],
                     "resource_state": resource_state,
                     "metadata_source": "discovery",
+                    "pncp_url": build_pncp_ata_url(ata_id),
                 }
 
             if ata_result and ata_result.usable and isinstance(ata_result.data, list):
@@ -894,6 +902,7 @@ class WorkspaceBrowserCases(_ScopedCases):
                             "parent_summary": editais_by_candidate[candidate.id],
                             "resource_state": resource_state,
                             "metadata_source": "cache",
+                            "pncp_url": build_pncp_ata_url(ata_id),
                         },
                     )
                     for key, value in self._ata_fields(entity).items():

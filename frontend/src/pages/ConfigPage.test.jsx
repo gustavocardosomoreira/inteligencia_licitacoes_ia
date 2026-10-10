@@ -176,6 +176,8 @@ describe('ConfigPage visual refresh', () => {
     useWorkspaceStore.setState({
       showThinking: false,
       defaultChatLayout: 'floating',
+      workspaceBrowserAppearance: 'clean',
+      workspaceDetailPlacement: 'below',
     });
   });
 
@@ -211,6 +213,26 @@ describe('ConfigPage visual refresh', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Alterar' }));
     expect(useWorkspaceStore.getState().defaultChatLayout).toBe('drawer');
     expect(screen.getByText('Painel lateral')).toBeDefined();
+  });
+
+  it('exposes Workspace presentation preferences separately from operational/provider settings', async () => {
+    installFetchMock();
+    render(<ConfigPage />);
+    await screen.findByText('RouterLLM');
+
+    expect(screen.getByRole('heading', { name: 'Workspace' })).toBeDefined();
+    const clean = screen.getByRole('radio', { name: 'CleanPNCP' });
+    const normal = screen.getByRole('radio', { name: 'Normal' });
+    const below = screen.getByRole('radio', { name: 'Abaixo' });
+    const side = screen.getByRole('radio', { name: 'Lateral' });
+    expect(clean.checked).toBe(true);
+    expect(below.checked).toBe(true);
+
+    fireEvent.click(normal);
+    fireEvent.click(side);
+
+    expect(useWorkspaceStore.getState().workspaceBrowserAppearance).toBe('normal');
+    expect(useWorkspaceStore.getState().workspaceDetailPlacement).toBe('side');
   });
 
   it('drills into RouterLLM, tests the router, and exposes provider diagnostics on demand', async () => {
