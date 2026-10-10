@@ -314,6 +314,50 @@ def test_prepare_base_rejects_metadata_from_another_parent_as_safe_state():
     assert result["error"] == {"reason": "source_identity_mismatch", "retryable": False}
 
 
+def test_prepare_base_rejects_metadata_without_validated_pncp_identity():
+    sessions = _session_factory()
+    parent = "00394411000109-1-000047/2026"
+    with sessions() as db:
+        workspace = Workspace(
+            id="ws-nav-missing-identity",
+            descricao_necessidade="equipamentos",
+            criterios_json="{}",
+        )
+        candidate = WorkspaceCandidate(
+            workspace_id=workspace.id,
+            numero_controle_pncp=parent,
+            title="Somente ata",
+            es_rank=1,
+        )
+        db.add_all([workspace, candidate])
+        db.commit()
+        old = datetime.now(timezone.utc) - timedelta(days=2)
+        procurement = ProcurementAcquisition(_NoFetchTransport(), ttl=timedelta(days=1))
+        SQLAlchemyProcurementCacheStore.from_session(db).write_success(
+            parent,
+            ResourceRef(ResourceKind.METADATA),
+            {"objetoCompra": "Objeto sem identidade comprovada"},
+            attempted_at=old,
+            fetched_at=old,
+        )
+        cases = CandidateNavigationCases(
+            WorkspaceCoreService(),
+            PermitAllAuthorizationPolicy(),
+            procurement,
+        )
+
+        result = cases.prepare_base(
+            db,
+            ExecutionContext.http(workspace.id),
+            workspace.id,
+            candidate.id,
+        )
+
+    assert result["ready"] is False
+    assert result["base_state"] == "failed"
+    assert result["error"] == {"reason": "source_identity_mismatch", "retryable": False}
+
+
 def test_prepare_base_http_exposes_canonical_navigation_envelope():
     sessions = _session_factory()
     transport = _NoFetchTransport()

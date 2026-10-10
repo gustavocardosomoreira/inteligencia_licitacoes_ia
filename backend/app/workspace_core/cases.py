@@ -508,7 +508,7 @@ class CandidateNavigationCases(_ScopedCases):
             "numeroControlePNCP", metadata.get("numero_controle_pncp")
         )
         if source_identity is None:
-            return True
+            return False
         return canonicalizar_numero_controle_compra(str(source_identity)) == (
             canonicalizar_numero_controle_compra(str(numero_controle_pncp))
         )
