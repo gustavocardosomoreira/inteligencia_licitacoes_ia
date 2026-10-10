@@ -19,14 +19,10 @@ from app.db.workspace_models import (
     Workspace,
     WorkspaceCandidate,
 )
-from app.integrations.pncp import (
-    build_pncp_ata_url,
-    build_pncp_edital_url,
-    canonicalizar_numero_controle_compra,
-)
 from app.procurement import (
     ExecutionClass,
     ProcurementAcquisition,
+    ProcurementIdentityProjection,
     ResourceKind,
     ResourceState,
     SharedAcquisitionTimeout,
@@ -445,6 +441,7 @@ class CandidateNavigationCases(_ScopedCases):
         super().__init__(policy)
         self._service = service
         self._procurement = procurement
+        self._identity = ProcurementIdentityProjection()
 
     @staticmethod
     def _first(mapping: Mapping[str, Any], *keys: str) -> Any:
@@ -499,20 +496,6 @@ class CandidateNavigationCases(_ScopedCases):
             or candidate.data_publicacao,
         }
 
-    @staticmethod
-    def _metadata_matches_parent(
-        numero_controle_pncp: str,
-        metadata: Mapping[str, Any],
-    ) -> bool:
-        source_identity = metadata.get(
-            "numeroControlePNCP", metadata.get("numero_controle_pncp")
-        )
-        if source_identity is None:
-            return False
-        return canonicalizar_numero_controle_compra(str(source_identity)) == (
-            canonicalizar_numero_controle_compra(str(numero_controle_pncp))
-        )
-
     def prepare_base(
         self,
         db: Session,
@@ -538,7 +521,10 @@ class CandidateNavigationCases(_ScopedCases):
         ).get(ResourceKind.METADATA)
         metadata = local.data if isinstance(local.data, Mapping) else {}
         if local.state in {ResourceState.FRESH, ResourceState.STALE} and metadata:
-            if not self._metadata_matches_parent(candidate.numero_controle_pncp, metadata):
+            if not self._identity.metadata_matches_parent(
+                candidate.numero_controle_pncp,
+                metadata,
+            ):
                 return {
                     "candidate_id": candidate.id,
                     "ready": False,
@@ -611,7 +597,10 @@ class CandidateNavigationCases(_ScopedCases):
             raise CandidateNavigationNotFound("Candidato não encontrado")
         metadata = result.data if isinstance(result.data, Mapping) else {}
         if result.state in {ResourceState.FRESH, ResourceState.STALE} and metadata:
-            if not self._metadata_matches_parent(candidate.numero_controle_pncp, metadata):
+            if not self._identity.metadata_matches_parent(
+                candidate.numero_controle_pncp,
+                metadata,
+            ):
                 return {
                     "candidate_id": candidate.id,
                     "ready": False,
@@ -663,6 +652,7 @@ class WorkspaceBrowserCases(_ScopedCases):
         super().__init__(policy)
         self._service = service
         self._procurement = procurement
+        self._identity = ProcurementIdentityProjection()
 
     @staticmethod
     def _text(value: Any) -> Optional[str]:
@@ -721,19 +711,6 @@ class WorkspaceBrowserCases(_ScopedCases):
         return value if isinstance(value, dict) else {}
 
     @classmethod
-    def _ata_id(cls, entity: Mapping[str, Any]) -> Optional[str]:
-        return cls._text(
-            cls._first(
-                entity,
-                "ata_pncp_id",
-                "numeroControlePNCP",
-                "numeroControlePNCPAta",
-                "numero_controle_pncp_ata",
-                "numero_controle_pncp",
-            )
-        )
-
-    @classmethod
     def _ata_fields(cls, entity: Mapping[str, Any]) -> dict[str, Any]:
         orgao = cls._nested(entity, "orgaoEntidade")
         return {
@@ -763,26 +740,6 @@ class WorkspaceBrowserCases(_ScopedCases):
                 cls._first(entity, "link_sistema_origem", "linkSistemaOrigem")
             ),
         }
-
-    @classmethod
-    def _cache_ata_belongs_to_parent(
-        cls,
-        entity: Mapping[str, Any],
-        ata_id: str,
-        parent_ncp: str,
-    ) -> bool:
-        explicit_parent = cls._text(
-            cls._first(
-                entity,
-                "numeroControlePncpCompra",
-                "numeroControlePNCPCompra",
-                "numero_controle_pncp_compra",
-            )
-        )
-        if explicit_parent:
-            normalized_parent = canonicalizar_numero_controle_compra(explicit_parent)
-            return normalized_parent == parent_ncp
-        return canonicalizar_numero_controle_compra(ata_id) == parent_ncp
 
     def _editais_rows(self, candidates, cache_snapshots) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -840,7 +797,7 @@ class WorkspaceBrowserCases(_ScopedCases):
                     )
                     or candidate.data_publicacao,
                     "position": position,
-                    "pncp_url": build_pncp_edital_url(candidate.numero_controle_pncp),
+                    "pncp_url": self._identity.edital_url(candidate.numero_controle_pncp),
                     "base_state": (
                         self._resource_state(metadata_result)
                         if metadata_result and metadata_result.state != ResourceState.UNATTEMPTED
@@ -861,7 +818,10 @@ class WorkspaceBrowserCases(_ScopedCases):
                 if occurrence.source_type != "ata":
                     continue
                 ata_id = self._text(occurrence.source_entity_id)
-                if not ata_id or canonicalizar_numero_controle_compra(ata_id) != candidate.numero_controle_pncp:
+                if not ata_id or not self._identity.ata_belongs_to_parent(
+                    ata_id,
+                    candidate.numero_controle_pncp,
+                ):
                     continue
                 payload = self._payload(occurrence)
                 fields = self._ata_fields(payload)
@@ -874,16 +834,18 @@ class WorkspaceBrowserCases(_ScopedCases):
                     "parent_summary": editais_by_candidate[candidate.id],
                     "resource_state": resource_state,
                     "metadata_source": "discovery",
-                    "pncp_url": build_pncp_ata_url(ata_id),
+                    "pncp_url": self._identity.ata_url(ata_id),
                 }
 
             if ata_result and ata_result.usable and isinstance(ata_result.data, list):
                 for entity in ata_result.data:
                     if not isinstance(entity, Mapping):
                         continue
-                    ata_id = self._ata_id(entity)
-                    if not ata_id or not self._cache_ata_belongs_to_parent(
-                        entity, ata_id, candidate.numero_controle_pncp
+                    ata_id = self._identity.ata_identity(entity)
+                    if not ata_id or not self._identity.ata_belongs_to_parent(
+                        ata_id,
+                        candidate.numero_controle_pncp,
+                        entity,
                     ):
                         continue
                     row = by_id.setdefault(
@@ -902,7 +864,7 @@ class WorkspaceBrowserCases(_ScopedCases):
                             "parent_summary": editais_by_candidate[candidate.id],
                             "resource_state": resource_state,
                             "metadata_source": "cache",
-                            "pncp_url": build_pncp_ata_url(ata_id),
+                            "pncp_url": self._identity.ata_url(ata_id),
                         },
                     )
                     for key, value in self._ata_fields(entity).items():
