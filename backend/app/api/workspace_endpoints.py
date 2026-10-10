@@ -50,6 +50,8 @@ from app.workspace_core import (
     AgentTurnCases,
     AuthorizationDenied,
     AuthorizationPolicy,
+    CandidateNavigationCases,
+    CandidateNavigationNotFound,
     CandidateDecisionCases,
     ConversationCases,
     ConversationRetentionPort,
@@ -135,6 +137,33 @@ class WorkspaceBrowserResponse(BaseModel):
     limit: int
     next_offset: Optional[int] = None
     target: Optional[WorkspaceBrowserTarget] = None
+
+
+class CandidateBaseError(BaseModel):
+    reason: str
+    retryable: bool
+
+
+class CandidateBaseSummary(BaseModel):
+    candidate_id: int
+    numero_controle_pncp: str
+    title: Optional[str] = None
+    objeto: Optional[str] = None
+    orgao_nome: Optional[str] = None
+    local: Optional[str] = None
+    modalidade: Optional[str] = None
+    valor_estimado: Optional[float] = None
+    valor_homologado: Optional[float] = None
+    sigiloso: bool = False
+    data_atualizacao: Optional[str] = None
+
+
+class CandidatePrepareBaseResponse(BaseModel):
+    candidate_id: int
+    ready: bool
+    base_state: str
+    candidate_summary: CandidateBaseSummary
+    error: Optional[CandidateBaseError] = None
 
 
 class FinishInvestigationRequest(BaseModel):
@@ -355,6 +384,14 @@ def get_workspace_browser_cases(
     return WorkspaceBrowserCases(core, policy, procurement)
 
 
+def get_candidate_navigation_cases(
+    core: WorkspaceCoreService = Depends(get_workspace_core),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    procurement: ProcurementAcquisition = Depends(get_procurement_acquisition),
+) -> CandidateNavigationCases:
+    return CandidateNavigationCases(core, policy, procurement)
+
+
 def get_conversation_retention(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> ConversationRetentionPort:
@@ -457,6 +494,33 @@ def list_investigations(
             workspace_id=workspace_id,
         )
     except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+
+
+@router.post(
+    "/{workspace_id}/candidate/{candidate_id}/prepare-base",
+    response_model=CandidatePrepareBaseResponse,
+    summary="Preparar metadados-base de uma contratação canônica",
+)
+def prepare_candidate_base(
+    workspace_id: str,
+    candidate_id: int,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    navigation: CandidateNavigationCases = Depends(get_candidate_navigation_cases),
+):
+    try:
+        return navigation.prepare_base(
+            db,
+            context,
+            workspace_id,
+            candidate_id,
+        )
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    except CandidateNavigationNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
         _raise_case_error(exc)
 
 

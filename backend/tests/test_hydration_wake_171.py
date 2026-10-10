@@ -27,6 +27,16 @@ class ObservedWaitCondition(threading.Condition):
     def __init__(self):
         super().__init__()
         self.wait_started = threading.Event()
+        self.foreground_registered = threading.Event()
+
+    def __enter__(self):
+        result = super().__enter__()
+        if threading.current_thread().name not in {
+            "MainThread",
+            "metadata-hydration-drain",
+        }:
+            self.foreground_registered.set()
+        return result
 
     def wait(self, timeout=None):
         self.wait_started.set()
@@ -156,25 +166,22 @@ def test_application_startup_real_foreground_path_resumes_background_and_reaches
     class E2ETransport:
         def __init__(self):
             self.calls = []
-            self.metadata_calls = 0
             self.lock = threading.Lock()
 
         def fetch(self, numero_controle_pncp, ref):
             with self.lock:
                 self.calls.append((threading.current_thread().name, ref.key))
-                if ref.kind is ResourceKind.METADATA:
-                    self.metadata_calls += 1
-                    metadata_call = self.metadata_calls
-                else:
-                    metadata_call = None
-            if metadata_call == 1:
+            if ref.kind is ResourceKind.METADATA:
                 background_started.set()
                 assert release_background.wait(timeout=3)
                 return {"objetoCompra": "background"}
-            if metadata_call == 2:
+            if (
+                threading.current_thread().name != "metadata-hydration-drain"
+                and ref.kind is ResourceKind.ITEMS
+            ):
                 foreground_started.set()
                 assert release_foreground.wait(timeout=3)
-                return {"objetoCompra": "foreground"}
+                return []
             if (
                 threading.current_thread().name == "metadata-hydration-drain"
                 and ref.kind is ResourceKind.ITEMS
@@ -182,7 +189,8 @@ def test_application_startup_real_foreground_path_resumes_background_and_reaches
                 background_next_started.set()
             return []
 
-    acquisition = ProcurementAcquisition(E2ETransport())
+    transport = E2ETransport()
+    acquisition = ProcurementAcquisition(transport)
     observed_condition = ObservedWaitCondition()
     acquisition._admission._condition = observed_condition
     coordinator = HydrationCoordinator(
@@ -224,9 +232,9 @@ def test_application_startup_real_foreground_path_resumes_background_and_reaches
 
             foreground = threading.Thread(target=request_candidate_detail)
             foreground.start()
-            assert foreground_started.wait(timeout=3)
-
+            assert observed_condition.foreground_registered.wait(timeout=3)
             release_background.set()
+            assert foreground_started.wait(timeout=3)
             assert observed_condition.wait_started.wait(timeout=3)
             assert not background_next_started.is_set()
 
@@ -246,3 +254,4 @@ def test_application_startup_real_foreground_path_resumes_background_and_reaches
         cached = db.query(CacheContratacao).filter_by(numero_controle_pncp=ncp).all()
     assert len(cached) == 5
     assert len({row.source_type for row in cached}) == 5
+    assert [key for _thread, key in transport.calls].count("metadata") == 1

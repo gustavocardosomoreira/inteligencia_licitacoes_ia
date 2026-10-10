@@ -9,6 +9,7 @@ from app.procurement.acquisition import (
     ResourceRef,
     ResourceResult,
     ResourceState,
+    SharedAcquisitionTimeout,
     get_procurement_acquisition,
 )
 from app.procurement.documents import (
@@ -31,6 +32,7 @@ __all__ = [
     "ResourceRef",
     "ResourceResult",
     "ResourceState",
+    "SharedAcquisitionTimeout",
     "get_procurement_acquisition",
     "ProcurementDiscovery",
     "DocumentRef",

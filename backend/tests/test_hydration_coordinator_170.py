@@ -6,7 +6,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base, CacheContratacao
-from app.db.workspace_models import Workspace, WorkspaceCandidate
+from app.db.workspace_models import CandidateDiscoveryOccurrence, Workspace, WorkspaceCandidate
 from app.procurement import (
     ExecutionClass,
     ProcurementAcquisition,
@@ -179,7 +179,14 @@ def test_worker_selection_failure_releases_lifecycle_for_a_later_wake(sessions):
     assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
 
 
-def _candidate(sessions, workspace_id="ws-170", ncp="ncp-170", *, rank=1):
+def _candidate(
+    sessions,
+    workspace_id="ws-170",
+    ncp="ncp-170",
+    *,
+    rank=1,
+    tem_resultado=True,
+):
     with sessions() as db:
         workspace = db.query(Workspace).filter_by(id=workspace_id).first()
         if workspace is None:
@@ -193,7 +200,7 @@ def _candidate(sessions, workspace_id="ws-170", ncp="ncp-170", *, rank=1):
         candidate = WorkspaceCandidate(
             workspace_id=workspace_id,
             numero_controle_pncp=ncp,
-            tem_resultado=True,
+            tem_resultado=tem_resultado,
             es_rank=rank,
         )
         db.add(candidate)
@@ -248,6 +255,71 @@ def test_drain_reconstructs_cache_state_and_completes_every_track(sessions):
         "ata_entities",
         "contrato_entities",
     ]
+
+
+def test_missing_metadata_for_all_candidates_precedes_complementary_families(sessions):
+    _candidate(sessions, "ws-metadata-first", "ncp-metadata-1", rank=1)
+    _candidate(sessions, "ws-metadata-first", "ncp-metadata-2", rank=2)
+    transport = FakeTransport()
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(transport),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    coordinator.wake(
+        reason="workspace_opened",
+        active_workspace_id="ws-metadata-first",
+    )
+
+    assert coordinator.wait_for_idle(timeout=2)
+    assert transport.calls[:2] == [
+        ("ncp-metadata-1", "metadata"),
+        ("ncp-metadata-2", "metadata"),
+    ]
+
+
+def test_ata_only_candidate_without_result_remains_eligible_on_scheduler_wake(sessions):
+    parent = "00394411000109-1-000049/2026"
+    workspace_id = "ws-ata-only-162"
+    candidate_id = _candidate(
+        sessions,
+        workspace_id,
+        parent,
+        rank=1,
+        tem_resultado=False,
+    )
+    with sessions() as db:
+        db.add(
+            CandidateDiscoveryOccurrence(
+                workspace_id=workspace_id,
+                candidate_id=candidate_id,
+                source_type="ata",
+                source_entity_id=f"{parent}-000001",
+                query_text="equipamentos",
+                source_rank=1,
+                criteria_json='{"document_type":"ata"}',
+                payload_json="{}",
+            )
+        )
+        db.commit()
+
+    transport = FakeTransport()
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(transport),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    acknowledgement = coordinator.wake(
+        reason="candidate_committed",
+        active_workspace_id=workspace_id,
+    )
+
+    assert acknowledgement.status is HydrationWakeStatus.STARTED
+    assert coordinator.wait_for_idle(timeout=2)
+    assert transport.calls[0] == (parent, "metadata")
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
 
 
 def test_weighted_selector_is_deterministic_and_corrects_imbalance():
@@ -437,8 +509,8 @@ def test_active_workspace_change_affects_next_decision(sessions):
     transport.release.set()
 
     assert coordinator.wait_for_idle(timeout=2)
-    assert [ncp for ncp, _key in transport.calls[:3]] == ["ncp-first"] * 3
-    assert transport.calls[3][0] == "ncp-next"
+    assert transport.calls[0] == ("ncp-first", "metadata")
+    assert transport.calls[1] == ("ncp-next", "metadata")
 
 
 def test_new_candidate_committed_during_final_empty_check_is_not_lost(sessions):

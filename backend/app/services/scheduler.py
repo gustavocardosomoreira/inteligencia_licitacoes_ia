@@ -350,6 +350,7 @@ class HydrationCoordinator:
             for track_resources in _TRACK_RESOURCES.values()
             for resource in track_resources
         )
+        snapshots: list[tuple[int, SimpleNamespace, object]] = []
 
         for position, candidate in enumerate(candidates):
             local = self._procurement.local_state(
@@ -357,6 +358,44 @@ class HydrationCoordinator:
                 candidate.numero_controle_pncp,
                 all_resources,
             )
+            snapshots.append((position, candidate, local))
+
+        metadata_pending: list[tuple[bool, int, SimpleNamespace]] = []
+        for position, candidate, local in snapshots:
+            result = local.get(ResourceKind.METADATA)
+            deferred_key = (
+                candidate.workspace_id,
+                candidate.id,
+                ResourceKind.METADATA,
+            )
+            if result.state in _SATISFIED_STATES:
+                self._deferred_resources.discard(deferred_key)
+                continue
+            if deferred_key in self._deferred_resources:
+                continue
+            if result.state in {
+                ResourceState.UNATTEMPTED,
+                ResourceState.STALE,
+                ResourceState.FAILED,
+            }:
+                metadata_pending.append(
+                    (result.attempted_at is not None, position, candidate)
+                )
+
+        if metadata_pending:
+            _attempted, _position, candidate = min(
+                metadata_pending,
+                key=lambda entry: (int(entry[0]), entry[1], entry[2].id),
+            )
+            return _WorkItem(
+                workspace_id=candidate.workspace_id,
+                candidate_id=candidate.id,
+                numero_controle_pncp=candidate.numero_controle_pncp,
+                track="metadata",
+                resources=(ResourceKind.METADATA,),
+            )
+
+        for position, candidate, local in snapshots:
             for track, track_resources in _TRACK_RESOURCES.items():
                 results = [local.get(resource) for resource in track_resources]
                 if all(result.state in _SATISFIED_STATES for result in results):

@@ -48,6 +48,10 @@ class ResourceState(str, Enum):
     UNATTEMPTED = "unattempted"
 
 
+class SharedAcquisitionTimeout(TimeoutError):
+    """A caller stopped waiting for a shared acquisition that is still owned elsewhere."""
+
+
 @dataclass(frozen=True)
 class ResourceRef:
     kind: ResourceKind
@@ -131,7 +135,10 @@ class ProcurementAcquisition:
         event_sink: PNCPEventSink | None = None,
         elapsed_clock: Callable[[], float] | None = None,
         correlation_id_factory: Callable[[], str] | None = None,
+        metadata_wait_timeout: float | None = 27.0,
     ):
+        if metadata_wait_timeout is not None and metadata_wait_timeout <= 0:
+            raise ValueError("metadata_wait_timeout must be positive or None")
         self._transport = transport
         self._ttl = ttl
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -139,8 +146,9 @@ class ProcurementAcquisition:
         self._event_sink = event_sink or get_default_pncp_event_sink()
         self._elapsed_clock = elapsed_clock or time.monotonic
         self._correlation_id_factory = correlation_id_factory or (lambda: uuid.uuid4().hex)
+        self._metadata_wait_timeout = metadata_wait_timeout
         self._inflight_lock = threading.Lock()
-        self._inflight: dict[tuple[str, str, str], threading.Event] = {}
+        self._inflight: dict[tuple[str, ...], threading.Event] = {}
         self._admission = _AcquisitionAdmission()
 
     def hydrate(
@@ -249,10 +257,40 @@ class ProcurementAcquisition:
                 "stale" if cached_result.state == ResourceState.STALE else "failed"
             )
 
-        inflight_key = (numero_controle_pncp, ref.key, execution_class.value)
+        inflight_key = (
+            (numero_controle_pncp, ref.key)
+            if ref.kind is ResourceKind.METADATA
+            else (numero_controle_pncp, ref.key, execution_class.value)
+        )
         owner, event = self._claim_inflight(inflight_key)
         if not owner:
-            event.wait()
+            wait_timeout = (
+                self._metadata_wait_timeout if ref.kind is ResourceKind.METADATA else None
+            )
+            if not event.wait(wait_timeout):
+                latency_ms = max(
+                    0,
+                    int(round((self._elapsed_clock() - observation_started) * 1000)),
+                )
+                emit_pncp_event(
+                    self._event_sink,
+                    PNCPEvent(
+                        event="pncp.acquisition.completed",
+                        operation=ref.kind.value,
+                        resource_kind=ref.kind.value,
+                        execution_class=execution_class.value,
+                        cache_outcome="coalesced",
+                        outcome="timeout",
+                        error_category="shared_wait_timeout",
+                        retryable=True,
+                        latency_ms=latency_ms,
+                        resource_state=ResourceState.UNATTEMPTED.value,
+                        correlation_id=correlation_id,
+                    ),
+                )
+                raise SharedAcquisitionTimeout(
+                    f"Timed out waiting for shared {ref.key} acquisition"
+                )
             refreshed = store.read(numero_controle_pncp, ref)
             result = self._cached_result(ref, refreshed, self._clock())
             return self._observe_result(
@@ -390,7 +428,7 @@ class ProcurementAcquisition:
             legacy_projection=record.legacy_projection,
         )
 
-    def _claim_inflight(self, key: tuple[str, str, str]) -> tuple[bool, threading.Event]:
+    def _claim_inflight(self, key: tuple[str, ...]) -> tuple[bool, threading.Event]:
         with self._inflight_lock:
             existing = self._inflight.get(key)
             if existing is not None:
@@ -399,7 +437,7 @@ class ProcurementAcquisition:
             self._inflight[key] = event
             return True, event
 
-    def _release_inflight(self, key: tuple[str, str, str], event: threading.Event) -> None:
+    def _release_inflight(self, key: tuple[str, ...], event: threading.Event) -> None:
         with self._inflight_lock:
             self._inflight.pop(key, None)
             event.set()

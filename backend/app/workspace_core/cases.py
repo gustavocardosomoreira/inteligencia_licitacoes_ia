@@ -25,6 +25,7 @@ from app.procurement import (
     ProcurementAcquisition,
     ResourceKind,
     ResourceState,
+    SharedAcquisitionTimeout,
 )
 from app.procurement.discovery import ProcurementDiscovery
 from app.services.candidate_decision_service import CandidateDecisionService
@@ -422,6 +423,228 @@ class WorkspaceLifecycleCases(_ScopedCases):
     ):
         self._authorize(context, action="workspace.referential.read", workspace_id=workspace_id)
         return self._referentials.list_revisions(db, workspace_id)
+
+
+class CandidateNavigationNotFound(LookupError):
+    """Raised when prepare-base cannot resolve a candidate inside the Workspace."""
+
+
+class CandidateNavigationCases(_ScopedCases):
+    """Prepare the canonical parent metadata needed before focused navigation."""
+
+    def __init__(
+        self,
+        service: WorkspaceCoreService,
+        policy: AuthorizationPolicy,
+        procurement: ProcurementAcquisition,
+    ) -> None:
+        super().__init__(policy)
+        self._service = service
+        self._procurement = procurement
+
+    @staticmethod
+    def _first(mapping: Mapping[str, Any], *keys: str) -> Any:
+        for key in keys:
+            value = mapping.get(key)
+            if value is not None and value != "":
+                return value
+        return None
+
+    @classmethod
+    def _summary(
+        cls,
+        candidate: WorkspaceCandidate,
+        metadata: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        orgao = metadata.get("orgaoEntidade")
+        orgao = orgao if isinstance(orgao, Mapping) else {}
+        unidade = metadata.get("unidadeOrgao")
+        unidade = unidade if isinstance(unidade, Mapping) else {}
+        municipio = cls._first(metadata, "municipio", "municipioNome") or unidade.get(
+            "municipioNome"
+        )
+        uf = cls._first(metadata, "uf", "ufSigla") or unidade.get("ufSigla") or candidate.uf
+        local = "/".join(str(value) for value in (municipio, uf) if value) or None
+        estimated = cls._first(metadata, "valorTotalEstimado", "valor_total_estimado")
+        homologated = cls._first(metadata, "valorTotalHomologado", "valor_total_homologado")
+        return {
+            "candidate_id": candidate.id,
+            "numero_controle_pncp": candidate.numero_controle_pncp,
+            "title": cls._first(metadata, "title") or candidate.title,
+            "objeto": cls._first(
+                metadata,
+                "objetoCompra",
+                "objetoContratacao",
+                "objeto",
+                "description",
+            )
+            or candidate.description,
+            "orgao_nome": cls._first(metadata, "orgao_nome")
+            or orgao.get("razaoSocial")
+            or candidate.orgao_nome,
+            "local": local,
+            "modalidade": cls._first(
+                metadata, "modalidadeNome", "modalidade_nome", "modalidade"
+            ),
+            "valor_estimado": estimated if estimated is not None else candidate.valor_estimado,
+            "valor_homologado": (
+                homologated if homologated is not None else candidate.valor_homologado
+            ),
+            "sigiloso": bool(metadata.get("sigiloso") or candidate.sigiloso),
+            "data_atualizacao": cls._first(metadata, "dataAtualizacao", "data_atualizacao")
+            or candidate.data_publicacao,
+        }
+
+    @staticmethod
+    def _metadata_matches_parent(
+        numero_controle_pncp: str,
+        metadata: Mapping[str, Any],
+    ) -> bool:
+        source_identity = metadata.get(
+            "numeroControlePNCP", metadata.get("numero_controle_pncp")
+        )
+        if source_identity is None:
+            return True
+        return canonicalizar_numero_controle_compra(str(source_identity)) == (
+            canonicalizar_numero_controle_compra(str(numero_controle_pncp))
+        )
+
+    def prepare_base(
+        self,
+        db: Session,
+        context: ExecutionContext,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> dict[str, Any]:
+        self._authorize(
+            context,
+            action="workspace.candidate.prepare_base",
+            workspace_id=workspace_id,
+            resource_kind="candidate",
+            resource_id=str(candidate_id),
+        )
+        candidate = self._service.get_candidate(db, workspace_id, candidate_id)
+        if candidate is None:
+            raise CandidateNavigationNotFound("Candidato não encontrado")
+
+        local = self._procurement.local_state(
+            db,
+            candidate.numero_controle_pncp,
+            [ResourceKind.METADATA],
+        ).get(ResourceKind.METADATA)
+        metadata = local.data if isinstance(local.data, Mapping) else {}
+        if local.state in {ResourceState.FRESH, ResourceState.STALE} and metadata:
+            if not self._metadata_matches_parent(candidate.numero_controle_pncp, metadata):
+                return {
+                    "candidate_id": candidate.id,
+                    "ready": False,
+                    "base_state": "failed",
+                    "candidate_summary": self._summary(candidate, {}),
+                    "error": {"reason": "source_identity_mismatch", "retryable": False},
+                }
+            return {
+                "candidate_id": candidate.id,
+                "ready": True,
+                "base_state": local.state.value,
+                "candidate_summary": self._summary(candidate, metadata),
+                "error": None,
+            }
+
+        if any(
+            occurrence.source_type == "edital"
+            for occurrence in candidate.discovery_occurrences
+        ):
+            return {
+                "candidate_id": candidate.id,
+                "ready": True,
+                "base_state": "fresh",
+                "candidate_summary": self._summary(candidate, {}),
+                "error": None,
+            }
+
+        canonical_id = candidate.id
+        numero_controle_pncp = candidate.numero_controle_pncp
+        if db.in_transaction():
+            db.rollback()
+        try:
+            hydration = self._procurement.hydrate(
+                db,
+                numero_controle_pncp,
+                [ResourceKind.METADATA],
+                execution_class=ExecutionClass.FOREGROUND,
+            )
+        except SharedAcquisitionTimeout:
+            self._authorize(
+                context,
+                action="workspace.candidate.prepare_base",
+                workspace_id=workspace_id,
+                resource_kind="candidate",
+                resource_id=str(canonical_id),
+            )
+            candidate = self._service.get_candidate(db, workspace_id, canonical_id)
+            if candidate is None:
+                raise CandidateNavigationNotFound("Candidato não encontrado")
+            return {
+                "candidate_id": candidate.id,
+                "ready": False,
+                "base_state": "pending",
+                "candidate_summary": self._summary(candidate, {}),
+                "error": {
+                    "reason": "shared_acquisition_timeout",
+                    "retryable": True,
+                },
+            }
+        result = hydration.get(ResourceKind.METADATA)
+        self._authorize(
+            context,
+            action="workspace.candidate.prepare_base",
+            workspace_id=workspace_id,
+            resource_kind="candidate",
+            resource_id=str(canonical_id),
+        )
+        candidate = self._service.get_candidate(db, workspace_id, canonical_id)
+        if candidate is None:
+            raise CandidateNavigationNotFound("Candidato não encontrado")
+        metadata = result.data if isinstance(result.data, Mapping) else {}
+        if result.state in {ResourceState.FRESH, ResourceState.STALE} and metadata:
+            if not self._metadata_matches_parent(candidate.numero_controle_pncp, metadata):
+                return {
+                    "candidate_id": candidate.id,
+                    "ready": False,
+                    "base_state": "failed",
+                    "candidate_summary": self._summary(candidate, {}),
+                    "error": {"reason": "source_identity_mismatch", "retryable": False},
+                }
+            self._service.apply_procurement_hydration(
+                db,
+                workspace_id,
+                candidate.id,
+                hydration,
+            )
+            candidate = self._service.get_candidate(db, workspace_id, candidate.id)
+            if candidate is None:
+                raise CandidateNavigationNotFound("Candidato não encontrado")
+            return {
+                "candidate_id": candidate.id,
+                "ready": True,
+                "base_state": result.state.value,
+                "candidate_summary": self._summary(candidate, metadata),
+                "error": None,
+            }
+
+        if result.state is ResourceState.EMPTY:
+            error = {"reason": "metadata_empty", "retryable": False}
+        elif result.state is ResourceState.FAILED:
+            error = {"reason": "pncp_metadata_failed", "retryable": True}
+        else:
+            error = {"reason": "metadata_unavailable", "retryable": True}
+        return {
+            "candidate_id": candidate.id,
+            "ready": False,
+            "base_state": result.state.value,
+            "candidate_summary": self._summary(candidate, {}),
+            "error": error,
+        }
 
 
 class WorkspaceBrowserCases(_ScopedCases):
