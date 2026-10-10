@@ -5,10 +5,7 @@
   const selectionCount = document.getElementById('selectionCount');
   const selectedHeading = document.getElementById('selectedHeading');
   const selectedList = document.getElementById('selectedList');
-  const focusChip = document.getElementById('focusChip');
-  const focusChipText = document.getElementById('focusChipText');
   const maestroPopover = document.getElementById('maestroPopover');
-  const maestroPlaceholder = document.getElementById('maestroPlaceholder');
   const researchRail = document.getElementById('researchRail');
   const researchRailSpine = document.getElementById('researchRailSpine');
   const researchRailScrim = document.getElementById('researchRailScrim');
@@ -32,6 +29,43 @@
   let mobileDrawerGesture = null;
   let viewportOverride = null;
   let currentViewportMode = 'desktop';
+  let currentCardStyle = 'clean';
+
+  function editalPncpUrl(card) {
+    if (card.dataset.pncpUrl) return card.dataset.pncpUrl;
+    const id = card.querySelector('.candidate-card-copy')?.textContent.match(/\d{14}-\d-\d{6}\/\d{4}/)?.[0];
+    const match = id?.match(/^(\d{14})-\d-(\d{6})\/(\d{4})$/);
+    return match
+      ? `https://pncp.gov.br/editais/${match[1]}/${match[3]}/${Number(match[2])}`
+      : 'https://pncp.gov.br/app/editais';
+  }
+
+  function installPncpMenu(card) {
+    const more = card.querySelector('.more-btn');
+    if (!more || more.dataset.pncpMenuInstalled) return;
+    more.dataset.pncpMenuInstalled = 'true';
+    const menu = document.createElement('div');
+    menu.className = 'pncp-card-menu';
+    menu.hidden = true;
+    menu.innerHTML = '<a target="_blank" rel="noreferrer">Abrir no PNCP <span aria-hidden="true">↗</span></a>';
+    menu.querySelector('a').href = editalPncpUrl(card);
+    document.body.appendChild(menu);
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.addEventListener('click', e => {
+      e.stopPropagation();
+      document.querySelectorAll('.pncp-card-menu').forEach(other => {
+        if (other !== menu) other.hidden = true;
+      });
+      menu.hidden = !menu.hidden;
+      more.setAttribute('aria-expanded', String(!menu.hidden));
+      if (!menu.hidden) {
+        const rect = more.getBoundingClientRect();
+        menu.style.left = Math.max(8, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8)) + 'px';
+        menu.style.top = (rect.bottom + menu.offsetHeight + 8 > innerHeight ? rect.top - menu.offsetHeight - 4 : rect.bottom + 4) + 'px';
+      }
+    });
+  }
 
   function stripCloneIds(root) {
     root.removeAttribute?.('id');
@@ -54,14 +88,45 @@
       const strong = span?.querySelector('strong');
       return span && strong ? span.textContent.slice(strong.textContent.length).trim() : '';
     };
-    const meta = [valueFor('Órgão:'), valueFor('Local:')].filter(Boolean).join(' · ');
-    const context = document.createElement('div');
+    const context = document.createElement('button');
+    context.type = 'button';
     context.className = 'side-detail-context';
-    context.title = [title, valueFor('Id contratação PNCP:')].filter(Boolean).join(' · ');
-    context.innerHTML = '<strong class="side-detail-context-title"></strong><span class="side-detail-context-meta"></span>';
+    context.title = 'Voltar ao card de ' + title;
+    context.setAttribute('aria-label', 'Voltar ao card de ' + title);
+    context.innerHTML = '<strong class="side-detail-context-title"></strong><span class="side-detail-context-meta"></span><span class="side-detail-context-values"></span>';
     context.querySelector('.side-detail-context-title').textContent = title;
-    context.querySelector('.side-detail-context-meta').textContent = meta;
-    detail.insertBefore(context, detail.querySelector('.detail-tabs'));
+    const meta = context.querySelector('.side-detail-context-meta');
+    ['Órgão:', 'Local:'].forEach(label => {
+      const value = valueFor(label);
+      if (!value) return;
+      const row = document.createElement('span');
+      const caption = document.createElement('b');
+      caption.textContent = label + ' ';
+      row.append(caption, document.createTextNode(value));
+      meta.appendChild(row);
+    });
+    const values = context.querySelector('.side-detail-context-values');
+    const labels = card.classList.contains('ata-card')
+      ? ['Permite Adesão:', 'Última Atualização:']
+      : ['Valor Estimado:', 'Valor Homologado:'];
+    labels.forEach(label => {
+      const value = valueFor(label);
+      if (!value) return;
+      const row = document.createElement('span');
+      const caption = document.createElement('b');
+      caption.textContent = label + ' ';
+      row.append(caption, document.createTextNode(value));
+      values.appendChild(row);
+    });
+    detail.prepend(context);
+    context.addEventListener('click', event => {
+      event.stopPropagation();
+      card.querySelector('.candidate-summary').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+      shell.classList.remove('queue-toolbar-hidden');
+    });
+    if (window.ResizeObserver) new ResizeObserver(() => {
+      if (context.offsetHeight) detail.style.setProperty('--side-detail-context-height', context.offsetHeight + 'px');
+    }).observe(context);
   }
 
   cards.forEach(ensureSideDetailContext);
@@ -79,7 +144,7 @@
         <button type="button">Filtros</button>
       </div>
       <div class="mobile-drawer-workspace-actions">
-        <button type="button">Pesquisa de Preços <span aria-hidden="true">⌄</span></button>
+        <button type="button">${shell.dataset.workspaceMode === 'benchmark' ? 'Benchmarking' : 'Pesquisa de Preços'} <span aria-hidden="true">⌄</span></button>
         <button type="button">Relatório</button>
         <button type="button" aria-label="Mais ações do workspace">⋯</button>
       </div>`;
@@ -208,6 +273,7 @@
 
   function setCardStyle(value) {
     const style = value === 'normal' ? 'normal' : 'clean';
+    currentCardStyle = style;
     shell.classList.toggle('card-style-normal', style === 'normal');
     shell.classList.toggle('card-style-clean', style === 'clean');
     document.querySelectorAll('[data-card-style]').forEach(btn => {
@@ -248,19 +314,6 @@
     shell.classList.toggle('density-compact', value === 'compact');
     document.querySelectorAll('[data-density]').forEach(btn => btn.classList.toggle('active', btn.dataset.density === value));
     document.querySelectorAll('[data-ui-density]').forEach(btn => btn.classList.toggle('active', btn.dataset.uiDensity === value));
-  }
-
-  function setFocus(card) {
-    cards.forEach(c => c.classList.remove('focused'));
-    if (!card) {
-      focusChip.hidden = true;
-      maestroPlaceholder.textContent = 'Pergunte ao Maestro';
-      return;
-    }
-    card.classList.add('focused');
-    focusChip.hidden = false;
-    focusChipText.textContent = card.dataset.title;
-    maestroPlaceholder.textContent = 'Pergunte ao Maestro · contratação em foco';
   }
 
   function syncSideDetailState() {
@@ -311,7 +364,7 @@
     const statsRight = Number.parseFloat(shellStyle.getPropertyValue('--stats-panel-right')) || 14;
     const statsWidth = Number.parseFloat(shellStyle.getPropertyValue('--stats-panel-width')) || 280;
     const statsSpineWidth = 20;
-    const statsPanelVisible = currentRailMode === 'visible' && shell.dataset.sidePanelMode === 'panel';
+    const statsPanelVisible = Boolean(sideRail) && currentRailMode === 'visible' && shell.dataset.sidePanelMode === 'panel';
     const spineRect = statsRailSpine?.getBoundingClientRect();
     const hasDesktopSpine = spineRect && spineRect.width > 0 && Number.isFinite(spineRect.left);
     const detailRightOffset = hasDesktopSpine
@@ -343,13 +396,13 @@
   function hideResearchRail() {
     shell.classList.add('research-rail-collapsed');
     shell.classList.remove('research-rail-mobile-open');
-    researchRailSpine?.setAttribute('aria-label', 'Mostrar painel de pesquisas');
+    researchRailSpine?.setAttribute('aria-label', shell.dataset.workspaceMode === 'benchmark' ? 'Mostrar painel de perguntas' : 'Mostrar painel de pesquisas');
   }
 
   function showResearchRail() {
     shell.classList.remove('research-rail-collapsed');
     shell.classList.toggle('research-rail-mobile-open', shell.dataset.sidePanelMode === 'drawer');
-    researchRailSpine?.setAttribute('aria-label', 'Ocultar painel de pesquisas');
+    researchRailSpine?.setAttribute('aria-label', shell.dataset.workspaceMode === 'benchmark' ? 'Ocultar painel de perguntas' : 'Ocultar painel de pesquisas');
   }
 
   function setResearchRailPinned(value) {
@@ -397,7 +450,8 @@
     const mobile = shell.classList.contains('view-mobile-prototype') || window.innerWidth <= 560;
     const sidePanelMode = mobile ? 'mobile' : (window.innerWidth >= 900 ? 'panel' : 'drawer');
     const placement = sidePanelMode === 'panel' ? 'docked' : 'overlay';
-    const panelWidth = Math.min(280, Math.max(180, Math.floor((window.innerWidth - 540) / 2)));
+    const researchPanelWidth = Math.min(320, Math.max(220, Math.floor((window.innerWidth - 540) / 2)));
+    const statsPanelWidth = Math.min(280, Math.max(180, Math.floor((window.innerWidth - 540) / 2)));
     const leftInset = 5;
     const rightInset = 14;
     const spineWidth = 20;
@@ -407,18 +461,18 @@
       ? Math.max(0, Math.ceil(leftInset + spineWidth + centralGap - workRect.left))
       : 0;
     const leftReserve = sidePanelMode === 'panel'
-      ? Math.max(0, Math.ceil(leftInset + panelWidth + spineWidth + centralGap - workRect.left))
+      ? Math.max(0, Math.ceil(leftInset + researchPanelWidth + spineWidth + centralGap - workRect.left))
       : 0;
-    const rightBoundary = window.innerWidth - rightInset - panelWidth - spineWidth - centralGap;
-    const rightReserve = sidePanelMode === 'panel'
+    const rightBoundary = window.innerWidth - rightInset - statsPanelWidth - spineWidth - centralGap;
+    const rightReserve = sidePanelMode === 'panel' && sideRail
       ? Math.max(0, Math.ceil(workRect.right - rightBoundary))
       : 0;
 
     shell.dataset.sidePanelMode = sidePanelMode;
     shell.dataset.researchPlacement = placement;
     shell.dataset.statsPlacement = placement;
-    shell.style.setProperty('--research-panel-width', `${sidePanelMode === 'panel' ? panelWidth : 280}px`);
-    shell.style.setProperty('--stats-panel-width', `${sidePanelMode === 'panel' ? panelWidth : 280}px`);
+    shell.style.setProperty('--research-panel-width', `${sidePanelMode === 'panel' ? researchPanelWidth : 280}px`);
+    shell.style.setProperty('--stats-panel-width', `${sidePanelMode === 'panel' ? statsPanelWidth : 280}px`);
     shell.style.setProperty('--research-panel-left', `${leftInset}px`);
     shell.style.setProperty('--stats-panel-right', `${rightInset}px`);
     shell.style.setProperty('--left-spine-reserve', `${leftSpineReserve}px`);
@@ -483,24 +537,24 @@
 
   function updateSelection() {
     cards.forEach(c => c.classList.toggle('selected', selected.has(c.dataset.id)));
-    selectionCount.textContent = selected.size;
-    selectedHeading.textContent = `${selected.size} ${selected.size === 1 ? 'contratação' : 'contratações'}`;
-    selectedList.innerHTML = '';
+    if (selectionCount) selectionCount.textContent = selected.size;
+    if (selectedHeading) selectedHeading.textContent = `${selected.size} ${selected.size === 1 ? 'contratação' : 'contratações'}`;
+    if (selectedList) selectedList.innerHTML = '';
     [...selected].forEach((id, index) => {
       const card = cards.find(c => c.dataset.id === id);
       if (!card) return;
       const item = document.createElement('div');
       item.className = 'selected-item';
       item.innerHTML = `<span class="selected-n">${index + 1}</span><div><b>${card.dataset.title}</b><small>Ctrl+clique para remover</small></div>`;
-      selectedList.appendChild(item);
+      selectedList?.appendChild(item);
     });
-    sideRail.classList.toggle('has-selection', selected.size >= 2);
+    sideRail?.classList.toggle('has-selection', selected.size >= 2);
     const selectionToolbar = document.getElementById('selectionToolbar');
     const selectedToolbarCount = document.getElementById('selectedToolbarCount');
-    selectionToolbar.hidden = selected.size === 0;
-    selectedToolbarCount.textContent = selected.size;
-    if (selected.size >= 2) activateRail('selection');
-    else activateRail('stats');
+    if (selectionToolbar) selectionToolbar.hidden = selected.size === 0;
+    if (selectedToolbarCount) selectedToolbarCount.textContent = selected.size;
+    if (sideRail && selected.size >= 2) activateRail('selection');
+    else if (sideRail) activateRail('stats');
     if (mobileDrawer?.classList.contains('open')) refreshMobileDrawerContent();
   }
 
@@ -521,6 +575,14 @@
     const btn = e.target.closest('[data-card-style]');
     if (btn) setCardStyle(btn.dataset.cardStyle);
   });
+  document.querySelectorAll('[data-route]').forEach(link => link.addEventListener('click', e => {
+    e.preventDefault();
+    const next = new URL(link.getAttribute('href'), location.href);
+    next.searchParams.set('cards', currentCardStyle);
+    next.searchParams.set('detail', detailPlacementPreference);
+    if (viewportOverride !== null) next.searchParams.set('viewport', viewportOverride);
+    location.href = next;
+  }));
 
   document.getElementById('detailPlacementControl').addEventListener('click', e => {
     const btn = e.target.closest('[data-detail-placement]');
@@ -536,6 +598,7 @@
   document.addEventListener('click', e => closeOverlayRailsFromOutsideClick(e.target));
 
   cards.forEach(card => {
+    installPncpMenu(card);
     const summary = card.querySelector('.candidate-summary');
     let longPressTimer = null;
     let longPressTriggered = false;
@@ -608,11 +671,15 @@
     card.querySelectorAll('a[href="#"]').forEach(el => el.addEventListener('click', e => e.preventDefault()));
   });
 
+  document.addEventListener('click', () => {
+    document.querySelectorAll('.pncp-card-menu').forEach(menu => { menu.hidden = true; });
+    document.querySelectorAll('.more-btn[aria-haspopup="menu"]').forEach(button => button.setAttribute('aria-expanded', 'false'));
+  });
+
   document.querySelectorAll('.rail-tab').forEach(tab => tab.addEventListener('click', () => activateRail(tab.dataset.railTab)));
-  document.getElementById('clearSelection').addEventListener('click', () => { selected.clear(); updateSelection(); });
-  document.getElementById('clearFocus').addEventListener('click', () => setFocus(null));
-  document.getElementById('collapseStats').addEventListener('click', () => sideRail.classList.add('stats-is-collapsed'));
-  document.getElementById('expandStats').addEventListener('click', () => sideRail.classList.remove('stats-is-collapsed'));
+  document.getElementById('clearSelection')?.addEventListener('click', () => { selected.clear(); updateSelection(); });
+  document.getElementById('collapseStats')?.addEventListener('click', () => sideRail?.classList.add('stats-is-collapsed'));
+  document.getElementById('expandStats')?.addEventListener('click', () => sideRail?.classList.remove('stats-is-collapsed'));
 
   function openMaestro() {
     maestroPopover.classList.add('open');
@@ -640,8 +707,15 @@
   // Prototype default: both contextual side panels start collapsed. Explicit
   // query params keep the alternate states easy to compare.
   if (params.get('research') !== 'visible') hideResearchRail();
-  if (params.get('stats') !== 'visible') sideRail.classList.add('stats-is-collapsed');
+  if (params.get('stats') !== 'visible') sideRail?.classList.add('stats-is-collapsed');
   const state = params.get('state');
+  if (params.has('parent')) {
+    const parent = cards.find(card => card.dataset.id === params.get('parent'));
+    if (parent) {
+      toggleOpen(parent);
+      requestAnimationFrame(() => parent.querySelector('.candidate-summary').scrollIntoView({ block: 'start' }));
+    }
+  }
   if (state === 'normal-documents') {
     toggleOpen(cards[0]);
     cards[0].querySelector('[data-tab="documents"]').click();

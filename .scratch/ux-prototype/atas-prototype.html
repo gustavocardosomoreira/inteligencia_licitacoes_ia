@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LICITA.IA — visão de Atas</title>
+  <link rel="stylesheet" href="styles.css?v=lateral-layout-4" />
+</head>
+<body>
+  <div class="app-container view-clean" id="prototypeShell">
+    <header class="codex-header">
+      <button class="codex-brand codex-brand-button"><svg class="lucide brand-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/></svg><span>LICITA.IA</span></button>
+      <div class="llm-status" title="Modelos configurados"><span></span></div>
+      <div class="header-workspace-context" aria-label="Contexto do workspace">
+        <span class="header-context-divider" aria-hidden="true"></span>
+        <div class="header-workspace-copy">
+          <span class="header-context-kicker">WORKSPACE</span>
+          <h1 class="header-workspace-title">Aquisição de equipamentos de informática, notebooks e monitores</h1>
+        </div>
+      </div>
+      <nav class="codex-nav clean-nav">
+        <button class="codex-pill-btn codex-pill-btn-secondary"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z"/></svg><span>Início</span></button>
+        <button class="codex-pill-btn codex-pill-btn-secondary" onclick="location.href='config-prototype.html'"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6.3 1.5 1.7-.1 1.7.1.4 1.5 1.1.5 1.4-.7 1.2 1.2-.7 1.4.5 1.1 1.5.4v1.7l-1.5.4-.5 1.1.7 1.4-1.2 1.2-1.4-.7-1.1.5-.4 1.5-1.7.1-1.7-.1-.4-1.5-1.1-.5-1.4.7-1.2-1.2.7-1.4-.5-1.1-1.5-.4V6.9l1.5-.4.5-1.1-.7-1.4L3.8 2.8l1.4.7 1.1-.5.4-1.5ZM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></svg><span>Configurações</span></button>
+      </nav>
+    </header>
+
+    <section class="mobile-app-workspace-toolbar" aria-label="Barra móvel do workspace">
+      <div class="mobile-app-workspace-heading">
+        <button class="mobile-app-back" type="button" aria-label="Voltar">←</button>
+        <div class="mobile-app-workspace-copy">
+          <strong>Aquisição de equipamentos de informática, notebooks e monitores</strong>
+          <span>31 editais</span>
+        </div>
+      </div>
+      <div class="mobile-app-workspace-actions">
+        <div class="mobile-app-layout-selector">
+          <span>Layout:</span>
+          <button type="button" class="active">Floating Bar</button>
+          <button type="button">Overlay Drawer</button>
+        </div>
+        <button type="button" class="mobile-app-report">▤ Relatório Art. 23</button>
+        <button type="button">Filtros</button>
+        <button type="button">Atualizar</button>
+      </div>
+    </section>
+
+    <main class="app-main">
+      <div class="workspace-shell">
+        <div class="workspace-main">
+          <div class="workspace-content">
+            <div class="candidate-queue">
+              <div class="candidate-queue-toolbar">
+                <div class="queue-left">
+                  <nav class="source-view-tabs" aria-label="Visão da pesquisa">
+                    <a class="source-view-tab active" href="index.html" aria-current="page">Editais <b>31</b></a>
+                    <a class="source-view-tab" data-route href="atas-prototype.html">Atas <b>14</b></a>
+                  </nav>
+                </div>
+                <div class="candidate-queue-actions">
+                  <button class="mobile-app-download" type="button">▣ Baixar Anexos ZIP</button>
+                  <div class="selection-toolbar" id="selectionToolbar" hidden><span><b id="selectedToolbarCount">0</b> selecionadas</span><button>Baixar anexos</button></div>
+                  <div class="candidate-search-wrap"><input type="text" placeholder="🔍 Busca instantânea (Título, Órgão, PNCP, UF)..." /><button class="search-filter" title="Filtros" aria-label="Abrir filtros"><svg class="filter-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12M2 8h12M2 12.5h12"/><circle cx="5" cy="3.5" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/><circle cx="7" cy="12.5" r="1.3"/></svg><span class="filter-label">Filtros</span></button></div>
+                  <div class="header-workspace-actions">
+                    <button class="context-mode" title="Mudar finalidade do workspace"><span>Pesquisa de Preços</span><span aria-hidden="true">⌄</span></button>
+                    <button class="workspace-text-action report-link">Relatório</button>
+                    <button class="workspace-overflow" aria-label="Mais ações do workspace" title="Mais ações">⋯</button>
+                  </div>
+                </div>
+              </div>
+              <div class="work-area">
+                <aside class="research-rail" id="researchRail" aria-label="Pesquisas de preços do workspace">
+                  <div class="research-rail-heading">
+                    <div>
+                      <span class="research-rail-eyebrow">PESQUISA DE PREÇOS</span>
+                      <h3>Pesquisas <span>12</span></h3>
+                    </div>
+                    <button class="rail-pin rail-pin-left" id="pinResearchRail" type="button" aria-pressed="false" aria-label="Fixar painel" title="Fixar painel"><svg class="lucide rail-pin-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M8 3h8l-1 7 3 3v1H6v-1l3-3-1-7Z"/></svg></button>
+                  </div>
+                  <p class="research-rail-note">Todos os itens continuam fazendo parte da pesquisa. Clique apenas para inspecionar um deles.</p>
+                  <div class="research-list" id="researchList">
+                    <button class="research-item inspected" type="button">
+                      <span class="research-item-main"><b>Notebook corporativo</b><small>6 preços</small></span>
+                      <span class="research-item-status" aria-hidden="true">●</span>
+                      <span class="research-hover-card"><strong>Notebook corporativo</strong><small>CATMAT 45120</small><span><b>Mediana</b> R$ 6.180</span><span><b>Faixa</b> R$ 5.740–6.630</span><span><b>Amostra</b> 6 preços</span></span>
+                    </button>
+                    <button class="research-item" type="button">
+                      <span class="research-item-main"><b>Monitor 27” QHD</b><small>5 preços</small></span>
+                      <span class="research-item-status" aria-hidden="true">●</span>
+                      <span class="research-hover-card"><strong>Monitor 27” QHD</strong><small>CATMAT 48217</small><span><b>Mediana</b> R$ 1.540</span><span><b>Faixa</b> R$ 1.390–1.720</span><span><b>Amostra</b> 5 preços</span></span>
+                    </button>
+                    <button class="research-item" type="button">
+                      <span class="research-item-main"><b>Dock USB-C</b><small>3 preços</small></span>
+                      <span class="research-item-status" aria-hidden="true">●</span>
+                      <span class="research-hover-card"><strong>Dock USB-C</strong><small>CATMAT 60703</small><span><b>Mediana</b> R$ 890</span><span><b>Faixa</b> R$ 810–960</span><span><b>Amostra</b> 3 preços</span></span>
+                    </button>
+                    <button class="research-item research-item-empty" type="button">
+                      <span class="research-item-main"><b>Mouse sem fio</b><small>Sem estatística rápida</small></span>
+                      <span class="research-item-status" aria-hidden="true">○</span>
+                      <span class="research-hover-card"><strong>Mouse sem fio</strong><small>Sem CATMAT/CATSER escolhido</small><span>A lista PNCP continua disponível, mas não há estatística rápida.</span></span>
+                    </button>
+                    <button class="research-item" type="button"><span class="research-item-main"><b>Teclado ABNT2</b><small>8 preços</small></span><span class="research-item-status" aria-hidden="true">●</span><span class="research-hover-card"><strong>Teclado ABNT2</strong><small>CATMAT 46331</small><span><b>Mediana</b> R$ 146</span><span><b>Amostra</b> 8 preços</span></span></button>
+                    <button class="research-item" type="button"><span class="research-item-main"><b>Webcam Full HD</b><small>4 preços</small></span><span class="research-item-status" aria-hidden="true">●</span><span class="research-hover-card"><strong>Webcam Full HD</strong><small>CATMAT 60388</small><span><b>Mediana</b> R$ 318</span><span><b>Amostra</b> 4 preços</span></span></button>
+                    <button class="research-item" type="button"><span class="research-item-main"><b>Headset USB</b><small>7 preços</small></span><span class="research-item-status" aria-hidden="true">●</span><span class="research-hover-card"><strong>Headset USB</strong><small>CATMAT 45189</small><span><b>Mediana</b> R$ 214</span><span><b>Amostra</b> 7 preços</span></span></button>
+                    <button class="research-item" type="button"><span class="research-item-main"><b>Mochila para notebook</b><small>3 preços</small></span><span class="research-item-status" aria-hidden="true">●</span><span class="research-hover-card"><strong>Mochila para notebook</strong><small>CATMAT 47102</small><span><b>Mediana</b> R$ 189</span><span><b>Amostra</b> 3 preços</span></span></button>
+                    <button class="research-item research-item-muted" type="button"><span class="research-item-main"><b>+ 4 pesquisas</b><small>Ver todos os itens do referencial</small></span><span aria-hidden="true">›</span></button>
+                  </div>
+                </aside>
+                <button class="research-rail-scrim" id="researchRailScrim" type="button" aria-label="Fechar painel de pesquisas"></button>
+                <button class="research-rail-spine" id="researchRailSpine" type="button" aria-label="Ocultar painel de pesquisas" title="Ocultar/mostrar pesquisas">
+                  <span class="research-rail-spine-chevron" aria-hidden="true">‹</span>
+                </button>
+                <section class="candidate-list" id="candidateColumn">
+                  <article class="candidate-card" data-id="90012" data-title="Edital nº 90012/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary">
+                      <div class="candidate-card-copy">
+                        <div class="candidate-title-row"><a href="#">Edital nº 90012/2026</a></div>
+                        <div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 12345678000199-1-000112/2026</span><span><strong>Valor Estimado:</strong> R$ 428.000,00</span><span><strong>Valor Homologado:</strong> R$ 411.820,00</span></div>
+                        <div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Pregão - Eletrônico</span><span><strong>Última Atualização:</strong> 14/09/2026</span></div>
+                        <div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Prefeitura Municipal de Niterói</span><span><strong>Local:</strong> Niterói/RJ</span></div>
+                        <div class="candidate-object"><strong>Objeto:</strong> Aquisição de notebooks corporativos, monitores e acessórios de informática, incluindo estações de acoplamento, periféricos e licenças, com garantia on-site, entrega parcelada, instalação, configuração inicial e suporte técnico durante o período de garantia, destinados à modernização do parque computacional das unidades administrativas.</div>
+                      </div>
+                      <div class="candidate-card-actions simplified-actions">
+                        <button class="details-btn">Detalhes &amp; Arquivos</button>
+                        <div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div>
+                      </div>
+                    </div>
+                    <div class="candidate-detail">
+                      <nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>12</span></button><button class="detail-tab" data-tab="documents">Documentos <span>7</span></button><button class="detail-tab" data-tab="atas">Atas <span>2</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>1</span></button></nav>
+                      <div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Notebook corporativo i7, 16 GB, SSD 512 GB</td><td>120</td><td>UN</td><td>R$ 6.180</td><td>R$ 741.600</td></tr><tr><td>2</td><td>Monitor 27” QHD com ajuste de altura</td><td>180</td><td>UN</td><td>R$ 1.540</td><td>R$ 277.200</td></tr><tr><td>3</td><td>Docking station USB-C</td><td>100</td><td>UN</td><td>R$ 890</td><td>R$ 89.000</td></tr></tbody></table></div>
+                      <div class="detail-panel" data-panel="documents"><button class="document-row"><span class="file-icon">PDF</span><span class="document-copy"><b>Edital PE 90012/2026</b><small>Edital · 84 páginas · 2,4 MB</small></span><span class="doc-action">Abrir</span></button><button class="document-row"><span class="file-icon">PDF</span><span class="document-copy"><b>Termo de Referência</b><small>Termo de Referência · 47 páginas · 1,1 MB</small></span><span class="doc-action">Abrir</span></button><button class="document-row"><span class="file-icon">PDF</span><span class="document-copy"><b>Estudo Técnico Preliminar</b><small>Outros · 22 páginas · 680 KB</small></span><span class="doc-action">Abrir</span></button></div>
+                      <div class="detail-panel" data-panel="atas"><div class="related-row"><div><b>Ata de Registro de Preços nº 42/2026</b><small>Vigência: 15/09/2026 a 14/09/2027</small></div><button>Abrir ata</button></div></div>
+                      <div class="detail-panel" data-panel="contracts"><div class="related-row"><div><b>Contrato nº 118/2026</b><small>Objeto: fornecimento de equipamentos de informática · vigência 36 meses</small></div><button>Abrir contrato</button></div></div>
+                    </div>
+                  </article>
+
+                  <article class="candidate-card" data-id="90081" data-title="Edital nº 90081/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary">
+                      <div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Edital nº 90081/2026</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 98765432000110-1-000081/2026</span><span><strong>Valor Estimado:</strong> R$ 515.600,00</span><span><strong>Valor Homologado:</strong> R$ 498.900,00</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Pregão - Eletrônico</span><span><strong>Última Atualização:</strong> 11/09/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Tribunal Regional Federal</span><span><strong>Local:</strong> Rio de Janeiro/RJ</span></div><div class="candidate-object"><strong>Objeto:</strong> Registro de preços para aquisição de microcomputadores, estações de trabalho, monitores e acessórios, contemplando instalação, migração assistida, suporte técnico especializado e garantia mínima de 36 meses para atendimento às unidades administrativas e judiciárias.</div></div>
+                      <div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div>
+                    </div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>8</span></button><button class="detail-tab" data-tab="documents">Documentos <span>5</span></button><button class="detail-tab" data-tab="atas">Atas <span>1</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>0</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Estação de trabalho corporativa</td><td>80</td><td>UN</td><td>R$ 7.050</td><td>R$ 564.000</td></tr><tr><td>2</td><td>Monitor 24” IPS</td><td>160</td><td>UN</td><td>R$ 1.090</td><td>R$ 174.400</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><button class="document-row"><span class="file-icon">PDF</span><span class="document-copy"><b>Edital PE 90081/2026</b><small>61 páginas</small></span><span class="doc-action">Abrir</span></button></div><div class="detail-panel" data-panel="atas"><div class="related-row"><div><b>Ata nº 17/2026</b><small>vigente</small></div><button>Abrir ata</button></div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Nenhum contrato localizado.</div></div></div>
+                  </article>
+
+                  <article class="candidate-card" data-id="0044" data-title="Edital nº 0044/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary"><div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Edital nº 0044/2026</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 33445566000121-1-000044/2026</span><span><strong>Valor Estimado:</strong> R$ 392.400,00</span><span><strong>Valor Homologado:</strong> —</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Concorrência</span><span><strong>Última Atualização:</strong> 08/09/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Universidade Federal Fluminense</span><span><strong>Local:</strong> Niterói/RJ</span></div><div class="candidate-object"><strong>Objeto:</strong> Fornecimento de equipamentos, mobiliário técnico e serviços de instalação para laboratórios de ensino e pesquisa, incluindo integração dos equipamentos, testes de funcionamento, treinamento dos usuários e assistência técnica durante o período de garantia.</div></div><div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div></div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>19</span></button><button class="detail-tab" data-tab="documents">Documentos <span>9</span></button><button class="detail-tab" data-tab="atas">Atas <span>0</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>0</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Notebook para laboratório de pesquisa</td><td>45</td><td>UN</td><td>R$ 8.430</td><td>R$ 379.350</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><button class="document-row"><span class="file-icon">PDF</span><span class="document-copy"><b>Edital Concorrência 0044/2026</b><small>96 páginas</small></span><span class="doc-action">Abrir</span></button></div><div class="detail-panel" data-panel="atas"><div class="empty-state">Nenhuma ata localizada.</div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Nenhum contrato localizado.</div></div></div>
+                  </article>
+
+                  <article class="candidate-card" data-id="017" data-title="Aviso de Contratação Direta nº 017/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary"><div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Aviso de Contratação Direta nº 017/2026</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 10293847000155-1-000017/2026</span><span><strong>Valor Estimado:</strong> R$ 86.700,00</span><span><strong>Valor Homologado:</strong> R$ 82.450,00</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Dispensa</span><span><strong>Última Atualização:</strong> 06/09/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Instituto Federal Fluminense</span><span><strong>Local:</strong> Campos dos Goytacazes/RJ</span></div><div class="candidate-object"><strong>Objeto:</strong> Aquisição de materiais de expediente, suprimentos para impressão e itens de apoio administrativo para atendimento das unidades acadêmicas.</div></div><div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div></div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>7</span></button><button class="detail-tab" data-tab="documents">Documentos <span>4</span></button><button class="detail-tab" data-tab="atas">Atas <span>0</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>1</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Papel A4 75 g/m²</td><td>240</td><td>RESMA</td><td>R$ 28,50</td><td>R$ 6.840</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><div class="empty-state">Documentos fictícios disponíveis.</div></div><div class="detail-panel" data-panel="atas"><div class="empty-state">Nenhuma ata localizada.</div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Contrato em conferência.</div></div></div>
+                  </article>
+
+                  <article class="candidate-card" data-id="90110" data-title="Pregão 90110/2026 — Prefeitura de Belo Horizonte">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary"><div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Pregão 90110/2026 — Prefeitura de Belo Horizonte</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 18765432000102-1-000110/2026</span><span><strong>Valor Estimado:</strong> R$ 1.240.000,00</span><span><strong>Valor Homologado:</strong> R$ 1.198.500,00</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Pregão - Eletrônico</span><span><strong>Última Atualização:</strong> 04/09/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Prefeitura de Belo Horizonte</span><span><strong>Local:</strong> Belo Horizonte/MG</span></div><div class="candidate-object"><strong>Objeto:</strong> Registro de preços para aquisição de equipamentos de rede, pontos de acesso e serviços de instalação para modernização da infraestrutura municipal.</div></div><div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div></div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>14</span></button><button class="detail-tab" data-tab="documents">Documentos <span>6</span></button><button class="detail-tab" data-tab="atas">Atas <span>1</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>0</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Access point Wi-Fi 6 corporativo</td><td>80</td><td>UN</td><td>R$ 2.480</td><td>R$ 198.400</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><div class="empty-state">Documentos fictícios disponíveis.</div></div><div class="detail-panel" data-panel="atas"><div class="empty-state">Ata vigente em análise.</div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Nenhum contrato localizado.</div></div></div>
+                  </article>
+
+                  <article class="candidate-card" data-id="0062" data-title="Edital nº 0062/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary"><div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Edital nº 0062/2026</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 07954510000168-1-000062/2026</span><span><strong>Valor Estimado:</strong> R$ 8.760.000,00</span><span><strong>Valor Homologado:</strong> —</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Concorrência</span><span><strong>Última Atualização:</strong> 02/09/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Governo do Estado do Ceará</span><span><strong>Local:</strong> Fortaleza/CE</span></div><div class="candidate-object"><strong>Objeto:</strong> Contratação integrada para implantação de solução de mobilidade urbana, incluindo obras, equipamentos e operação assistida.</div></div><div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div></div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>4</span></button><button class="detail-tab" data-tab="documents">Documentos <span>11</span></button><button class="detail-tab" data-tab="atas">Atas <span>0</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>0</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Obras e serviços de mobilidade urbana</td><td>1</td><td>SV</td><td>R$ 8.760.000</td><td>R$ 8.760.000</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><div class="empty-state">Edital e projeto básico fictícios.</div></div><div class="detail-panel" data-panel="atas"><div class="empty-state">Nenhuma ata localizada.</div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Nenhum contrato localizado.</div></div></div>
+                  </article>
+
+                  <article class="candidate-card" data-id="0031" data-title="Edital nº 0031/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary"><div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Edital nº 0031/2026</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 00456789000144-1-000031/2026</span><span><strong>Valor Estimado:</strong> R$ 674.300,00</span><span><strong>Valor Homologado:</strong> R$ 661.900,00</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Pregão - Eletrônico</span><span><strong>Última Atualização:</strong> 29/08/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Hospital Universitário de Brasília</span><span><strong>Local:</strong> Brasília/DF</span></div><div class="candidate-object"><strong>Objeto:</strong> Aquisição de equipamentos hospitalares, monitores multiparamétricos e acessórios para renovação das unidades de atendimento.</div></div><div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div></div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>10</span></button><button class="detail-tab" data-tab="documents">Documentos <span>8</span></button><button class="detail-tab" data-tab="atas">Atas <span>1</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>1</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Monitor multiparamétrico</td><td>12</td><td>UN</td><td>R$ 18.900</td><td>R$ 226.800</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><div class="empty-state">Documentos fictícios disponíveis.</div></div><div class="detail-panel" data-panel="atas"><div class="empty-state">Ata vigente em análise.</div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Contrato vigente.</div></div></div>
+                  </article>
+                </section>
+
+                <button class="stats-rail-spine" id="statsRailSpine" type="button" aria-label="Mostrar painel lateral direito" title="Ocultar/mostrar painel lateral direito">
+                  <span class="stats-rail-spine-chevron" aria-hidden="true">›</span>
+                </button>
+                <aside class="side-rail" id="sideRail">
+                  <button class="rail-pin rail-pin-right rail-pin-floating" type="button" aria-pressed="false" aria-label="Fixar painel" title="Fixar painel"><svg class="lucide rail-pin-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M8 3h8l-1 7 3 3v1H6v-1l3-3-1-7Z"/></svg></button>
+                  <div class="rail-tabs multi-only"><button class="rail-tab active" data-rail-tab="selection">Seleção <span id="selectionCount">0</span></button><button class="rail-tab" data-rail-tab="stats">Estatísticas</button></div>
+                  <section class="rail-panel selection-panel" data-rail-panel="selection"><div class="rail-heading"><div><span class="eyebrow">MULTISSELEÇÃO</span><h3 id="selectedHeading">0 contratações</h3></div><button class="icon-btn" id="clearSelection">×</button></div><p class="rail-description">Conjunto de trabalho selecionado pelo usuário. Não vira contexto do Maestro automaticamente.</p><div class="selected-list" id="selectedList"></div><div class="selection-actions"><button class="codex-pill-btn full">Usar seleção no Maestro</button><button class="codex-pill-btn codex-pill-btn-secondary full">Baixar documentos</button></div></section>
+                  <section class="rail-panel stats-panel active" data-rail-panel="stats"><div class="rail-heading"><div><span class="eyebrow">LISTA VISÍVEL</span><h3>Estatísticas</h3></div><button class="icon-btn" id="collapseStats">−</button></div><p class="rail-description">Heurística simples sobre a lista. Sem LLM e sem afirmar comparabilidade.</p><div class="metric-grid"><div class="metric"><span>Média</span><b>R$ 445 mil</b></div><div class="metric"><span>Mediana</span><b>R$ 428 mil</b></div><div class="metric"><span>Menor</span><b>R$ 286 mil</b></div><div class="metric"><span>Maior</span><b>R$ 516 mil</b></div></div><div class="mini-map"><div class="map-axis"></div><i class="map-point p1"></i><i class="map-point p2"></i><i class="map-point p3 focus-point"></i><i class="map-point p4"></i><i class="map-point p5"></i><i class="median-line"></i><small class="map-min">R$ 286k</small><small class="map-max">R$ 516k</small></div><div class="rail-note"><b>Resumo da lista, não similaridade.</b><br>Similaridade só surge após análise específica em Pesquisa de Preços.</div></section>
+                  <button class="stats-collapsed" id="expandStats"><b>Estatísticas</b><span>Média R$ 445 mil · Mediana R$ 428 mil</span></button>
+                </aside>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <section class="maestro-popover" id="maestroPopover" aria-hidden="true"><header><div><span class="eyebrow light">MAESTRO</span><h3>Conversa do workspace</h3></div><button class="maestro-close" id="closeMaestro">×</button></header><div class="conversation"><div class="msg user">Encontre editais recentes de notebooks no RJ.</div><div class="msg assistant">A lista foi filtrada. Você continua podendo inspecionar cada edital sem alterar o contexto da conversa.</div><div class="msg user">@Edital nº 90012/2026 compare a exigência de garantia com os demais.</div><div class="msg assistant">Vou usar apenas o edital mencionado como contexto explícito e reunir as evidências relevantes.</div></div><div class="popover-composer"><input placeholder="Digite sua instrução para o Agente Maestro... (@ ou /)"><button aria-label="Enviar mensagem ao Maestro">↑</button></div></section>
+
+    <footer class="maestro-launcher" aria-label="Abrir conversa com o Maestro"><button class="maestro-pill" id="openMaestro" type="button" title="Abrir Agente Maestro AI" aria-label="Abrir Agente Maestro AI"><svg class="maestro-spark" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/><path d="M5 3v4M19 17v4M3 5h4M17 19h4"/></svg><span id="maestroPlaceholder" class="sr-only">Pergunte ao Maestro</span></button></footer>
+
+    <div class="prototype-controls" id="prototypeControls">
+      <span class="prototype-label">PROTÓTIPO</span>
+      <div class="prototype-control-group"><span class="prototype-group-label">Cards</span><div class="segmented" id="cardStyleControl"><button class="segment" data-card-style="normal">Normal</button><button class="segment active" data-card-style="clean">CleanPNCP</button></div></div>
+      <div class="prototype-control-group"><span class="prototype-group-label">Detalhe</span><div class="segmented" id="detailPlacementControl"><button class="segment active" data-detail-placement="below">Abaixo</button><button class="segment" data-detail-placement="side">Lateral</button></div></div>
+      <div class="prototype-control-group"><span class="prototype-group-label">Viewport</span><div class="segmented" id="viewportControl"><button class="segment active" data-viewport="desktop">Desktop</button><button class="segment" data-viewport="mobile">Mobile</button></div></div>
+      <button class="proto-btn" type="button" onclick="location.href='benchmark-workspace-final-prototype.html'">Benchmarking</button>
+      <span class="proto-hint">Ctrl+clique = multisseleção</span>
+    </div>
+  </div>
+  <script src="atas-view.js"></script>
+  <script src="app.js?v=lateral-layout-4"></script>
+  <script src="ux-hovers.js"></script>
+</body>
+</html>

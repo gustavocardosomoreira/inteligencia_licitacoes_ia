@@ -1,0 +1,9 @@
+/* Kept separate so Home retains its approved visual theme. */
+.has-ux-hovers .research-hover-card{display:none!important}
+.ux-hover-tooltip{position:fixed;z-index:6000;box-sizing:border-box;max-width:calc(100vw - 16px);width:max-content;padding:9px 11px;border:1px solid #b9c9d4;border-radius:6px;background:#fff;color:#526579;box-shadow:0 5px 20px rgba(15,23,42,.16);font:500 12px/1.45 var(--font-sans);white-space:normal;overflow-wrap:anywhere}
+.ux-hover-tooltip[hidden]{display:none!important}
+.ux-hover-tooltip.ux-research-tooltip{width:238px;display:grid;gap:4px}
+.ux-hover-tooltip strong{color:#173d5b;font-size:13px}
+.ux-hover-tooltip small{color:#526579;font-size:12px}
+.ux-hover-tooltip.ux-research-tooltip>span{display:flex;justify-content:space-between;gap:10px}
+.ux-hover-tooltip.ux-research-tooltip b{font-weight:600}

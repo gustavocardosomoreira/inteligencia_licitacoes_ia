@@ -2686,16 +2686,16 @@ body.prototype-page-scroll::-webkit-scrollbar{
 .view-clean .research-rail-eyebrow,
 .view-clean .eyebrow{font-size:10px}
 .view-clean .research-rail-note,
-.view-clean .rail-description{font-size:11px;line-height:1.45}
+.view-clean .rail-description{font-size:12px;line-height:1.45}
 .view-clean .research-item{min-height:49px;padding-top:8px;padding-bottom:8px}
-.view-clean .research-item-main b{font-size:12px;line-height:1.3}
-.view-clean .research-item-main small{font-size:10px;line-height:1.3}
+.view-clean .research-item-main b{font-size:13px;line-height:1.3}
+.view-clean .research-item-main small{font-size:11.5px;line-height:1.35}
 .view-clean .research-item-status{font-size:9px}
 .view-clean .research-item-muted .research-item-main b{font-size:11px}
 .view-clean .research-item-muted .research-item-main small{font-size:9.5px}
-.view-clean .research-hover-card{font-size:10.5px}
-.view-clean .research-hover-card strong{font-size:12px}
-.view-clean .research-hover-card small{font-size:10px}
+.view-clean .research-hover-card{font-size:11.5px}
+.view-clean .research-hover-card strong{font-size:13px}
+.view-clean .research-hover-card small{font-size:11px}
 .view-clean .rail-tab{font-size:11px}
 .view-clean .metric span{font-size:10.5px}
 .view-clean .metric b{font-size:12px}
@@ -2714,16 +2714,16 @@ body.prototype-page-scroll::-webkit-scrollbar{
 .view-normal .research-rail-eyebrow,
 .view-normal .eyebrow{font-size:10px}
 .view-normal .research-rail-note,
-.view-normal .rail-description{font-size:11px;line-height:1.45}
+.view-normal .rail-description{font-size:12px;line-height:1.45}
 .view-normal .research-item{min-height:49px;padding-top:8px;padding-bottom:8px}
-.view-normal .research-item-main b{font-size:12px;line-height:1.3}
-.view-normal .research-item-main small{font-size:10px;line-height:1.3}
+.view-normal .research-item-main b{font-size:13px;line-height:1.3}
+.view-normal .research-item-main small{font-size:11.5px;line-height:1.35}
 .view-normal .research-item-status{font-size:9px}
 .view-normal .research-item-muted .research-item-main b{font-size:11px}
 .view-normal .research-item-muted .research-item-main small{font-size:9.5px}
-.view-normal .research-hover-card{font-size:10.5px}
-.view-normal .research-hover-card strong{font-size:12px}
-.view-normal .research-hover-card small{font-size:10px}
+.view-normal .research-hover-card{font-size:11.5px}
+.view-normal .research-hover-card strong{font-size:13px}
+.view-normal .research-hover-card small{font-size:11px}
 .view-normal .rail-tab{font-size:11px}
 .view-normal .metric span{font-size:10.5px}
 .view-normal .metric b{font-size:12px}
@@ -2754,6 +2754,18 @@ body.prototype-page-scroll::-webkit-scrollbar{
 .density-compact .selected-item b{font-size:10px;line-height:1.3}
 .density-compact .selected-item small{font-size:8.5px}
 .density-compact .rail-pin{height:22px;padding:0 6px;font-size:9px}
+
+/* Hover cards are secondary context, but remain available from the keyboard. */
+.view-clean .research-item:focus-visible .research-hover-card,
+.view-clean .research-item:focus-within .research-hover-card,
+.view-normal .research-item:focus-visible .research-hover-card,
+.view-normal .research-item:focus-within .research-hover-card{display:grid;gap:3px}
+
+/* Keep the larger sidebar copy readable against its approved light surface. */
+.view-clean .research-rail-note,.view-normal .research-rail-note,
+.view-clean .research-item-main small,.view-normal .research-item-main small{color:#526579}
+
+:where(button,a,input,select,textarea):focus-visible{outline:2px solid #0056b3;outline-offset:2px}
 
 /* Normal / docked / expanded: keep the same 5px breathing room that the
    collapsed handle has. The work-area has a 10px gap, so cancel the gap
@@ -3979,6 +3991,29 @@ body.prototype-page-scroll::-webkit-scrollbar{
   font-size:9px;
   line-height:1;
 }
+
+/* Main projection selector: Editais and Atas are two views over the same workspace population. */
+.source-view-tabs{display:flex;align-items:stretch;gap:14px;height:100%}
+.source-view-tab{position:relative;display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:0 2px;color:#64748b;text-decoration:none;font-size:12px;font-weight:600;white-space:nowrap}
+.source-view-tab:hover{color:var(--primary)}
+.source-view-tab.active{color:var(--primary);font-weight:700}
+.source-view-tab.active:after{content:'';position:absolute;left:0;right:0;bottom:-7px;height:2px;background:var(--primary)}
+.source-view-tab b{min-width:18px;height:17px;padding:0 5px;display:inline-grid;place-items:center;border-radius:999px;background:#eef2f5;color:#526579;font-size:9px;font-weight:700}
+.source-view-tab.active b{background:#e7eff7;color:var(--primary)}
+.view-normal .source-view-tabs{gap:4px;padding:2px;border:1px solid #b8c4cf;border-radius:5px;background:#f8fafc}
+.view-normal .source-view-tab{min-height:28px;padding:0 9px;border-radius:3px;color:#526579}
+.view-normal .source-view-tab.active{background:#fff;color:var(--primary);box-shadow:0 1px 2px rgba(15,23,42,.12)}
+.view-normal .source-view-tab.active:after{display:none}
+.view-normal .source-view-tab b{background:transparent;padding:0;min-width:auto}
+.view-normal .source-view-tab.active b{color:var(--primary)}
+@media(max-width:560px){
+  .view-mobile-prototype .candidate-queue-toolbar{display:flex!important;position:sticky!important;top:0!important;z-index:12!important;padding:4px 10px 6px!important;margin:0!important;background:#fff!important;border-bottom:1px solid #dbe3ea!important}
+  .view-mobile-prototype .candidate-queue-toolbar .candidate-queue-actions{display:none!important}
+  .view-mobile-prototype .queue-left{width:100%!important}
+  .view-mobile-prototype .source-view-tabs{width:100%;justify-content:center;gap:26px}
+  .view-mobile-prototype .source-view-tab{min-height:36px;font-size:12px}
+  .view-mobile-prototype .source-view-tab.active:after{bottom:-6px}
+}
 .view-clean.view-theme-clean-hover .codex-header .clean-nav .codex-pill-btn{
   font-size:13px;
 }
@@ -4339,6 +4374,10 @@ body.prototype-page-scroll::-webkit-scrollbar{
   display:none!important;
 }
 
+/* Drawer copies stay visible independently of collapsed desktop rails. */
+.view-clean.view-mobile-prototype[data-side-panel-mode="mobile"] .mobile-drawer-content .research-rail.mobile-drawer-section,
+.view-clean.view-mobile-prototype[data-side-panel-mode="mobile"] .mobile-drawer-content .side-rail.mobile-drawer-section{display:block!important}
+
 /* The approved Lateral composition owns the wide shell and the same fixed
    detail geometry that was previously explored in the comparison copies. */
 .view-clean.detail-side:not(.view-mobile-prototype){
@@ -4474,10 +4513,44 @@ body.prototype-page-scroll::-webkit-scrollbar{
   overflow-wrap:break-word;
 }
 .view-clean.detail-side.card-style-normal:not(.view-mobile-prototype) .candidate-card.open{
-  border-color:#9eb8cc!important;
-  box-shadow:0 0 0 1px rgba(0,86,179,.08),0 4px 14px rgba(0,0,0,.06)!important;
+  background:linear-gradient(100deg,#dceafb 0%,#edf4ff 100%)!important;
+  border-color:#0056b3!important;
+  box-shadow:0 0 0 2px rgba(0,86,179,.24),0 4px 14px rgba(0,0,0,.06)!important;
 }
 .view-clean.detail-side.card-style-clean:not(.view-mobile-prototype) .candidate-card.open{
-  background:#f6f9fb!important;
+  background:linear-gradient(100deg,#dceafb 0%,#edf4ff 100%)!important;
   box-shadow:inset 3px 0 0 #0056b3!important;
 }
+.pncp-menu-anchor{position:relative}
+.pncp-card-menu{position:fixed;z-index:80;min-width:150px;padding:4px;background:#fff;border:1px solid var(--border);border-radius:5px;box-shadow:0 8px 24px rgba(16,45,73,.14)}
+.pncp-card-menu[hidden]{display:none}
+.pncp-card-menu a{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 9px;border-radius:3px;color:var(--text);font:600 12px var(--font-sans);text-decoration:none;white-space:nowrap}
+.pncp-card-menu a:hover{background:var(--surface-hover);color:var(--primary)}
+
+/* Shared lateral context: full-sized identity and values; click returns to its card. */
+.view-clean.detail-side.has-side-detail:not(.view-mobile-prototype) .candidate-card.open .side-detail-context{
+  box-sizing:border-box;width:100%;max-width:100%;height:auto;min-height:0;flex-direction:column;align-items:flex-start;
+  gap:6px;padding:16px;text-align:left;border:0;border-bottom:1px solid #e4e9ee;
+  font-family:var(--font-sans);cursor:pointer;
+  background:#fff;box-shadow:none;
+}
+.view-clean.detail-side.has-side-detail:not(.view-mobile-prototype) .side-detail-context-title{
+  max-width:100%;font-size:14px;line-height:1.4;font-weight:700;white-space:normal;overflow-wrap:anywhere;
+}
+.view-clean.detail-side.has-side-detail:not(.view-mobile-prototype) .side-detail-context-meta{
+  display:grid;gap:3px;flex:none;width:100%;max-width:100%;font-size:14px;line-height:1.45;color:var(--text-2);white-space:normal;overflow-wrap:anywhere;
+}
+.view-clean.detail-side.has-side-detail:not(.view-mobile-prototype) .side-detail-context-meta:not(:empty)::before{content:none}
+.side-detail-context-values{display:flex;flex-wrap:wrap;max-width:100%;gap:4px 16px;color:var(--text-2);font-size:14px;line-height:1.45}
+.side-detail-context-values>span{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.side-detail-context:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.ata-linked-procurement{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;padding:10px 16px;border-bottom:1px solid var(--border);color:var(--primary);font:400 13px/1.45 var(--font-sans);text-decoration:none}
+.ata-linked-procurement>span{overflow-wrap:anywhere}
+.ata-linked-procurement:hover{background:var(--surface-hover);text-decoration:underline}
+.ata-linked-procurement:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.ata-parent-status{padding:8px 16px;font:400 13px/1.45 var(--font-sans);color:var(--text-2);background:#f4f8fc}
+.ata-parent-status[hidden]{display:none}
+.ata-parent-status.failed{color:#854d0e;background:#fff8e6}
+.ata-linked-procurement[aria-busy="true"]{cursor:progress}
+.prototype-parent-state{font-size:10px;color:#fff;white-space:nowrap}
+.prototype-parent-state select{font:inherit;padding:3px;border-radius:3px}
