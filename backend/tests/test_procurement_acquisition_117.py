@@ -81,7 +81,14 @@ def test_procurement_discovery_owns_search_options_and_normalization():
             calls.append(("atas", kwargs))
             return [
                 SimpleNamespace(
-                    numero_controle_pncp_ata="pncp-ata",
+                    numero_controle_pncp_ata=(
+                        "00000000000191-1-000001/2026-000001"
+                    ),
+                    numero_controle_pncp_compra=(
+                        "00000000000191-1-000001/2026"
+                    ),
+                    sequencial_compra=1,
+                    sequencial_ata=1,
                     numero_ata="1/2026",
                     objeto="Notebook",
                     valor_estimado=4400,
@@ -124,8 +131,33 @@ def test_procurement_discovery_owns_search_options_and_normalization():
     ]
     assert contracts[0]["numero_controle_pncp"] == "pncp-contract"
     assert contracts[0]["valor_homologado"] == 4200
-    assert atas[0]["numero_controle_pncp"] == "pncp-ata"
-    assert atas[0]["tipo_documento"] == "ata"
+    assert atas[0]["numero_controle_pncp"] == NCP
+    assert atas[0]["source_entity_id"] == f"{NCP}-000001"
+    assert atas[0]["tipo_documento"] == "edital"
+    assert atas[0]["source_type"] == "ata"
+
+
+def test_transport_routes_ata_supplements_by_full_ata_identity():
+    from app.procurement.transport import PNCPMetadataTransport
+
+    client = MagicMock(spec=PNCPClient)
+    client.buscar_partes_por_ata_strict.return_value = [{"tipo": "gerenciadora"}]
+    client.buscar_contratos_por_ata_strict.return_value = [
+        {"numeroControlePNCP": "00000000000191-2-000001/2026"}
+    ]
+    transport = PNCPMetadataTransport(client)
+    ata_id = f"{NCP}-000001"
+
+    assert transport.fetch(
+        NCP,
+        ResourceRef(ResourceKind.ATA_PARTIES, entity_id=ata_id),
+    ) == [{"tipo": "gerenciadora"}]
+    assert transport.fetch(
+        NCP,
+        ResourceRef(ResourceKind.ATA_CONTRACTS, entity_id=ata_id),
+    )[0]["numeroControlePNCP"].endswith("/2026")
+    client.buscar_partes_por_ata_strict.assert_called_once_with(ata_id)
+    client.buscar_contratos_por_ata_strict.assert_called_once_with(ata_id)
 
 
 def test_cold_and_warm_cache_keep_metadata_and_items_separate(sessions):

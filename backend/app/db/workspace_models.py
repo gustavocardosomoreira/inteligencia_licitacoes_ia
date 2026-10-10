@@ -43,6 +43,11 @@ class Workspace(Base):
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
     candidates = relationship("WorkspaceCandidate", back_populates="workspace", cascade="all, delete-orphan")
+    discovery_occurrences = relationship(
+        "CandidateDiscoveryOccurrence",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+    )
     chats = relationship("WorkspaceChat", back_populates="workspace", cascade="all, delete-orphan")
     conversations = relationship(
         "WorkspaceConversation", back_populates="workspace", cascade="all, delete-orphan"
@@ -130,6 +135,12 @@ class WorkspaceCandidate(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)
+    merged_into_candidate_id = Column(
+        Integer,
+        ForeignKey("workspace_candidates.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     numero_controle_pncp = Column(String, nullable=False, index=True)
     title = Column(String, nullable=True)
     description = Column(Text, nullable=True)
@@ -183,6 +194,60 @@ class WorkspaceCandidate(Base):
         "ResearchCohortMember",
         back_populates="candidate",
         cascade="all, delete-orphan",
+    )
+    discovery_occurrences = relationship(
+        "CandidateDiscoveryOccurrence",
+        back_populates="candidate",
+        cascade="all, delete-orphan",
+    )
+
+
+class CandidateDiscoveryOccurrence(Base):
+    """Auditable PNCP hit that resolved to one canonical contratação candidate."""
+
+    __tablename__ = "candidate_discovery_occurrences"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "candidate_id",
+            "source_type",
+            "source_entity_id",
+            "query_text",
+            name="uq_candidate_discovery_occurrence",
+        ),
+        Index(
+            "ix_candidate_discovery_workspace_source_rank",
+            "workspace_id",
+            "source_type",
+            "source_rank",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        String,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    candidate_id = Column(
+        Integer,
+        ForeignKey("workspace_candidates.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    source_type = Column(String(24), nullable=False)
+    source_entity_id = Column(String, nullable=False)
+    query_text = Column(Text, nullable=False)
+    source_rank = Column(Integer, nullable=False)
+    criteria_json = Column(Text, nullable=True)
+    payload_json = Column(Text, nullable=True)
+    discovered_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    workspace = relationship("Workspace", back_populates="discovery_occurrences")
+    candidate = relationship(
+        "WorkspaceCandidate",
+        back_populates="discovery_occurrences",
     )
 
 

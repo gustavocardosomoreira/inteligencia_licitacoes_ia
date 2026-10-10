@@ -34,6 +34,8 @@ class ResourceKind(str, Enum):
     CONTRATO_ENTITIES = "contrato_entities"
     ATA_FILES = "ata_files"
     CONTRATO_FILES = "contrato_files"
+    ATA_PARTIES = "ata_parties"
+    ATA_CONTRACTS = "ata_contracts"
     ARCHIVE_MANIFEST = "archive_manifest"
 
 

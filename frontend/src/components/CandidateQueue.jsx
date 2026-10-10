@@ -6,6 +6,10 @@ import { Layers, Archive, Loader2 } from 'lucide-react';
 
 export function CandidateQueue() {
   const candidates = useWorkspaceStore((state) => state.candidates);
+  const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
+  const candidatePageOffset = useWorkspaceStore((state) => state.candidatePageOffset);
+  const candidatePageSize = useWorkspaceStore((state) => state.candidatePageSize);
+  const loadCandidates = useWorkspaceStore((state) => state.loadCandidates);
   const isLoadingCandidates = useWorkspaceStore((state) => state.isLoadingCandidates);
   const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
   const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
@@ -14,6 +18,12 @@ export function CandidateQueue() {
   const [recentlyAddedCandidateIds, setRecentlyAddedCandidateIds] = useState([]);
   const [recentlyAddedOnly, setRecentlyAddedOnly] = useState(false);
   const [prototypeVariant, setPrototypeVariant] = useState('A');
+
+  const totalCandidates = Number(currentWorkspace?.total_candidates ?? candidates.length);
+  const currentPage = Math.floor(candidatePageOffset / candidatePageSize) + 1;
+  const totalPages = Math.max(1, Math.ceil(totalCandidates / candidatePageSize));
+  const hasPreviousPage = candidatePageOffset > 0;
+  const hasNextPage = candidatePageOffset + candidates.length < totalCandidates;
 
   const listContainerRef = useRef(null);
   const savedScrollTopRef = useRef(0);
@@ -176,8 +186,40 @@ export function CandidateQueue() {
           }}
           title="Total de contratações PNCP encontradas"
         >
-          <Layers size={12} /> Todos ({candidates.length})
+          <Layers size={12} /> Todos ({totalCandidates})
         </span>
+
+        {totalCandidates > candidatePageSize && (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <button
+              type="button"
+              className="codex-pill-btn codex-pill-btn-secondary"
+              disabled={!hasPreviousPage || isLoadingCandidates}
+              onClick={() => loadCandidates(
+                currentWorkspace.id,
+                Math.max(0, candidatePageOffset - candidatePageSize),
+              )}
+              aria-label="Página anterior de candidatos"
+            >
+              Anterior
+            </button>
+            <span style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
+              Página {currentPage} de {totalPages}
+            </span>
+            <button
+              type="button"
+              className="codex-pill-btn codex-pill-btn-secondary"
+              disabled={!hasNextPage || isLoadingCandidates}
+              onClick={() => loadCandidates(
+                currentWorkspace.id,
+                candidatePageOffset + candidatePageSize,
+              )}
+              aria-label="Próxima página de candidatos"
+            >
+              Próxima
+            </button>
+          </div>
+        )}
 
         {recentlyAddedCandidateIds.length > 0 && (
           <button

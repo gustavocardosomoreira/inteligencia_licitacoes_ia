@@ -63,6 +63,9 @@ class CandidateDossier:
     candidate: DossierSection
     metadata: DossierSection
     items: DossierSection
+    discovery: DossierSection
+    atas: DossierSection
+    contratos: DossierSection
     files: DossierSection
     archives: DossierSection
     referential: DossierSection
@@ -79,6 +82,9 @@ class CandidateDossier:
             "candidate": self.candidate,
             "metadata": self.metadata,
             "items": self.items,
+            "discovery": self.discovery,
+            "atas": self.atas,
+            "contratos": self.contratos,
             "files": self.files,
             "archives": self.archives,
             "referential": self.referential,
@@ -148,6 +154,9 @@ class FocusPacket:
     candidate: Mapping[str, Any]
     metadata: Mapping[str, Any] = field(default_factory=dict)
     items: list[Any] = field(default_factory=list)
+    discovery: list[Any] = field(default_factory=list)
+    atas: list[Any] = field(default_factory=list)
+    contratos: list[Any] = field(default_factory=list)
     files: list[Any] = field(default_factory=list)
     archive_manifest: Mapping[str, Any] = field(default_factory=dict)
     active_referential_revision: Optional[str] = None
@@ -169,6 +178,9 @@ class FocusPacket:
             "candidate": dict(self.candidate),
             "metadata": dict(self.metadata),
             "items": list(self.items),
+            "discovery": list(self.discovery),
+            "atas": list(self.atas),
+            "contratos": list(self.contratos),
             "files": list(self.files),
             "archive_manifest": dict(self.archive_manifest),
             "active_referential_revision": self.active_referential_revision,
@@ -262,6 +274,9 @@ class CandidateDetailProjection:
     candidate: Mapping[str, Any]
     metadata: Mapping[str, Any]
     items: list[Any]
+    discovery: list[Any]
+    atas: list[Any]
+    contratos: list[Any]
     arquivos: list[dict[str, Any]]
     active_referential_revision: Optional[str]
     active_capability: str
@@ -283,6 +298,9 @@ class CandidateDetailProjection:
             "candidate": dict(self.candidate),
             "metadata": dict(self.metadata),
             "items": list(self.items),
+            "discovery": list(self.discovery),
+            "atas": list(self.atas),
+            "contratos": list(self.contratos),
             "arquivos": list(self.arquivos),
             "active_referential_revision": self.active_referential_revision,
             "active_capability": self.active_capability,

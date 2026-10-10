@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import json
+import logging
 import os
 import re
 import time
@@ -18,6 +20,9 @@ from app.procurement import (
     get_procurement_acquisition,
 )
 from app.workspace_core.service import WorkspaceCoreService
+
+
+logger = logging.getLogger(__name__)
 
 
 class WorkspaceDocumentDownloadService:
@@ -38,15 +43,17 @@ class WorkspaceDocumentDownloadService:
 
     def _candidate_files(self, db: Session, candidate) -> list[dict]:
         numero_controle_pncp = candidate.numero_controle_pncp
-        include_related = bool(candidate.tem_resultado)
         if db.in_transaction():
             db.rollback()
         result = self._procurement_files.list_files(
             db,
             numero_controle_pncp,
-            include_related=include_related,
+            include_related=True,
         )
-        return result.public_files()
+        # Download routing needs the Procurement-owned internal identity tuple
+        # (source_type, source_entity_id, pncp_document_id).  The public file
+        # projection intentionally strips those fields and is therefore lossy.
+        return [dict(item) for item in result.files]
 
     @staticmethod
     def _safe_name(value: object, *, fallback: str) -> str:
@@ -61,39 +68,83 @@ class WorkspaceDocumentDownloadService:
         numero_controle_pncp: str,
         arquivos: list[dict],
         folder: str = "",
-    ) -> int:
+    ) -> tuple[int, list[dict]]:
         downloaded = 0
+        omissions: list[dict] = []
         for item in arquivos:
-            doc_id = item.get("id") or item.get("id_documento")
-            if not doc_id:
-                continue
+            doc_id = (
+                item.get("id")
+                or item.get("pncp_document_id")
+                or item.get("id_documento")
+            )
+            display_id = str(doc_id or "unknown")
             raw_name = (
                 item.get("titulo")
                 or item.get("tipo_documento_nome")
-                or f"doc_{doc_id}.pdf"
+                or f"doc_{display_id}.pdf"
             )
-            safe_filename = self._safe_name(raw_name, fallback=f"doc_{doc_id}.pdf")
+            safe_filename = self._safe_name(
+                raw_name, fallback=f"doc_{display_id}.pdf"
+            )
             started_at = time.time()
             try:
-                ref = self._procurement_files.resolve_document_ref(
-                    numero_controle_pncp, arquivos, doc_id
+                ref = self._procurement_files.document_ref(
+                    numero_controle_pncp, item
                 )
-            except ValueError:
+            except ValueError as exc:
+                omission = self._omission(item, reason=str(exc))
+                omissions.append(omission)
+                logger.warning(
+                    "Omitting PNCP document from ZIP because its internal identity "
+                    "could not be resolved: %s",
+                    omission,
+                )
                 continue
             if db.in_transaction():
                 db.rollback()
             file_path = self._procurement_documents.materialize(db, ref)
             elapsed = time.time() - started_at
             if file_path and os.path.exists(file_path):
-                relative_name = f"{doc_id}_{safe_filename}"
+                relative_name = f"{display_id}_{safe_filename}"
                 archive.write(
                     file_path,
                     arcname=f"{folder}/{relative_name}" if folder else relative_name,
                 )
                 downloaded += 1
+            else:
+                omission = self._omission(
+                    item,
+                    reason="Documento não pôde ser materializado",
+                )
+                omissions.append(omission)
+                logger.warning("Omitting unavailable PNCP document from ZIP: %s", omission)
             if elapsed > 0.05:
                 time.sleep(0.4)
-        return downloaded
+        return downloaded, omissions
+
+    @staticmethod
+    def _omission(item: dict, *, reason: str) -> dict:
+        return {
+            "id": item.get("id"),
+            "name": item.get("titulo") or item.get("nomeArquivo") or item.get("name"),
+            "source_type": item.get("source_type") or item.get("source"),
+            "source_entity_id": item.get("source_entity_id"),
+            "pncp_document_id": item.get("pncp_document_id"),
+            "reason": reason,
+        }
+
+    @staticmethod
+    def _write_omissions(archive: zipfile.ZipFile, omissions: list[dict]) -> None:
+        if not omissions:
+            return
+        archive.writestr(
+            "omitted_files.json",
+            json.dumps(
+                {"omitted_files": omissions},
+                ensure_ascii=False,
+                indent=2,
+            ),
+        )
 
     def download_all_files_zip(
         self,
@@ -112,6 +163,7 @@ class WorkspaceDocumentDownloadService:
 
         buffer = io.BytesIO()
         downloaded = 0
+        omissions: list[dict] = []
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             for index, candidate in enumerate(candidates, start=1):
                 candidate_ncp = candidate.numero_controle_pncp
@@ -121,14 +173,24 @@ class WorkspaceDocumentDownloadService:
                 safe_pncp = self._safe_name(
                     candidate_ncp, fallback=str(candidate.id)
                 )
-                downloaded += self._add_files(
+                added, candidate_omissions = self._add_files(
                     db,
                     archive,
                     numero_controle_pncp=candidate_ncp,
                     arquivos=arquivos,
                     folder=f"cand_{index}_{safe_pncp}",
                 )
-        if downloaded == 0:
+                downloaded += added
+                omissions.extend(
+                    {
+                        **item,
+                        "candidate_id": candidate.id,
+                        "numero_controle_pncp": candidate_ncp,
+                    }
+                    for item in candidate_omissions
+                )
+            self._write_omissions(archive, omissions)
+        if downloaded == 0 and not omissions:
             return None
         buffer.seek(0)
         return buffer.getvalue(), f"workspace_{workspace_id[:8]}_arquivos.zip"
@@ -149,13 +211,14 @@ class WorkspaceDocumentDownloadService:
         safe_pncp = self._safe_name(numero_controle_pncp, fallback=str(candidate_id))
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            downloaded = self._add_files(
+            downloaded, omissions = self._add_files(
                 db,
                 archive,
                 numero_controle_pncp=numero_controle_pncp,
                 arquivos=arquivos,
             )
-        if downloaded == 0:
+            self._write_omissions(archive, omissions)
+        if downloaded == 0 and not omissions:
             return None
         buffer.seek(0)
         return buffer.getvalue(), f"contratacao_{safe_pncp}_arquivos.zip"

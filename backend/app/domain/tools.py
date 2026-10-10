@@ -1039,7 +1039,7 @@ def create_domain_tools(
         file_result = procurement_files.list_files(
             db,
             cand.numero_controle_pncp,
-            include_related=bool(cand.tem_resultado),
+            include_related=True,
             legacy_files=_candidate_legacy_files(cand),
         )
         files = file_result.files if isinstance(file_result.files, list) else []

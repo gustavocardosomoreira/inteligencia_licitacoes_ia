@@ -38,11 +38,31 @@ def test_listar_arquivos_ata(pncp_client):
     ]
 
     with patch.object(pncp_client, '_request_with_retry', return_value=mock_response) as mock_req:
-        res = pncp_client.listar_arquivos("80881915000192-1-000044/2026", source_type="ata")
+        res = pncp_client.listar_arquivos(
+            "80881915000192-1-000044/2026-000005",
+            source_type="ata",
+        )
         assert len(res) == 1
         assert res[0]["titulo"] == "Ata RP nº 05"
         called_url = mock_req.call_args[0][2]
-        assert called_url == f"{PNCP_BASE_URL}/orgaos/80881915000192/compras/2026/atas/44/arquivos"
+        assert called_url == (
+            f"{PNCP_BASE_URL}/orgaos/80881915000192/compras/2026/44/atas/5/arquivos"
+        )
+
+
+def test_listar_arquivos_ata_requires_full_ata_identity(pncp_client):
+    with patch.object(pncp_client, '_request_with_retry') as mock_req:
+        assert pncp_client.listar_arquivos(
+            "80881915000192-1-000044/2026",
+            source_type="ata",
+        ) == []
+        mock_req.assert_not_called()
+
+    with pytest.raises(ValueError, match="ata"):
+        pncp_client.listar_arquivos_strict(
+            "80881915000192-1-000044/2026",
+            source_type="ata",
+        )
 
 
 def test_listar_arquivos_contrato(pncp_client):
@@ -67,7 +87,10 @@ def test_listar_arquivos_status_204_and_404(pncp_client):
         mock_response = MagicMock()
         mock_response.status_code = status_code
         with patch.object(pncp_client, '_request_with_retry', return_value=mock_response):
-            res = pncp_client.listar_arquivos("80881915000192-1-000044/2026", source_type="ata")
+            res = pncp_client.listar_arquivos(
+                "80881915000192-1-000044/2026-000005",
+                source_type="ata",
+            )
             assert res == []
 
 
@@ -82,10 +105,14 @@ def test_baixar_arquivo_ata_success(pncp_client):
     mock_response.content = b"PDF_BYTES_ATA"
 
     with patch.object(pncp_client, '_request_with_retry', return_value=mock_response) as mock_req:
-        res = pncp_client.baixar_arquivo("80881915000192-1-000044/2026", 1, source_type="ata")
+        res = pncp_client.baixar_arquivo(
+            "80881915000192-1-000044/2026-000005",
+            1,
+            source_type="ata",
+        )
         assert res == b"PDF_BYTES_ATA"
         called_url = mock_req.call_args[0][2]
-        assert "compras/2026/atas/44/arquivos/1" in called_url
+        assert "compras/2026/44/atas/5/arquivos/1" in called_url
 
 
 def test_baixar_arquivo_contrato_success(pncp_client):
@@ -141,58 +168,119 @@ def test_buscar_atas_por_compra_empty_or_404(pncp_client):
         assert res == []
 
 
+def test_buscar_contratos_por_ata_success(pncp_client):
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = [
+        {
+            "numeroControlePNCP": "80881915000192-2-000347/2026",
+            "numeroContratoEmpenho": "347/2026",
+        }
+    ]
+
+    with patch.object(pncp_client, '_request_with_retry', return_value=mock_response) as mock_req:
+        res = pncp_client.buscar_contratos_por_ata(
+            "80881915000192-1-000044/2026-000005"
+        )
+
+    assert res[0]["numeroContratoEmpenho"] == "347/2026"
+    assert mock_req.call_args[0][2] == (
+        f"{PNCP_BASE_URL}/orgaos/80881915000192/compras/2026/44/atas/5/contratos"
+    )
+
+
+def test_buscar_contratos_por_ata_strict_rejects_purchase_identity(pncp_client):
+    with pytest.raises(ValueError, match="ata"):
+        pncp_client.buscar_contratos_por_ata_strict(
+            "80881915000192-1-000044/2026"
+        )
+
+
+def test_buscar_partes_por_ata_supports_paginated_data_envelope(pncp_client):
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "data": [
+            {
+                "tipoParteEnvolvida": {"id": 1, "nome": "Gerenciadora"},
+                "orgao": {"cnpj": "80881915000192", "nome": "Órgão"},
+            }
+        ],
+        "totalRegistros": 1,
+    }
+
+    with patch.object(pncp_client, '_request_with_retry', return_value=mock_response) as mock_req:
+        res = pncp_client.buscar_partes_por_ata_strict(
+            "80881915000192-1-000044/2026-000005"
+        )
+
+    assert res[0]["tipoParteEnvolvida"]["nome"] == "Gerenciadora"
+    assert mock_req.call_args[0][2] == (
+        f"{PNCP_BASE_URL}/orgaos/80881915000192/compras/2026/44/atas/5/partesenvolvidas"
+    )
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 4. buscar_contratos_por_compra
 # ──────────────────────────────────────────────────────────────────────────────
 
-def test_buscar_contratos_por_compra_primary_success(pncp_client):
-    """Garante que buscar_contratos_por_compra usa endpoint primario /api/search/."""
+def test_buscar_contratos_por_compra_uses_official_paginated_endpoint(pncp_client):
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.json.return_value = {
-        "items": [{"numero_controle_pncp": "80881915000192-2-000001/2026", "tipo": "contrato"}]
+        "data": [
+            {
+                "numeroControlePNCP": "80881915000192-2-000001/2026",
+                "numeroControlePncpCompra": "80881915000192-1-000044/2026",
+                "numeroControlePncpAta": "80881915000192-1-000044/2026-000005",
+            }
+        ],
+        "totalPaginas": 1,
+        "paginasRestantes": 0,
     }
 
     with patch.object(pncp_client, '_request_with_retry', return_value=mock_response) as mock_req:
         res = pncp_client.buscar_contratos_por_compra("80881915000192", 2026, 44)
         assert len(res) == 1
-        assert res[0]["tipo"] == "contrato"
+        assert res[0]["numeroControlePncpAta"].endswith("-000005")
         called_url = mock_req.call_args[0][2]
-        assert called_url == SEARCH_BASE_URL
+        assert called_url == (
+            f"{PNCP_BASE_URL}/orgaos/80881915000192/contratos/contratacao/2026/44"
+        )
         called_params = mock_req.call_args[1]["params"]
-        assert called_params["q"] == "80881915000192-1-44/2026"
-        assert called_params["tipos_documento"] == "contrato"
+        assert called_params == {"pagina": 1, "tamanhoPagina": 50}
 
 
-def test_buscar_contratos_por_compra_fallback_success(pncp_client):
-    """Garante que buscar_contratos_por_compra usa fallback direto quando o primario retorna vazio."""
-    resp_primary = MagicMock()
-    resp_primary.status_code = 200
-    resp_primary.json.return_value = {"items": []}
+def test_buscar_contratos_por_compra_paginates_all_pages(pncp_client):
+    first = MagicMock()
+    first.status_code = 200
+    first.json.return_value = {
+        "data": [{"numeroControlePNCP": "contrato-1"}],
+        "totalPaginas": 2,
+        "paginasRestantes": 1,
+    }
+    second = MagicMock()
+    second.status_code = 200
+    second.json.return_value = {
+        "data": [{"numeroControlePNCP": "contrato-2"}],
+        "totalPaginas": 2,
+        "paginasRestantes": 0,
+    }
 
-    resp_fallback = MagicMock()
-    resp_fallback.status_code = 200
-    resp_fallback.json.return_value = [
-        {"id": 100, "numeroContratoEmpresa": "123/2026", "objetoContrato": "Prestação de serviços"}
-    ]
+    with patch.object(pncp_client, '_request_with_retry', side_effect=[first, second]) as mock_req:
+        res = pncp_client.buscar_contratos_por_compra_strict(
+            "80881915000192", 2026, 44
+        )
 
-    with patch.object(pncp_client, '_request_with_retry', side_effect=[resp_primary, resp_fallback]) as mock_req:
-        res = pncp_client.buscar_contratos_por_compra("80881915000192", 2026, 44)
-        assert len(res) == 1
-        assert res[0]["numeroContratoEmpresa"] == "123/2026"
-        assert mock_req.call_count == 2
-        called_fallback_url = mock_req.call_args_list[1][0][2]
-        assert called_fallback_url == f"{PNCP_BASE_URL}/orgaos/80881915000192/compras/2026/44/contratos"
+    assert [row["numeroControlePNCP"] for row in res] == ["contrato-1", "contrato-2"]
+    assert [call.kwargs["params"]["pagina"] for call in mock_req.call_args_list] == [1, 2]
 
 
 def test_buscar_contratos_por_compra_404_returns_empty(pncp_client):
-    """Garante que se primario e fallback falharem ou derem 404, retorna lista vazia."""
-    resp_primary = MagicMock()
-    resp_primary.status_code = 404
+    """Garante que a coleção inexistente retorna lista vazia."""
+    response = MagicMock()
+    response.status_code = 404
 
-    resp_fallback = MagicMock()
-    resp_fallback.status_code = 404
-
-    with patch.object(pncp_client, '_request_with_retry', side_effect=[resp_primary, resp_fallback]):
+    with patch.object(pncp_client, '_request_with_retry', return_value=response):
         res = pncp_client.buscar_contratos_por_compra("80881915000192", 2026, 44)
         assert res == []

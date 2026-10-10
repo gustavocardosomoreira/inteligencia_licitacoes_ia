@@ -118,9 +118,13 @@ class ProcurementFileService:
         if PNCPFileSource.compra not in legacy_files:
             initial_refs.append(ResourceKind.CONTRATACAO_FILES)
         if include_related:
-            for source in (PNCPFileSource.ata, PNCPFileSource.contrato):
-                if source not in legacy_files:
-                    initial_refs.append(_ENTITY_KIND[source])
+            if (
+                PNCPFileSource.ata not in legacy_files
+                or PNCPFileSource.contrato not in legacy_files
+            ):
+                initial_refs.append(ResourceKind.ATA_ENTITIES)
+            if PNCPFileSource.contrato not in legacy_files:
+                initial_refs.append(ResourceKind.CONTRATO_ENTITIES)
 
         if initial_refs:
             initial = self._acquisition.hydrate(
@@ -151,8 +155,6 @@ class ProcurementFileService:
                     )
                 )
 
-        related_refs: list[ResourceRef] = []
-        entity_sources: dict[str, PNCPFileSource] = {}
         for source in (PNCPFileSource.ata, PNCPFileSource.contrato):
             if source in legacy_files:
                 collected.extend(
@@ -160,34 +162,84 @@ class ProcurementFileService:
                         legacy_files[source], source, None, legacy=True
                     )
                 )
-                continue
-            if include_related:
-                entity_result = resources.get(_ENTITY_KIND[source].value)
-                if not entity_result or not entity_result.usable or not isinstance(entity_result.data, list):
-                    continue
-                for entity in entity_result.data:
-                    entity_id = self._entity_id(entity, source)
-                    if not entity_id:
-                        continue
-                    ref = ResourceRef(_SOURCE_KIND[source], entity_id=entity_id)
-                    related_refs.append(ref)
-                    entity_sources[ref.key] = source
 
-        if related_refs:
-            related = self._acquisition.hydrate(
+        ata_entities: list[Any] = []
+        if include_related:
+            ata_result = resources.get(ResourceKind.ATA_ENTITIES.value)
+            if ata_result and ata_result.usable and isinstance(ata_result.data, list):
+                ata_entities = ata_result.data
+
+        ata_refs: list[ResourceRef] = []
+        if include_related:
+            for entity in ata_entities:
+                ata_id = self._entity_id(entity, PNCPFileSource.ata)
+                if not ata_id:
+                    continue
+                if PNCPFileSource.ata not in legacy_files:
+                    ata_refs.append(ResourceRef(ResourceKind.ATA_FILES, entity_id=ata_id))
+                if PNCPFileSource.contrato not in legacy_files:
+                    ata_refs.append(ResourceRef(ResourceKind.ATA_CONTRACTS, entity_id=ata_id))
+
+        if ata_refs:
+            ata_related = self._acquisition.hydrate(
                 db,
                 numero_controle_pncp,
-                related_refs,
+                ata_refs,
                 execution_class=execution_class,
             )
-            resources.update(related.resources)
-            for key, result in related.resources.items():
-                source = entity_sources.get(key)
-                if source and result.usable and isinstance(result.data, list):
+            resources.update(ata_related.resources)
+            for result in ata_related.resources.values():
+                if (
+                    result.ref.kind == ResourceKind.ATA_FILES
+                    and result.usable
+                    and isinstance(result.data, list)
+                ):
                     collected.extend(
                         self._normalize_files(
                             result.data,
-                            source,
+                            PNCPFileSource.ata,
+                            result.ref.entity_id,
+                        )
+                    )
+
+        contract_ids: list[str] = []
+        seen_contract_ids: set[str] = set()
+
+        def add_contract_entities(values: Any) -> None:
+            if not isinstance(values, list):
+                return
+            for entity in values:
+                contract_id = self._entity_id(entity, PNCPFileSource.contrato)
+                if contract_id and contract_id not in seen_contract_ids:
+                    seen_contract_ids.add(contract_id)
+                    contract_ids.append(contract_id)
+
+        if include_related and PNCPFileSource.contrato not in legacy_files:
+            direct_contracts = resources.get(ResourceKind.CONTRATO_ENTITIES.value)
+            if direct_contracts and direct_contracts.usable:
+                add_contract_entities(direct_contracts.data)
+            for result in resources.values():
+                if result.ref.kind == ResourceKind.ATA_CONTRACTS and result.usable:
+                    add_contract_entities(result.data)
+
+        contract_file_refs = [
+            ResourceRef(ResourceKind.CONTRATO_FILES, entity_id=contract_id)
+            for contract_id in contract_ids
+        ]
+        if contract_file_refs:
+            contract_files = self._acquisition.hydrate(
+                db,
+                numero_controle_pncp,
+                contract_file_refs,
+                execution_class=execution_class,
+            )
+            resources.update(contract_files.resources)
+            for result in contract_files.resources.values():
+                if result.usable and isinstance(result.data, list):
+                    collected.extend(
+                        self._normalize_files(
+                            result.data,
+                            PNCPFileSource.contrato,
                             result.ref.entity_id,
                         )
                     )

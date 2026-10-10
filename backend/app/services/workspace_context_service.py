@@ -102,7 +102,7 @@ class WorkspaceContextService:
                     WorkspaceCandidate.analise_profunda_updated_at,
                 )
             )
-            .filter_by(workspace_id=workspace_id)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
             .order_by(WorkspaceCandidate.es_rank.asc(), WorkspaceCandidate.id.asc())
             .all()
         )
@@ -129,7 +129,12 @@ class WorkspaceContextService:
         if requested is None:
             return WorkspaceTurnContext(directory=directory)
 
-        candidate_id = self._resolve_candidate_reference(directory, requested)
+        candidate_id = self._resolve_candidate_reference(
+            db,
+            workspace_id,
+            directory,
+            requested,
+        )
         execution_context = context or ExecutionContext.system(
             workspace_id,
             subject="workspace-context",
@@ -143,7 +148,12 @@ class WorkspaceContextService:
         return WorkspaceTurnContext(directory=directory, focus_packet=focus_packet)
 
     @staticmethod
-    def _resolve_candidate_reference(directory: Any, reference: str) -> int:
+    def _resolve_candidate_reference(
+        db: Session,
+        workspace_id: str,
+        directory: Any,
+        reference: str,
+    ) -> int:
         if not isinstance(reference, str):
             raise ValueError("candidate reference must be a string")
         normalized = reference.strip()
@@ -154,6 +164,20 @@ class WorkspaceContextService:
         for card in directory.candidates:
             if str(card.candidate_id) == normalized:
                 return int(card.candidate_id)
+        try:
+            candidate_id = int(normalized)
+        except ValueError:
+            candidate_id = None
+        if candidate_id is not None:
+            alias = (
+                db.query(WorkspaceCandidate)
+                .filter_by(id=candidate_id, workspace_id=workspace_id)
+                .first()
+            )
+            if alias is not None and alias.merged_into_candidate_id is not None:
+                canonical_id = int(alias.merged_into_candidate_id)
+                if any(str(card.candidate_id) == str(canonical_id) for card in directory.candidates):
+                    return canonical_id
         raise KeyError(f"candidate reference not found: {reference}")
 
     @staticmethod

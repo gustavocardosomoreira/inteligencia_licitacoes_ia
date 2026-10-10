@@ -29,6 +29,7 @@ from app.investigation import (
     InvestigationProjectionService,
 )
 from app.price_research import PriceResearchAdmittedStateAdapter, PriceResearchCases
+from app.procurement import ProcurementAcquisition, get_procurement_acquisition
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.services.price_evidence_service import PriceEvidenceService
@@ -277,8 +278,14 @@ def get_workspace_cases(
     core: WorkspaceCoreService = Depends(get_workspace_core),
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     referentials: ReferentialRevisionService = Depends(get_referential_service),
+    procurement: ProcurementAcquisition = Depends(get_procurement_acquisition),
 ) -> WorkspaceLifecycleCases:
-    return WorkspaceLifecycleCases(core, policy, referentials)
+    return WorkspaceLifecycleCases(
+        core,
+        policy,
+        referentials,
+        procurement_acquisition=procurement,
+    )
 
 
 def get_conversation_retention(

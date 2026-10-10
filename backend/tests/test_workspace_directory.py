@@ -82,6 +82,17 @@ def test_directory_preserves_natural_rank_and_aggregates_only_compact_statistics
     assert directory.statistics["total_file_size_bytes"] == 8192
 
 
+def test_paged_directory_uses_supplied_global_candidate_total():
+    directory = WorkspaceDirectoryBuilder().build(
+        [_candidate(201), _candidate(202)],
+        statistics={"total_candidates": 225},
+    )
+
+    assert len(directory.candidates) == 2
+    assert directory.total_candidates == 225
+    assert directory.statistics["total_candidates"] == 225
+
+
 def test_two_hundred_candidate_directory_stays_within_prompt_budget():
     candidates = [_candidate(index) for index in range(1, 201)]
 

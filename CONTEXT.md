@@ -66,7 +66,7 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 >
 > **Values**:
 > `"contratacao"` — `/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos`
-> `"ata"` — `/orgaos/{cnpj}/compras/{ano}/atas/{sequencial}/arquivos`
+> `"ata"` — `/orgaos/{cnpj}/compras/{ano}/{sequencialCompra}/atas/{sequencialAta}/arquivos`
 > `"contrato"` — `/orgaos/{cnpj}/contratos/{ano}/{sequencial}/arquivos`
 >
 > ⚠️ **NOT interchangeable** with `TipoDocumentoId` (wire-format file type codes)
@@ -75,16 +75,36 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 ---
 
-> **`domain:searchFirstFallback`** — Discovery pattern: try the search API first
-> (richer data, deduplication built-in), then fall back to direct REST endpoint
-> when search returns empty. Used in `buscar_contratos_por_compra()`.
+> **`domain:contractsByPurchase`** — Canonical acquisition route for contracts
+> associated with a contratação. Contract discovery is paginated directly from
+> the official PNCP subresource rather than inferred from text search.
 >
-> Primary: `GET /api/search/?q={cnpj}-1-{sequencial}/{ano}&tipos_documento=contrato`
-> Fallback: `GET /pncp-api/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/contratos`
+> `GET /api/pncp/v1/orgaos/{cnpj}/contratos/contratacao/{anoContratacao}/{sequencialContratacao}?pagina={pagina}&tamanhoPagina={tamanho}`
 >
-> Rationale: The search API aggregates cross-entity results and handles deduplication,
-> but may miss recent entities not yet indexed. The direct REST endpoint is always
-> current but lacks search-time enrichment.
+> The returned entities retain both `numeroControlePncpCompra` and
+> `numeroControlePncpAta` when PNCP supplies them, so contratação and ata
+> relationships remain explicit.
+
+---
+
+> **`domain:canonicalProcurementCandidate`** — A Workspace candidate is identified
+> by the contratação control number (`CNPJ-1-sequencialCompra/ano`). Edital and ata
+> are discovery provenance, not competing candidate identities. An ata control number
+> (`CNPJ-1-sequencialCompra/ano-sequencialAta`) resolves to its parent contratação;
+> the full ata identity is preserved in the discovery occurrence and ata entity.
+>
+> A single contratação may therefore have zero, one or several edital/ata discovery
+> occurrences without becoming duplicate candidates. Historical ata-shaped candidate
+> rows are canonicalized in place when possible or retained as non-listable aliases
+> when merging is necessary to preserve existing analyses and decisions.
+
+---
+
+> **`domain:pncpApiFamilies`** — The PNCP adapter intentionally spans two current API
+> families. Search remains under `/api/search`; contratação metadata detail is read
+> from `/api/consulta/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}`; files, items,
+> atas, ata parties, ata contracts and contratação contracts are read from
+> `/api/pncp/v1`. Do not derive one family from another by string substitution.
 
 ---
 

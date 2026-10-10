@@ -141,6 +141,47 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
     assert autonomous_packet.candidate["candidate_id"] == "2"
 
 
+def test_workspace_context_hides_alias_and_resolves_explicit_alias_to_canonical_candidate():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-canonical-alias",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    parent = WorkspaceCandidate(
+        id=101,
+        workspace_id=workspace.id,
+        numero_controle_pncp="parent-101",
+        title="Contratação canônica",
+        es_rank=2,
+        metadata_json=json.dumps({"itens": [{"descricao": "parent"}]}),
+    )
+    alias = WorkspaceCandidate(
+        id=102,
+        workspace_id=workspace.id,
+        numero_controle_pncp="ata-102",
+        title="Alias legado",
+        es_rank=1,
+        merged_into_candidate_id=parent.id,
+    )
+    db.add_all([workspace, parent, alias])
+    db.commit()
+
+    service = WorkspaceContextService(procurement_acquisition=_NoopProcurement())
+    context = service.build_workspace_turn_context(db, workspace.id)
+
+    assert [card.candidate_id for card in context.directory.candidates] == ["101"]
+    assert service.choose_autonomous_candidate_id(db, workspace.id) == 101
+
+    focused = service.build_workspace_turn_context(
+        db,
+        workspace.id,
+        selected_candidate_id=alias.id,
+    )
+    assert focused.focus_packet is not None
+    assert focused.focus_packet.candidate["candidate_id"] == "101"
+
+
 def test_workspace_directory_defaults_to_neutral_without_decision_state():
     db = _database()
     workspace = Workspace(

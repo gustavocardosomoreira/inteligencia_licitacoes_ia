@@ -151,11 +151,11 @@ class TestGetCandidatesNeedingEnrichment:
         result = scheduler._get_candidates_needing_enrichment(db_session, "ws-1")
         assert len(result) == 1
 
-    def test_skips_non_resultado_candidates(self, scheduler, db_session):
+    def test_includes_non_resultado_candidates_for_metadata_and_ata_hydration(self, scheduler, db_session):
         self._make_candidate(db_session, "ws-1", "ncp-1", tem_resultado=False)
 
         result = scheduler._get_candidates_needing_enrichment(db_session, "ws-1")
-        assert len(result) == 0
+        assert len(result) == 1
 
     def test_orders_by_natural_pncp_rank(self, scheduler, db_session):
         self._make_candidate(db_session, "ws-1", "ncp-2", es_rank=2)

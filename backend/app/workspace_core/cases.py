@@ -12,6 +12,7 @@ from typing import Any, Optional, Sequence
 from sqlalchemy.orm import Session
 
 from app.db.workspace_models import ResearchReferentialRevision, Workspace
+from app.procurement import ExecutionClass, ProcurementAcquisition, ResourceKind
 from app.procurement.discovery import ProcurementDiscovery
 from app.services.candidate_decision_service import CandidateDecisionService
 
@@ -58,11 +59,13 @@ class WorkspaceLifecycleCases(_ScopedCases):
         policy: AuthorizationPolicy,
         referentials: ReferentialRevisionService,
         discovery: Optional[ProcurementDiscovery] = None,
+        procurement_acquisition: Optional[ProcurementAcquisition] = None,
     ) -> None:
         super().__init__(policy)
         self._service = service
         self._referentials = referentials
         self._discovery = discovery
+        self._procurement = procurement_acquisition
 
     def create(self, db: Session, context: ExecutionContext, **kwargs: Any) -> Workspace:
         self._authorize(context, action="workspace.create")
@@ -134,6 +137,36 @@ class WorkspaceLifecycleCases(_ScopedCases):
         self._authorize(context, action="workspace.candidates.read", workspace_id=workspace_id)
         if self._service.get_workspace(db, workspace_id) is None:
             raise ValueError(f"Workspace {workspace_id} não encontrado")
+        candidates = self._service.get_candidates(db, workspace_id, **kwargs)
+        if self._procurement is None or not candidates:
+            return candidates
+
+        visible = [
+            (candidate.id, candidate.numero_controle_pncp)
+            for candidate in candidates
+        ]
+        resources = [
+            ResourceKind.METADATA,
+            ResourceKind.ITEMS,
+            ResourceKind.ATA_ENTITIES,
+            ResourceKind.CONTRATO_ENTITIES,
+        ]
+        for candidate_id, numero_controle_pncp in visible:
+            if db.in_transaction():
+                db.rollback()
+            hydration = self._procurement.hydrate(
+                db,
+                numero_controle_pncp,
+                resources,
+                execution_class=ExecutionClass.FOREGROUND,
+            )
+            self._service.apply_procurement_hydration(
+                db,
+                workspace_id,
+                candidate_id,
+                hydration,
+            )
+
         return self._service.get_candidates(db, workspace_id, **kwargs)
 
     def get_candidate(
@@ -194,6 +227,18 @@ class WorkspaceLifecycleCases(_ScopedCases):
             "valor_homologado": candidate.valor_homologado,
             "sigiloso": candidate.sigiloso,
             "tem_resultado": candidate.tem_resultado,
+            "discovery_occurrences": [
+                {
+                    "source_type": occurrence.source_type,
+                    "source_entity_id": occurrence.source_entity_id,
+                    "query_text": occurrence.query_text,
+                    "source_rank": occurrence.source_rank,
+                    "criteria": self._service._json_dict(
+                        occurrence.criteria_json
+                    ),
+                }
+                for occurrence in candidate.discovery_occurrences
+            ],
             "metadata_json": candidate.metadata_json,
             "arquivos_json": candidate.arquivos_json,
             "atas_json": candidate.atas_json,

@@ -80,6 +80,8 @@ function createThreadStateFromConversation(conversation) {
 export const useWorkspaceStore = create((set, get) => ({
   currentWorkspace: null,
   candidates: [],
+  candidatePageOffset: 0,
+  candidatePageSize: 50,
   candidateDecisionStates: {},
   selectedCandidateDetail: null,
   isPreviewOpen: false,
@@ -131,18 +133,6 @@ export const useWorkspaceStore = create((set, get) => ({
       }
     });
 
-    // Auto-continuation rule: When queue becomes empty, auto-scan candidates state for remaining unhydrated entries
-    engine.onQueueEmpty = () => {
-      const state = get();
-      if (!state.candidates || state.candidates.length === 0) return;
-      const unCachedIds = state.candidates
-        .filter(c => !c.metadata_json && !engine.fetchedSet.has(c.id))
-        .map(c => c.id);
-      if (unCachedIds.length > 0) {
-        engine.enqueueCandidates(unCachedIds);
-      }
-    };
-
     return engine;
   })(),
 
@@ -166,6 +156,7 @@ export const useWorkspaceStore = create((set, get) => ({
     set({
       currentWorkspace: null,
       candidates: [],
+      candidatePageOffset: 0,
       candidateDecisionStates: {},
       activeTab: 'home',
       selectedCandidateDetail: null,
@@ -365,6 +356,9 @@ export const useWorkspaceStore = create((set, get) => ({
       const ws = await res.json();
       set({
         currentWorkspace: ws,
+        candidates: [],
+        candidatePageOffset: 0,
+        candidateDecisionStates: {},
         isLoadingWorkspace: false,
         activeTab: 'workspace',
         threads: [],
@@ -372,7 +366,7 @@ export const useWorkspaceStore = create((set, get) => ({
         conversationsLoadedForWorkspace: null,
       });
       await get().loadConversations(ws.id);
-      await get().loadCandidates(ws.id);
+      await get().loadCandidates(ws.id, 0);
       get().fetchWorkspacesHistory();
       return ws;
     } catch (err) {
@@ -389,6 +383,8 @@ export const useWorkspaceStore = create((set, get) => ({
       const ws = await res.json();
       set({
         currentWorkspace: ws,
+        candidates: [],
+        candidatePageOffset: 0,
         candidateDecisionStates: {},
         isLoadingWorkspace: false,
         activeTab: 'workspace',
@@ -397,7 +393,7 @@ export const useWorkspaceStore = create((set, get) => ({
         conversationsLoadedForWorkspace: null,
       });
       await get().loadConversations(workspaceId);
-      await get().loadCandidates(workspaceId);
+      await get().loadCandidates(workspaceId, 0);
     } catch (err) {
       set({ error: err.message, isLoadingWorkspace: false });
     }
@@ -408,58 +404,45 @@ export const useWorkspaceStore = create((set, get) => ({
 
   silentReloadCandidates: async (workspaceId) => {
     try {
-      const res = await fetch(`${API_BASE}/workspace/${workspaceId}/candidates?limit=200`);
+      const { candidatePageOffset, candidatePageSize } = get();
+      const res = await fetch(
+        `${API_BASE}/workspace/${workspaceId}/candidates?limit=${candidatePageSize}&offset=${candidatePageOffset}`,
+      );
       if (res.ok) {
         const data = await res.json();
-        set(state => ({
+        set(() => ({
           candidates: data,
-          currentWorkspace: state.currentWorkspace
-            ? { ...state.currentWorkspace, total_candidates: data.length }
-            : null
         }));
         await get().loadCandidateDecisionStates(workspaceId);
-
-        if (Array.isArray(data) && data.length > 0) {
-          const unCachedIds = data.filter(c => !c.metadata_json || (c.valor_estimado === null && !c.sigiloso)).map(c => c.id);
-          if (unCachedIds.length > 0) {
-            get().pncpQueueEngine.enqueueCandidates(unCachedIds);
-          }
-        }
       }
     } catch (err) {
       console.error("Error silently reloading candidates:", err);
     }
   },
 
-  loadCandidates: async (workspaceId) => {
+  loadCandidates: async (workspaceId, offset = get().candidatePageOffset) => {
     if (get().candidates.length === 0) {
       set({ isLoadingCandidates: true });
     }
     try {
-      const url = `${API_BASE}/workspace/${workspaceId}/candidates?limit=200`;
+      const pageSize = get().candidatePageSize;
+      const pageOffset = Math.max(0, Number(offset) || 0);
+      const url = `${API_BASE}/workspace/${workspaceId}/candidates?limit=${pageSize}&offset=${pageOffset}`;
 
       const res = await fetch(url);
       if (res.ok) {
         const data = await res.json();
-        set(state => ({
+        set(() => ({
           candidates: data,
           isLoadingCandidates: false,
-          currentWorkspace: state.currentWorkspace
-            ? { ...state.currentWorkspace, total_candidates: data.length }
-            : null
+          candidatePageOffset: pageOffset,
         }));
         await get().loadCandidateDecisionStates(workspaceId);
 
-        // Reset queue engine on new load to clear stale candidate IDs from previous views
+        // Focused candidate reads still use Candidate Dossier. Directory paging itself
+        // relies on the backend's lightweight Procurement hydration and never queues
+        // every visible card for a focused detail fetch.
         get().pncpQueueEngine.reset();
-
-        // Auto-start pre-fetch for any candidate missing metadata or estimated values
-        if (Array.isArray(data) && data.length > 0) {
-          const unCachedIds = data.filter(c => !c.metadata_json || (c.valor_estimado === null && !c.sigiloso)).map(c => c.id);
-          if (unCachedIds.length > 0) {
-            get().pncpQueueEngine.enqueueCandidates(unCachedIds);
-          }
-        }
       }
     } catch (err) {
       console.error("Error loading candidates:", err);

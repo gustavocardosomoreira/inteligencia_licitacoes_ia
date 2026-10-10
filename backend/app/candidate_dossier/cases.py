@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.orm import Session
 
+from app.integrations.pncp import canonicalizar_numero_controle_compra
 from app.integrations.pncp_enums import PNCPFileSource
 from app.price_research import PriceResearchCases
 from app.procurement import (
@@ -28,6 +29,7 @@ from app.procurement import (
     ProcurementDocumentService,
     ProcurementFileService,
     ResourceKind,
+    ResourceRef,
     ResourceResult,
     ResourceState,
     get_procurement_acquisition,
@@ -262,10 +264,20 @@ class CandidateDossierCases:
         hydration = self._procurement.hydrate(
             db,
             initial["numero_controle_pncp"],
-            [ResourceKind.METADATA, ResourceKind.ITEMS],
+            [
+                ResourceKind.METADATA,
+                ResourceKind.ITEMS,
+                ResourceKind.ATA_ENTITIES,
+                ResourceKind.CONTRATO_ENTITIES,
+            ],
             execution_class=ExecutionClass.FOREGROUND,
         )
         self._validate_source_identity(initial["numero_controle_pncp"], hydration)
+        ata_supplements = self._hydrate_ata_supplements(
+            db,
+            initial["numero_controle_pncp"],
+            hydration,
+        )
         legacy_files = self._legacy_file_sources(initial)
         # Access to detached/test snapshot values or owner-side bookkeeping may
         # reopen a transaction after the first hydration. Every independent
@@ -275,11 +287,22 @@ class CandidateDossierCases:
         file_result = self._files.list_files(
             db,
             initial["numero_controle_pncp"],
-            include_related=bool(initial.get("tem_resultado")),
+            include_related=True,
             execution_class=ExecutionClass.FOREGROUND,
             legacy_files=legacy_files,
         )
         source_sections = self._source_sections(initial, hydration, file_result)
+        ata_entities_section = source_sections["atas"]
+        source_sections["atas"] = self._ata_section_with_supplements(
+            ata_entities_section,
+            ata_supplements,
+        )
+        source_sections["contratos"] = self._contracts_with_ata_links(
+            source_sections["contratos"],
+            source_sections["atas"],
+            ata_entities=ata_entities_section,
+            resources=ata_supplements,
+        )
         normalized_files = [self._normalized_file(item) for item in file_result.files]
         archive_manifests, normalized_files, archive_section = self._focused_archives(
             db,
@@ -458,7 +481,9 @@ class CandidateDossierCases:
         source_identity = result.data.get(
             "numeroControlePNCP", result.data.get("numero_controle_pncp")
         )
-        if source_identity is not None and str(source_identity) != str(numero_controle_pncp):
+        if source_identity is not None and canonicalizar_numero_controle_compra(
+            str(source_identity)
+        ) != canonicalizar_numero_controle_compra(str(numero_controle_pncp)):
             raise SourceIdentityConflict(
                 f"Hydrated PNCP identity {source_identity} does not match {numero_controle_pncp}"
             )
@@ -505,13 +530,310 @@ class CandidateDossierCases:
             expected_type=list,
             source="procurement:items",
         )
+        atas = self._resource_section(
+            hydration.get(ResourceKind.ATA_ENTITIES),
+            fallback=[],
+            expected_type=list,
+            source="procurement:ata_entities",
+        )
+        contratos = self._resource_section(
+            hydration.get(ResourceKind.CONTRATO_ENTITIES),
+            fallback=[],
+            expected_type=list,
+            source="procurement:contrato_entities",
+        )
         files = self._file_section(file_result)
         return {
             "metadata": replace(metadata, value=safe_mapping(metadata.value)),
-            "items": replace(items, value=safe_list(items.value)),
+            "items": self._bounded_collection_section(items),
+            "atas": self._bounded_collection_section(atas),
+            "contratos": self._bounded_collection_section(contratos),
             "files": files,
             "archives": DossierSection(SectionState.EMPTY, []),
         }
+
+    @staticmethod
+    def _bounded_collection_section(section: DossierSection) -> DossierSection:
+        raw_values = section.value if isinstance(section.value, (list, tuple)) else []
+        projected = safe_list(raw_values)
+        total_count = max(int(section.total_count or 0), len(raw_values), len(projected))
+        omitted_count = max(int(section.omitted_count or 0), total_count - len(projected))
+        state = section.state
+        if omitted_count and state not in {
+            SectionState.FAILED,
+            SectionState.DEFERRED,
+            SectionState.NOT_AVAILABLE,
+        }:
+            state = SectionState.PARTIAL
+        return replace(
+            section,
+            state=state,
+            value=projected,
+            total_count=total_count,
+            omitted_count=omitted_count,
+            truncated=bool(section.truncated or omitted_count),
+        )
+
+    def _hydrate_ata_supplements(
+        self,
+        db: Session,
+        numero_controle_pncp: str,
+        hydration: HydrationResult,
+    ) -> Mapping[str, ResourceResult]:
+        ata_result = hydration.get(ResourceKind.ATA_ENTITIES)
+        if not ata_result.usable or not isinstance(ata_result.data, list):
+            return {}
+        refs: list[ResourceRef] = []
+        for entity in ata_result.data:
+            entity_id = self._ata_entity_id(entity)
+            if not entity_id:
+                continue
+            refs.extend(
+                (
+                    ResourceRef(ResourceKind.ATA_PARTIES, entity_id=entity_id),
+                    ResourceRef(ResourceKind.ATA_CONTRACTS, entity_id=entity_id),
+                )
+            )
+        if not refs:
+            return {}
+        if db.in_transaction():
+            db.rollback()
+        related = self._procurement.hydrate(
+            db,
+            numero_controle_pncp,
+            refs,
+            execution_class=ExecutionClass.FOREGROUND,
+        )
+        return related.resources
+
+    @staticmethod
+    def _ata_entity_id(entity: Any) -> Optional[str]:
+        if not isinstance(entity, Mapping):
+            return None
+        for key in (
+            "numeroControlePNCP",
+            "numeroControlePNCPAta",
+            "numero_controle_pncp_ata",
+            "numero_controle_pncp",
+        ):
+            value = entity.get(key)
+            if value:
+                return str(value)
+        return None
+
+    def _ata_section_with_supplements(
+        self,
+        section: DossierSection,
+        resources: Mapping[str, ResourceResult],
+    ) -> DossierSection:
+        entities = section.value if isinstance(section.value, list) else []
+        enriched: list[dict[str, Any]] = []
+        related_states: dict[str, str] = {}
+        related_errors: dict[str, str] = {}
+        errors = list(section.errors)
+        for entity in entities:
+            if not isinstance(entity, Mapping):
+                continue
+            projected = dict(entity)
+            entity_id = self._ata_entity_id(entity)
+            if entity_id:
+                parties_ref = ResourceRef(ResourceKind.ATA_PARTIES, entity_id=entity_id)
+                contracts_ref = ResourceRef(ResourceKind.ATA_CONTRACTS, entity_id=entity_id)
+                parties = resources.get(parties_ref.key)
+                contracts = resources.get(contracts_ref.key)
+                projected["partes_envolvidas"] = (
+                    list(parties.data)
+                    if parties and parties.usable and isinstance(parties.data, list)
+                    else []
+                )
+                projected["contratos"] = (
+                    list(contracts.data)
+                    if contracts and contracts.usable and isinstance(contracts.data, list)
+                    else []
+                )
+                projected["resource_states"] = {
+                    "partes_envolvidas": (
+                        parties.state.value if parties else ResourceState.UNATTEMPTED.value
+                    ),
+                    "contratos": (
+                        contracts.state.value if contracts else ResourceState.UNATTEMPTED.value
+                    ),
+                }
+                related_states.update(
+                    {
+                        parties_ref.key: projected["resource_states"]["partes_envolvidas"],
+                        contracts_ref.key: projected["resource_states"]["contratos"],
+                    }
+                )
+                resource_errors = {
+                    name: str(result.error)
+                    for name, result in (
+                        ("partes_envolvidas", parties),
+                        ("contratos", contracts),
+                    )
+                    if result and result.error
+                }
+                if resource_errors:
+                    projected["resource_errors"] = resource_errors
+                for ref, result in ((parties_ref, parties), (contracts_ref, contracts)):
+                    if result and result.error:
+                        error = str(result.error)
+                        related_errors[ref.key] = error
+                        if error not in errors:
+                            errors.append(error)
+            enriched.append(projected)
+
+        resource_states = {result.state for result in resources.values()}
+        state = section.state
+        if ResourceState.FAILED in resource_states:
+            state = SectionState.PARTIAL if enriched else SectionState.FAILED
+        elif ResourceState.STALE in resource_states:
+            state = SectionState.STALE
+        elif ResourceState.UNATTEMPTED in resource_states:
+            state = SectionState.PARTIAL if enriched else SectionState.DEFERRED
+        return replace(
+            section,
+            state=state,
+            value=enriched,
+            freshness=state.value,
+            errors=tuple(errors),
+            provenance={
+                **dict(section.provenance),
+                "related_resources": related_states,
+                "related_resource_errors": related_errors,
+            },
+        )
+
+    def _contracts_with_ata_links(
+        self,
+        section: DossierSection,
+        atas: DossierSection,
+        *,
+        ata_entities: DossierSection,
+        resources: Mapping[str, ResourceResult],
+    ) -> DossierSection:
+        merged: dict[str, dict[str, Any]] = {}
+        related_states: dict[str, str] = {}
+        related_errors: list[str] = []
+
+        def contract_id(contract: Mapping[str, Any]) -> str:
+            for key in (
+                "numeroControlePNCP",
+                "numero_controle_pncp",
+                "numeroControlePNCPContrato",
+            ):
+                if contract.get(key):
+                    return str(contract[key])
+            return json.dumps(safe_mapping(contract), sort_keys=True, default=str)
+
+        for contract in section.value if isinstance(section.value, list) else []:
+            if isinstance(contract, Mapping):
+                merged[contract_id(contract)] = dict(contract)
+
+        ata_entity_values = (
+            ata_entities.value if isinstance(ata_entities.value, list) else []
+        )
+        for ata in ata_entity_values:
+            ata_id = self._ata_entity_id(ata)
+            if not ata_id:
+                continue
+            ref = ResourceRef(ResourceKind.ATA_CONTRACTS, entity_id=ata_id)
+            result = resources.get(ref.key)
+            related_states[ata_id] = (
+                result.state.value if result else ResourceState.UNATTEMPTED.value
+            )
+            if result and result.error:
+                error = str(result.error)
+                if error not in related_errors:
+                    related_errors.append(error)
+
+        for ata in atas.value if isinstance(atas.value, list) else []:
+            if not isinstance(ata, Mapping):
+                continue
+            ata_id = self._ata_entity_id(ata)
+            for contract in ata.get("contratos", []) or ():
+                if not isinstance(contract, Mapping):
+                    continue
+                identity = contract_id(contract)
+                projected = merged.setdefault(identity, dict(contract))
+                source_ids = list(projected.get("source_ata_ids") or [])
+                if ata_id and ata_id not in source_ids:
+                    source_ids.append(ata_id)
+                projected["source_ata_ids"] = source_ids
+
+        values = list(merged.values())
+        direct_state = str(section.freshness or section.state.value)
+        ata_entities_state = str(ata_entities.freshness or ata_entities.state.value)
+        contributor_states = [
+            direct_state,
+            ata_entities_state,
+            *related_states.values(),
+        ]
+        usable_states = {"fresh", "empty", "stale"}
+        if "stale" in contributor_states:
+            state = SectionState.STALE
+        elif "failed" in contributor_states:
+            state = (
+                SectionState.PARTIAL
+                if values or any(item in usable_states for item in contributor_states)
+                else SectionState.FAILED
+            )
+        elif any(item in {"unattempted", "deferred"} for item in contributor_states):
+            state = (
+                SectionState.PARTIAL
+                if values or any(item in usable_states for item in contributor_states)
+                else SectionState.DEFERRED
+            )
+        elif values:
+            state = SectionState.FRESH
+        elif (
+            direct_state in {"empty", "fresh"}
+            and ata_entities_state in {"empty", "fresh"}
+            and all(item in {"empty", "fresh"} for item in related_states.values())
+        ):
+            state = SectionState.EMPTY
+        elif contributor_states and all(
+            item == "not_available" for item in contributor_states
+        ):
+            state = SectionState.NOT_AVAILABLE
+        else:
+            state = section.state
+        errors = list(section.errors)
+        for error in ata_entities.errors:
+            if error not in errors:
+                errors.append(error)
+        for error in related_errors:
+            if error not in errors:
+                errors.append(error)
+        total_count = max(int(section.total_count or 0), len(values))
+        omitted_count = max(int(section.omitted_count or 0), total_count - len(values))
+        if omitted_count and state not in {
+            SectionState.FAILED,
+            SectionState.DEFERRED,
+            SectionState.NOT_AVAILABLE,
+        }:
+            state = SectionState.PARTIAL
+        return replace(
+            section,
+            state=state,
+            value=values,
+            freshness=state.value,
+            errors=tuple(errors),
+            total_count=total_count,
+            omitted_count=omitted_count,
+            truncated=bool(section.truncated or omitted_count),
+            provenance={
+                **dict(section.provenance),
+                "contributors": {
+                    "direct": direct_state,
+                    "ata_entities": ata_entities_state,
+                    "atas": related_states,
+                },
+                "ata_contract_links": sum(
+                    len(item.get("source_ata_ids") or []) for item in values
+                ),
+            },
+        )
 
     @staticmethod
     def _resource_section(
@@ -1080,6 +1402,12 @@ class CandidateDossierCases:
             ),
             "metadata": metadata_section,
             "items": source_sections["items"],
+            "discovery": self._local_collection_section(
+                source_snapshot.get("discovery_occurrences", []),
+                "workspace_core:discovery",
+            ),
+            "atas": source_sections["atas"],
+            "contratos": source_sections["contratos"],
             "files": source_sections["files"],
             "archives": replace(source_sections["archives"], value=archive_manifests),
             "referential": DossierSection(
@@ -1122,6 +1450,9 @@ class CandidateDossierCases:
             candidate=sections["candidate"],
             metadata=sections["metadata"],
             items=sections["items"],
+            discovery=sections["discovery"],
+            atas=sections["atas"],
+            contratos=sections["contratos"],
             files=sections["files"],
             archives=sections["archives"],
             referential=sections["referential"],
@@ -1136,12 +1467,20 @@ class CandidateDossierCases:
     @staticmethod
     def _local_collection_section(value: Any, owner: str) -> DossierSection:
         items = safe_list(value)
+        total_count = len(value) if isinstance(value, (list, tuple)) else len(items)
+        omitted_count = max(0, total_count - len(items))
         return DossierSection(
-            SectionState.FRESH if items else SectionState.EMPTY,
+            SectionState.PARTIAL
+            if omitted_count
+            else SectionState.FRESH
+            if items
+            else SectionState.EMPTY,
             items,
             freshness="fresh" if items else "empty",
             provenance={"owner": owner},
-            total_count=len(items),
+            total_count=total_count,
+            omitted_count=omitted_count,
+            truncated=bool(omitted_count),
         )
 
     @staticmethod
@@ -1171,6 +1510,9 @@ class CandidateDossierCases:
             candidate=safe_mapping(dossier.candidate.value),
             metadata=safe_mapping(dossier.metadata.value),
             items=safe_list(dossier.items.value),
+            discovery=safe_list(dossier.discovery.value),
+            atas=safe_list(dossier.atas.value),
+            contratos=safe_list(dossier.contratos.value),
             files=safe_list(dossier.files.value),
             archive_manifest=archive_manifest,
             active_referential_revision=dossier.active_referential_revision,
@@ -1208,6 +1550,9 @@ class CandidateDossierCases:
             candidate=safe_mapping(dossier.candidate.value),
             metadata=metadata,
             items=items,
+            discovery=safe_list(dossier.discovery.value),
+            atas=safe_list(dossier.atas.value),
+            contratos=safe_list(dossier.contratos.value),
             arquivos=safe_list(dossier.files.value),
             active_referential_revision=dossier.active_referential_revision,
             active_capability=dossier.active_capability,
@@ -1273,6 +1618,9 @@ class CandidateDossierCases:
             "extractions",
             "memory",
             "findings",
+            "discovery",
+            "atas",
+            "contratos",
             "items",
             "evidence",
             "files",
@@ -1300,6 +1648,15 @@ class CandidateDossierCases:
             return packet
         packet = replace(
             packet,
+            sections={
+                name: self._compact_section_status(section)
+                for name, section in packet.sections.items()
+            },
+        )
+        if packet.prompt_size_bytes <= self._focus_packet_max_bytes:
+            return packet
+        packet = replace(
+            packet,
             candidate=self._compact_candidate(packet.candidate),
             referential=self._compact_mapping(packet.referential, 8),
             decisions=self._compact_mapping(packet.decisions, 16),
@@ -1309,6 +1666,40 @@ class CandidateDossierCases:
                 f"Focus Packet invariant envelope exceeds byte budget {self._focus_packet_max_bytes}"
             )
         return packet
+
+    @staticmethod
+    def _compact_section_status(section: Any) -> dict[str, Any]:
+        if not isinstance(section, Mapping):
+            return {}
+        result = {
+            key: section[key]
+            for key in (
+                "state",
+                "freshness",
+                "total_count",
+                "included_count",
+                "omitted_count",
+                "truncated",
+            )
+            if key in section
+        }
+        diagnostics_present = False
+        for key in ("errors", "warnings"):
+            values = section.get(key)
+            if isinstance(values, (list, tuple)) and values:
+                result[key] = [str(value)[:512] for value in values[:3]]
+                diagnostics_present = True
+        provenance = section.get("provenance")
+        state = str(section.get("state") or "").lower()
+        if isinstance(provenance, Mapping) and (
+            diagnostics_present or state in {"failed", "stale", "deferred", "not_available"}
+        ):
+            safe_provenance = safe_mapping(provenance)
+            result["provenance"] = {
+                key: safe_provenance[key]
+                for key in list(safe_provenance.keys())[:6]
+            }
+        return result
 
     def _shrink_focus_sequence(self, packet: FocusPacket, field: str) -> FocusPacket:
         values = list(getattr(packet, field))
@@ -1395,6 +1786,60 @@ class CandidateDossierCases:
             )
             if size(detail) <= self._candidate_detail_max_bytes:
                 return detail
+        for field in ("discovery", "atas", "contratos"):
+            values = list(getattr(detail, field))
+            if not values:
+                continue
+            original = len(values)
+            empty_detail = replace(
+                detail,
+                **{field: []},
+                sections={
+                    **detail.sections,
+                    field: self._add_omission(
+                        detail.sections.get(field, {}),
+                        original,
+                        included_count=0,
+                    ),
+                },
+                omissions={
+                    **detail.omissions,
+                    field: detail.omissions.get(field, 0) + original,
+                },
+            )
+            if size(empty_detail) > self._candidate_detail_max_bytes:
+                detail = empty_detail
+                continue
+
+            lo, hi = 0, original
+            best = empty_detail
+            while lo <= hi:
+                keep = (lo + hi) // 2
+                omitted = original - keep
+                candidate = replace(
+                    detail,
+                    **{field: values[:keep]},
+                    sections={
+                        **detail.sections,
+                        field: self._add_omission(
+                            detail.sections.get(field, {}),
+                            omitted,
+                            included_count=keep,
+                        ),
+                    },
+                    omissions={
+                        **detail.omissions,
+                        field: detail.omissions.get(field, 0) + omitted,
+                    },
+                )
+                if size(candidate) <= self._candidate_detail_max_bytes:
+                    best = candidate
+                    lo = keep + 1
+                else:
+                    hi = keep - 1
+            detail = best
+            if size(detail) <= self._candidate_detail_max_bytes:
+                return detail
         compact_metadata = self._compact_mapping(
             {key: value for key, value in detail.metadata.items() if key != "itens"},
             15,
@@ -1408,11 +1853,18 @@ class CandidateDossierCases:
         return detail
 
     @staticmethod
-    def _add_omission(status: Any, count: int) -> dict[str, Any]:
+    def _add_omission(
+        status: Any,
+        count: int,
+        *,
+        included_count: Optional[int] = None,
+    ) -> dict[str, Any]:
         result = dict(status) if isinstance(status, Mapping) else {}
         if count > 0:
             result["omitted_count"] = int(result.get("omitted_count") or 0) + count
             result["truncated"] = True
+        if included_count is not None:
+            result["included_count"] = included_count
         return result
 
     @staticmethod
