@@ -136,6 +136,32 @@ class ProcurementAcquisition:
             )
         return HydrationResult(numero_controle_pncp=numero_controle_pncp, resources=results)
 
+    def read_cached_batch(
+        self,
+        db: Session,
+        numeros_controle_pncp: Iterable[str],
+        resources: Iterable[ResourceRef | ResourceKind],
+    ) -> Mapping[str, HydrationResult]:
+        """Read local Procurement snapshots for many contratações without remote I/O."""
+        refs = [r if isinstance(r, ResourceRef) else ResourceRef(r) for r in resources]
+        store = self._store_factory(db)
+        now = self._clock()
+        snapshots: dict[str, HydrationResult] = {}
+        for numero_controle_pncp in dict.fromkeys(numeros_controle_pncp):
+            results: dict[str, ResourceResult] = {}
+            for ref in refs:
+                cached = store.read(numero_controle_pncp, ref)
+                results[ref.key] = self._cached_result(ref, cached, now) or ResourceResult(
+                    ref=ref,
+                    state=ResourceState.UNATTEMPTED,
+                    from_cache=True,
+                )
+            snapshots[numero_controle_pncp] = HydrationResult(
+                numero_controle_pncp=numero_controle_pncp,
+                resources=results,
+            )
+        return snapshots
+
     def _hydrate_one(
         self,
         store: SQLAlchemyProcurementCacheStore,

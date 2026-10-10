@@ -2,7 +2,7 @@ import logging
 import json
 import asyncio
 import re
-from typing import List, Dict, Any, Optional, AsyncGenerator
+from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
@@ -59,6 +59,7 @@ from app.workspace_core import (
     ResearchCohortCases,
     WorkspaceCoreReadPort,
     WorkspaceCoreService,
+    WorkspaceBrowserCases,
     WorkspaceLifecycleCases,
 )
 
@@ -81,6 +82,59 @@ class UpdateCriteriaRequest(BaseModel):
 
 class ResearchCapabilityRequest(BaseModel):
     modo_operacao: str
+
+
+class WorkspaceBrowserEditalRow(BaseModel):
+    kind: Literal["edital"]
+    candidate_id: int
+    numero_controle_pncp: str
+    title: Optional[str] = None
+    objeto: Optional[str] = None
+    orgao_nome: Optional[str] = None
+    local: Optional[str] = None
+    modalidade: Optional[str] = None
+    valor_estimado: Optional[float] = None
+    valor_homologado: Optional[float] = None
+    data_atualizacao: Optional[str] = None
+    position: int
+    pncp_url: Optional[str] = None
+    base_state: str
+
+
+class WorkspaceBrowserAtaRow(BaseModel):
+    kind: Literal["ata"]
+    candidate_id: int
+    numero_controle_pncp: str
+    ata_pncp_id: str
+    numero_ata: Optional[str] = None
+    data_atualizacao: Optional[str] = None
+    orgao_nome: Optional[str] = None
+    local: Optional[str] = None
+    permite_adesao: Optional[bool] = None
+    objeto: Optional[str] = None
+    parent_summary: WorkspaceBrowserEditalRow
+    resource_state: str
+    metadata_source: str
+    position: int
+
+
+class WorkspaceBrowserTarget(BaseModel):
+    found: bool
+    hidden_by_filter: bool
+    position: Optional[int] = None
+    page_offset: Optional[int] = None
+
+
+class WorkspaceBrowserResponse(BaseModel):
+    view: Literal["editais", "atas"]
+    rows: List[WorkspaceBrowserEditalRow | WorkspaceBrowserAtaRow]
+    total: int
+    total_candidates: int
+    total_atas: int
+    offset: int
+    limit: int
+    next_offset: Optional[int] = None
+    target: Optional[WorkspaceBrowserTarget] = None
 
 
 class FinishInvestigationRequest(BaseModel):
@@ -288,6 +342,14 @@ def get_workspace_cases(
     )
 
 
+def get_workspace_browser_cases(
+    core: WorkspaceCoreService = Depends(get_workspace_core),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    procurement: ProcurementAcquisition = Depends(get_procurement_acquisition),
+) -> WorkspaceBrowserCases:
+    return WorkspaceBrowserCases(core, policy, procurement)
+
+
 def get_conversation_retention(
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ) -> ConversationRetentionPort:
@@ -341,6 +403,39 @@ def _raise_case_error(exc: Exception, *, not_found: bool = False) -> None:
     if isinstance(exc, ValueError):
         raise HTTPException(status_code=404 if not_found else 422, detail=str(exc)) from exc
     raise exc
+
+
+@router.get(
+    "/{workspace_id}/browser",
+    response_model=WorkspaceBrowserResponse,
+    summary="Listar browser local de Editais ou Atas",
+)
+def get_workspace_browser(
+    workspace_id: str,
+    view: Literal["editais", "atas"] = Query(...),
+    q: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    target_candidate_id: Optional[int] = Query(default=None),
+    target_ata_pncp_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    browser: WorkspaceBrowserCases = Depends(get_workspace_browser_cases),
+):
+    try:
+        return browser.page(
+            db,
+            context,
+            workspace_id,
+            view=view,
+            q=q,
+            limit=limit,
+            offset=offset,
+            target_candidate_id=target_candidate_id,
+            target_ata_pncp_id=target_ata_pncp_id,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found="não encontrado" in str(exc))
 
 
 @router.get("/{workspace_id}/investigations", summary="Listar Investigations do Workspace")

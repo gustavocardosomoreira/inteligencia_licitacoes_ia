@@ -7,12 +7,14 @@ import logging
 import os
 import shutil
 import stat
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import IntegrityError
 
 from app.db.workspace_models import (
     CandidateDiscoveryOccurrence,
@@ -40,6 +42,7 @@ class WorkspaceCoreService:
     """Own workspace/candidate membership and durable conversation invariants."""
 
     CONVERSATION_TITLE_MAX_LENGTH = 120
+    _CANDIDATE_WRITE_MAX_ATTEMPTS = 3
     _LEGACY_ANALYSIS_FIELDS = (
         "potencial_aprofundamento",
         "analise_profunda_json",
@@ -69,6 +72,63 @@ class WorkspaceCoreService:
         self._ingestion_service = ingestion_service
         self._decisions = decision_service or CandidateDecisionService()
         self._default_storage_path_provider = default_storage_path_provider
+
+    @staticmethod
+    def _candidate_write_dialect(db: Session) -> str:
+        return str(db.get_bind().dialect.name or "").lower()
+
+    @staticmethod
+    def _is_sqlite_busy(exc: OperationalError) -> bool:
+        message = str(getattr(exc, "orig", exc)).lower()
+        return "database is locked" in message or "database table is locked" in message
+
+    @staticmethod
+    def _is_canonical_identity_conflict(exc: IntegrityError) -> bool:
+        message = str(getattr(exc, "orig", exc)).lower()
+        return (
+            "uq_workspace_candidate_canonical_identity" in message
+            or (
+                "workspace_candidates.workspace_id" in message
+                and "workspace_candidates.numero_controle_pncp" in message
+            )
+        )
+
+    def _lock_workspace_for_candidate_write(
+        self,
+        db: Session,
+        workspace_id: str,
+    ) -> Optional[Workspace]:
+        """Serialize candidate rank assignment before reading the canonical population."""
+        query = db.query(Workspace).filter_by(id=workspace_id)
+        if self._candidate_write_dialect(db) == "sqlite":
+            db.execute(
+                text("UPDATE workspaces SET id = id WHERE id = :workspace_id"),
+                {"workspace_id": workspace_id},
+            )
+            return query.first()
+        return query.with_for_update().first()
+
+    def _run_candidate_write_with_retry(
+        self,
+        db: Session,
+        operation: Callable[[], Any],
+    ) -> Any:
+        dialect = self._candidate_write_dialect(db)
+        for attempt in range(self._CANDIDATE_WRITE_MAX_ATTEMPTS):
+            try:
+                return operation()
+            except OperationalError as exc:
+                retryable = dialect == "sqlite" and self._is_sqlite_busy(exc)
+                db.rollback()
+                if not retryable or attempt + 1 >= self._CANDIDATE_WRITE_MAX_ATTEMPTS:
+                    raise
+            except IntegrityError as exc:
+                retryable = self._is_canonical_identity_conflict(exc)
+                db.rollback()
+                if not retryable or attempt + 1 >= self._CANDIDATE_WRITE_MAX_ATTEMPTS:
+                    raise
+            time.sleep(0.01 * (attempt + 1))
+        raise RuntimeError("candidate write retry loop exhausted")
 
     def get_ingestion_service(self, db: Optional[Session] = None) -> IngestionService:
         if self._ingestion_service is not None:
@@ -110,8 +170,26 @@ class WorkspaceCoreService:
         *,
         descricao_necessidade: str,
     ) -> Workspace:
+        return self._run_candidate_write_with_retry(
+            db,
+            lambda: self._persist_discovered_candidates_once(
+                db,
+                workspace_id,
+                candidates,
+                descricao_necessidade=descricao_necessidade,
+            ),
+        )
+
+    def _persist_discovered_candidates_once(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidates: Sequence[dict[str, Any]],
+        *,
+        descricao_necessidade: str,
+    ) -> Workspace:
         """Persist a Procurement-owned discovery result after revalidating workspace scope."""
-        workspace = self.get_workspace(db, workspace_id)
+        workspace = self._lock_workspace_for_candidate_write(db, workspace_id)
         if workspace is None:
             raise ValueError(f"Workspace {workspace_id} não encontrado")
 
@@ -125,7 +203,10 @@ class WorkspaceCoreService:
             )
             if candidate.numero_controle_pncp
         }
-        next_rank = len(candidates_by_identity) + 1
+        next_rank = max(
+            (int(candidate.es_rank or 0) for candidate in candidates_by_identity.values()),
+            default=0,
+        ) + 1
         for payload in candidates:
             identity = payload.get("numero_controle_pncp")
             if not identity:
@@ -509,17 +590,36 @@ class WorkspaceCoreService:
         workspace_id: str,
         records: Sequence[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
+        return self._run_candidate_write_with_retry(
+            db,
+            lambda: self._upsert_candidate_discoveries_once(
+                db,
+                workspace_id,
+                records,
+            ),
+        )
+
+    def _upsert_candidate_discoveries_once(
+        self,
+        db: Session,
+        workspace_id: str,
+        records: Sequence[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
         """Persist mode-neutral candidate membership from normalized source facts."""
-        if self.get_workspace(db, workspace_id) is None:
+        if self._lock_workspace_for_candidate_write(db, workspace_id) is None:
             raise ValueError(f"Workspace {workspace_id} não encontrado")
+        canonical_rows = (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
+            .all()
+        )
         existing = {
             row.numero_controle_pncp: row
-            for row in db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id)
-            .all()
+            for row in canonical_rows
+            if row.numero_controle_pncp
         }
+        next_rank = max((int(row.es_rank or 0) for row in canonical_rows), default=0) + 1
         projections: List[Dict[str, Any]] = []
-        new_rows: List[WorkspaceCandidate] = []
         for record in records:
             identity = str(record.get("numero_controle_pncp") or "").strip()
             if not identity:
@@ -542,16 +642,36 @@ class WorkspaceCoreService:
                     permite_adesao=record.get("permite_adesao"),
                     data_encerramento_proposta=record.get("data_encerramento_proposta"),
                     tem_resultado=bool(record.get("tem_resultado") or False),
+                    situacao=record.get("situacao"),
+                    es_rank=next_rank,
                 )
+                next_rank += 1
                 db.add(row)
                 existing[identity] = row
-                new_rows.append(row)
+            else:
+                for field in (
+                    "title",
+                    "description",
+                    "valor_estimado",
+                    "valor_homologado",
+                    "sigiloso",
+                    "orgao_nome",
+                    "uf",
+                    "data_publicacao",
+                    "tipo_documento",
+                    "permite_adesao",
+                    "data_encerramento_proposta",
+                    "tem_resultado",
+                    "situacao",
+                ):
+                    if field in record:
+                        setattr(row, field, record.get(field))
             projections.append({"row": row, "new_candidate": is_new})
 
-        if new_rows:
-            db.commit()
-            for row in new_rows:
-                db.refresh(row)
+        db.commit()
+        for item in projections:
+            row = item["row"]
+            db.refresh(row)
 
         return [
             {

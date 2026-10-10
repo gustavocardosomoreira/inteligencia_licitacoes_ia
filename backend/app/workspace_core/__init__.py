@@ -24,6 +24,7 @@ from .cases import (
     ConversationCases,
     FrozenReportCases,
     ResearchCohortCases,
+    WorkspaceBrowserCases,
     WorkspaceLifecycleCases,
 )
 
@@ -42,6 +43,7 @@ __all__ = [
     "Principal",
     "ReferentialRevisionService",
     "ResearchCohortCases",
+    "WorkspaceBrowserCases",
     "WorkspaceLifecycleCases",
     "WorkspaceCoreService",
     "WorkspaceCoreReadPort",

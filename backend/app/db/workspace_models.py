@@ -9,6 +9,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import relationship
 import uuid
@@ -132,6 +133,16 @@ class ResearchReferentialRevision(Base):
 
 class WorkspaceCandidate(Base):
     __tablename__ = "workspace_candidates"
+    __table_args__ = (
+        Index(
+            "uq_workspace_candidate_canonical_identity",
+            "workspace_id",
+            "numero_controle_pncp",
+            unique=True,
+            sqlite_where=text("merged_into_candidate_id IS NULL"),
+            postgresql_where=text("merged_into_candidate_id IS NULL"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     workspace_id = Column(String, ForeignKey("workspaces.id"), nullable=False, index=True)

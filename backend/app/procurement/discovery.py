@@ -47,25 +47,43 @@ class ProcurementDiscovery:
         parent_identity = getattr(ata, "numero_controle_pncp_compra", None)
         if not parent_identity:
             parent_identity = canonicalizar_numero_controle_compra(ata_identity)
+        municipio = str(getattr(ata, "municipio", None) or "").strip()
+        uf = str(getattr(ata, "uf", None) or "").strip()
+        local = "/".join(part for part in (municipio, uf) if part) or None
         return {
             "numero_controle_pncp": parent_identity,
             "source_type": "ata",
             "source_entity_id": ata_identity,
-            "title": f"Ata {ata.numero_ata or ''}",
-            "description": ata.objeto,
-            "valor_estimado": ata.valor_estimado,
-            "valor_homologado": ata.valor_homologado,
+            # Ata discovery establishes the canonical parent identity, but the
+            # parent's own metadata must come from contratação/editais data.
+            "title": f"Contratação {parent_identity}",
+            "description": None,
+            "valor_estimado": None,
+            "valor_homologado": None,
             "sigiloso": False,
-            "orgao_nome": ata.orgao_nome,
-            "uf": ata.uf,
-            "data_publicacao": getattr(ata, "data_publicacao_pncp", None),
+            "orgao_nome": None,
+            "uf": None,
+            "data_publicacao": None,
             # Candidate type remains the canonical contratação. Discovery
             # provenance is represented separately by source_type.
             "tipo_documento": "edital",
-            "permite_adesao": ata.permite_adesao,
+            "permite_adesao": None,
             "data_encerramento_proposta": None,
-            "tem_resultado": True,
-            "situacao": ata.situacao,
+            "tem_resultado": False,
+            "situacao": None,
+            "_source_payload": {
+                "numero_ata": getattr(ata, "numero_ata", None),
+                "ata_pncp_id": ata_identity,
+                "data_atualizacao": (
+                    getattr(ata, "data_atualizacao", None)
+                    or getattr(ata, "data_publicacao_pncp_ata", None)
+                    or getattr(ata, "data_publicacao_pncp", None)
+                ),
+                "orgao_nome": getattr(ata, "orgao_nome", None),
+                "local": local,
+                "permite_adesao": getattr(ata, "permite_adesao", None),
+                "objeto": getattr(ata, "objeto", None),
+            },
         }
 
     @staticmethod
@@ -152,6 +170,13 @@ class ProcurementDiscovery:
         if not identity or not source_type or not source_entity_id:
             return
 
+        source_payload = payload.get("_source_payload")
+        if not isinstance(source_payload, dict):
+            source_payload = {
+                key: value
+                for key, value in payload.items()
+                if key not in {"discovery_occurrences", "_source_payload"}
+            }
         occurrence = {
             "source_type": source_type,
             "source_entity_id": source_entity_id,
@@ -161,15 +186,12 @@ class ProcurementDiscovery:
                 "document_type": source_type,
                 "status": "vigentes" if source_type == "ata" else "todos",
             },
-            "source_payload": {
-                key: value
-                for key, value in payload.items()
-                if key not in {"discovery_occurrences"}
-            },
+            "source_payload": source_payload,
         }
         existing = raw_by_identity.get(identity)
         if existing is None:
             candidate = dict(payload)
+            candidate.pop("_source_payload", None)
             candidate["discovery_occurrences"] = [occurrence]
             raw_by_identity[identity] = candidate
             return
@@ -195,6 +217,7 @@ class ProcurementDiscovery:
         if source_type == "edital" and existing.get("source_type") != "edital":
             occurrences = existing["discovery_occurrences"]
             existing.update(payload)
+            existing.pop("_source_payload", None)
             existing["discovery_occurrences"] = occurrences
 
     def _search_page(

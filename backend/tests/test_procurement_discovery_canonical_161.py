@@ -39,9 +39,11 @@ class SamePurchaseIngestion:
                 valor_homologado=90,
                 orgao_nome="Órgão",
                 uf="DF",
+                municipio="Brasília",
                 permite_adesao=True,
                 situacao="vigente",
                 data_publicacao_pncp="2026-02-01",
+                data_atualizacao="2026-02-03T12:00:00Z",
             )
         ]
 
@@ -72,6 +74,38 @@ def test_edital_and_ata_converge_to_one_candidate_with_both_occurrences():
     assert candidate["discovery_occurrences"][1]["criteria"] == {
         "document_type": "ata",
         "status": "vigentes",
+    }
+
+
+def test_ata_only_discovery_keeps_safe_ata_snapshot_without_promoting_ata_values_to_parent():
+    discovered = ProcurementDiscovery(SamePurchaseIngestion()).discover(
+        search_terms=["equipamentos"],
+        fallback_source="equipamentos",
+        max_results=200,
+        tipo_busca="atas",
+    )
+
+    assert len(discovered) == 1
+    parent = discovered[0]
+    assert parent["numero_controle_pncp"] == PARENT
+    assert parent["title"] == f"Contratação {PARENT}"
+    assert parent["description"] is None
+    assert parent["valor_estimado"] is None
+    assert parent["valor_homologado"] is None
+    assert parent["orgao_nome"] is None
+    assert parent["uf"] is None
+    assert parent["permite_adesao"] is None
+    assert parent["tem_resultado"] is False
+
+    occurrence = parent["discovery_occurrences"][0]
+    assert occurrence["source_payload"] == {
+        "numero_ata": "1/2026",
+        "ata_pncp_id": ATA,
+        "data_atualizacao": "2026-02-03T12:00:00Z",
+        "orgao_nome": "Órgão",
+        "local": "Brasília/DF",
+        "permite_adesao": True,
+        "objeto": "Registro de preços de equipamentos",
     }
 
 
