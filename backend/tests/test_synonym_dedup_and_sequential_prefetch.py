@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -130,4 +132,9 @@ def test_search_scope_atas(db_session, monkeypatch):
     assert len(candidates) == 1
     assert candidates[0].numero_controle_pncp == "00000000000191-1-000999/2026"
     assert candidates[0].tipo_documento == "edital"
-    assert candidates[0].permite_adesao is True
+    assert candidates[0].permite_adesao is None
+    assert len(candidates[0].discovery_occurrences) == 1
+    occurrence = candidates[0].discovery_occurrences[0]
+    assert occurrence.source_type == "ata"
+    assert occurrence.source_entity_id == ata.numero_controle_pncp_ata
+    assert json.loads(occurrence.payload_json)["permite_adesao"] is True

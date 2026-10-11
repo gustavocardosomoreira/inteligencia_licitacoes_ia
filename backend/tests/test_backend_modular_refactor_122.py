@@ -70,6 +70,7 @@ WORKSPACE_SUPPORTED_ROUTES = {
     "save_conversation_chat",
     "get_candidate_detail",
     "get_workspace_browser",
+    "get_workspace_browser_references",
     "prepare_candidate_base",
     "get_candidate_ata_files",
     "get_candidate_archive_manifest",
