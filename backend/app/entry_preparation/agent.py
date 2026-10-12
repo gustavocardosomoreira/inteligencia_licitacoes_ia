@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -16,6 +17,15 @@ class EntryPreparationAgentError(RuntimeError):
 
 class EntryPreparationAgent(Protocol):
     async def run_initial(
+        self,
+        preparation: Any,
+        publish_proposal: Callable[[dict[str, Any]], dict[str, Any]],
+        *,
+        message: str = "",
+    ) -> str:
+        ...
+
+    async def run_resume(
         self,
         preparation: Any,
         publish_proposal: Callable[[dict[str, Any]], dict[str, Any]],
@@ -78,6 +88,48 @@ class AgyEntryPreparationAgent:
         *,
         message: str = "",
     ) -> str:
+        return await self._run(
+            preparation,
+            publish_proposal,
+            message=message,
+            conversation_id=None,
+            continuation_mode=agy_types.SessionContinuationMode.CREATE_ONLY,
+        )
+
+    async def run_resume(
+        self,
+        preparation: Any,
+        publish_proposal: Callable[[dict[str, Any]], dict[str, Any]],
+        *,
+        message: str = "",
+    ) -> str:
+        conversation_id = preparation.sdk_conversation_id
+        if not isinstance(conversation_id, str) or not conversation_id:
+            raise EntryPreparationAgentError(
+                "A conversa preparatória não possui uma sessão válida para retomada."
+            )
+        resumed_id = await self._run(
+            preparation,
+            publish_proposal,
+            message=message,
+            conversation_id=conversation_id,
+            continuation_mode=agy_types.SessionContinuationMode.RESUME,
+        )
+        if resumed_id != conversation_id:
+            raise EntryPreparationAgentError(
+                "A conversa preparatória não pôde ser retomada na sessão existente."
+            )
+        return resumed_id
+
+    async def _run(
+        self,
+        preparation: Any,
+        publish_proposal: Callable[[dict[str, Any]], dict[str, Any]],
+        *,
+        message: str,
+        conversation_id: str | None,
+        continuation_mode: agy_types.SessionContinuationMode,
+    ) -> str:
         def listar_fontes() -> dict[str, Any]:
             """Lista somente metadados e cobertura das fontes desta preparação."""
             return {
@@ -115,9 +167,16 @@ class AgyEntryPreparationAgent:
             """Publica o JSON atual da interpretação para validação da aplicação."""
             return publish_proposal(proposta)
 
+        current_proposal = (
+            json.dumps(preparation.proposal, ensure_ascii=False, separators=(",", ":"))
+            if preparation.proposal is not None
+            else "(nenhuma)"
+        )
         prompt = (
             "Entrada textual do usuário:\n"
             f"{preparation.text or '(sem texto)'}\n\n"
+            "Proposta atual validada da preparação:\n"
+            f"{current_proposal}\n\n"
             "Orientação adicional deste turno:\n"
             f"{message.strip() or '(nenhuma)'}"
         )
@@ -142,9 +201,9 @@ class AgyEntryPreparationAgent:
                     subagents=[],
                     skills_paths=[],
                     hooks=[],
-                    conversation_id=None,
+                    conversation_id=conversation_id,
                     save_dir=str(save_dir),
-                    session_continuation_mode=agy_types.SessionContinuationMode.CREATE_ONLY,
+                    session_continuation_mode=continuation_mode,
                 )
                 async with self._agent_factory(config) as agent:
                     response = await agent.chat(prompt)

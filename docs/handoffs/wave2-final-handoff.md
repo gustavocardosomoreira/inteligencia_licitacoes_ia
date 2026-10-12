@@ -45,6 +45,32 @@ cobertura. Containers também conservam a cobertura que o extrator atual consegu
 reportar, inclusive totais desconhecidos. Melhorar esses limites pertence à trilha
 documental, sem ampliar a #174.
 
+## #174 — Home intake backend, Etapa 2
+
+Em 2026-10-12, a Etapa 2 da #174 foi implementada no mesmo branch
+`codex/issue-174-home-intake`, sobre a Etapa 1. O recorte continua estritamente
+pré-Workspace e adiciona somente a iteração da conversa preparatória:
+
+- o primeiro turno permanece `CREATE_ONLY`; turnos seguintes usam `RESUME` com o
+  `sdk_conversation_id` já pertencente à preparação e o mesmo `save_dir` transitório;
+- uma retomada que devolva outro `conversation_id` é tratada como falha recuperável,
+  sem aceitar recriação silenciosa da conversa;
+- cada novo turno recebe a proposta validada atual e a orientação adicional do usuário
+  no contexto; uma nova proposta só substitui a anterior depois de publicação válida;
+- publicação inválida continua retornando ao agente erro estruturado de schema/domínio/
+  referências, permitindo correção e nova publicação dentro do mesmo turno;
+- falha no RESUME conserva proposta e versão anteriores, libera a sessão e não tenta
+  fallback para uma nova conversa; token e isolamento process-local permanecem os da
+  Etapa 1;
+- não foi criado histórico durável de drafts/recovery, Workspace, Research Referential,
+  candidato, chamada PNCP ou qualquer parte da Etapa 3.
+
+Validação local verificada após a Etapa 2: **29 testes** de
+`backend/tests/test_entry_preparations_174.py` passaram; **8 testes** de regressão do
+contrato/continuidade AGY passaram (`PersistentLocalOpenAIAgentConfig`, persistência de
+identidade, validação de conversation ID e harness empacotado); `python -m compileall -q
+backend/app backend/tests` passou; `git diff --check` passou sem erro de whitespace.
+
 ## Resume here
 
 For current work, read this handoff first and then follow only the canonical references it names. Historical plans, philosophy notes, research records and old unchecked checklists do not define the current implementation order.

@@ -182,16 +182,6 @@ async def run_entry_preparation_turn(
                 "retryable": True,
             },
         )
-    if preparation.sdk_conversation_id is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "resume_out_of_stage",
-                "message": "A continuação da conversa pertence à Etapa 2 da #174.",
-                "retryable": False,
-            },
-        )
-
     preparation.state = "running"
     preparation.updated_at = datetime.now(timezone.utc)
 
@@ -227,11 +217,18 @@ async def run_entry_preparation_turn(
             return {"status": "ok"}
 
         try:
-            conversation_id = await agent.run_initial(
-                preparation,
-                publish_proposal,
-                message=request.mensagem,
-            )
+            if preparation.sdk_conversation_id is None:
+                conversation_id = await agent.run_initial(
+                    preparation,
+                    publish_proposal,
+                    message=request.mensagem,
+                )
+            else:
+                conversation_id = await agent.run_resume(
+                    preparation,
+                    publish_proposal,
+                    message=request.mensagem,
+                )
             if not last_publication_valid or latest_valid is None:
                 raise EntryPreparationAgentError(
                     "O turno terminou sem uma proposta JSON válida."

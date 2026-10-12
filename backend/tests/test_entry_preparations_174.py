@@ -766,6 +766,55 @@ class _RepairingRecordingAgyAgent(_RecordingAgyAgent):
         return SimpleNamespace(chunks=_EmptyChunks())
 
 
+class _ResumingRecordingAgyAgent(_RecordingAgyAgent):
+    prompts = []
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.conversation_id = config.conversation_id or ("z" * 32)
+
+    async def chat(self, prompt):
+        self.prompts.append(prompt)
+        tools = {tool.__name__: tool for tool in self.config.tools}
+        proposal = _price_proposal()
+        if len(self.prompts) == 2:
+            proposal["objeto"] = "Aquisição de água mineral sem gás em galões de 20 litros."
+        assert tools["publicar_proposta"](proposal)["status"] == "ok"
+        return SimpleNamespace(chunks=_EmptyChunks())
+
+
+class _ReplacingConversationAgyAgent(_ResumingRecordingAgyAgent):
+    def __init__(self, config):
+        super().__init__(config)
+        if config.session_continuation_mode is agy_types.SessionContinuationMode.RESUME:
+            self.conversation_id = "y" * 32
+
+
+class _RepairingResumeAgyAgent(_ResumingRecordingAgyAgent):
+    publication_results = []
+
+    async def chat(self, prompt):
+        self.prompts.append(prompt)
+        tools = {tool.__name__: tool for tool in self.config.tools}
+        if self.config.session_continuation_mode is agy_types.SessionContinuationMode.RESUME:
+            invalid = _price_proposal()
+            invalid["itens"][0]["unidade"] = None
+            self.publication_results.append(tools["publicar_proposta"](invalid))
+            repaired = _price_proposal()
+            repaired["objeto"] = "Aquisição revisada de água mineral em galões de 20 litros."
+            self.publication_results.append(tools["publicar_proposta"](repaired))
+        else:
+            assert tools["publicar_proposta"](_price_proposal())["status"] == "ok"
+        return SimpleNamespace(chunks=_EmptyChunks())
+
+
+class _FailingResumeAgyAgent(_ResumingRecordingAgyAgent):
+    async def chat(self, prompt):
+        if self.config.session_continuation_mode is agy_types.SessionContinuationMode.RESUME:
+            raise RuntimeError("provider secret must stay private")
+        return await super().chat(prompt)
+
+
 @pytest.mark.asyncio
 async def test_agy_entry_agent_is_create_only_and_separate_from_maestro(tmp_path):
     store = EntryPreparationStore(root_dir=tmp_path / "prep")
@@ -831,3 +880,202 @@ def test_agy_fake_runtime_can_repair_rejected_publication_without_provider(clien
     assert first["code"] == "invalid_proposal"
     assert any("unidade" in item["field"] for item in first["field_errors"])
     assert second == {"status": "ok"}
+
+
+def test_second_turn_reuses_same_agy_conversation_with_resume(client):
+    created = _create(client)
+    _ResumingRecordingAgyAgent.configs = []
+    _ResumingRecordingAgyAgent.prompts = []
+    agent = AgyEntryPreparationAgent(
+        bridge_factory=_RecordingBridge,
+        agent_factory=_ResumingRecordingAgyAgent,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"], "mensagem": "Interprete."},
+        )
+        first_events = _sse_events(first)
+        first_version = first_events[1][1]["version"]
+
+        second = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={
+                "expected_version": first_version,
+                "mensagem": "Considere somente água sem gás.",
+            },
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert second.status_code == 200
+    assert _sse_events(second)[-1][1]["status"] == "completed"
+    first_config, second_config = _ResumingRecordingAgyAgent.configs
+    assert first_config.session_continuation_mode is agy_types.SessionContinuationMode.CREATE_ONLY
+    assert second_config.session_continuation_mode is agy_types.SessionContinuationMode.RESUME
+    assert second_config.conversation_id == "z" * 32
+    assert second_config.save_dir == first_config.save_dir
+    assert "Considere somente água sem gás." in _ResumingRecordingAgyAgent.prompts[1]
+    assert "Aquisição de água mineral em galões de 20 litros." in _ResumingRecordingAgyAgent.prompts[1]
+
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    assert snapshot["version"] == 3
+    assert snapshot["proposal"]["objeto"] == (
+        "Aquisição de água mineral sem gás em galões de 20 litros."
+    )
+    assert "proposal_history" not in snapshot
+    assert "drafts" not in snapshot
+
+
+def test_resume_rejects_silent_conversation_recreation_and_keeps_current_proposal(client):
+    created = _create(client)
+    _ReplacingConversationAgyAgent.configs = []
+    _ReplacingConversationAgyAgent.prompts = []
+    agent = AgyEntryPreparationAgent(
+        bridge_factory=_RecordingBridge,
+        agent_factory=_ReplacingConversationAgyAgent,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        first_events = _sse_events(first)
+        first_proposal = first_events[1][1]["proposal"]
+
+        second = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={
+                "expected_version": first_proposal["version"],
+                "mensagem": "Revise sem perder a conversa.",
+            },
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    events = _sse_events(second)
+    assert [name for name, _ in events] == ["status", "error", "terminal"]
+    assert events[-1][1]["status"] == "failed"
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    assert snapshot["version"] == first_proposal["version"]
+    assert snapshot["proposal"]["objeto"] == first_proposal["objeto"]
+
+
+def test_resume_can_repair_structured_publication_error_and_publish_again(client):
+    created = _create(client)
+    _RepairingResumeAgyAgent.configs = []
+    _RepairingResumeAgyAgent.prompts = []
+    _RepairingResumeAgyAgent.publication_results = []
+    agent = AgyEntryPreparationAgent(
+        bridge_factory=_RecordingBridge,
+        agent_factory=_RepairingResumeAgyAgent,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        first_version = _sse_events(first)[1][1]["version"]
+        second = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": first_version, "mensagem": "Revise a proposta."},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    invalid, repaired = _RepairingResumeAgyAgent.publication_results
+    assert invalid["status"] == "erro"
+    assert invalid["code"] == "invalid_proposal"
+    assert any("unidade" in item["field"] for item in invalid["field_errors"])
+    assert repaired == {"status": "ok"}
+    events = _sse_events(second)
+    assert [name for name, _ in events] == ["status", "proposal", "terminal"]
+    assert events[1][1]["proposal"]["objeto"] == (
+        "Aquisição revisada de água mineral em galões de 20 litros."
+    )
+
+
+def test_resume_cannot_cross_preparation_token_scope(client):
+    first_preparation = _create(client)
+    second_preparation = _create(client, text="Outra preparação.")
+    _ResumingRecordingAgyAgent.configs = []
+    _ResumingRecordingAgyAgent.prompts = []
+    agent = AgyEntryPreparationAgent(
+        bridge_factory=_RecordingBridge,
+        agent_factory=_ResumingRecordingAgyAgent,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first = client.post(
+            f"/api/entry-preparations/{first_preparation['preparation_id']}/turns",
+            headers={"X-Preparation-Token": first_preparation["token"]},
+            json={"expected_version": first_preparation["version"]},
+        )
+        first_version = _sse_events(first)[1][1]["version"]
+        forbidden = client.post(
+            f"/api/entry-preparations/{first_preparation['preparation_id']}/turns",
+            headers={"X-Preparation-Token": second_preparation["token"]},
+            json={"expected_version": first_version, "mensagem": "Tente retomar."},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert forbidden.status_code == 403
+    assert forbidden.json()["detail"]["code"] == "preparation_access_denied"
+    assert len(_ResumingRecordingAgyAgent.configs) == 1
+
+
+def test_resume_failure_is_recoverable_keeps_current_proposal_and_does_not_fallback(client):
+    created = _create(client)
+    _FailingResumeAgyAgent.configs = []
+    _FailingResumeAgyAgent.prompts = []
+    agent = AgyEntryPreparationAgent(
+        bridge_factory=_RecordingBridge,
+        agent_factory=_FailingResumeAgyAgent,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        first_events = _sse_events(first)
+        first_proposal = first_events[1][1]["proposal"]
+        second = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": first_proposal["version"], "mensagem": "Revise."},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    events = _sse_events(second)
+    assert [name for name, _ in events] == ["status", "error", "terminal"]
+    assert events[1][1]["code"] == "preparation_agent_failed"
+    assert events[1][1]["retryable"] is True
+    assert "secret" not in json.dumps(events, ensure_ascii=False)
+    assert events[-1][1]["status"] == "failed"
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    assert snapshot["version"] == first_proposal["version"]
+    assert snapshot["proposal"]["objeto"] == first_proposal["objeto"]
+    assert len(_FailingResumeAgyAgent.configs) == 2
+    assert _FailingResumeAgyAgent.configs[1].session_continuation_mode is agy_types.SessionContinuationMode.RESUME
