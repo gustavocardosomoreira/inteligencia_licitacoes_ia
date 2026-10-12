@@ -591,9 +591,16 @@ class TestLerDocumentoFallbackStrategies:
 
         cand = _make_candidate(db_session, "ws-1")
 
-        with patch("app.domain.tools.PNCPClient") as MockPNCP:
+        with patch("app.domain.tools.ProcurementFileService") as MockFiles, patch(
+            "app.domain.tools.PNCPClient"
+        ) as MockPNCP:
+            from app.procurement.files import ProcurementFileService as RealFileService
+
+            MockFiles.return_value.list_files.return_value.files = [
+                {"id": 10, "titulo": "fake.pdf", "source_type": "contratacao"}
+            ]
+            MockFiles.return_value.document_ref.side_effect = RealFileService.document_ref
             mock_client = MockPNCP.return_value
-            mock_client.listar_arquivos_strict.return_value = [{"id": 10, "titulo": "fake.pdf"}]
             mock_client.baixar_arquivo.return_value = b"%PDF-1.4 fake" + b"A" * 100
             tools = _get_tools(db_session, "ws-1")
             result = tools["ler_documento"](

@@ -9,6 +9,7 @@ from app.procurement.acquisition import (
     ResourceRef,
     ResourceResult,
     ResourceState,
+    SharedAcquisitionTimeout,
     get_procurement_acquisition,
 )
 from app.procurement.documents import (
@@ -21,6 +22,7 @@ from app.procurement.discovery import ProcurementDiscovery
 from app.procurement.identity import DocumentRef
 from app.procurement.files import FileAcquisitionResult, ProcurementFileService
 from app.procurement.archive_manifests import ArchiveIndexPolicy, ProcurementArchiveManifestService
+from app.procurement.projection import ProcurementIdentityProjection
 
 __all__ = [
     "ExecutionClass",
@@ -31,9 +33,11 @@ __all__ = [
     "ResourceRef",
     "ResourceResult",
     "ResourceState",
+    "SharedAcquisitionTimeout",
     "get_procurement_acquisition",
     "ProcurementDiscovery",
     "DocumentRef",
+    "ProcurementIdentityProjection",
     "DocumentSizeLimitExceeded",
     "PNCPDocumentTransport",
     "ProcurementDocumentService",

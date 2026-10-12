@@ -1,36 +1,83 @@
-"""Tests for Issue #45d: Wire Scheduler into App & Replace Inline Prefetch.
+"""Scheduler application wiring, updated by issue #170."""
 
-Seams under test:
-1. main.py imports and starts the scheduler on startup
-2. workspace_endpoints.py calls scheduler.set_active_workspace_id on GET /{workspace_id}
-"""
+import importlib
 
-from app.services.scheduler import MetadataScheduler, scheduler
+import pytest
+from fastapi import HTTPException
 
-
-class TestSchedulerSingletonExists:
-    """Verify the module-level scheduler singleton is usable."""
-
-    def test_singleton_is_metadata_scheduler(self):
-        assert isinstance(scheduler, MetadataScheduler)
-
-    def test_singleton_has_start_stop(self):
-        assert hasattr(scheduler, "start")
-        assert hasattr(scheduler, "stop")
-        assert callable(scheduler.start)
-        assert callable(scheduler.stop)
-
-    def test_singleton_has_set_active(self):
-        assert hasattr(scheduler, "set_active_workspace_id")
-        assert callable(scheduler.set_active_workspace_id)
+from app.services.scheduler import (
+    HydrationCoordinator,
+    scheduler,
+    wake_after_candidate_commit,
+)
 
 
-class TestMainImportsScheduler:
-    """Verify main.py can import the scheduler (smoke test)."""
+def test_singleton_exposes_event_driven_coordinator_seam():
+    assert isinstance(scheduler, HydrationCoordinator)
+    assert callable(scheduler.wake)
+    assert callable(scheduler.snapshot)
+    assert callable(scheduler.stop)
 
-    def test_main_module_imports_scheduler(self):
-        import importlib
-        mod = importlib.import_module("main")
-        assert hasattr(mod, "scheduler")
-        from app.services.scheduler import MetadataScheduler
-        assert isinstance(mod.scheduler, MetadataScheduler)
+
+def test_startup_issues_one_natural_wake(monkeypatch):
+    mod = importlib.import_module("main")
+    monkeypatch.setenv("E2E_TEST_MODE", "0")
+    monkeypatch.setattr(mod, "validate_agy_storage_configuration", lambda: None)
+    monkeypatch.setattr(mod, "inicializar_banco", lambda: None)
+    scheduler.wake.reset_mock()
+
+    mod.startup_event()
+
+    scheduler.wake.assert_called_once_with(reason="startup")
+
+
+def test_opening_workspace_wakes_and_sets_active_priority():
+    from app.api.workspace_endpoints import get_workspace
+
+    class Cases:
+        def get(self, db, context, workspace_id):
+            return {"id": workspace_id}
+
+    scheduler.wake.reset_mock()
+
+    result = get_workspace(
+        "ws-opened",
+        db=object(),
+        context=object(),
+        cases=Cases(),
+    )
+
+    assert result == {"id": "ws-opened"}
+    scheduler.wake.assert_called_once_with(
+        reason="workspace_opened",
+        active_workspace_id="ws-opened",
+    )
+
+
+def test_missing_workspace_does_not_change_active_priority():
+    from app.api.workspace_endpoints import get_workspace
+
+    class Cases:
+        def get(self, db, context, workspace_id):
+            return None
+
+    scheduler.wake.reset_mock()
+
+    with pytest.raises(HTTPException) as exc_info:
+        get_workspace(
+            "ws-missing",
+            db=object(),
+            context=object(),
+            cases=Cases(),
+        )
+
+    assert exc_info.value.status_code == 404
+    scheduler.wake.assert_not_called()
+
+
+def test_candidate_commit_hook_uses_same_wake_operation():
+    scheduler.wake.reset_mock()
+
+    wake_after_candidate_commit("ws-committed")
+
+    scheduler.wake.assert_called_once_with(reason="candidate_committed")

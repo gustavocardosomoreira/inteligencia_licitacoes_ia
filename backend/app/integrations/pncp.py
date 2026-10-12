@@ -47,7 +47,10 @@ def parse_numero_controle_pncp(numero_controle_pncp: str) -> Tuple[Optional[str]
     if not numero_controle_pncp:
         return None, None, None
     
-    match = re.search(r"^(\d{14})-\d+-0*(\d+)/(\d{4})$", numero_controle_pncp.strip())
+    match = re.search(
+        r"^(\d{14})-\d+-0*(\d+)/(\d{4})(?:-0*\d+)?$",
+        numero_controle_pncp.strip(),
+    )
     if match:
         cnpj = match.group(1)
         sequencial = int(match.group(2))
@@ -69,6 +72,40 @@ def parse_numero_controle_pncp(numero_controle_pncp: str) -> Tuple[Optional[str]
     return None, None, None
 
 
+def parse_numero_controle_ata_pncp(
+    numero_controle_pncp_ata: str,
+) -> Tuple[Optional[str], Optional[int], Optional[int], Optional[int]]:
+    """Extract the purchase and ata coordinates encoded in an ata PNCP id.
+
+    Example: ``00394411000109-1-000042/2026-000017`` maps to
+    ``(00394411000109, 2026, 42, 17)``.  The first sequential is the parent
+    purchase; the suffix after the year is the ata sequential.
+    """
+    if not numero_controle_pncp_ata:
+        return None, None, None, None
+
+    match = re.search(
+        r"^(\d{14})-\d+-0*(\d+)/(\d{4})-0*(\d+)$",
+        numero_controle_pncp_ata.strip(),
+    )
+    if not match:
+        return None, None, None, None
+    return (
+        match.group(1),
+        int(match.group(3)),
+        int(match.group(2)),
+        int(match.group(4)),
+    )
+
+
+def canonicalizar_numero_controle_compra(numero_controle_pncp: str) -> Optional[str]:
+    """Return the canonical parent-purchase identity for a purchase or ata id."""
+    cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+    if not (cnpj and ano and sequencial is not None):
+        return None
+    return f"{cnpj}-1-{sequencial:06d}/{ano}"
+
+
 def build_pncp_edital_url(numero_controle_pncp: str) -> Optional[str]:
     """
     Gera a URL oficial do edital no portal PNCP a partir do numero_controle_pncp.
@@ -80,6 +117,20 @@ def build_pncp_edital_url(numero_controle_pncp: str) -> Optional[str]:
     if cnpj and ano and sequencial is not None:
         return f"https://pncp.gov.br/app/editais/{cnpj}/{ano}/{sequencial}"
     return f"https://pncp.gov.br/app/editais/{numero_controle_pncp.strip()}"
+
+
+def build_pncp_ata_url(numero_controle_pncp: str) -> Optional[str]:
+    """Return the current PNCP portal route for one ATA identity."""
+    if not numero_controle_pncp:
+        return None
+    cnpj, ano, compra_sequencial, ata_sequencial = parse_numero_controle_ata_pncp(
+        numero_controle_pncp
+    )
+    if not (cnpj and ano and compra_sequencial is not None and ata_sequencial is not None):
+        return None
+    return (
+        f"https://pncp.gov.br/atas/{cnpj}/{ano}/{compra_sequencial}/{ata_sequencial}"
+    )
 
 
 class PNCPClient:
@@ -336,6 +387,10 @@ class PNCPClient:
             return "items"
         if "/atas/" in path and "/arquivos" in path:
             return "ata_files"
+        if path.endswith("/partesenvolvidas"):
+            return "ata_parties"
+        if "/atas/" in path and path.endswith("/contratos"):
+            return "ata_contracts"
         if path.endswith("/atas"):
             return "ata_entities"
         if "/contratos/" in path and "/arquivos" in path:
@@ -503,12 +558,15 @@ class PNCPClient:
             data = resp.json()
 
             items = data.get("items", [])
+            raw_count = len(items)
+            item_positions = list(range(1, raw_count + 1))
             
             # Filtro adicional de vigência se solicitado
             if somente_vigentes:
                 filtered_items = []
+                filtered_positions = []
                 today_str = time.strftime("%Y-%m-%d")
-                for ata in items:
+                for raw_position, ata in zip(item_positions, items):
                     cancelado = bool(ata.get("cancelado"))
                     fim_vigencia = ata.get("data_fim_vigencia") or ata.get("vigenciaFim")
                     if cancelado:
@@ -516,13 +574,18 @@ class PNCPClient:
                     if fim_vigencia and str(fim_vigencia)[:10] < today_str:
                         continue
                     filtered_items.append(ata)
+                    filtered_positions.append(raw_position)
                 items = filtered_items
+                item_positions = filtered_positions
 
             return {
                 "items": items,
+                "item_positions": item_positions,
                 "total": data.get("total", len(items)),
                 "pagina": pagina,
-                "total_paginas": (data.get("total", len(items)) // tam_pag_seguro) + 1
+                "total_paginas": (data.get("total", len(items)) // tam_pag_seguro) + 1,
+                "raw_count": raw_count,
+                "page_size": tam_pag_seguro,
             }
         except Exception:
             return {"items": [], "total": 0, "error": "pncp_request_failed"}
@@ -710,13 +773,19 @@ class PNCPClient:
         sequencial: int,
         source_type: SourceType,
         id_documento: Optional[Union[str, int]] = None,
+        entity_sequencial: Optional[int] = None,
     ) -> str:
         """
         Monta a URL de arquivo para o source_type indicado.
         Método privado que centraliza o roteamento de endpoints.
         """
         if source_type == "ata":
-            base = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/atas/{sequencial}/arquivos"
+            if entity_sequencial is None:
+                raise ValueError("Sequencial da ata é obrigatório para arquivos de ata")
+            base = (
+                f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}"
+                f"/atas/{entity_sequencial}/arquivos"
+            )
         elif source_type == "contrato":
             base = f"{PNCP_BASE_URL}/orgaos/{cnpj}/contratos/{ano}/{sequencial}/arquivos"
         else:
@@ -725,6 +794,16 @@ class PNCPClient:
         if id_documento is not None:
             return f"{base}/{id_documento}"
         return base
+
+    @staticmethod
+    def _parse_file_coordinates(
+        numero_controle_pncp: str,
+        source_type: SourceType,
+    ) -> Tuple[Optional[str], Optional[int], Optional[int], Optional[int]]:
+        if source_type == "ata":
+            return parse_numero_controle_ata_pncp(numero_controle_pncp)
+        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        return cnpj, ano, sequencial, None
 
     def _parse_arquivos_response(self, data: Any) -> List[Dict[str, Any]]:
         """
@@ -755,11 +834,20 @@ class PNCPClient:
         Listagem de arquivos associados a uma contratação, ata ou contrato.
         source_type: "contratacao" (default), "ata", "contrato"
         """
-        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        cnpj, ano, sequencial, entity_sequencial = self._parse_file_coordinates(
+            numero_controle_pncp,
+            source_type,
+        )
         if not (cnpj and ano and sequencial):
             return []
 
-        url = self._build_file_url(cnpj, ano, sequencial, source_type)
+        url = self._build_file_url(
+            cnpj,
+            ano,
+            sequencial,
+            source_type,
+            entity_sequencial=entity_sequencial,
+        )
 
         try:
             resp = self._request_with_retry(self.pncp_session, "GET", url)
@@ -775,10 +863,20 @@ class PNCPClient:
         source_type: SourceType = "contratacao",
     ) -> List[Dict[str, Any]]:
         """Remote-only file-list fetch that raises on transport/provider failure."""
-        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        cnpj, ano, sequencial, entity_sequencial = self._parse_file_coordinates(
+            numero_controle_pncp,
+            source_type,
+        )
         if not (cnpj and ano and sequencial):
-            raise ValueError("Número de controle PNCP inválido")
-        url = self._build_file_url(cnpj, ano, sequencial, source_type)
+            label = "da ata" if source_type == "ata" else "PNCP"
+            raise ValueError(f"Número de controle {label} inválido")
+        url = self._build_file_url(
+            cnpj,
+            ano,
+            sequencial,
+            source_type,
+            entity_sequencial=entity_sequencial,
+        )
         resp = self._request_with_retry(self.pncp_session, "GET", url)
         if resp.status_code == 200:
             return self._parse_collection_response_strict(resp.json(), f"arquivos/{source_type}")
@@ -811,9 +909,19 @@ class PNCPClient:
             except Exception:
                 pass
 
-        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        cnpj, ano, sequencial, entity_sequencial = self._parse_file_coordinates(
+            numero_controle_pncp,
+            source_type,
+        )
         if cnpj and ano and sequencial:
-            url = self._build_file_url(cnpj, ano, sequencial, source_type, id_documento)
+            url = self._build_file_url(
+                cnpj,
+                ano,
+                sequencial,
+                source_type,
+                id_documento,
+                entity_sequencial,
+            )
 
             try:
                 resp = self._request_with_retry(self.pncp_session, "GET", url, stream=True)
@@ -849,10 +957,20 @@ class PNCPClient:
         if url_direta:
             targets.append(url_direta)
 
-        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
+        cnpj, ano, sequencial, entity_sequencial = self._parse_file_coordinates(
+            numero_controle_pncp,
+            source_type,
+        )
         if cnpj and ano and sequencial:
             targets.append(
-                self._build_file_url(cnpj, ano, sequencial, source_type, id_documento)
+                self._build_file_url(
+                    cnpj,
+                    ano,
+                    sequencial,
+                    source_type,
+                    id_documento,
+                    entity_sequencial,
+                )
             )
 
         if source_type == "contratacao":
@@ -912,81 +1030,110 @@ class PNCPClient:
             return []
         raise RuntimeError(f"PNCP atas retornou HTTP {resp.status_code}")
 
-    def buscar_contratos_por_compra(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
-        """
-        Busca os Contratos vinculados a uma compra.
-        1ª tentativa: GET /api/search/?q={cnpj}-1-{sequencial}/{ano}&tipos_documento=contrato
-        2ª tentativa (fallback): GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/contratos
-        """
-        if not (cnpj and ano and sequencial):
-            return []
-
-        query_str = f"{cnpj}-1-{sequencial}/{ano}"
-        params = {
-            "q": query_str,
-            "tipos_documento": "contrato"
-        }
+    def buscar_contratos_por_ata(
+        self,
+        numero_controle_pncp_ata: str,
+    ) -> List[Dict[str, Any]]:
+        """Fetch contracts linked to one ata, preserving the ata relationship."""
         try:
-            resp = self._request_with_retry(self.search_session, "GET", SEARCH_BASE_URL, params=params)
-            if resp.status_code == 200:
-                data = resp.json()
-                items = data.get("items", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-                if items:
-                    return items
+            return self.buscar_contratos_por_ata_strict(numero_controle_pncp_ata)
         except Exception:
-            pass
-
-        url_fallback = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/contratos"
-        try:
-            resp = self._request_with_retry(self.pncp_session, "GET", url_fallback)
-            if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, list):
-                    return data
-                elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
-                    return data["data"]
-                elif isinstance(data, dict) and "items" in data and isinstance(data["items"], list):
-                    return data["items"]
             return []
+
+    def buscar_partes_por_ata(
+        self,
+        numero_controle_pncp_ata: str,
+    ) -> List[Dict[str, Any]]:
+        try:
+            return self.buscar_partes_por_ata_strict(numero_controle_pncp_ata)
+        except Exception:
+            return []
+
+    def buscar_partes_por_ata_strict(
+        self,
+        numero_controle_pncp_ata: str,
+    ) -> List[Dict[str, Any]]:
+        cnpj, ano, sequencial_compra, sequencial_ata = parse_numero_controle_ata_pncp(
+            numero_controle_pncp_ata
+        )
+        if not (cnpj and ano and sequencial_compra and sequencial_ata):
+            raise ValueError("Número de controle da ata inválido")
+        url = (
+            f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial_compra}"
+            f"/atas/{sequencial_ata}/partesenvolvidas"
+        )
+        resp = self._request_with_retry(self.pncp_session, "GET", url)
+        if resp.status_code == 200:
+            return self._parse_collection_response_strict(resp.json(), "partes/ata")
+        if resp.status_code == 404:
+            return []
+        raise RuntimeError(f"PNCP partes da ata retornou HTTP {resp.status_code}")
+
+    def buscar_contratos_por_ata_strict(
+        self,
+        numero_controle_pncp_ata: str,
+    ) -> List[Dict[str, Any]]:
+        cnpj, ano, sequencial_compra, sequencial_ata = parse_numero_controle_ata_pncp(
+            numero_controle_pncp_ata
+        )
+        if not (cnpj and ano and sequencial_compra and sequencial_ata):
+            raise ValueError("Número de controle da ata inválido")
+        url = (
+            f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial_compra}"
+            f"/atas/{sequencial_ata}/contratos"
+        )
+        resp = self._request_with_retry(self.pncp_session, "GET", url)
+        if resp.status_code == 200:
+            return self._parse_collection_response_strict(resp.json(), "contratos/ata")
+        if resp.status_code == 404:
+            return []
+        raise RuntimeError(f"PNCP contratos da ata retornou HTTP {resp.status_code}")
+
+    def buscar_contratos_por_compra(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
+        """Fetch all contracts linked to a purchase through the official route."""
+        try:
+            return self.buscar_contratos_por_compra_strict(cnpj, ano, sequencial)
         except Exception:
             return []
 
     def buscar_contratos_por_compra_strict(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
-        """Remote-only contrato entity fetch with explicit failure semantics."""
+        """Remote-only, paginated contrato entity fetch with explicit failures."""
         if not (cnpj and ano and sequencial):
             raise ValueError("CNPJ/ano/sequencial inválidos para contratos")
-
-        query_str = f"{cnpj}-1-{sequencial}/{ano}"
-        params = {"q": query_str, "tipos_documento": "contrato"}
-        search_error = None
-        try:
-            resp = self._request_with_retry(self.search_session, "GET", SEARCH_BASE_URL, params=params)
-            if resp.status_code == 200:
-                data = resp.json()
-                items = data.get("items", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-                if items:
-                    return items
-            elif resp.status_code != 404:
-                raise RuntimeError(f"PNCP contratos search retornou HTTP {resp.status_code}")
-        except Exception as exc:
-            search_error = exc
-
-        url_fallback = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/contratos"
-        try:
-            resp = self._request_with_retry(self.pncp_session, "GET", url_fallback)
-            if resp.status_code == 200:
-                return self._parse_collection_response_strict(resp.json(), "contratos")
+        url = (
+            f"{PNCP_BASE_URL}/orgaos/{cnpj}/contratos/contratacao/{ano}/{sequencial}"
+        )
+        page = 1
+        collected: List[Dict[str, Any]] = []
+        while True:
+            resp = self._request_with_retry(
+                self.pncp_session,
+                "GET",
+                url,
+                params={"pagina": page, "tamanhoPagina": 50},
+            )
             if resp.status_code == 404:
-                return []
-            raise RuntimeError(f"PNCP contratos retornou HTTP {resp.status_code}")
-        except Exception as exc:
-            if search_error is not None:
-                raise RuntimeError(
-                    "Falha ao buscar contratos PNCP por ambas as rotas: "
-                    f"{self._safe_exception_detail(search_error)}; "
-                    f"{self._safe_exception_detail(exc)}"
-                ) from exc
-            raise
+                return collected
+            if resp.status_code != 200:
+                raise RuntimeError(f"PNCP contratos retornou HTTP {resp.status_code}")
+            payload = resp.json()
+            items = self._parse_collection_response_strict(payload, "contratos")
+            collected.extend(items)
+            total_pages = (
+                int(payload.get("totalPaginas") or 0)
+                if isinstance(payload, dict)
+                else 0
+            )
+            has_remaining = isinstance(payload, dict) and "paginasRestantes" in payload
+            remaining_pages = int(payload.get("paginasRestantes") or 0) if has_remaining else None
+            if (total_pages and page >= total_pages) or (
+                remaining_pages is not None and remaining_pages <= 0
+            ):
+                break
+            if not total_pages and len(items) < 50:
+                break
+            page += 1
+        return collected
 
 
 

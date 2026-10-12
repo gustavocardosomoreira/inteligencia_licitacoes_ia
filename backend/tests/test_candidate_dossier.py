@@ -15,12 +15,19 @@ from app.candidate_dossier import (
     ArchiveManifestQuery,
     CandidateDossierCases,
     ReferentialRevisionConflict,
+    SourceIdentityConflict,
 )
 from app.db.models import Base
 from app.db.price_evidence_models import PriceComparabilityAssessment, PriceObservation
-from app.db.workspace_models import ResearchReferentialRevision, Workspace, WorkspaceCandidate
+from app.db.workspace_models import (
+    CandidateDiscoveryOccurrence,
+    ResearchReferentialRevision,
+    Workspace,
+    WorkspaceCandidate,
+)
 from app.procurement import (
     DocumentRef,
+    FileAcquisitionResult,
     HydrationResult,
     ProcurementDocumentService,
     ResourceKind,
@@ -148,7 +155,7 @@ class _Acquisition:
                 if self.fail_files:
                     data = None
             elif ref.kind == ResourceKind.ATA_ENTITIES:
-                data = [{"numeroControlePNCPAta": "ata-parent"}]
+                data = [{"numeroControlePNCP": "00000000000191-1-000001/2026-000001"}]
                 state = ResourceState.FRESH
                 error = None
             elif ref.kind == ResourceKind.CONTRATO_ENTITIES:
@@ -157,6 +164,14 @@ class _Acquisition:
                 error = None
             elif ref.kind == ResourceKind.ATA_FILES:
                 data = [{"sequencialDocumento": 7, "titulo": "ata.zip", "url": "https://example.test/ata.zip"}]
+                state = ResourceState.FRESH
+                error = None
+            elif ref.kind == ResourceKind.ATA_PARTIES:
+                data = [{"tipoParteEnvolvida": {"nome": "Gerenciadora"}}]
+                state = ResourceState.FRESH
+                error = None
+            elif ref.kind == ResourceKind.ATA_CONTRACTS:
+                data = [{"numeroControlePNCP": "00000000000191-2-000010/2026"}]
                 state = ResourceState.FRESH
                 error = None
             else:
@@ -273,6 +288,16 @@ def test_focus_and_detail_share_facts_file_ids_revision_and_partial_semantics():
     assert detail.metadata["itens"] == detail.items
     assert focus.active_referential_revision == detail.active_referential_revision == "rev-1"
     assert focus.sections["files"]["state"] == detail.sections["files"]["state"]
+    assert detail.atas[0]["partes_envolvidas"][0]["tipoParteEnvolvida"]["nome"] == "Gerenciadora"
+    assert detail.atas[0]["contratos"][0]["numeroControlePNCP"].endswith("/2026")
+    assert detail.atas[0]["resource_states"] == {
+        "partes_envolvidas": "fresh",
+        "contratos": "fresh",
+    }
+    assert detail.contratos[0]["numeroControlePNCP"].endswith("/2026")
+    assert detail.contratos[0]["source_ata_ids"] == [
+        "00000000000191-1-000001/2026-000001"
+    ]
     assert focus.evidence[0]["freshness"] == "fresh"
     assert focus.evidence[0]["assessments"][0]["freshness"] == "stale"
     assert focus.memory == [{
@@ -289,6 +314,47 @@ def test_focus_and_detail_share_facts_file_ids_revision_and_partial_semantics():
     serialized = focus.to_prompt()
     assert "must-not-leak" not in serialized
     assert "must-not-leak-pending" not in serialized
+
+
+def test_canonical_candidate_keeps_immutable_price_observations_from_legacy_alias():
+    db = _database()
+    workspace, candidate = _workspace(db)
+    alias = WorkspaceCandidate(
+        id=42,
+        workspace_id=workspace.id,
+        numero_controle_pncp=f"{candidate.numero_controle_pncp}-000001",
+        tipo_documento="ata",
+        title="Ata legada",
+        es_rank=2,
+        merged_into_candidate_id=candidate.id,
+    )
+    observation = PriceObservation(
+        id="obs-alias",
+        workspace_id=workspace.id,
+        candidate_id=alias.id,
+        source_identity="pncp:ata:item:1",
+        observation_level="item",
+        item_key="1",
+        description="Notebook legado",
+        unit="un",
+        unit_price=875.0,
+        price_basis="homologated",
+        price_origin="source_document",
+        evidence_quote="Preço homologado em ata",
+        verification_state="verified",
+        discovery_referential_revision="rev-1",
+    )
+    db.add_all([alias, observation])
+    db.commit()
+
+    packet = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_Acquisition(),
+        procurement_documents=_NoDocumentReads(),
+    ).focus_packet(db, ExecutionContext.http(workspace.id), workspace.id, candidate.id)
+
+    assert [row["id"] for row in packet.evidence] == ["obs-alias"]
+    assert packet.evidence[0]["candidate_id"] == alias.id
 
 
 def test_optional_source_failure_is_explicit_and_shared_by_projections():
@@ -308,6 +374,275 @@ def test_optional_source_failure_is_explicit_and_shared_by_projections():
     assert detail.sections["files"]["state"] == "partial"
     assert "PNCP indisponível" in json.dumps(focus.sections["files"], ensure_ascii=False)
     assert focus.overall_state == detail.overall_state == "partial"
+
+
+def test_source_identity_accepts_legacy_ata_alias_for_same_parent_purchase():
+    alias = "00000000000191-1-000041/2026-000001"
+    canonical = "00000000000191-1-000041/2026"
+    metadata = ResourceResult(
+        ref=ResourceRef(ResourceKind.METADATA),
+        state=ResourceState.FRESH,
+        data={"numeroControlePNCP": canonical},
+    )
+    hydration = HydrationResult(
+        numero_controle_pncp=canonical,
+        resources={ResourceKind.METADATA.value: metadata},
+    )
+
+    CandidateDossierCases._validate_source_identity(alias, hydration)
+
+    with pytest.raises(SourceIdentityConflict):
+        CandidateDossierCases._validate_source_identity(
+            "00000000000191-1-000099/2026-000001",
+            hydration,
+        )
+
+
+def test_multiple_atas_remain_distinct_and_share_deduplicated_contract_links():
+    db = _database()
+    workspace, candidate = _workspace(db)
+
+    class _MultipleAtas(_Acquisition):
+        def hydrate(self, db, ncp, resources, **kwargs):
+            hydrated = super().hydrate(db, ncp, resources, **kwargs)
+            mapping = dict(hydrated.resources)
+            key = ResourceKind.ATA_ENTITIES.value
+            if key in mapping:
+                original = mapping[key]
+                mapping[key] = ResourceResult(
+                    ref=original.ref,
+                    state=ResourceState.FRESH,
+                    data=[
+                        {"numeroControlePNCP": f"{ncp}-000001"},
+                        {"numeroControlePNCP": f"{ncp}-000002"},
+                    ],
+                    fetched_at=original.fetched_at,
+                    attempted_at=original.attempted_at,
+                )
+            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+
+    cases = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_MultipleAtas(),
+        procurement_documents=_NoDocumentReads(),
+    )
+    detail = cases.candidate_details(
+        db,
+        ExecutionContext.http(workspace.id),
+        workspace.id,
+        candidate.id,
+    )
+
+    assert [row["numeroControlePNCP"] for row in detail.atas] == [
+        f"{candidate.numero_controle_pncp}-000001",
+        f"{candidate.numero_controle_pncp}-000002",
+    ]
+    assert len(detail.contratos) == 1
+    assert detail.contratos[0]["source_ata_ids"] == [
+        f"{candidate.numero_controle_pncp}-000001",
+        f"{candidate.numero_controle_pncp}-000002",
+    ]
+
+
+def test_stale_ata_contracts_remain_stale_with_refresh_error_in_contract_section():
+    db = _database()
+    workspace, candidate = _workspace(db)
+
+    class _StaleAtaContracts(_Acquisition):
+        def hydrate(self, db, ncp, resources, **kwargs):
+            hydrated = super().hydrate(db, ncp, resources, **kwargs)
+            mapping = dict(hydrated.resources)
+            for key, result in list(mapping.items()):
+                if result.ref.kind == ResourceKind.ATA_CONTRACTS:
+                    mapping[key] = ResourceResult(
+                        ref=result.ref,
+                        state=ResourceState.STALE,
+                        data=result.data,
+                        fetched_at=result.fetched_at,
+                        attempted_at=result.attempted_at,
+                        error="ata contract refresh failed",
+                    )
+            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+
+    detail = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_StaleAtaContracts(),
+        procurement_documents=_NoDocumentReads(),
+    ).candidate_details(
+        db,
+        ExecutionContext.http(workspace.id),
+        workspace.id,
+        candidate.id,
+    )
+
+    assert len(detail.contratos) == 1
+    assert detail.sections["contratos"]["state"] == "stale"
+    assert detail.sections["contratos"]["freshness"] == "stale"
+    assert detail.sections["contratos"]["errors"] == ["ata contract refresh failed"]
+    assert detail.sections["contratos"]["provenance"]["contributors"]["atas"] == {
+        "00000000000191-1-000001/2026-000001": "stale"
+    }
+
+
+def test_failed_ata_contract_acquisition_keeps_direct_contract_and_marks_partial():
+    db = _database()
+    workspace, candidate = _workspace(db)
+    direct_contract = "00000000000191-2-000020/2026"
+
+    class _FailedAtaContracts(_Acquisition):
+        def hydrate(self, db, ncp, resources, **kwargs):
+            hydrated = super().hydrate(db, ncp, resources, **kwargs)
+            mapping = dict(hydrated.resources)
+            for key, result in list(mapping.items()):
+                if result.ref.kind == ResourceKind.CONTRATO_ENTITIES:
+                    mapping[key] = ResourceResult(
+                        ref=result.ref,
+                        state=ResourceState.FRESH,
+                        data=[{"numeroControlePNCP": direct_contract}],
+                        fetched_at=result.fetched_at,
+                        attempted_at=result.attempted_at,
+                    )
+                elif result.ref.kind == ResourceKind.ATA_CONTRACTS:
+                    mapping[key] = ResourceResult(
+                        ref=result.ref,
+                        state=ResourceState.FAILED,
+                        data=None,
+                        fetched_at=None,
+                        attempted_at=result.attempted_at,
+                        error="ata contracts unavailable",
+                    )
+            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+
+    detail = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_FailedAtaContracts(),
+        procurement_documents=_NoDocumentReads(),
+    ).candidate_details(
+        db,
+        ExecutionContext.http(workspace.id),
+        workspace.id,
+        candidate.id,
+    )
+
+    assert [row["numeroControlePNCP"] for row in detail.contratos] == [direct_contract]
+    assert detail.sections["contratos"]["state"] == "partial"
+    assert detail.sections["contratos"]["freshness"] == "partial"
+    assert detail.sections["contratos"]["errors"] == ["ata contracts unavailable"]
+    assert detail.sections["contratos"]["provenance"]["contributors"]["direct"] == "fresh"
+
+
+def test_failed_ata_discovery_keeps_empty_direct_contract_path_partial_in_both_projections():
+    db = _database()
+    workspace, candidate = _workspace(db)
+
+    class _FailedAtaDiscovery(_Acquisition):
+        def hydrate(self, db, ncp, resources, **kwargs):
+            hydrated = super().hydrate(db, ncp, resources, **kwargs)
+            mapping = dict(hydrated.resources)
+            key = ResourceKind.ATA_ENTITIES.value
+            if key in mapping:
+                result = mapping[key]
+                mapping[key] = ResourceResult(
+                    ref=result.ref,
+                    state=ResourceState.FAILED,
+                    data=None,
+                    fetched_at=None,
+                    attempted_at=result.attempted_at,
+                    error="ata discovery unavailable",
+                )
+            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+
+    cases = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_FailedAtaDiscovery(),
+        procurement_documents=_NoDocumentReads(),
+    )
+    context = ExecutionContext.http(workspace.id)
+
+    detail = cases.candidate_details(db, context, workspace.id, candidate.id)
+    packet = cases.focus_packet(db, context, workspace.id, candidate.id)
+
+    assert detail.contratos == []
+    assert detail.sections["contratos"]["state"] == "partial"
+    assert packet.sections["contratos"]["state"] == "partial"
+    assert detail.sections["contratos"]["errors"] == ["ata discovery unavailable"]
+    assert packet.sections["contratos"]["errors"] == ["ata discovery unavailable"]
+    assert detail.sections["contratos"]["provenance"]["contributors"]["ata_entities"] == "failed"
+
+
+def test_stale_ata_discovery_makes_linked_contract_coverage_stale():
+    db = _database()
+    workspace, candidate = _workspace(db)
+
+    class _StaleAtaDiscovery(_Acquisition):
+        def hydrate(self, db, ncp, resources, **kwargs):
+            hydrated = super().hydrate(db, ncp, resources, **kwargs)
+            mapping = dict(hydrated.resources)
+            key = ResourceKind.ATA_ENTITIES.value
+            if key in mapping:
+                result = mapping[key]
+                mapping[key] = ResourceResult(
+                    ref=result.ref,
+                    state=ResourceState.STALE,
+                    data=result.data,
+                    fetched_at=result.fetched_at,
+                    attempted_at=result.attempted_at,
+                    error="ata discovery refresh failed",
+                )
+            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+
+    detail = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_StaleAtaDiscovery(),
+        procurement_documents=_NoDocumentReads(),
+    ).candidate_details(
+        db,
+        ExecutionContext.http(workspace.id),
+        workspace.id,
+        candidate.id,
+    )
+
+    assert len(detail.contratos) == 1
+    assert detail.sections["contratos"]["state"] == "stale"
+    assert detail.sections["contratos"]["freshness"] == "stale"
+    assert detail.sections["contratos"]["errors"] == ["ata discovery refresh failed"]
+    assert detail.sections["contratos"]["provenance"]["contributors"]["ata_entities"] == "stale"
+
+
+def test_failed_ata_parties_does_not_degrade_contract_health():
+    db = _database()
+    workspace, candidate = _workspace(db)
+
+    class _FailedAtaParties(_Acquisition):
+        def hydrate(self, db, ncp, resources, **kwargs):
+            hydrated = super().hydrate(db, ncp, resources, **kwargs)
+            mapping = dict(hydrated.resources)
+            for key, result in list(mapping.items()):
+                if result.ref.kind == ResourceKind.ATA_PARTIES:
+                    mapping[key] = ResourceResult(
+                        ref=result.ref,
+                        state=ResourceState.FAILED,
+                        data=None,
+                        fetched_at=None,
+                        attempted_at=result.attempted_at,
+                        error="ata parties unavailable",
+                    )
+            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+
+    detail = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_FailedAtaParties(),
+        procurement_documents=_NoDocumentReads(),
+    ).candidate_details(
+        db,
+        ExecutionContext.http(workspace.id),
+        workspace.id,
+        candidate.id,
+    )
+
+    assert detail.sections["atas"]["state"] == "partial"
+    assert detail.sections["contratos"]["state"] == "fresh"
+    assert "ata parties unavailable" not in detail.sections["contratos"].get("errors", [])
 
 
 def test_revision_change_during_remote_acquisition_rebuilds_revision_sections_without_refetch():
@@ -384,6 +719,231 @@ def test_projection_budget_reduces_deterministically_and_preserves_identity():
     assert first.active_referential_revision == "rev-1"
     assert first.to_dict() == second.to_dict()
     assert first.sections["items"]["omitted_count"] > 0
+
+
+def test_focus_packet_includes_bounded_related_procurement_facts():
+    db = _database()
+    workspace, candidate = _workspace(db)
+    db.add(
+        CandidateDiscoveryOccurrence(
+            workspace_id=workspace.id,
+            candidate_id=candidate.id,
+            source_type="edital",
+            source_entity_id=candidate.numero_controle_pncp,
+            query_text="notebooks",
+            source_rank=1,
+            criteria_json="{}",
+        )
+    )
+    db.commit()
+
+    packet = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_Acquisition(),
+        procurement_documents=_NoDocumentReads(),
+    ).focus_packet(db, ExecutionContext.http(workspace.id), workspace.id, candidate.id)
+
+    assert packet.discovery[0]["source_entity_id"] == candidate.numero_controle_pncp
+    assert packet.atas[0]["numeroControlePNCP"].endswith("-000001")
+    assert packet.contratos[0]["numeroControlePNCP"].endswith("/2026")
+    assert packet.sections["discovery"]["total_count"] == 1
+    assert packet.sections["atas"]["total_count"] == 1
+    assert packet.sections["contratos"]["total_count"] == 1
+
+
+def test_focus_packet_budget_keeps_section_diagnostics_and_provenance():
+    db = _database()
+    workspace, candidate = _workspace(db)
+
+    class _LargeFailedAtaDiscovery(_Acquisition):
+        def hydrate(self, db, ncp, resources, **kwargs):
+            hydrated = super().hydrate(db, ncp, resources, **kwargs)
+            mapping = dict(hydrated.resources)
+            for key, result in list(mapping.items()):
+                if result.ref.kind == ResourceKind.ITEMS:
+                    mapping[key] = ResourceResult(
+                        ref=result.ref,
+                        state=ResourceState.FRESH,
+                        data=[{"numeroItem": i, "descricao": "X" * 400} for i in range(80)],
+                        fetched_at=result.fetched_at,
+                        attempted_at=result.attempted_at,
+                    )
+                elif result.ref.kind == ResourceKind.ATA_ENTITIES:
+                    mapping[key] = ResourceResult(
+                        ref=result.ref,
+                        state=ResourceState.FAILED,
+                        data=None,
+                        fetched_at=None,
+                        attempted_at=result.attempted_at,
+                        error="ata discovery unavailable",
+                    )
+            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+
+    packet = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_LargeFailedAtaDiscovery(),
+        procurement_documents=_NoDocumentReads(),
+        focus_packet_max_bytes=4_096,
+    ).focus_packet(db, ExecutionContext.http(workspace.id), workspace.id, candidate.id)
+
+    assert packet.prompt_size_bytes <= 4_096
+    assert packet.sections["contratos"]["errors"] == ["ata discovery unavailable"]
+    assert packet.sections["contratos"]["provenance"]["contributors"]["ata_entities"] == "failed"
+
+
+def test_related_collection_sanitization_reports_true_cardinality_and_truncation():
+    db = _database()
+    workspace, candidate = _workspace(db)
+
+    class _ManyContracts(_Acquisition):
+        def hydrate(self, db, ncp, resources, **kwargs):
+            hydrated = super().hydrate(db, ncp, resources, **kwargs)
+            mapping = dict(hydrated.resources)
+            for key, result in list(mapping.items()):
+                if result.ref.kind == ResourceKind.ATA_ENTITIES:
+                    data = []
+                    state = ResourceState.EMPTY
+                elif result.ref.kind == ResourceKind.CONTRATO_ENTITIES:
+                    data = [
+                        {"numeroControlePNCP": f"contract-{index:03d}", "valor": index}
+                        for index in range(600)
+                    ]
+                    state = ResourceState.FRESH
+                else:
+                    continue
+                mapping[key] = ResourceResult(
+                    ref=result.ref,
+                    state=state,
+                    data=data,
+                    fetched_at=result.fetched_at,
+                    attempted_at=result.attempted_at,
+                )
+            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+
+    detail = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_ManyContracts(),
+        procurement_documents=_NoDocumentReads(),
+    ).candidate_details(db, ExecutionContext.http(workspace.id), workspace.id, candidate.id)
+
+    assert len(detail.contratos) == 512
+    assert detail.sections["contratos"]["total_count"] == 600
+    assert detail.sections["contratos"]["omitted_count"] == 88
+    assert detail.sections["contratos"]["truncated"] is True
+    assert detail.sections["contratos"]["state"] == "partial"
+
+
+def test_candidate_detail_budget_reduces_discovery_atas_and_contracts_deterministically():
+    db = _database()
+    workspace, candidate = _workspace(db)
+    row_count = 120
+    for index in range(row_count):
+        db.add(
+            CandidateDiscoveryOccurrence(
+                workspace_id=workspace.id,
+                candidate_id=candidate.id,
+                source_type="ata",
+                source_entity_id=f"ata-hit-{index:03d}",
+                query_text=f"consulta-{index:03d}-" + ("D" * 2_600),
+                source_rank=index,
+                criteria_json=json.dumps({"index": index}),
+            )
+        )
+    db.commit()
+
+    expected_atas = [
+        f"{candidate.numero_controle_pncp}-{index:06d}" for index in range(row_count)
+    ]
+    expected_contracts = [f"contract-{index:03d}" for index in range(row_count)]
+
+    class _LargeRelatedAcquisition(_Acquisition):
+        def hydrate(self, db, ncp, resources, **kwargs):
+            hydrated = super().hydrate(db, ncp, resources, **kwargs)
+            mapping = dict(hydrated.resources)
+            for key, result in list(mapping.items()):
+                if result.ref.kind == ResourceKind.ATA_ENTITIES:
+                    data = [
+                        {
+                            "numeroControlePNCP": expected_atas[index],
+                            "descricao": f"ata-{index:03d}-" + ("A" * 2_600),
+                        }
+                        for index in range(row_count)
+                    ]
+                elif result.ref.kind == ResourceKind.CONTRATO_ENTITIES:
+                    data = [
+                        {
+                            "numeroControlePNCP": expected_contracts[index],
+                            "descricao": f"contrato-{index:03d}-" + ("C" * 2_600),
+                        }
+                        for index in range(row_count)
+                    ]
+                elif result.ref.kind in {
+                    ResourceKind.ATA_PARTIES,
+                    ResourceKind.ATA_CONTRACTS,
+                }:
+                    data = []
+                else:
+                    continue
+                mapping[key] = ResourceResult(
+                    ref=result.ref,
+                    state=ResourceState.FRESH,
+                    data=data,
+                    fetched_at=result.fetched_at,
+                    attempted_at=result.attempted_at,
+                )
+            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+
+    class _NoFiles:
+        def is_verified_legacy_projection(self, *_args, **_kwargs):
+            return False
+
+        def list_files(self, *_args, **_kwargs):
+            return FileAcquisitionResult(files=[], resources={})
+
+    cases = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_LargeRelatedAcquisition(),
+        procurement_files=_NoFiles(),
+        procurement_documents=_NoDocumentReads(),
+    )
+    context = ExecutionContext.http(workspace.id)
+
+    first = cases.candidate_details(db, context, workspace.id, candidate.id)
+    second = cases.candidate_details(db, context, workspace.id, candidate.id)
+
+    assert (
+        db.query(CandidateDiscoveryOccurrence)
+        .filter(CandidateDiscoveryOccurrence.candidate_id == candidate.id)
+        .count()
+        == row_count
+    )
+    encoded = json.dumps(
+        first.to_dict(), ensure_ascii=False, separators=(",", ":"), default=str
+    ).encode("utf-8")
+    assert len(encoded) <= CandidateDossierCases.DEFAULT_CANDIDATE_DETAIL_MAX_BYTES
+    assert first.to_dict() == second.to_dict()
+    assert [row["source_rank"] for row in first.discovery] == list(
+        range(len(first.discovery))
+    )
+    assert [row["numeroControlePNCP"] for row in first.atas] == expected_atas[
+        : len(first.atas)
+    ]
+    assert [row["numeroControlePNCP"] for row in first.contratos] == expected_contracts[
+        : len(first.contratos)
+    ]
+    assert 0 < len(first.contratos) < row_count
+    for section_name, included in (
+        ("discovery", len(first.discovery)),
+        ("atas", len(first.atas)),
+        ("contratos", len(first.contratos)),
+    ):
+        omitted = row_count - included
+        assert omitted > 0
+        assert first.omissions[section_name] == omitted
+        assert first.sections[section_name]["total_count"] == row_count
+        assert first.sections[section_name]["included_count"] == included
+        assert first.sections[section_name]["omitted_count"] == omitted
+        assert first.sections[section_name]["truncated"] is True
 
 
 def test_archive_manifest_page_is_filtered_paginated_and_bounded_without_member_reads(tmp_path):
@@ -555,7 +1115,51 @@ def test_dossier_can_compose_through_owner_cases_without_workspace_orm_reads():
 
     assert packet.candidate["candidate_id"] == str(candidate_id)
     assert packet.active_referential_revision == "rev-1"
+    assert any(ResourceKind.ATA_ENTITIES.value in call for call in cases._procurement.calls)
+    assert any(ResourceKind.CONTRATO_ENTITIES.value in call for call in cases._procurement.calls)
+    assert packet.sections["atas"]["state"] == "fresh"
+    assert packet.sections["contratos"]["state"] == "fresh"
     assert len(snapshot_calls) >= 3
+
+
+def test_contracts_keep_provider_confirmed_empty_state_before_results():
+    db = _database()
+    workspace, candidate = _workspace(db)
+    candidate.tem_resultado = False
+    db.commit()
+
+    class _NoContracts(_Acquisition):
+        def hydrate(self, db, ncp, resources, **kwargs):
+            hydrated = super().hydrate(db, ncp, resources, **kwargs)
+            mapping = dict(hydrated.resources)
+            for key, result in list(mapping.items()):
+                if result.ref.kind in {
+                    ResourceKind.CONTRATO_ENTITIES,
+                    ResourceKind.ATA_CONTRACTS,
+                }:
+                    mapping[key] = ResourceResult(
+                        ref=result.ref,
+                        state=ResourceState.EMPTY,
+                        data=[],
+                        fetched_at=result.fetched_at,
+                        attempted_at=result.attempted_at,
+                    )
+            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+
+    cases = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=_NoContracts(),
+        procurement_documents=_NoDocumentReads(),
+    )
+    packet = cases.focus_packet(
+        db,
+        ExecutionContext.http(workspace.id),
+        workspace.id,
+        candidate.id,
+    )
+
+    assert packet.sections["contratos"]["state"] == "empty"
+    assert packet.freshness["contratos"] == "empty"
 
 
 def test_revision_conflict_is_retryable_fatal_after_bounded_rechecks():

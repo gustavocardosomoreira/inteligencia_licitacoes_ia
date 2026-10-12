@@ -153,6 +153,9 @@ class WorkspaceDirectory:
 
     @property
     def total_candidates(self) -> int:
+        supplied = self.statistics.get("total_candidates")
+        if isinstance(supplied, int) and not isinstance(supplied, bool) and supplied >= 0:
+            return supplied
         return len(self.candidates)
 
     def to_dict(self) -> dict[str, Any]:

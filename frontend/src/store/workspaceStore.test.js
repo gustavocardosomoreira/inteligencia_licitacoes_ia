@@ -4,6 +4,7 @@ import { useWorkspaceStore } from './workspaceStore';
 
 afterEach(() => {
   useWorkspaceStore.getState().pncpQueueEngine.reset();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -205,6 +206,45 @@ describe('workspace candidate metadata hydration', () => {
     expect(useWorkspaceStore.getState().toggleAutoTriage).toBeUndefined();
     expect(useWorkspaceStore.getState().toggleLlmBatch).toBeUndefined();
   });
+
+  it('pages the local candidate directory beyond 200 without shrinking the workspace total or eager dossier prefetch', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-161', total_candidates: 225 },
+      candidates: [],
+      candidatePageOffset: 0,
+      candidatePageSize: 25,
+    });
+    const enqueueSpy = vi.spyOn(
+      useWorkspaceStore.getState().pncpQueueEngine,
+      'enqueueCandidates',
+    );
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => Array.from({ length: 25 }, (_, index) => ({
+          id: 201 + index,
+          metadata_json: null,
+          valor_estimado: null,
+          sigiloso: false,
+        })),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [],
+      }));
+
+    await useWorkspaceStore.getState().loadCandidates('workspace-161', 200);
+
+    expect(fetch.mock.calls[0][0]).toBe(
+      '/api/workspace/workspace-161/candidates?limit=25&offset=200',
+    );
+    expect(useWorkspaceStore.getState().candidates).toHaveLength(25);
+    expect(useWorkspaceStore.getState().candidates[0].id).toBe(201);
+    expect(useWorkspaceStore.getState().candidatePageOffset).toBe(200);
+    expect(useWorkspaceStore.getState().currentWorkspace.total_candidates).toBe(225);
+    expect(enqueueSpy).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('consolidated Deep Analysis intent', () => {
@@ -316,6 +356,7 @@ describe('durable workspace conversation lifecycle', () => {
     useWorkspaceStore.setState({
       currentWorkspace: null,
       candidates: [],
+      candidatePageOffset: 200,
       threads: [{ id: 'default', title: 'Conversa Principal', messages: [], thoughts: [], sdkConversationId: null }],
       activeThreadId: 'default',
       conversationsLoadedForWorkspace: null,
@@ -339,6 +380,20 @@ describe('durable workspace conversation lifecycle', () => {
       })
       .mockResolvedValueOnce({
         ok: true,
+        json: async () => ({
+          view: 'editais',
+          rows: [],
+          total: 0,
+          total_candidates: 0,
+          total_atas: 0,
+          offset: 0,
+          limit: 50,
+          next_offset: null,
+          target: null,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
         json: async () => ([]),
       })
       .mockResolvedValueOnce({
@@ -359,6 +414,10 @@ describe('durable workspace conversation lifecycle', () => {
     ]);
     expect(useWorkspaceStore.getState().activeThreadId).toBe('conversation-1');
     expect(fetch).toHaveBeenNthCalledWith(2, '/api/workspace/workspace-1/conversations');
+    expect(fetch.mock.calls[2][0]).toBe(
+      '/api/workspace/workspace-1/browser?view=editais&limit=50&offset=0',
+    );
+    expect(useWorkspaceStore.getState().candidatePageOffset).toBe(0);
   });
 
   it('restores the last selected conversation for the workspace after a browser reload', async () => {

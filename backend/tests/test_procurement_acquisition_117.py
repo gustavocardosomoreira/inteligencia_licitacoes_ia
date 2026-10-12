@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.models import Base, CacheContratacao
 from app.integrations.pncp import PNCPClient
+from app.integrations.pncp_observability import MemoryPNCPEventRecorder
 from app.procurement import (
     ExecutionClass,
     ProcurementAcquisition,
@@ -16,10 +17,21 @@ from app.procurement import (
     ResourceKind,
     ResourceRef,
     ResourceState,
+    SharedAcquisitionTimeout,
 )
 
 
 NCP = "00000000000191-1-000001/2026"
+
+
+class ObservedWaitCondition(threading.Condition):
+    def __init__(self):
+        super().__init__()
+        self.wait_started = threading.Event()
+
+    def wait(self, timeout=None):
+        self.wait_started.set()
+        return super().wait(timeout)
 
 
 class FakeClock:
@@ -81,7 +93,14 @@ def test_procurement_discovery_owns_search_options_and_normalization():
             calls.append(("atas", kwargs))
             return [
                 SimpleNamespace(
-                    numero_controle_pncp_ata="pncp-ata",
+                    numero_controle_pncp_ata=(
+                        "00000000000191-1-000001/2026-000001"
+                    ),
+                    numero_controle_pncp_compra=(
+                        "00000000000191-1-000001/2026"
+                    ),
+                    sequencial_compra=1,
+                    sequencial_ata=1,
                     numero_ata="1/2026",
                     objeto="Notebook",
                     valor_estimado=4400,
@@ -124,8 +143,33 @@ def test_procurement_discovery_owns_search_options_and_normalization():
     ]
     assert contracts[0]["numero_controle_pncp"] == "pncp-contract"
     assert contracts[0]["valor_homologado"] == 4200
-    assert atas[0]["numero_controle_pncp"] == "pncp-ata"
-    assert atas[0]["tipo_documento"] == "ata"
+    assert atas[0]["numero_controle_pncp"] == NCP
+    assert atas[0]["source_entity_id"] == f"{NCP}-000001"
+    assert atas[0]["tipo_documento"] == "edital"
+    assert atas[0]["source_type"] == "ata"
+
+
+def test_transport_routes_ata_supplements_by_full_ata_identity():
+    from app.procurement.transport import PNCPMetadataTransport
+
+    client = MagicMock(spec=PNCPClient)
+    client.buscar_partes_por_ata_strict.return_value = [{"tipo": "gerenciadora"}]
+    client.buscar_contratos_por_ata_strict.return_value = [
+        {"numeroControlePNCP": "00000000000191-2-000001/2026"}
+    ]
+    transport = PNCPMetadataTransport(client)
+    ata_id = f"{NCP}-000001"
+
+    assert transport.fetch(
+        NCP,
+        ResourceRef(ResourceKind.ATA_PARTIES, entity_id=ata_id),
+    ) == [{"tipo": "gerenciadora"}]
+    assert transport.fetch(
+        NCP,
+        ResourceRef(ResourceKind.ATA_CONTRACTS, entity_id=ata_id),
+    )[0]["numeroControlePNCP"].endswith("/2026")
+    client.buscar_partes_por_ata_strict.assert_called_once_with(ata_id)
+    client.buscar_contratos_por_ata_strict.assert_called_once_with(ata_id)
 
 
 def test_cold_and_warm_cache_keep_metadata_and_items_separate(sessions):
@@ -305,7 +349,7 @@ def test_entity_files_have_independent_cache_identity(sessions):
     assert f"procurement:v1:contrato_files:{contrato}" in source_types
 
 
-def test_foreground_bypasses_inflight_background_and_failed_background_cannot_replace_success(sessions):
+def test_background_owner_and_foreground_waiter_share_metadata_then_retry_after_owner_failure(sessions):
     background_entered = threading.Event()
     foreground_entered = threading.Event()
     release_background = threading.Event()
@@ -344,16 +388,210 @@ def test_foreground_bypasses_inflight_background_and_failed_background_cannot_re
     background.start()
     assert background_entered.wait(timeout=3)
     foreground.start()
-    assert foreground_entered.wait(timeout=3), "foreground waited behind background work"
-    foreground.join(timeout=3)
+    assert not foreground_entered.wait(timeout=0.1)
     release_background.set()
     background.join(timeout=3)
+    foreground.join(timeout=3)
 
-    assert outcomes["foreground"].get(ResourceKind.METADATA).data == {"objetoCompra": "foreground"}
+    assert outcomes["background"].get(ResourceKind.METADATA).state == ResourceState.FAILED
+    assert outcomes["foreground"].get(ResourceKind.METADATA).state == ResourceState.FAILED
+    with sessions() as db:
+        retry = acquisition.hydrate(db, NCP, [ResourceKind.METADATA])
+    assert retry.get(ResourceKind.METADATA).state == ResourceState.FRESH
+    assert retry.get(ResourceKind.METADATA).data == {"objetoCompra": "foreground"}
+    assert calls == 2
+
+
+def test_metadata_waiter_timeout_does_not_release_owner_or_start_duplicate(sessions):
+    owner_started = threading.Event()
+    release_owner = threading.Event()
+    call_lock = threading.Lock()
+    calls = 0
+    recorder = MemoryPNCPEventRecorder()
+
+    class BlockingTransport:
+        def fetch(self, _ncp, ref):
+            nonlocal calls
+            assert ref.kind is ResourceKind.METADATA
+            with call_lock:
+                calls += 1
+            owner_started.set()
+            assert release_owner.wait(timeout=3)
+            return {"objetoCompra": "owner"}
+
+    acquisition = ProcurementAcquisition(
+        BlockingTransport(),
+        metadata_wait_timeout=0.05,
+        event_sink=recorder,
+    )
+
+    def run_owner():
+        with sessions() as db:
+            acquisition.hydrate(
+                db,
+                NCP,
+                [ResourceKind.METADATA],
+                execution_class=ExecutionClass.BACKGROUND,
+            )
+
+    owner = threading.Thread(target=run_owner)
+    owner.start()
+    assert owner_started.wait(timeout=3)
+
+    for _ in range(2):
+        with sessions() as db:
+            with pytest.raises(SharedAcquisitionTimeout):
+                acquisition.hydrate(
+                    db,
+                    NCP,
+                    [ResourceKind.METADATA],
+                    execution_class=ExecutionClass.FOREGROUND,
+                )
+        assert calls == 1
+
+    timeout_events = [
+        event
+        for event in recorder.events
+        if event.event == "pncp.acquisition.completed" and event.outcome == "timeout"
+    ]
+    assert len(timeout_events) == 2
+    assert all(event.execution_class == "foreground" for event in timeout_events)
+    assert all(event.cache_outcome == "coalesced" for event in timeout_events)
+    assert all(event.retryable is True for event in timeout_events)
+
+    release_owner.set()
+    owner.join(timeout=3)
+    assert not owner.is_alive()
     with sessions() as db:
         warm = acquisition.hydrate(db, NCP, [ResourceKind.METADATA])
-    assert warm.get(ResourceKind.METADATA).state == ResourceState.FRESH
-    assert warm.get(ResourceKind.METADATA).data == {"objetoCompra": "foreground"}
+    assert warm.get(ResourceKind.METADATA).data == {"objetoCompra": "owner"}
+    assert calls == 1
+
+
+def test_foreground_owner_and_background_waiter_share_one_metadata_acquisition(sessions):
+    foreground_started = threading.Event()
+    release_foreground = threading.Event()
+    calls = []
+
+    class BlockingTransport:
+        def fetch(self, ncp, ref):
+            calls.append((ncp, ref.key))
+            foreground_started.set()
+            assert release_foreground.wait(timeout=3)
+            return {"objetoCompra": "foreground-owner"}
+
+    acquisition = ProcurementAcquisition(BlockingTransport())
+    outcomes = {}
+
+    def run(name, execution_class):
+        with sessions() as db:
+            outcomes[name] = acquisition.hydrate(
+                db,
+                NCP,
+                [ResourceKind.METADATA],
+                execution_class=execution_class,
+            )
+
+    foreground = threading.Thread(
+        target=run,
+        args=("foreground", ExecutionClass.FOREGROUND),
+    )
+    background = threading.Thread(
+        target=run,
+        args=("background", ExecutionClass.BACKGROUND),
+    )
+    foreground.start()
+    assert foreground_started.wait(timeout=3)
+    background.start()
+    assert calls == [(NCP, "metadata")]
+    release_foreground.set()
+    foreground.join(timeout=3)
+    background.join(timeout=3)
+
+    assert not foreground.is_alive()
+    assert not background.is_alive()
+    assert calls == [(NCP, "metadata")]
+    assert outcomes["foreground"].get(ResourceKind.METADATA).data == {
+        "objetoCompra": "foreground-owner"
+    }
+    assert outcomes["background"].get(ResourceKind.METADATA).data == {
+        "objetoCompra": "foreground-owner"
+    }
+
+
+def test_foreground_admission_pauses_next_background_resource(sessions):
+    background_first_started = threading.Event()
+    release_background_first = threading.Event()
+    foreground_started = threading.Event()
+    release_foreground = threading.Event()
+    background_second_started = threading.Event()
+
+    class OrderedTransport:
+        def fetch(self, _ncp, ref):
+            if ref.kind is ResourceKind.METADATA:
+                background_first_started.set()
+                assert release_background_first.wait(timeout=3)
+                return {"objetoCompra": "background"}
+            if ref.kind is ResourceKind.ATA_ENTITIES:
+                foreground_started.set()
+                assert release_foreground.wait(timeout=3)
+                return []
+            if ref.kind is ResourceKind.ITEMS:
+                background_second_started.set()
+                return [{"numeroItem": 1}]
+            raise AssertionError(f"unexpected resource: {ref.kind}")
+
+    acquisition = ProcurementAcquisition(OrderedTransport())
+    observed_condition = ObservedWaitCondition()
+    acquisition._admission._condition = observed_condition
+    errors = []
+
+    def run_background():
+        try:
+            with sessions() as db:
+                acquisition.hydrate(
+                    db,
+                    NCP,
+                    [ResourceKind.METADATA, ResourceKind.ITEMS],
+                    execution_class=ExecutionClass.BACKGROUND,
+                )
+        except Exception as exc:
+            errors.append(exc)
+
+    def run_foreground():
+        try:
+            with sessions() as db:
+                acquisition.hydrate(
+                    db,
+                    NCP,
+                    [ResourceKind.ATA_ENTITIES],
+                    execution_class=ExecutionClass.FOREGROUND,
+                )
+        except Exception as exc:
+            errors.append(exc)
+
+    background = threading.Thread(target=run_background)
+    foreground = threading.Thread(target=run_foreground)
+    background.start()
+    assert background_first_started.wait(timeout=3)
+
+    foreground.start()
+    assert foreground_started.wait(timeout=3), "foreground waited behind in-flight background"
+
+    release_background_first.set()
+    assert observed_condition.wait_started.wait(timeout=3)
+    assert not background_second_started.is_set(), (
+        "background admitted another resource while foreground was active"
+    )
+
+    release_foreground.set()
+    assert background_second_started.wait(timeout=3)
+    foreground.join(timeout=3)
+    background.join(timeout=3)
+
+    assert not foreground.is_alive()
+    assert not background.is_alive()
+    assert errors == []
 
 
 def test_shared_pncp_client_cooldown_gate_uses_fake_clock():

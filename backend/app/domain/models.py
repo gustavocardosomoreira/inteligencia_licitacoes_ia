@@ -100,6 +100,9 @@ class LLMStatusResponseSchema(BaseModel):
 
 class AtaRegistroPrecoPNCP(BaseModel):
     numero_controle_pncp_ata: str
+    numero_controle_pncp_compra: Optional[str] = None
+    sequencial_compra: Optional[int] = None
+    sequencial_ata: Optional[int] = None
     numero_ata: Optional[str] = None
     objeto: str
     valor_estimado: Optional[float] = None
@@ -109,6 +112,8 @@ class AtaRegistroPrecoPNCP(BaseModel):
     uf: Optional[str] = None
     municipio: Optional[str] = None
     data_assinatura: Optional[str] = None
+    data_publicacao_pncp_ata: Optional[str] = None
+    data_atualizacao: Optional[str] = None
     vigencia_inicio: Optional[str] = None
     vigencia_fim: Optional[str] = None
     cancelado: bool = False
@@ -129,7 +134,12 @@ class AtaRegistroPrecoPNCP(BaseModel):
 
     @property
     def data_publicacao_pncp(self) -> str:
-        return self.vigencia_inicio or self.data_assinatura or ""
+        return (
+            self.data_publicacao_pncp_ata
+            or self.vigencia_inicio
+            or self.data_assinatura
+            or ""
+        )
 
 
 

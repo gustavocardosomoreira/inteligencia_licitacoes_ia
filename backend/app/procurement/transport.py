@@ -58,4 +58,10 @@ class PNCPMetadataTransport:
                 raise ValueError(f"{ref.kind.value} requer entity_id")
             source_type = "ata" if ref.kind == ResourceKind.ATA_FILES else "contrato"
             return self._client.listar_arquivos_strict(ref.entity_id, source_type=source_type)
+        if ref.kind in {ResourceKind.ATA_PARTIES, ResourceKind.ATA_CONTRACTS}:
+            if not ref.entity_id:
+                raise ValueError(f"{ref.kind.value} requer entity_id")
+            if ref.kind == ResourceKind.ATA_PARTIES:
+                return self._client.buscar_partes_por_ata_strict(ref.entity_id)
+            return self._client.buscar_contratos_por_ata_strict(ref.entity_id)
         raise ValueError(f"Recurso Procurement desconhecido: {ref.kind}")

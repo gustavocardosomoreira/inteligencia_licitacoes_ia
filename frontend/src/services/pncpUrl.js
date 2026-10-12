@@ -9,12 +9,6 @@
 export function getPncpEditalUrl(cand) {
   if (!cand) return null;
 
-  // Direct link override if available from API
-  const directLink = typeof cand === 'object' ? (cand.link_sistema_origem || cand.linkSistemaOrigem) : null;
-  if (directLink && typeof directLink === 'string' && directLink.startsWith('http')) {
-    return directLink;
-  }
-
   const pncpId = (typeof cand === 'string' ? cand : (cand.numero_controle_pncp || cand.pncp_id || '')) || '';
   const trimmed = pncpId.trim();
   if (!trimmed) return null;
@@ -47,4 +41,23 @@ export function getPncpEditalUrl(cand) {
 
   // Generic fallback if not matched by standard patterns
   return `https://pncp.gov.br/app/editais/${trimmed}`;
+}
+
+export function getPncpAtaUrl(ata) {
+  if (!ata) return null;
+  if (typeof ata === 'object' && typeof ata.pncp_url === 'string' && ata.pncp_url.startsWith('http')) {
+    return ata.pncp_url;
+  }
+  const raw = typeof ata === 'string'
+    ? ata
+    : (ata.ata_pncp_id || ata.numero_controle_pncp_ata || '');
+  const match = String(raw || '').trim().match(/^(\d{14})-\d+-0*(\d+)\/(\d{4})-0*(\d+)$/);
+  if (!match) return null;
+  return `https://pncp.gov.br/atas/${match[1]}/${match[3]}/${parseInt(match[2], 10)}/${parseInt(match[4], 10)}`;
+}
+
+export function getSourceSystemUrl(entity) {
+  if (!entity || typeof entity !== 'object') return null;
+  const value = entity.source_url || entity.link_sistema_origem || entity.linkSistemaOrigem;
+  return typeof value === 'string' && value.startsWith('http') ? value : null;
 }

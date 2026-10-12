@@ -64,7 +64,7 @@ The scoped tool registry contains exactly fourteen supported tools: `salvar_apre
 
 ### Final scheduler inventory
 
-`MetadataScheduler` retains only scheduling policy and execution-class pacing. Active-workspace selection and global fallback use `BackgroundCases` with `ExecutionOrigin.SCHEDULER`; each candidate is revalidated in a short session before `ProcurementAcquisition` hydration. The scheduler-owned operations are active-workspace selection (`set_active_workspace_id`/`get_active_workspace_id`), lifecycle (`start`/`stop`), queue polling/selection (`_poll_once`/`_get_candidates_needing_enrichment`) and one-candidate hydration (`_enrich_one_candidate`). It does not query Workspace ORM models directly or call PNCP transport directly.
+`HydrationCoordinator` (the compatibility name `MetadataScheduler` remains importable) retains only scheduling policy and execution-class pacing. Active-workspace selection and global fallback use `BackgroundCases` with `ExecutionOrigin.SCHEDULER`; each candidate is revalidated in a short session before `ProcurementAcquisition` hydration. The coordinator owns idempotent `wake -> drain -> idle`, active-Workspace priority, deterministic dynamic 70/15/15 selection, session-local deferral of exhausted failures, and the final wake-generation check. Queue construction reads Procurement resource state locally; it does not query Workspace ORM models directly or call PNCP transport directly.
 
 ### Architecture exit checks
 

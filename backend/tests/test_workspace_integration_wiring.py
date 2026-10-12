@@ -19,7 +19,7 @@ from app.services.workspace_context_service import WorkspaceContextService
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.domain.agent_contract import AgentInputContext
 from app.services.maestro_agent import MaestroAgentService
-from app.api.workspace_endpoints import _workspace_turn_context
+from app.api.workspace_endpoints import WorkspaceChatRequest, _workspace_turn_context
 from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
 
 
@@ -139,6 +139,95 @@ def test_workspace_service_builds_directory_and_only_focuses_requested_candidate
     autonomous_packet = autonomous.metadata["workspace_context"].focus_packet
     assert autonomous_packet is not None
     assert autonomous_packet.candidate["candidate_id"] == "2"
+
+
+def test_workspace_context_hides_alias_and_resolves_explicit_alias_to_canonical_candidate():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-canonical-alias",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    parent = WorkspaceCandidate(
+        id=101,
+        workspace_id=workspace.id,
+        numero_controle_pncp="parent-101",
+        title="Contratação canônica",
+        es_rank=2,
+        metadata_json=json.dumps({"itens": [{"descricao": "parent"}]}),
+    )
+    alias = WorkspaceCandidate(
+        id=102,
+        workspace_id=workspace.id,
+        numero_controle_pncp="ata-102",
+        title="Alias legado",
+        es_rank=1,
+        merged_into_candidate_id=parent.id,
+    )
+    db.add_all([workspace, parent, alias])
+    db.commit()
+
+    service = WorkspaceContextService(procurement_acquisition=_NoopProcurement())
+    context = service.build_workspace_turn_context(db, workspace.id)
+
+    assert [card.candidate_id for card in context.directory.candidates] == ["101"]
+    assert service.choose_autonomous_candidate_id(db, workspace.id) == 101
+
+    focused = service.build_workspace_turn_context(
+        db,
+        workspace.id,
+        selected_candidate_id=alias.id,
+    )
+    assert focused.focus_packet is not None
+    assert focused.focus_packet.candidate["candidate_id"] == "101"
+
+
+def test_chat_reference_ids_are_scoped_deduplicated_and_use_one_canonical_focus_packet():
+    db = _database()
+    workspace = Workspace(
+        id="workspace-ata-reference",
+        descricao_necessidade="Computadores",
+        criterios_json="{}",
+    )
+    parent = WorkspaceCandidate(
+        id=111,
+        workspace_id=workspace.id,
+        numero_controle_pncp="parent-111",
+        title="Contratação canônica",
+        es_rank=1,
+        metadata_json=json.dumps({"itens": [{"descricao": "Edital/TR do pai"}]}),
+    )
+    alias = WorkspaceCandidate(
+        id=112,
+        workspace_id=workspace.id,
+        numero_controle_pncp="ata-112",
+        title="Alias histórico de ata",
+        es_rank=2,
+        merged_into_candidate_id=parent.id,
+    )
+    db.add_all([workspace, parent, alias])
+    db.commit()
+
+    request = WorkspaceChatRequest(
+        message="@candidate-111 [Ata ARP 111/2026] compare os documentos",
+        candidate_ids=[alias.id, parent.id, alias.id],
+    )
+    service = WorkspaceContextService(procurement_acquisition=_NoopProcurement())
+    canonical_ids = service.resolve_candidate_ids(db, workspace.id, request.candidate_ids)
+    assert canonical_ids == (parent.id,)
+
+    agent_context = _workspace_turn_context(
+        workspace,
+        request.message,
+        db=db,
+        context_service=service,
+        referenced_candidate_ids=request.candidate_ids,
+    )
+    turn_context = agent_context.metadata["workspace_context"]
+    assert agent_context.metadata["referenced_candidate_ids"] == [parent.id]
+    assert turn_context.focus_packet is not None
+    assert turn_context.focus_packet.candidate["candidate_id"] == str(parent.id)
+    assert turn_context.focus_packet.items == [{"descricao": "Edital/TR do pai"}]
 
 
 def test_workspace_directory_defaults_to_neutral_without_decision_state():

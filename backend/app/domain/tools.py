@@ -228,9 +228,12 @@ def create_domain_tools(
     procurement_documents = ProcurementDocumentService()
     price_evidence_svc = PriceEvidenceService()
     decision_svc = CandidateDecisionService()
+    from app.services.scheduler import wake_after_candidate_commit
+
     workspace_core_svc = WorkspaceCoreService(
         ingestion_service=ingestion_svc,
         decision_service=decision_svc,
+        candidate_commit_notifier=wake_after_candidate_commit,
     )
     policy = authorization_policy or PermitAllAuthorizationPolicy()
     referentials = ReferentialRevisionService(decision_svc)
@@ -1039,7 +1042,7 @@ def create_domain_tools(
         file_result = procurement_files.list_files(
             db,
             cand.numero_controle_pncp,
-            include_related=bool(cand.tem_resultado),
+            include_related=True,
             legacy_files=_candidate_legacy_files(cand),
         )
         files = file_result.files if isinstance(file_result.files, list) else []

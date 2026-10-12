@@ -7,14 +7,17 @@ import logging
 import os
 import shutil
 import stat
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import IntegrityError
 
 from app.db.workspace_models import (
+    CandidateDiscoveryOccurrence,
     Workspace,
     WorkspaceCandidate,
     WorkspaceChat,
@@ -23,6 +26,7 @@ from app.db.workspace_models import (
     WorkspaceTurn,
 )
 from app.procurement import ResourceKind, ResourceState
+from app.integrations.pncp import canonicalizar_numero_controle_compra
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.services.quick_discard import avaliar_descarte_rapido
@@ -38,6 +42,24 @@ class WorkspaceCoreService:
     """Own workspace/candidate membership and durable conversation invariants."""
 
     CONVERSATION_TITLE_MAX_LENGTH = 120
+    _CANDIDATE_WRITE_MAX_ATTEMPTS = 3
+    _LEGACY_ANALYSIS_FIELDS = (
+        "potencial_aprofundamento",
+        "analise_profunda_json",
+        "analise_profunda_status",
+        "analise_profunda_updated_at",
+        "raciocinio_comparacao",
+        "duvidas_pendentes",
+    )
+    @staticmethod
+    def _json_dict(value: Optional[str]) -> Dict[str, Any]:
+        if not value:
+            return {}
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
     DEFAULT_CONVERSATION_TITLE = "Conversa Principal"
 
     def __init__(
@@ -46,10 +68,69 @@ class WorkspaceCoreService:
         ingestion_service: Optional[IngestionService] = None,
         decision_service: Optional[CandidateDecisionService] = None,
         default_storage_path_provider: Optional[Callable[[str], str]] = None,
+        candidate_commit_notifier: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._ingestion_service = ingestion_service
         self._decisions = decision_service or CandidateDecisionService()
         self._default_storage_path_provider = default_storage_path_provider
+        self._candidate_commit_notifier = candidate_commit_notifier
+
+    @staticmethod
+    def _candidate_write_dialect(db: Session) -> str:
+        return str(db.get_bind().dialect.name or "").lower()
+
+    @staticmethod
+    def _is_sqlite_busy(exc: OperationalError) -> bool:
+        message = str(getattr(exc, "orig", exc)).lower()
+        return "database is locked" in message or "database table is locked" in message
+
+    @staticmethod
+    def _is_canonical_identity_conflict(exc: IntegrityError) -> bool:
+        message = str(getattr(exc, "orig", exc)).lower()
+        return (
+            "uq_workspace_candidate_canonical_identity" in message
+            or (
+                "workspace_candidates.workspace_id" in message
+                and "workspace_candidates.numero_controle_pncp" in message
+            )
+        )
+
+    def _lock_workspace_for_candidate_write(
+        self,
+        db: Session,
+        workspace_id: str,
+    ) -> Optional[Workspace]:
+        """Serialize candidate rank assignment before reading the canonical population."""
+        query = db.query(Workspace).filter_by(id=workspace_id)
+        if self._candidate_write_dialect(db) == "sqlite":
+            db.execute(
+                text("UPDATE workspaces SET id = id WHERE id = :workspace_id"),
+                {"workspace_id": workspace_id},
+            )
+            return query.first()
+        return query.with_for_update().first()
+
+    def _run_candidate_write_with_retry(
+        self,
+        db: Session,
+        operation: Callable[[], Any],
+    ) -> Any:
+        dialect = self._candidate_write_dialect(db)
+        for attempt in range(self._CANDIDATE_WRITE_MAX_ATTEMPTS):
+            try:
+                return operation()
+            except OperationalError as exc:
+                retryable = dialect == "sqlite" and self._is_sqlite_busy(exc)
+                db.rollback()
+                if not retryable or attempt + 1 >= self._CANDIDATE_WRITE_MAX_ATTEMPTS:
+                    raise
+            except IntegrityError as exc:
+                retryable = self._is_canonical_identity_conflict(exc)
+                db.rollback()
+                if not retryable or attempt + 1 >= self._CANDIDATE_WRITE_MAX_ATTEMPTS:
+                    raise
+            time.sleep(0.01 * (attempt + 1))
+        raise RuntimeError("candidate write retry loop exhausted")
 
     def get_ingestion_service(self, db: Optional[Session] = None) -> IngestionService:
         if self._ingestion_service is not None:
@@ -91,30 +172,56 @@ class WorkspaceCoreService:
         *,
         descricao_necessidade: str,
     ) -> Workspace:
+        return self._run_candidate_write_with_retry(
+            db,
+            lambda: self._persist_discovered_candidates_once(
+                db,
+                workspace_id,
+                candidates,
+                descricao_necessidade=descricao_necessidade,
+            ),
+        )
+
+    def _persist_discovered_candidates_once(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidates: Sequence[dict[str, Any]],
+        *,
+        descricao_necessidade: str,
+    ) -> Workspace:
         """Persist a Procurement-owned discovery result after revalidating workspace scope."""
-        workspace = self.get_workspace(db, workspace_id)
+        workspace = self._lock_workspace_for_candidate_write(db, workspace_id)
         if workspace is None:
             raise ValueError(f"Workspace {workspace_id} não encontrado")
 
-        existing_identities = {
-            identity
-            for (identity,) in (
-                db.query(WorkspaceCandidate.numero_controle_pncp)
-                .filter_by(workspace_id=workspace_id)
+        self._canonicalize_legacy_ata_candidates(db, workspace_id)
+        candidates_by_identity = {
+            candidate.numero_controle_pncp: candidate
+            for candidate in (
+                db.query(WorkspaceCandidate)
+                .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
                 .all()
             )
-            if identity
+            if candidate.numero_controle_pncp
         }
-        next_rank = len(existing_identities) + 1
+        next_rank = max(
+            (int(candidate.es_rank or 0) for candidate in candidates_by_identity.values()),
+            default=0,
+        ) + 1
+        eligible_candidate_added = False
         for payload in candidates:
             identity = payload.get("numero_controle_pncp")
-            if not identity or identity in existing_identities:
+            if not identity:
                 continue
-            rank = next_rank
-            next_rank += 1
-            existing_identities.add(identity)
-            db.add(
-                WorkspaceCandidate(
+            candidate = candidates_by_identity.get(identity)
+            if candidate is None:
+                rank = next_rank
+                next_rank += 1
+                eligible_candidate_added = eligible_candidate_added or bool(
+                    payload.get("tem_resultado", False)
+                )
+                candidate = WorkspaceCandidate(
                     workspace_id=workspace.id,
                     numero_controle_pncp=payload["numero_controle_pncp"],
                     title=payload["title"],
@@ -136,11 +243,48 @@ class WorkspaceCoreService:
                     semantic_similarity=None,
                     embedding_json=None,
                 )
-            )
+                db.add(candidate)
+                db.flush()
+                candidates_by_identity[identity] = candidate
+
+            existing_occurrence_keys = {
+                (
+                    occurrence.source_type,
+                    occurrence.source_entity_id,
+                    occurrence.query_text,
+                )
+                for occurrence in candidate.discovery_occurrences
+            }
+            for occurrence in payload.get("discovery_occurrences", []):
+                occurrence_key = (
+                    occurrence.get("source_type"),
+                    occurrence.get("source_entity_id"),
+                    occurrence.get("query_text"),
+                )
+                if not all(occurrence_key) or occurrence_key in existing_occurrence_keys:
+                    continue
+                candidate.discovery_occurrences.append(
+                    CandidateDiscoveryOccurrence(
+                        workspace_id=workspace.id,
+                        source_type=occurrence_key[0],
+                        source_entity_id=occurrence_key[1],
+                        query_text=occurrence_key[2],
+                        source_rank=int(occurrence.get("source_rank") or 0),
+                        criteria_json=json.dumps(
+                            occurrence.get("criteria") or {},
+                            ensure_ascii=False,
+                        ),
+                        payload_json=json.dumps(
+                            occurrence.get("source_payload") or {},
+                            ensure_ascii=False,
+                        ),
+                    )
+                )
+                existing_occurrence_keys.add(occurrence_key)
 
         persisted_candidates = (
             db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace.id)
+            .filter_by(workspace_id=workspace.id, merged_into_candidate_id=None)
             .order_by(WorkspaceCandidate.es_rank.asc(), WorkspaceCandidate.id.asc())
             .all()
         )
@@ -175,7 +319,103 @@ class WorkspaceCoreService:
         workspace.status = "ready"
         db.commit()
         db.refresh(workspace)
+        if eligible_candidate_added and self._candidate_commit_notifier is not None:
+            self._candidate_commit_notifier(workspace_id)
         return workspace
+
+    def _canonicalize_legacy_ata_candidates(
+        self,
+        db: Session,
+        workspace_id: str,
+    ) -> None:
+        rows = (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
+            .order_by(WorkspaceCandidate.id.asc())
+            .all()
+        )
+        by_identity = {
+            row.numero_controle_pncp: row
+            for row in rows
+            if row.numero_controle_pncp
+        }
+        for legacy in rows:
+            ata_identity = legacy.numero_controle_pncp
+            parent_identity = canonicalizar_numero_controle_compra(ata_identity)
+            if not parent_identity or parent_identity == ata_identity:
+                continue
+            parent = by_identity.get(parent_identity)
+            if parent is None:
+                payload = {
+                    column.name: getattr(legacy, column.name)
+                    for column in WorkspaceCandidate.__table__.columns
+                    if column.name
+                    not in {
+                        "id",
+                        "numero_controle_pncp",
+                        "tipo_documento",
+                        "merged_into_candidate_id",
+                    }
+                }
+                parent = WorkspaceCandidate(
+                    **payload,
+                    numero_controle_pncp=parent_identity,
+                    tipo_documento="edital",
+                    merged_into_candidate_id=None,
+                )
+                db.add(parent)
+                db.flush()
+                self._merge_legacy_candidate_data(db, legacy, parent)
+                legacy.merged_into_candidate_id = parent.id
+                by_identity[parent_identity] = parent
+            elif parent.id != legacy.id:
+                self._merge_legacy_candidate_data(db, legacy, parent)
+                legacy.merged_into_candidate_id = parent.id
+
+            occurrence_key = ("ata", ata_identity, "__legacy_migration__")
+            known = {
+                (
+                    occurrence.source_type,
+                    occurrence.source_entity_id,
+                    occurrence.query_text,
+                )
+                for occurrence in parent.discovery_occurrences
+            }
+            if occurrence_key not in known:
+                parent.discovery_occurrences.append(
+                    CandidateDiscoveryOccurrence(
+                        workspace_id=workspace_id,
+                        source_type="ata",
+                        source_entity_id=ata_identity,
+                        query_text="__legacy_migration__",
+                        source_rank=int(legacy.es_rank or 0),
+                        criteria_json="{}",
+                        payload_json="{}",
+                    )
+                )
+        db.flush()
+
+    def _merge_legacy_candidate_data(
+        self,
+        db: Session,
+        alias: WorkspaceCandidate,
+        parent: WorkspaceCandidate,
+    ) -> None:
+        """Merge Workspace-owned live state while preserving historical owner records."""
+        for field in self._LEGACY_ANALYSIS_FIELDS:
+            if getattr(parent, field) is None and getattr(alias, field) is not None:
+                setattr(parent, field, getattr(alias, field))
+        db.flush()
+        db.query(WorkspaceChat).filter_by(candidate_id=alias.id).update(
+            {WorkspaceChat.candidate_id: parent.id},
+            synchronize_session=False,
+        )
+        self._decisions.merge_candidate_alias(
+            db,
+            str(parent.workspace_id),
+            int(alias.id),
+            int(parent.id),
+        )
 
     @staticmethod
     def get_workspace(db: Session, workspace_id: str) -> Optional[Workspace]:
@@ -188,11 +428,7 @@ class WorkspaceCoreService:
         candidate_id: int,
     ) -> Optional[Dict[str, Any]]:
         """Return the Workspace-owned fields needed by another application case."""
-        candidate = (
-            db.query(WorkspaceCandidate)
-            .filter_by(id=candidate_id, workspace_id=workspace_id)
-            .first()
-        )
+        candidate = self.get_candidate(db, workspace_id, candidate_id)
         if candidate is None:
             return None
         return {
@@ -205,6 +441,16 @@ class WorkspaceCoreService:
             "valor_estimado": candidate.valor_estimado,
             "valor_homologado": candidate.valor_homologado,
             "data_publicacao": candidate.data_publicacao,
+            "discovery_occurrences": [
+                {
+                    "source_type": row.source_type,
+                    "source_entity_id": row.source_entity_id,
+                    "query_text": row.query_text,
+                    "source_rank": row.source_rank,
+                    "criteria": self._json_dict(row.criteria_json),
+                }
+                for row in candidate.discovery_occurrences
+            ],
         }
 
     def get_candidate(
@@ -214,11 +460,40 @@ class WorkspaceCoreService:
         candidate_id: int,
     ) -> Optional[WorkspaceCandidate]:
         """Return a workspace-owned candidate after enforcing membership in the query."""
-        return (
+        candidate = (
             db.query(WorkspaceCandidate)
             .filter_by(id=candidate_id, workspace_id=workspace_id)
             .first()
         )
+        if candidate is None or candidate.merged_into_candidate_id is None:
+            return candidate
+        canonical = (
+            db.query(WorkspaceCandidate)
+            .filter_by(
+                id=candidate.merged_into_candidate_id,
+                workspace_id=workspace_id,
+                merged_into_candidate_id=None,
+            )
+            .first()
+        )
+        return canonical or candidate
+
+    @staticmethod
+    def candidate_alias_ids(
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> tuple[int, ...]:
+        aliases = (
+            db.query(WorkspaceCandidate.id)
+            .filter_by(
+                workspace_id=workspace_id,
+                merged_into_candidate_id=candidate_id,
+            )
+            .order_by(WorkspaceCandidate.id.asc())
+            .all()
+        )
+        return tuple(int(row[0]) for row in aliases)
 
     def append_experiential_memory(
         self,
@@ -323,17 +598,36 @@ class WorkspaceCoreService:
         workspace_id: str,
         records: Sequence[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
+        return self._run_candidate_write_with_retry(
+            db,
+            lambda: self._upsert_candidate_discoveries_once(
+                db,
+                workspace_id,
+                records,
+            ),
+        )
+
+    def _upsert_candidate_discoveries_once(
+        self,
+        db: Session,
+        workspace_id: str,
+        records: Sequence[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
         """Persist mode-neutral candidate membership from normalized source facts."""
-        if self.get_workspace(db, workspace_id) is None:
+        if self._lock_workspace_for_candidate_write(db, workspace_id) is None:
             raise ValueError(f"Workspace {workspace_id} não encontrado")
+        canonical_rows = (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
+            .all()
+        )
         existing = {
             row.numero_controle_pncp: row
-            for row in db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id)
-            .all()
+            for row in canonical_rows
+            if row.numero_controle_pncp
         }
+        next_rank = max((int(row.es_rank or 0) for row in canonical_rows), default=0) + 1
         projections: List[Dict[str, Any]] = []
-        new_rows: List[WorkspaceCandidate] = []
         for record in records:
             identity = str(record.get("numero_controle_pncp") or "").strip()
             if not identity:
@@ -356,16 +650,41 @@ class WorkspaceCoreService:
                     permite_adesao=record.get("permite_adesao"),
                     data_encerramento_proposta=record.get("data_encerramento_proposta"),
                     tem_resultado=bool(record.get("tem_resultado") or False),
+                    situacao=record.get("situacao"),
+                    es_rank=next_rank,
                 )
+                next_rank += 1
                 db.add(row)
                 existing[identity] = row
-                new_rows.append(row)
+            elif record.get("source_type") != "ata":
+                for field in (
+                    "title",
+                    "description",
+                    "valor_estimado",
+                    "valor_homologado",
+                    "sigiloso",
+                    "orgao_nome",
+                    "uf",
+                    "data_publicacao",
+                    "tipo_documento",
+                    "permite_adesao",
+                    "data_encerramento_proposta",
+                    "tem_resultado",
+                    "situacao",
+                ):
+                    if field in record:
+                        setattr(row, field, record.get(field))
             projections.append({"row": row, "new_candidate": is_new})
 
-        if new_rows:
-            db.commit()
-            for row in new_rows:
-                db.refresh(row)
+        db.commit()
+        for item in projections:
+            row = item["row"]
+            db.refresh(row)
+        if (
+            self._candidate_commit_notifier is not None
+            and any(item["new_candidate"] for item in projections)
+        ):
+            self._candidate_commit_notifier(workspace_id)
 
         return [
             {
@@ -419,7 +738,7 @@ class WorkspaceCoreService:
     ) -> List[WorkspaceCandidate]:
         candidates = (
             db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
             .order_by(
                 WorkspaceCandidate.es_rank.asc().nullslast(),
                 WorkspaceCandidate.id.asc(),
@@ -448,7 +767,7 @@ class WorkspaceCoreService:
     ) -> List[Dict[str, Any]]:
         """Return immutable scheduler candidates in the established queue order."""
         base = db.query(WorkspaceCandidate).filter(
-            WorkspaceCandidate.tem_resultado == True  # noqa: E712
+            WorkspaceCandidate.merged_into_candidate_id.is_(None)
         )
         if active_workspace_id:
             active = (
@@ -466,7 +785,7 @@ class WorkspaceCoreService:
         rows = (
             db.query(WorkspaceCandidate)
             .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
-            .filter(WorkspaceCandidate.tem_resultado == True)  # noqa: E712
+            .filter(WorkspaceCandidate.merged_into_candidate_id.is_(None))
             .order_by(
                 Workspace.updated_at.desc(),
                 WorkspaceCandidate.es_rank.asc().nullslast(),
@@ -484,7 +803,7 @@ class WorkspaceCoreService:
             "numero_controle_pncp": candidate.numero_controle_pncp,
         }
 
-    def apply_background_hydration(
+    def apply_procurement_hydration(
         self,
         db: Session,
         workspace_id: str,
@@ -497,6 +816,20 @@ class WorkspaceCoreService:
         self._apply_procurement_hydration(candidate, hydration)
         db.commit()
         return True
+
+    def apply_background_hydration(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+        hydration: Any,
+    ) -> bool:
+        return self.apply_procurement_hydration(
+            db,
+            workspace_id,
+            candidate_id,
+            hydration,
+        )
 
     @staticmethod
     def _apply_procurement_hydration(candidate: WorkspaceCandidate, hydration: Any) -> None:
@@ -534,14 +867,15 @@ class WorkspaceCoreService:
         if usable(metadata_result) or usable(items_result):
             candidate.metadata_json = json.dumps(metadata, ensure_ascii=False)
             estimated = metadata.get("valorTotalEstimado")
-            if not estimated:
-                estimated = sum(
+            if estimated is None:
+                calculated = sum(
                     (item.get("valorUnitarioEstimado") or 0.0)
                     * (item.get("quantidade") or 1.0)
                     for item in metadata.get("itens", [])
                     if isinstance(item, dict) and item.get("valorUnitarioEstimado")
                 )
-            if estimated and not candidate.valor_estimado:
+                estimated = calculated if calculated else None
+            if estimated is not None and candidate.valor_estimado is None:
                 candidate.valor_estimado = estimated
             homologated = metadata.get("valorTotalHomologado")
             if homologated is not None and candidate.valor_homologado is None:
@@ -580,7 +914,7 @@ class WorkspaceCoreService:
     ) -> List[WorkspaceCandidate]:
         candidates = (
             db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
             .order_by(
                 WorkspaceCandidate.es_rank.asc().nullslast(),
                 WorkspaceCandidate.id.asc(),
@@ -593,7 +927,7 @@ class WorkspaceCoreService:
         db.commit()
         return (
             db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
             .order_by(
                 WorkspaceCandidate.es_rank.asc().nullslast(),
                 WorkspaceCandidate.id.asc(),

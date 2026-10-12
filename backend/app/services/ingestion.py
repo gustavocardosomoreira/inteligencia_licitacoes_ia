@@ -6,7 +6,11 @@ from typing import List, Optional, Dict, Any
 from dateutil.relativedelta import relativedelta
 from sqlalchemy.orm import Session
 
-from app.integrations.pncp import PNCPClient, build_pncp_edital_url
+from app.integrations.pncp import (
+    PNCPClient,
+    build_pncp_edital_url,
+    canonicalizar_numero_controle_compra,
+)
 from app.domain.models import ContratacaoPNCP, AtaRegistroPrecoPNCP, ArquivoPNCP
 from app.db.base import as_utc
 from app.db.models import CacheContratacao, CacheArquivo
@@ -15,14 +19,54 @@ from app.db.models import CacheContratacao, CacheArquivo
 STORAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "storage", "downloads")
 
 
+def _first_defined(item: dict, *keys: str, default=None):
+    """Return the first present, non-None value without discarding 0/False."""
+    for key in keys:
+        if key in item and item[key] is not None:
+            return item[key]
+    return default
+
+
+def _optional_int(value) -> Optional[int]:
+    if value in (None, ""):
+        return None
+    return int(value)
+
+
+def _optional_float(value) -> Optional[float]:
+    if value in (None, ""):
+        return None
+    return float(value)
+
+
+def _optional_bool(value) -> Optional[bool]:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "sim", "s"}:
+            return True
+        if normalized in {"false", "0", "nao", "não", "n"}:
+            return False
+    return bool(value)
+
+
 def _parse_search_item(item: dict) -> ContratacaoPNCP:
-    modalidade_id = (
-        item.get("modalidade_licitacao_id")
-        or item.get("modalidade_id")
-        or item.get("modalidadeId")
-        or 0
+    modalidade_id = _first_defined(
+        item,
+        "modalidade_licitacao_id",
+        "modalidade_id",
+        "modalidadeId",
+        default=0,
     )
-    valor = item.get("valorTotalEstimado") or item.get("valor_global")
+    valor = _first_defined(
+        item,
+        "valor_total_estimado",
+        "valorTotalEstimado",
+        "valor_global",
+    )
     item_url = item.get("item_url", "")
     numero_controle_pncp = item.get("numero_controle_pncp") or item.get("numeroControlePNCP") or ""
     link = item.get("linkSistemaOrigem") or (
@@ -45,8 +89,17 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
         or item.get("dataEncerramentoProposta")
         or item.get("data_fim_propostas")
     )
-    existe_resultado = bool(item.get("existeResultado") or item.get("existe_resultado"))
-    sigiloso = bool(item.get("sigiloso") or item.get("orcamentoSigiloso") or item.get("sigilo"))
+    existe_resultado = _optional_bool(
+        _first_defined(
+            item,
+            "tem_resultado",
+            "existeResultado",
+            "existe_resultado",
+        )
+    )
+    sigiloso = _optional_bool(
+        _first_defined(item, "sigiloso", "orcamentoSigiloso", "sigilo")
+    )
     situacao = item.get("situacaoCompraNome") or item.get("situacao_nome") or item.get("situacao")
 
     return ContratacaoPNCP(
@@ -57,14 +110,20 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
         uf=uf,
         modalidade_id=int(modalidade_id),
         data_publicacao_pncp=item.get("data_publicacao_pncp") or item.get("dataPublicacaoPncp") or "",
-        valorTotalEstimado=float(valor) if valor is not None else None,
-        valorTotalHomologado=float(item.get("valorTotalHomologado")) if item.get("valorTotalHomologado") is not None else None,
+        valorTotalEstimado=_optional_float(valor),
+        valorTotalHomologado=_optional_float(
+            _first_defined(
+                item,
+                "valor_total_homologado",
+                "valorTotalHomologado",
+            )
+        ),
         linkSistemaOrigem=link,
         title=title,
         description=description,
         data_encerramento_proposta=data_encerramento,
-        existe_resultado=existe_resultado,
-        sigiloso=sigiloso,
+        existe_resultado=existe_resultado if existe_resultado is not None else False,
+        sigiloso=sigiloso if sigiloso is not None else False,
         situacao=situacao,
         itens=item.get("itens"),
     )
@@ -74,23 +133,75 @@ def _parse_ata_item(item: dict) -> AtaRegistroPrecoPNCP:
     orgao_data = item.get("orgaoEntidade") or {}
     unidade_data = item.get("unidadeOrgao") or {}
 
-    permite_adesao_raw = item.get("permite_adesao") or item.get("permiteAdesao")
-    permite_adesao = bool(permite_adesao_raw) if permite_adesao_raw is not None else None
+    numero_controle_ata = _first_defined(
+        item,
+        "numero_controle_pncp",
+        "numeroControlePNCP",
+        "numeroControlePNCPAta",
+        default="",
+    )
+    numero_controle_compra = _first_defined(
+        item,
+        "numero_controle_pncp_compra",
+        "numeroControlePncpCompra",
+    ) or canonicalizar_numero_controle_compra(numero_controle_ata)
+    permite_adesao = _optional_bool(
+        _first_defined(
+            item,
+            "permite_adesao",
+            "permiteAdesao",
+            "possibilidadeAdesao",
+        )
+    )
+    cancelado = _optional_bool(_first_defined(item, "cancelado", "cancelada"))
 
     return AtaRegistroPrecoPNCP(
-        numero_controle_pncp_ata=item.get("numero_controle_pncp") or item.get("numeroControlePNCPAta") or "",
+        numero_controle_pncp_ata=numero_controle_ata,
+        numero_controle_pncp_compra=numero_controle_compra,
+        sequencial_compra=_optional_int(
+            _first_defined(
+                item,
+                "numero_sequencial_compra_ata",
+                "sequencialCompra",
+            )
+        ),
+        sequencial_ata=_optional_int(
+            _first_defined(item, "numero_sequencial", "sequencialAta")
+        ),
         numero_ata=item.get("numeroAtaRegistroPreco") or item.get("title") or item.get("numero"),
-        objeto=item.get("description") or item.get("objetoContratacao") or item.get("objeto") or "",
-        valor_estimado=float(item.get("valorTotalEstimado")) if item.get("valorTotalEstimado") is not None else None,
-        valor_homologado=float(item.get("valorTotalHomologado")) if item.get("valorTotalHomologado") is not None else None,
+        objeto=(
+            item.get("description")
+            or item.get("objetoCompra")
+            or item.get("objetoContratacao")
+            or item.get("objeto")
+            or ""
+        ),
+        valor_estimado=_optional_float(
+            _first_defined(item, "valor_total_estimado", "valorTotalEstimado")
+        ),
+        valor_homologado=_optional_float(
+            _first_defined(item, "valor_total_homologado", "valorTotalHomologado")
+        ),
         orgao_nome=item.get("orgao_nome") or orgao_data.get("razaoSocial") or "",
         cnpj_orgao=item.get("orgao_cnpj") or orgao_data.get("cnpj"),
         uf=item.get("uf") or unidade_data.get("ufSigla"),
         municipio=item.get("municipio_nome") or unidade_data.get("municipioNome"),
         data_assinatura=item.get("data_assinatura") or item.get("dataAssinatura"),
-        vigencia_inicio=item.get("data_inicio_vigencia") or item.get("vigenciaInicio"),
-        vigencia_fim=item.get("data_fim_vigencia") or item.get("vigenciaFim"),
-        cancelado=bool(item.get("cancelado") or item.get("cancelada")),
+        data_publicacao_pncp_ata=(
+            item.get("data_publicacao_pncp") or item.get("dataPublicacaoPncp")
+        ),
+        data_atualizacao=item.get("data_atualizacao") or item.get("dataAtualizacao"),
+        vigencia_inicio=(
+            item.get("data_inicio_vigencia")
+            or item.get("dataVigenciaInicio")
+            or item.get("vigenciaInicio")
+        ),
+        vigencia_fim=(
+            item.get("data_fim_vigencia")
+            or item.get("dataVigenciaFim")
+            or item.get("vigenciaFim")
+        ),
+        cancelado=cancelado if cancelado is not None else False,
         situacao=item.get("situacao_nome") or item.get("situacaoAtaNome"),
         permite_adesao=permite_adesao
     )
@@ -144,9 +255,9 @@ class IngestionService:
 
         contratacoes: List[ContratacaoPNCP] = []
         current_page = pagina
+        fetch_size = min(50, target_limit)
 
         while len(contratacoes) < target_limit:
-            fetch_size = min(50, target_limit - len(contratacoes))
             if fetch_size < 1:
                 break
 
@@ -181,6 +292,52 @@ class IngestionService:
                 break
 
         return contratacoes
+
+    def buscar_pagina_contratacoes(
+        self,
+        termo_busca: str,
+        data_inicial: Optional[str] = None,
+        data_final: Optional[str] = None,
+        pagina: int = 1,
+        tamanho_pagina: int = 20,
+        status: str = "todos",
+    ) -> Dict[str, Any]:
+        """Return one parsed search page plus provider pagination metadata."""
+        page_size = max(1, min(int(tamanho_pagina), 50))
+        resultados = self.pncp_client.buscar_contratacoes_por_texto(
+            query=termo_busca,
+            data_inicial=data_inicial,
+            data_final=data_final,
+            pagina=pagina,
+            tamanho_pagina=page_size,
+            status=status,
+        )
+        raw_items = resultados.get("items") or resultados.get("data", [])
+        parsed_items: List[ContratacaoPNCP] = []
+        item_positions: List[int] = []
+        for raw_position, item in enumerate(raw_items, start=1):
+            try:
+                parsed_items.append(_parse_search_item(item))
+                item_positions.append(raw_position)
+            except Exception as e:
+                print(f"Erro de validação Pydantic no item da busca por texto: {e}")
+
+        total = _optional_int(resultados.get("total"))
+        raw_count = len(raw_items)
+        has_more = (
+            pagina * page_size < total
+            if total is not None
+            else raw_count >= page_size
+        )
+        return {
+            "items": parsed_items,
+            "item_positions": item_positions,
+            "page": pagina,
+            "page_size": page_size,
+            "raw_count": raw_count,
+            "total": total,
+            "has_more": has_more,
+        }
 
 
     def buscar_atas_rp(
@@ -220,6 +377,63 @@ class IngestionService:
                 print(f"Erro ao parsear Ata de Registro de Preço: {e}")
 
         return atas
+
+    def buscar_pagina_atas_rp(
+        self,
+        data_inicial: Optional[str] = None,
+        data_final: Optional[str] = None,
+        cnpj_orgao: Optional[str] = None,
+        somente_vigentes: bool = True,
+        palavra_chave: Optional[str] = None,
+        pagina: int = 1,
+        tamanho_pagina: int = 20,
+        permite_adesao: Optional[bool] = None,
+        uf: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Return one parsed ata page while preserving raw provider pagination."""
+        page_size = max(1, min(int(tamanho_pagina), 50))
+        resultado = self.pncp_client.search_atas_rp(
+            data_inicial=data_inicial,
+            data_final=data_final,
+            cnpj_orgao=cnpj_orgao,
+            somente_vigentes=somente_vigentes,
+            palavra_chave=palavra_chave,
+            pagina=pagina,
+            tamanho_pagina=page_size,
+            permite_adesao=permite_adesao,
+            uf=uf,
+        )
+
+        source_items = resultado.get("items", [])
+        source_positions = resultado.get("item_positions")
+        if not isinstance(source_positions, list) or len(source_positions) != len(source_items):
+            source_positions = list(range(1, len(source_items) + 1))
+        parsed_items: List[AtaRegistroPrecoPNCP] = []
+        item_positions: List[int] = []
+        for raw_position, item in zip(source_positions, source_items):
+            try:
+                parsed_items.append(_parse_ata_item(item))
+                item_positions.append(int(raw_position))
+            except Exception as e:
+                print(f"Erro ao parsear Ata de Registro de Preço: {e}")
+
+        total = _optional_int(resultado.get("total"))
+        raw_count = int(resultado.get("raw_count", len(resultado.get("items", []))))
+        provider_page_size = int(resultado.get("page_size", page_size))
+        has_more = (
+            pagina * provider_page_size < total
+            if total is not None
+            else raw_count >= provider_page_size
+        )
+        return {
+            "items": parsed_items,
+            "item_positions": item_positions,
+            "page": pagina,
+            "page_size": provider_page_size,
+            "raw_count": raw_count,
+            "total": total,
+            "has_more": has_more,
+        }
 
 
     def buscar_metadados_com_cache(self, numero_controle_pncp: str) -> Optional[ContratacaoPNCP]:

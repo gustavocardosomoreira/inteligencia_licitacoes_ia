@@ -63,6 +63,65 @@ class WorkspaceContextService:
         queue = self._decision_service.get_focus_queue(db, workspace_id)
         return queue[0].id if queue else None
 
+    def resolve_candidate_ids(
+        self,
+        db: Session,
+        workspace_id: str,
+        candidate_ids: Sequence[int],
+    ) -> tuple[int, ...]:
+        """Resolve explicit references to canonical candidates within one Workspace."""
+        ordered_ids: list[int] = []
+        seen_input: set[int] = set()
+        for raw_id in candidate_ids:
+            candidate_id = int(raw_id)
+            if candidate_id in seen_input:
+                continue
+            seen_input.add(candidate_id)
+            ordered_ids.append(candidate_id)
+        if not ordered_ids:
+            return ()
+
+        rows = (
+            db.query(WorkspaceCandidate)
+            .filter(
+                WorkspaceCandidate.workspace_id == workspace_id,
+                WorkspaceCandidate.id.in_(ordered_ids),
+            )
+            .all()
+        )
+        by_id = {int(row.id): row for row in rows}
+        missing = [candidate_id for candidate_id in ordered_ids if candidate_id not in by_id]
+        if missing:
+            raise KeyError(f"candidate reference not found in workspace: {missing[0]}")
+
+        canonical_ids = {
+            int(row.merged_into_candidate_id or row.id)
+            for row in rows
+        }
+        canonical_rows = (
+            db.query(WorkspaceCandidate.id)
+            .filter(
+                WorkspaceCandidate.workspace_id == workspace_id,
+                WorkspaceCandidate.id.in_(canonical_ids),
+                WorkspaceCandidate.merged_into_candidate_id.is_(None),
+            )
+            .all()
+        )
+        valid_canonical_ids = {int(row[0]) for row in canonical_rows}
+        if canonical_ids != valid_canonical_ids:
+            raise KeyError("canonical candidate reference not found in workspace")
+
+        resolved: list[int] = []
+        seen_canonical: set[int] = set()
+        for candidate_id in ordered_ids:
+            row = by_id[candidate_id]
+            canonical_id = int(row.merged_into_candidate_id or row.id)
+            if canonical_id in seen_canonical:
+                continue
+            seen_canonical.add(canonical_id)
+            resolved.append(canonical_id)
+        return tuple(resolved)
+
     def build_workspace_turn_context(
         self,
         db: Session,
@@ -102,7 +161,7 @@ class WorkspaceContextService:
                     WorkspaceCandidate.analise_profunda_updated_at,
                 )
             )
-            .filter_by(workspace_id=workspace_id)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
             .order_by(WorkspaceCandidate.es_rank.asc(), WorkspaceCandidate.id.asc())
             .all()
         )
@@ -129,7 +188,12 @@ class WorkspaceContextService:
         if requested is None:
             return WorkspaceTurnContext(directory=directory)
 
-        candidate_id = self._resolve_candidate_reference(directory, requested)
+        candidate_id = self._resolve_candidate_reference(
+            db,
+            workspace_id,
+            directory,
+            requested,
+        )
         execution_context = context or ExecutionContext.system(
             workspace_id,
             subject="workspace-context",
@@ -143,7 +207,12 @@ class WorkspaceContextService:
         return WorkspaceTurnContext(directory=directory, focus_packet=focus_packet)
 
     @staticmethod
-    def _resolve_candidate_reference(directory: Any, reference: str) -> int:
+    def _resolve_candidate_reference(
+        db: Session,
+        workspace_id: str,
+        directory: Any,
+        reference: str,
+    ) -> int:
         if not isinstance(reference, str):
             raise ValueError("candidate reference must be a string")
         normalized = reference.strip()
@@ -154,6 +223,20 @@ class WorkspaceContextService:
         for card in directory.candidates:
             if str(card.candidate_id) == normalized:
                 return int(card.candidate_id)
+        try:
+            candidate_id = int(normalized)
+        except ValueError:
+            candidate_id = None
+        if candidate_id is not None:
+            alias = (
+                db.query(WorkspaceCandidate)
+                .filter_by(id=candidate_id, workspace_id=workspace_id)
+                .first()
+            )
+            if alias is not None and alias.merged_into_candidate_id is not None:
+                canonical_id = int(alias.merged_into_candidate_id)
+                if any(str(card.candidate_id) == str(canonical_id) for card in directory.candidates):
+                    return canonical_id
         raise KeyError(f"candidate reference not found: {reference}")
 
     @staticmethod

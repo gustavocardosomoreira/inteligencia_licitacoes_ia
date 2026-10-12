@@ -157,7 +157,44 @@ class CandidateDecisionService:
         )
         if candidate is None:
             raise ValueError(f"Candidato {candidate_id} não encontrado no workspace {workspace_id}")
+        if candidate.merged_into_candidate_id is not None:
+            canonical = (
+                db.query(WorkspaceCandidate)
+                .filter(
+                    WorkspaceCandidate.workspace_id == workspace_id,
+                    WorkspaceCandidate.id == candidate.merged_into_candidate_id,
+                    WorkspaceCandidate.merged_into_candidate_id.is_(None),
+                )
+                .first()
+            )
+            if canonical is not None:
+                return canonical
         return candidate
+
+    @staticmethod
+    def _candidate_family_ids(
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> tuple[int, ...]:
+        candidate = (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id, id=candidate_id)
+            .first()
+        )
+        if candidate is None:
+            return ()
+        canonical_id = int(candidate.merged_into_candidate_id or candidate.id)
+        aliases = (
+            db.query(WorkspaceCandidate.id)
+            .filter_by(
+                workspace_id=workspace_id,
+                merged_into_candidate_id=canonical_id,
+            )
+            .order_by(WorkspaceCandidate.id.asc())
+            .all()
+        )
+        return (canonical_id, *(int(row[0]) for row in aliases))
 
     def _state(
         self,
@@ -167,13 +204,14 @@ class CandidateDecisionService:
         *,
         create: bool = True,
     ) -> Optional[CandidateDecisionState]:
+        canonical_candidate = self._candidate(db, workspace_id, candidate_id)
+        candidate_id = int(canonical_candidate.id)
         state = (
             db.query(CandidateDecisionState)
             .filter_by(workspace_id=workspace_id, candidate_id=candidate_id)
             .first()
         )
         if state is None and create:
-            self._candidate(db, workspace_id, candidate_id)
             state = CandidateDecisionState(
                 workspace_id=workspace_id,
                 candidate_id=candidate_id,
@@ -226,13 +264,162 @@ class CandidateDecisionService:
     def list_events(
         self, db: Session, workspace_id: str, candidate_id: int
     ) -> list[CandidateDecisionEvent]:
-        self._candidate(db, workspace_id, candidate_id)
+        canonical = self._candidate(db, workspace_id, candidate_id)
+        family_ids = self._candidate_family_ids(db, workspace_id, canonical.id)
         return (
             db.query(CandidateDecisionEvent)
-            .filter_by(workspace_id=workspace_id, candidate_id=candidate_id)
+            .filter(
+                CandidateDecisionEvent.workspace_id == workspace_id,
+                CandidateDecisionEvent.candidate_id.in_(family_ids),
+            )
             .order_by(CandidateDecisionEvent.id.asc())
             .all()
         )
+
+    @staticmethod
+    def _dimension_is_explicit(value: Any, default: str) -> bool:
+        return str(value or default).strip().lower() != default.lower()
+
+    @classmethod
+    def _copy_preferred_dimension(
+        cls,
+        parent: CandidateDecisionState,
+        alias: CandidateDecisionState,
+        *,
+        value_field: str,
+        default: str,
+        timestamp_field: str,
+        related_fields: Sequence[str],
+    ) -> None:
+        parent_value = getattr(parent, value_field)
+        alias_value = getattr(alias, value_field)
+        parent_explicit = cls._dimension_is_explicit(parent_value, default)
+        alias_explicit = cls._dimension_is_explicit(alias_value, default)
+        if not alias_explicit:
+            return
+        if parent_explicit:
+            parent_at = getattr(parent, timestamp_field)
+            alias_at = getattr(alias, timestamp_field)
+            if parent_at is not None and (alias_at is None or alias_at <= parent_at):
+                return
+        for field in (value_field, *related_fields):
+            setattr(parent, field, getattr(alias, field))
+
+    def merge_candidate_alias(
+        self,
+        db: Session,
+        workspace_id: str,
+        alias_id: int,
+        parent_id: int,
+    ) -> None:
+        """Merge mutable decision/cohort projections without rewriting audit history."""
+        alias = (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id, id=alias_id)
+            .first()
+        )
+        parent = (
+            db.query(WorkspaceCandidate)
+            .filter_by(workspace_id=workspace_id, id=parent_id)
+            .first()
+        )
+        if alias is None or parent is None:
+            raise ValueError("Alias e candidato canônico devem pertencer ao mesmo workspace")
+
+        alias_state = (
+            db.query(CandidateDecisionState)
+            .filter_by(workspace_id=workspace_id, candidate_id=alias_id)
+            .first()
+        )
+        parent_state = (
+            db.query(CandidateDecisionState)
+            .filter_by(workspace_id=workspace_id, candidate_id=parent_id)
+            .first()
+        )
+        if alias_state is not None and parent_state is None:
+            alias_state.candidate_id = parent_id
+            parent_state = alias_state
+        elif alias_state is not None and parent_state is not None:
+            dimensions = (
+                (
+                    "quick_viability",
+                    "unknown",
+                    "quick_viability_at",
+                    ("quick_viability_reason",),
+                ),
+                (
+                    "semantic_triage",
+                    "unknown",
+                    "semantic_triage_at",
+                    (
+                        "semantic_triage_rationale",
+                        "semantic_triage_referential_revision",
+                    ),
+                ),
+                (
+                    "user_disposition",
+                    "neutral",
+                    "disposition_at",
+                    (
+                        "disposition_reason",
+                        "disposition_actor",
+                        "disposition_referential_revision",
+                    ),
+                ),
+                (
+                    "analysis_lifecycle",
+                    "not_started",
+                    "analysis_lifecycle_at",
+                    (
+                        "analysis_lifecycle_reason",
+                        "analysis_lifecycle_referential_revision",
+                    ),
+                ),
+                (
+                    "evidence_eligibility",
+                    "unknown",
+                    "evidence_eligibility_at",
+                    (
+                        "evidence_eligibility_reason",
+                        "evidence_eligibility_referential_revision",
+                    ),
+                ),
+            )
+            for value_field, default, timestamp_field, related_fields in dimensions:
+                self._copy_preferred_dimension(
+                    parent_state,
+                    alias_state,
+                    value_field=value_field,
+                    default=default,
+                    timestamp_field=timestamp_field,
+                    related_fields=related_fields,
+                )
+            if (
+                parent_state.current_referential_revision is None
+                and alias_state.current_referential_revision is not None
+            ):
+                parent_state.current_referential_revision = alias_state.current_referential_revision
+            parent_state.updated_at = self.clock()
+            db.delete(alias_state)
+
+        alias_memberships = (
+            db.query(ResearchCohortMember)
+            .filter_by(candidate_id=alias_id)
+            .order_by(ResearchCohortMember.id.asc())
+            .all()
+        )
+        for membership in alias_memberships:
+            existing = (
+                db.query(ResearchCohortMember)
+                .filter_by(cohort_id=membership.cohort_id, candidate_id=parent_id)
+                .first()
+            )
+            if existing is None:
+                membership.candidate_id = parent_id
+            else:
+                existing.position = min(existing.position, membership.position)
+                db.delete(membership)
+        db.flush()
 
     def list_states(self, db: Session, workspace_id: str) -> list[CandidateDecisionState]:
         """Return current projections without collapsing their dimensions."""
@@ -575,7 +762,7 @@ class CandidateDecisionService:
         self._workspace(db, workspace_id)
         candidates = (
             db.query(WorkspaceCandidate)
-            .filter_by(workspace_id=workspace_id)
+            .filter_by(workspace_id=workspace_id, merged_into_candidate_id=None)
             .order_by(WorkspaceCandidate.id.asc())
             .all()
         )
@@ -587,9 +774,13 @@ class CandidateDecisionService:
         intent_ids = []
         seen_intent: set[int] = set()
         for candidate_id in explicit_current_intent or ():
-            if candidate_id in by_id and candidate_id not in seen_intent:
-                intent_ids.append(candidate_id)
-                seen_intent.add(candidate_id)
+            try:
+                canonical_id = int(self._candidate(db, workspace_id, candidate_id).id)
+            except ValueError:
+                continue
+            if canonical_id in by_id and canonical_id not in seen_intent:
+                intent_ids.append(canonical_id)
+                seen_intent.add(canonical_id)
 
         def priority_key(candidate: WorkspaceCandidate) -> tuple[int, int, int, int]:
             state = states.get(candidate.id)
@@ -632,7 +823,14 @@ class CandidateDecisionService:
         ]
         if not eligible_ids:
             return []
-        candidates = db.query(WorkspaceCandidate).filter(WorkspaceCandidate.id.in_(eligible_ids)).all()
+        candidates = (
+            db.query(WorkspaceCandidate)
+            .filter(
+                WorkspaceCandidate.id.in_(eligible_ids),
+                WorkspaceCandidate.merged_into_candidate_id.is_(None),
+            )
+            .all()
+        )
         by_id = {candidate.id: candidate for candidate in candidates}
         return [by_id[candidate_id] for candidate_id in eligible_ids if candidate_id in by_id]
 

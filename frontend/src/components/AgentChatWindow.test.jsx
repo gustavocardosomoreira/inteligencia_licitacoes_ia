@@ -18,6 +18,8 @@ describe('activityForAssistantMessage', () => {
 });
 import { useWorkspaceStore } from '../store/workspaceStore';
 
+const originalSearchBrowserReferences = useWorkspaceStore.getState().searchBrowserReferences;
+
 const mockAdapterData = {
   runtime: {},
   messages: [
@@ -75,6 +77,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       respondCheckpoint: vi.fn(),
       cancelDeepAnalysis: vi.fn(),
       pendingMaestroIntent: null,
+      searchBrowserReferences: originalSearchBrowserReferences,
     });
   });
 
@@ -726,6 +729,39 @@ describe('AgentChatWindow Activity Pills (Bug 2 & 3)', () => {
       'Também considere o prazo de garantia.',
     ));
     expect(resumeCheckpoint).not.toHaveBeenCalled();
+  });
+
+  it('forwards structured canonical references selected by the composer', async () => {
+    const ataId = '00394411000109-1-000061/2026-000007';
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'ws-123', name: 'Test' },
+      analysisStatus: 'idle',
+      checkpointData: null,
+      defaultChatLayout: 'floating',
+      searchBrowserReferences: vi.fn().mockResolvedValue([
+        {
+          candidate_id: 61,
+          title: 'Edital 61/2026',
+          numero_controle_pncp: '00394411000109-1-000061/2026',
+          reference: '@candidate-61',
+          ata_pncp_id: ataId,
+          ata_numero: 'ARP 61/2026',
+        },
+      ]),
+    });
+
+    render(<AgentChatWindow isOpen={true} />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const input = screen.getByPlaceholderText('Digite sua instrução para o Agente Maestro... (@ ou /)');
+    fireEvent.change(input, { target: { value: '@ata' } });
+    fireEvent.click(await screen.findByRole('option', { name: /ARP 61\/2026/i }));
+    fireEvent.change(input, { target: { value: 'compare os documentos' } });
+    fireEvent.submit(input.closest('form'));
+
+    await waitFor(() => expect(mockOnNewMessage).toHaveBeenCalledWith({
+      text: `@candidate-61 [Ata ARP 61/2026 · ${ataId}] compare os documentos`,
+      candidateIds: [61],
+    }));
   });
 
   it('recovers pending HITL identity from canonical activity when checkpoint projection lost it', async () => {

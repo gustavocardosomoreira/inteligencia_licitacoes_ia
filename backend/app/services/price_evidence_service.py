@@ -245,6 +245,31 @@ class PriceEvidenceService:
             raise ValueError(f"Candidato {candidate_id} não encontrado no workspace {workspace_id}")
         return candidate
 
+    @classmethod
+    def _candidate_family_ids(
+        cls,
+        db: Session,
+        workspace_id: str,
+        candidate_id: int,
+    ) -> tuple[int, ...]:
+        candidate = cls._candidate(db, workspace_id, candidate_id)
+        canonical_id = int(candidate.merged_into_candidate_id or candidate.id)
+        canonical = cls._candidate(db, workspace_id, canonical_id)
+        alias_ids = (
+            db.query(WorkspaceCandidate.id)
+            .filter(
+                WorkspaceCandidate.workspace_id == workspace_id,
+                WorkspaceCandidate.merged_into_candidate_id == canonical.id,
+            )
+            .order_by(WorkspaceCandidate.id.asc())
+            .all()
+        )
+        return tuple(
+            dict.fromkeys(
+                [int(canonical.id), *(int(alias_id) for (alias_id,) in alias_ids)]
+            )
+        )
+
     @staticmethod
     def _observation(db: Session, workspace_id: str, observation_id: str) -> PriceObservation:
         observation = (
@@ -464,8 +489,8 @@ class PriceEvidenceService:
         self._workspace(db, workspace_id)
         query = db.query(PriceObservation).filter_by(workspace_id=workspace_id)
         if candidate_id is not None:
-            self._candidate(db, workspace_id, candidate_id)
-            query = query.filter_by(candidate_id=candidate_id)
+            family_ids = self._candidate_family_ids(db, workspace_id, candidate_id)
+            query = query.filter(PriceObservation.candidate_id.in_(family_ids))
         if source_identity is not None:
             query = query.filter_by(source_identity=source_identity)
         return query.order_by(PriceObservation.created_at.asc(), PriceObservation.id.asc()).all()
