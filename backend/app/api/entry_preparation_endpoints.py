@@ -45,6 +45,7 @@ from app.entry_preparation.initial_discovery import (
 )
 from app.entry_preparation.proposal import (
     EntryProposalValidationError,
+    exception_confirmation_keys,
     validate_entry_proposal,
 )
 from app.db.session import get_db
@@ -396,6 +397,7 @@ async def run_entry_preparation_turn(
         )
     preparation.state = "running"
     preparation.updated_at = datetime.now(timezone.utc)
+    preserved_exception_confirmations = exception_confirmation_keys(preparation.proposal)
 
     async def event_stream():
         preparation.active_task = asyncio.current_task()
@@ -419,7 +421,11 @@ async def run_entry_preparation_turn(
         def publish_proposal(payload: dict) -> dict:
             nonlocal latest_valid, last_publication_valid
             try:
-                validated = validate_entry_proposal(preparation, payload)
+                validated = validate_entry_proposal(
+                    preparation,
+                    payload,
+                    preserved_exception_confirmations=preserved_exception_confirmations,
+                )
             except EntryProposalValidationError as exc:
                 latest_valid = None
                 last_publication_valid = False

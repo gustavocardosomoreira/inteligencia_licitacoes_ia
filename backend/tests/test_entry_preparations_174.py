@@ -98,6 +98,21 @@ class _PublishingAgent:
         return "a" * 32
 
 
+class _SequencedPublishingAgent:
+    def __init__(self, initial_proposal, resumed_proposal):
+        self.initial_proposal = initial_proposal
+        self.resumed_proposal = resumed_proposal
+        self.resume_publication = None
+
+    async def run_initial(self, preparation, publish_proposal, *, message=""):
+        assert publish_proposal(self.initial_proposal)["status"] == "ok"
+        return "s" * 32
+
+    async def run_resume(self, preparation, publish_proposal, *, message=""):
+        self.resume_publication = publish_proposal(self.resumed_proposal)
+        return "s" * 32
+
+
 class _RepairingAgent:
     def __init__(self, valid_proposal):
         self.valid_proposal = valid_proposal
@@ -1938,6 +1953,176 @@ def test_agent_cannot_authorize_official_basis_exception_but_human_put_can(tmp_p
         app.dependency_overrides.pop(get_entry_preparation_agent, None)
         app.dependency_overrides.pop(get_entry_preparation_store, None)
         store.close()
+
+
+def test_resume_preserves_human_authorized_official_basis_exception(client):
+    created = _create(client)
+    uploaded = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("base.pdf", _pdf_bytes("codigo oficial 123456"), "application/pdf")},
+    ).json()
+    source_id = uploaded["sources"][0]["source_id"]
+    authorized = _official_basis_proposal(source_id, include=True, confirmed=True)
+    agent = _SequencedPublishingAgent(
+        _price_proposal(source_ids=(source_id,)),
+        authorized,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first_turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": uploaded["version"]},
+        )
+        first_version = _sse_events(first_turn)[1][1]["version"]
+        edited = client.put(
+            f"/api/entry-preparations/{created['preparation_id']}/proposal",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": first_version, "proposal": authorized},
+        )
+        assert edited.status_code == 200
+
+        resumed = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": edited.json()["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert agent.resume_publication == {"status": "ok"}
+    assert _sse_events(resumed)[-1][1]["status"] == "completed"
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    item = snapshot["proposal"]["itens"][0]
+    assert item["confirmacao_excepcional"] is True
+    assert item["base_oficial"] == authorized["itens"][0]["base_oficial"]
+
+
+def test_resume_cannot_reuse_human_exception_consent_for_a_new_item(client):
+    created = _create(client)
+    uploaded = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("base.pdf", _pdf_bytes("codigo oficial 123456"), "application/pdf")},
+    ).json()
+    source_id = uploaded["sources"][0]["source_id"]
+    authorized = _official_basis_proposal(source_id, include=True, confirmed=True)
+    resumed_proposal = json.loads(json.dumps(authorized))
+    new_item = json.loads(json.dumps(authorized["itens"][0]))
+    new_item["item_key"] = "agua-20l-novo"
+    new_item["numero"] = 2
+    resumed_proposal["itens"].append(new_item)
+    agent = _SequencedPublishingAgent(
+        _price_proposal(source_ids=(source_id,)),
+        resumed_proposal,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first_turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": uploaded["version"]},
+        )
+        first_version = _sse_events(first_turn)[1][1]["version"]
+        edited = client.put(
+            f"/api/entry-preparations/{created['preparation_id']}/proposal",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": first_version, "proposal": authorized},
+        )
+        assert edited.status_code == 200
+        authorized_version = edited.json()["version"]
+
+        resumed = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": authorized_version},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert agent.resume_publication["status"] == "erro"
+    assert any(
+        error["field"] == "itens.1.confirmacao_excepcional"
+        for error in agent.resume_publication["field_errors"]
+    )
+    assert _sse_events(resumed)[-1][1]["status"] == "failed"
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    assert snapshot["version"] == authorized_version
+    assert [item["item_key"] for item in snapshot["proposal"]["itens"]] == ["agua-20l"]
+
+
+@pytest.mark.parametrize("changed_field", ["codigo", "source_ref"])
+def test_resume_does_not_inherit_exception_consent_when_official_basis_changes(
+    client,
+    changed_field,
+):
+    created = _create(client)
+    uploaded = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files=[
+            ("files", ("base-a.pdf", _pdf_bytes("codigo oficial 123456"), "application/pdf")),
+            ("files", ("base-b.pdf", _pdf_bytes("outra base oficial"), "application/pdf")),
+        ],
+    ).json()
+    first_source_id, second_source_id = [
+        source["source_id"] for source in uploaded["sources"]
+    ]
+    authorized = _official_basis_proposal(first_source_id, include=True, confirmed=True)
+    resumed_proposal = json.loads(json.dumps(authorized))
+    if changed_field == "codigo":
+        resumed_proposal["itens"][0]["base_oficial"]["codigo"] = "654321"
+    else:
+        resumed_proposal["itens"][0]["base_oficial"]["source_ref"] = second_source_id
+    agent = _SequencedPublishingAgent(
+        _price_proposal(source_ids=(first_source_id,)),
+        resumed_proposal,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first_turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": uploaded["version"]},
+        )
+        first_version = _sse_events(first_turn)[1][1]["version"]
+        edited = client.put(
+            f"/api/entry-preparations/{created['preparation_id']}/proposal",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": first_version, "proposal": authorized},
+        )
+        assert edited.status_code == 200
+        authorized_version = edited.json()["version"]
+
+        resumed = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": authorized_version},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert agent.resume_publication["status"] == "erro"
+    assert any(
+        error["field"] == "itens.0.confirmacao_excepcional"
+        for error in agent.resume_publication["field_errors"]
+    )
+    assert _sse_events(resumed)[-1][1]["status"] == "failed"
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    assert snapshot["version"] == authorized_version
+    assert snapshot["proposal"]["itens"][0]["base_oficial"] == (
+        authorized["itens"][0]["base_oficial"]
+    )
 
 
 def test_upload_invalidates_old_terms_until_human_revises_proposal_then_confirm_succeeds(tmp_path):

@@ -145,6 +145,22 @@ da #174; **86 regressões** focadas em ingestion, Procurement e Workspace passar
 `alembic heads` passaram, mantendo `f174a1b2c3d4` como único head. Nenhuma
 issue remota, PR, push, merge, Railway, dado ou segredo foi alterado nesta etapa.
 
+### #174 — P2 da re-review Spec: preservar exceção humana no turno AGY
+
+Em 2026-10-12, o P2 da re-review Spec foi corrigido no branch
+`codex/issue-174-home-intake`. O PUT humano continua sendo o único caminho que cria
+`confirmacao_excepcional=true`; em turnos AGY posteriores, a publicação pode preservar
+essa exceção somente quando `item_key` e a base oficial completa
+`(sistema, codigo, source_ref)` coincidirem exatamente com uma autorização já presente
+no JSON atual. Item novo ou alteração de `codigo`/`source_ref` recebe
+`invalid_proposal`, e o snapshot humano anterior permanece atual para correção pelo
+agente. `allow_exception_confirmation` não foi relaxado globalmente.
+
+Validação local desta correção: **59 testes focais** da #174 passaram; **73 regressões**
+relacionadas a ingestion, Procurement, Workspace, decisões e Pesquisa de Preços
+passaram; `python -m compileall -q app tests`, `git diff --check` e `alembic heads`
+passaram, mantendo `f174a1b2c3d4` como único head.
+
 ## Resume here
 
 For current work, read this handoff first and then follow only the canonical references it names. Historical plans, philosophy notes, research records and old unchecked checklists do not define the current implementation order.

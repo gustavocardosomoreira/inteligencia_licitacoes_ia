@@ -6,6 +6,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 
+ExceptionConfirmationKey = tuple[str, str, str, str]
+
+
 class EntryProposalValidationError(ValueError):
     def __init__(self, message: str, *, field_errors: list[dict[str, Any]] | None = None) -> None:
         super().__init__(message)
@@ -151,11 +154,37 @@ def _validation_error(exc: ValidationError) -> EntryProposalValidationError:
     )
 
 
+def exception_confirmation_keys(
+    payload: dict[str, Any] | None,
+) -> frozenset[ExceptionConfirmationKey]:
+    if payload is None:
+        return frozenset()
+
+    keys: set[ExceptionConfirmationKey] = set()
+    for raw_item in payload.get("itens", []):
+        if not isinstance(raw_item, dict) or raw_item.get("confirmacao_excepcional") is not True:
+            continue
+        raw_basis = raw_item.get("base_oficial")
+        if not isinstance(raw_basis, dict):
+            continue
+        values = (
+            raw_item.get("item_key"),
+            raw_basis.get("sistema"),
+            raw_basis.get("codigo"),
+            raw_basis.get("source_ref"),
+        )
+        if not all(isinstance(value, str) and value.strip() for value in values):
+            continue
+        keys.add(tuple(value.strip() for value in values))
+    return frozenset(keys)
+
+
 def validate_entry_proposal(
     preparation: Any,
     payload: dict[str, Any],
     *,
     allow_exception_confirmation: bool = False,
+    preserved_exception_confirmations: frozenset[ExceptionConfirmationKey] = frozenset(),
 ) -> dict[str, Any]:
     try:
         proposal = EntryProposal.model_validate(payload)
@@ -213,7 +242,19 @@ def validate_entry_proposal(
                         "message": "item incluído em Preços exige unidade",
                     }
                 )
-            if item.confirmacao_excepcional and not allow_exception_confirmation:
+            confirmation_key = None
+            if item.base_oficial is not None:
+                confirmation_key = (
+                    item.item_key,
+                    item.base_oficial.sistema,
+                    item.base_oficial.codigo,
+                    item.base_oficial.source_ref,
+                )
+            if (
+                item.confirmacao_excepcional
+                and not allow_exception_confirmation
+                and confirmation_key not in preserved_exception_confirmations
+            ):
                 item_errors.append(
                     {
                         "field": f"itens.{index}.confirmacao_excepcional",
