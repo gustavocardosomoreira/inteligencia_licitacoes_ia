@@ -1,6 +1,21 @@
 # Wave 2 — final post-merge handoff
 
-## Tracker checkpoint — 2026-10-10
+## Tracker checkpoint atual — 2026-10-12
+
+#161/#162 e a reconciliação #170/#171 foram integradas em main pelo PR #173
+(b82e9dd5b286204bfd22b6540e3b2cf8aca63d8e), com checks backend/frontend verdes.
+A próxima preparação UX está na #172; o usuário pediu primeiro uma auditoria de
+completude do [plano mestre](../roadmap/ux_master_plan.md). A
+[auditoria de integração](../roadmap/ux_master_plan_audit_2026-10-12.md) registra
+correções documentais, contratos ausentes e a direção Configurações → Início →
+Workspace. Nenhum código do app foi alterado nessa preparação local.
+
+Preservar os protótipos. Reutilizar os contratos entregues na #162; não restaurar
+scheduler antigo. #107/#130/#134/#141/#168 conservam escopos residuais.
+Benchmarking funcional continua condicionado à #100. Integração não afirma deploy.
+O checkpoint de 2026-10-10 abaixo é histórico quanto a andamento e próxima etapa.
+
+## Tracker checkpoint histórico — 2026-10-10
 
 #161 is closed with implementation e977ee4 and recorded validation limits. #162 is
 now authorized/in execution on codex/workspace-browser-162 with the approved UX
@@ -17,7 +32,7 @@ expansion and #168 the general cold-start/request/SSE/passive-traffic policy.
 #127 stays completed under textual map #98: reuse the one Candidate Dossier.
 The historical Wave 2 implementation record below is preserved.
 
-`updated`: 2026-09-28
+`updated`: 2026-10-12
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
 

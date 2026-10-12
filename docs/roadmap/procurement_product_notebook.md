@@ -1,5 +1,33 @@
 # Caderno de produto e prática de licitações
 
+**DECIDIDO (UX 2026-10-12 — continuidade antes da #172)** — antes de integrar
+as telas, auditar a completude do ux_master_plan contra protótipos finais,
+inventário de motion, documentos e trackers atuais. #162 foi integrada em main
+no PR #173; registros que a tratam como não iniciada/em execução são históricos.
+O plano mestre e o inventário, antes apenas locais, foram preservados no worktree
+codex/ux-integration-172 junto das auditorias de continuidade.
+
+**PRÁTICA (UX 2026-10-12 — base de implementação)** — o código atual já possui
+preferências locais Normal/CleanPNCP e detalhe abaixo/lateral entregues na #162.
+A Home ainda cria a partir de texto e aguarda a descoberta PNCP antes do retorno;
+o fluxo aprovado de interpretar texto/múltiplos arquivos, revisar e confirmar
+antes do Workspace exige fechar esses contratos reais, além das transições visuais.
+
+**PENDENTE (UX 2026-10-12 — execução da #172)** — direção solicitada:
+Configurações → Início → Workspace compartilhado. Conferir semântica/copy das duas
+configurações existentes, referências visuais locais mais recentes, preservação de
+rascunhos/leitura na navegação e dependências de painéis reais. Não transformar
+protótipos fictícios de estatística/Benchmarking em dados do app. O relatório
+ux_master_plan_audit_2026-10-12.md discrimina o que foi corrigido e o que falta
+especificar; ainda não declara a integração inteira ready-for-agent.
+
+**DECIDIDO (UX final da Home, reconciliado em 2026-10-12)** — o modo fica no
+rodapé do compositor; falha de um arquivo mantém Criar Workspace desabilitado
+até corrigir ou remover esse arquivo, conservando o restante da entrada.
+A decisão final supersede os registros antigos sobre confirmar apesar de um
+anexo ainda falho. Recentes pertence à Entrada/primeiro uso; revisões e estados
+transitórios/erro seguem a composição final do protótipo.
+
 **DECIDIDO (2026-10-10 — divisão de entregas entre issues)** — #161 está fechada
 com implementação e977ee4; seu encerramento registra limites de validação. #162 está
 em execução autorizada e absorve apenas os contratos planejados de browser local,
@@ -18,7 +46,7 @@ workspace_browser_editais_atas_spec.md; não comprovam integração ou deploy.
 
 `tipo`: memória de trabalho durável / second brain do projeto
 
-`atualizado_em`: `2026-10-09`
+`atualizado_em`: `2026-10-12`
 
 Este caderno preserva conhecimentos práticos trazidos pelo usuário, ideias de produto e perguntas ainda abertas. Ele evita que decisões de licitações se percam entre conversas, sem misturar níveis de autoridade:
 
