@@ -1,0 +1,373 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+import hmac
+import os
+import re
+import secrets
+import shutil
+import tempfile
+from typing import Any, Literal
+import zipfile
+
+from app.services.pdf_extraction import detectar_formato, extrair_de_arquivo
+
+
+PreparationMode = Literal["pesquisa_precos", "benchmarking"]
+
+MAX_FILE_BYTES = 25 * 1024 * 1024
+MAX_SESSION_BYTES = 100 * 1024 * 1024
+MAX_SESSION_FILES = 20
+DOCUMENT_CONTEXT_CHARS = 100_000
+PREPARATION_IDLE_TTL_SECONDS = 2 * 60 * 60
+_PREPARATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32}$")
+
+
+class PreparationNotFound(LookupError):
+    pass
+
+
+class PreparationAccessDenied(PermissionError):
+    pass
+
+
+class PreparationExpired(LookupError):
+    pass
+
+
+class PreparationUploadLimitError(ValueError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class PreparationUnsupportedFormat(ValueError):
+    pass
+
+
+@dataclass
+class PreparationSource:
+    source_id: str
+    name: str
+    sha256: str
+    type: str
+    state: str
+    size_bytes: int
+    path: Path
+    extraction: dict[str, Any] = field(default_factory=dict)
+    context: str = ""
+    coverage: dict[str, Any] | None = None
+    warning: str | None = None
+    error: str | None = None
+
+    def public_snapshot(self) -> dict[str, Any]:
+        return {
+            "source_id": self.source_id,
+            "name": self.name,
+            "sha256": self.sha256,
+            "type": self.type,
+            "state": self.state,
+            "size_bytes": self.size_bytes,
+            "coverage": self.coverage,
+            "warning": self.warning,
+            "error": self.error,
+        }
+
+
+@dataclass
+class EntryPreparation:
+    preparation_id: str
+    token_hash: str
+    mode: PreparationMode
+    text: str
+    root_dir: Path
+    version: int = 1
+    state: str = "ready"
+    sources: list[PreparationSource] = field(default_factory=list)
+    proposal: dict[str, Any] | None = None
+    sdk_conversation_id: str | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    def public_snapshot(self) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "preparation_id": self.preparation_id,
+            "modo_operacao": self.mode,
+            "texto": self.text,
+            "version": self.version,
+            "state": self.state,
+            "sources": [source.public_snapshot() for source in self.sources],
+            "proposal": self.public_proposal(),
+        }
+
+    def public_proposal(self) -> dict[str, Any] | None:
+        if self.proposal is None:
+            return None
+        return {**self.proposal, "version": self.version}
+
+
+class EntryPreparationStore:
+    """Process-local owner for volatile pre-Workspace preparations."""
+
+    def __init__(
+        self,
+        *,
+        root_dir: Path | None = None,
+        max_file_bytes: int = MAX_FILE_BYTES,
+        max_session_bytes: int = MAX_SESSION_BYTES,
+        max_session_files: int = MAX_SESSION_FILES,
+        idle_ttl_seconds: float = PREPARATION_IDLE_TTL_SECONDS,
+    ) -> None:
+        self._root = root_dir or Path(tempfile.mkdtemp(prefix="entry-preparations-"))
+        self._root.mkdir(parents=True, exist_ok=True)
+        self._sessions: dict[str, EntryPreparation] = {}
+        self._expired_ids: set[str] = set()
+        self._max_file_bytes = max_file_bytes
+        self._max_session_bytes = max_session_bytes
+        self._max_session_files = max_session_files
+        self._idle_ttl_seconds = idle_ttl_seconds
+
+    @staticmethod
+    def _token_hash(token: str) -> str:
+        return sha256(token.encode("utf-8")).hexdigest()
+
+    def create(self, *, mode: PreparationMode, text: str) -> tuple[EntryPreparation, str]:
+        self._root.mkdir(parents=True, exist_ok=True)
+        preparation_id = secrets.token_urlsafe(24)
+        token = secrets.token_urlsafe(32)
+        session_dir = self._root / preparation_id
+        session_dir.mkdir(parents=True, exist_ok=False)
+        preparation = EntryPreparation(
+            preparation_id=preparation_id,
+            token_hash=self._token_hash(token),
+            mode=mode,
+            text=text,
+            root_dir=session_dir,
+        )
+        self._sessions[preparation_id] = preparation
+        return preparation, token
+
+    def get(self, preparation_id: str, token: str) -> EntryPreparation:
+        preparation = self._sessions.get(preparation_id)
+        if preparation is None:
+            if (
+                preparation_id in self._expired_ids
+                or _PREPARATION_ID_PATTERN.fullmatch(preparation_id)
+            ):
+                raise PreparationExpired(preparation_id)
+            raise PreparationNotFound(preparation_id)
+        if not hmac.compare_digest(preparation.token_hash, self._token_hash(token)):
+            raise PreparationAccessDenied(preparation_id)
+        now = datetime.now(timezone.utc)
+        idle_seconds = (now - preparation.updated_at).total_seconds()
+        if preparation.state != "running" and idle_seconds >= self._idle_ttl_seconds:
+            self._sessions.pop(preparation_id, None)
+            self._expired_ids.add(preparation_id)
+            shutil.rmtree(preparation.root_dir, ignore_errors=True)
+            raise PreparationExpired(preparation_id)
+        preparation.updated_at = now
+        return preparation
+
+    @staticmethod
+    def _safe_name(filename: str | None) -> str:
+        normalized = (filename or "arquivo").replace("\\", "/")
+        name = normalized.rsplit("/", 1)[-1].strip().replace("\x00", "")
+        return name or "arquivo"
+
+    @staticmethod
+    def _is_ooxml(path: Path, file_format: str) -> bool:
+        if file_format != "zip":
+            return False
+        try:
+            with zipfile.ZipFile(path, "r") as archive:
+                names = {name.replace("\\", "/") for name in archive.namelist()}
+        except (OSError, zipfile.BadZipFile):
+            return False
+        return (
+            "[Content_Types].xml" in names
+            and any(
+                name.startswith(("word/", "xl/", "ppt/"))
+                for name in names
+            )
+        )
+
+    @staticmethod
+    def _document_binding(
+        extraction: dict[str, Any],
+        source_name: str,
+    ) -> tuple[str, dict[str, Any], str | None]:
+        # Reuse the exact selection/coverage helpers already used by
+        # ler_documento(full_context); the preparation adds no reader policy.
+        from app.domain.tools import (
+            _coverage_summary,
+            _document_coverage,
+            _document_pages,
+            _select_document_passages,
+        )
+
+        pages = _document_pages(extraction, source_name)
+        selected, pending, context = _select_document_passages(
+            pages,
+            DOCUMENT_CONTEXT_CHARS,
+        )
+        coverage = _document_coverage(
+            extraction,
+            pages,
+            selected,
+            pending,
+            context,
+            DOCUMENT_CONTEXT_CHARS,
+        )
+        warning = None if coverage["completa"] else _coverage_summary(coverage)
+        return context, coverage, warning
+
+    def add_file(
+        self,
+        preparation: EntryPreparation,
+        *,
+        filename: str | None,
+        fileobj: Any,
+    ) -> PreparationSource:
+        if len(preparation.sources) >= self._max_session_files:
+            raise PreparationUploadLimitError(
+                "too_many_files",
+                f"A preparação aceita no máximo {self._max_session_files} arquivos.",
+            )
+
+        existing_bytes = sum(source.size_bytes for source in preparation.sources)
+        source_id = secrets.token_urlsafe(18)
+        path = preparation.root_dir / f"{source_id}.upload"
+        digest = sha256()
+        size = 0
+        try:
+            with path.open("xb") as destination:
+                while True:
+                    chunk = fileobj.read(64 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > self._max_file_bytes:
+                        raise PreparationUploadLimitError(
+                            "file_too_large",
+                            "O arquivo excede o limite permitido para esta preparação.",
+                        )
+                    if existing_bytes + size > self._max_session_bytes:
+                        raise PreparationUploadLimitError(
+                            "session_too_large",
+                            "A preparação excede o limite total de armazenamento.",
+                        )
+                    digest.update(chunk)
+                    destination.write(chunk)
+
+            file_format = detectar_formato(str(path))
+            if file_format == "desconhecido" or self._is_ooxml(path, file_format):
+                raise PreparationUnsupportedFormat(
+                    "Formato não suportado. Converta o documento para PDF "
+                    "ou envie um container ZIP/RAR/7z com PDFs."
+                )
+
+            extraction = extrair_de_arquivo(str(path))
+            text = str(extraction.get("texto") or "").strip()
+            context, coverage, warning = self._document_binding(
+                extraction,
+                self._safe_name(filename),
+            )
+            if not text:
+                source = PreparationSource(
+                    source_id=source_id,
+                    name=self._safe_name(filename),
+                    sha256=digest.hexdigest(),
+                    type=file_format,
+                    state="failed",
+                    size_bytes=size,
+                    path=path,
+                    extraction=extraction,
+                    coverage=coverage,
+                    warning=warning,
+                    error="Nenhum texto útil pôde ser extraído desta fonte.",
+                )
+            else:
+                source = PreparationSource(
+                    source_id=source_id,
+                    name=self._safe_name(filename),
+                    sha256=digest.hexdigest(),
+                    type=file_format,
+                    state="ready",
+                    size_bytes=size,
+                    path=path,
+                    extraction=extraction,
+                    context=context,
+                    coverage=coverage,
+                    warning=warning,
+                )
+            preparation.sources.append(source)
+            preparation.version += 1
+            preparation.updated_at = datetime.now(timezone.utc)
+            return source
+        except Exception:
+            if path.exists() and not any(source.path == path for source in preparation.sources):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            raise
+
+    def add_files(
+        self,
+        preparation: EntryPreparation,
+        *,
+        files: list[tuple[str | None, Any]],
+    ) -> list[PreparationSource]:
+        source_count = len(preparation.sources)
+        version = preparation.version
+        updated_at = preparation.updated_at
+        try:
+            return [
+                self.add_file(
+                    preparation,
+                    filename=filename,
+                    fileobj=fileobj,
+                )
+                for filename, fileobj in files
+            ]
+        except Exception:
+            added_sources = preparation.sources[source_count:]
+            for source in added_sources:
+                try:
+                    os.unlink(source.path)
+                except OSError:
+                    pass
+            del preparation.sources[source_count:]
+            preparation.version = version
+            preparation.updated_at = updated_at
+            raise
+
+    def close(self) -> None:
+        self._sessions.clear()
+        self._expired_ids.clear()
+        shutil.rmtree(self._root, ignore_errors=True)
+
+
+entry_preparation_store = EntryPreparationStore()
+
+
+__all__ = [
+    "EntryPreparation",
+    "EntryPreparationStore",
+    "MAX_FILE_BYTES",
+    "MAX_SESSION_BYTES",
+    "MAX_SESSION_FILES",
+    "PREPARATION_IDLE_TTL_SECONDS",
+    "PreparationAccessDenied",
+    "PreparationExpired",
+    "PreparationMode",
+    "PreparationNotFound",
+    "PreparationSource",
+    "PreparationUnsupportedFormat",
+    "PreparationUploadLimitError",
+    "entry_preparation_store",
+]

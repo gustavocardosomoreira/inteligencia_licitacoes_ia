@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+from math import isfinite
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+
+class EntryProposalValidationError(ValueError):
+    def __init__(self, message: str, *, field_errors: list[dict[str, Any]] | None = None) -> None:
+        super().__init__(message)
+        self.field_errors = field_errors or []
+
+
+class OfficialBasis(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sistema: str
+    codigo: str
+    source_ref: str
+
+    @field_validator("sistema", "codigo", "source_ref")
+    @classmethod
+    def non_empty(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("campo obrigatório")
+        return normalized
+
+
+class EntryProposalItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_key: str
+    numero: int = Field(gt=0)
+    descricao: str
+    unidade: str | None = None
+    quantidade: float | None = None
+    especificacao: str | None = None
+    source_refs: list[str] = Field(default_factory=list)
+    base_oficial: OfficialBasis | None = None
+    incluir_na_pesquisa: bool = True
+    confirmacao_excepcional: bool = False
+
+    @field_validator("item_key", "descricao")
+    @classmethod
+    def required_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("campo obrigatório")
+        return normalized
+
+    @field_validator("unidade", "especificacao")
+    @classmethod
+    def optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        return normalized or None
+
+    @field_validator("quantidade")
+    @classmethod
+    def valid_quantity(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if not isfinite(value) or value <= 0:
+            raise ValueError("quantidade deve ser finita e maior que zero")
+        return value
+
+    @field_validator("source_refs")
+    @classmethod
+    def unique_source_refs(cls, value: list[str]) -> list[str]:
+        normalized = [item.strip() for item in value if item.strip()]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("source_refs não podem se repetir")
+        return normalized
+
+class EntryProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1]
+    modo_operacao: Literal["pesquisa_precos", "benchmarking"]
+    titulo_workspace: str
+    objeto: str
+    fontes: list[str] = Field(default_factory=list)
+    itens: list[EntryProposalItem] = Field(default_factory=list)
+    intencao_inicial: str | None = None
+    termos_busca: list[str]
+    lacunas: list[str] = Field(default_factory=list)
+
+    @field_validator("titulo_workspace", "objeto")
+    @classmethod
+    def required_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("campo obrigatório")
+        return normalized
+
+    @field_validator("intencao_inicial")
+    @classmethod
+    def optional_intent(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        return normalized or None
+
+    @field_validator("fontes")
+    @classmethod
+    def unique_sources(cls, value: list[str]) -> list[str]:
+        normalized = [item.strip() for item in value if item.strip()]
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("fontes não podem se repetir")
+        return normalized
+
+    @field_validator("termos_busca")
+    @classmethod
+    def valid_search_terms(cls, value: list[str]) -> list[str]:
+        normalized = [item.strip() for item in value if item.strip()]
+        if not 1 <= len(normalized) <= 4:
+            raise ValueError("termos_busca deve conter entre 1 e 4 termos")
+        folded = [item.casefold() for item in normalized]
+        if len(set(folded)) != len(folded):
+            raise ValueError("termos_busca deve conter termos distintos")
+        return normalized
+
+    @field_validator("lacunas")
+    @classmethod
+    def normalized_gaps(cls, value: list[str]) -> list[str]:
+        result: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            normalized = item.strip()
+            if not normalized or normalized in seen:
+                continue
+            seen.add(normalized)
+            result.append(normalized)
+        return result
+
+
+def _validation_error(exc: ValidationError) -> EntryProposalValidationError:
+    field_errors = [
+        {
+            "field": ".".join(str(part) for part in error["loc"]),
+            "message": error["msg"],
+        }
+        for error in exc.errors()
+    ]
+    return EntryProposalValidationError(
+        "A proposta publicada não atende ao schema da preparação.",
+        field_errors=field_errors,
+    )
+
+
+def validate_entry_proposal(preparation: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        proposal = EntryProposal.model_validate(payload)
+    except ValidationError as exc:
+        raise _validation_error(exc) from exc
+
+    if proposal.modo_operacao != preparation.mode:
+        raise EntryProposalValidationError(
+            "modo_operacao da proposta não corresponde à preparação.",
+            field_errors=[
+                {
+                    "field": "modo_operacao",
+                    "message": "modo incompatível com a preparação",
+                }
+            ],
+        )
+
+    known_sources = {source.source_id: source for source in preparation.sources}
+    referenced = set(proposal.fontes)
+    for item in proposal.itens:
+        referenced.update(item.source_refs)
+        if item.base_oficial is not None:
+            referenced.add(item.base_oficial.source_ref)
+    foreign = sorted(referenced - set(known_sources))
+    if foreign:
+        raise EntryProposalValidationError(
+            "A proposta referencia fonte fora desta preparação.",
+            field_errors=[
+                {
+                    "field": "fontes",
+                    "message": f"source_ref desconhecido: {source_id}",
+                }
+                for source_id in foreign
+            ],
+        )
+
+    if proposal.modo_operacao == "benchmarking" and proposal.itens:
+        raise EntryProposalValidationError(
+            "Benchmarking não publica itens de Pesquisa de Preços nesta etapa.",
+            field_errors=[
+                {
+                    "field": "itens",
+                    "message": "use objeto e intencao_inicial opcional em Benchmarking",
+                }
+            ],
+        )
+
+    item_errors: list[dict[str, Any]] = []
+    if proposal.modo_operacao == "pesquisa_precos":
+        for index, item in enumerate(proposal.itens):
+            if item.incluir_na_pesquisa and not (item.unidade or "").strip():
+                item_errors.append(
+                    {
+                        "field": f"itens.{index}.unidade",
+                        "message": "item incluído em Preços exige unidade",
+                    }
+                )
+            if item.confirmacao_excepcional:
+                item_errors.append(
+                    {
+                        "field": f"itens.{index}.confirmacao_excepcional",
+                        "message": (
+                            "o agente preparatório não pode confirmar exceção "
+                            "em nome do usuário"
+                        ),
+                    }
+                )
+            if (
+                item.base_oficial is not None
+                and item.incluir_na_pesquisa
+                and not item.confirmacao_excepcional
+            ):
+                item_errors.append(
+                    {
+                        "field": f"itens.{index}.base_oficial",
+                        "message": (
+                            "item com base oficial não pode ser incluído "
+                            "automaticamente"
+                        ),
+                    }
+                )
+    if item_errors:
+        raise EntryProposalValidationError(
+            "A proposta publicada viola regras dos itens de Pesquisa de Preços.",
+            field_errors=item_errors,
+        )
+
+    gaps = list(proposal.lacunas)
+    for source in preparation.sources:
+        if source.warning:
+            warning = f"Fonte {source.name}: {source.warning}"
+            if warning not in gaps:
+                gaps.append(warning)
+        if source.state == "failed" and source.error:
+            failure = f"Fonte {source.name}: {source.error}"
+            if failure not in gaps:
+                gaps.append(failure)
+    proposal.lacunas = gaps
+    return proposal.model_dump(mode="json")

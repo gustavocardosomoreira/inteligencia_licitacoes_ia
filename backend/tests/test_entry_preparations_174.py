@@ -1,0 +1,833 @@
+from io import BytesIO
+import json
+from types import SimpleNamespace
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+from google.antigravity import types as agy_types
+from reportlab.pdfgen import canvas
+
+from app.api.entry_preparation_endpoints import (
+    EntryPreparationTurnRequest,
+    get_entry_preparation_agent,
+    get_entry_preparation_store,
+    run_entry_preparation_turn,
+)
+from app.entry_preparation import EntryPreparationStore
+from app.entry_preparation.agent import AgyEntryPreparationAgent
+from main import app
+
+
+@pytest.fixture
+def client(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+
+
+def _create(client, mode="pesquisa_precos", text="Aquisição de água mineral."):
+    response = client.post(
+        "/api/entry-preparations",
+        json={"modo_operacao": mode, "texto": text},
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+def _pdf_bytes(*lines):
+    output = BytesIO()
+    pdf = canvas.Canvas(output)
+    for line in lines:
+        pdf.drawString(72, 760, line)
+        pdf.showPage()
+    pdf.save()
+    return output.getvalue()
+
+
+def _sse_events(response):
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = []
+    event_name = None
+    for line in response.text.splitlines():
+        if line.startswith("event: "):
+            event_name = line.removeprefix("event: ")
+        elif line.startswith("data: "):
+            events.append((event_name, json.loads(line.removeprefix("data: "))))
+    return events
+
+
+class _PublishingAgent:
+    def __init__(self, proposal):
+        self.proposal = proposal
+        self.calls = []
+
+    async def run_initial(self, preparation, publish_proposal, *, message=""):
+        self.calls.append(
+            {
+                "preparation_id": preparation.preparation_id,
+                "mode": preparation.mode,
+                "message": message,
+            }
+        )
+        publication = publish_proposal(self.proposal)
+        assert publication["status"] == "ok"
+        return "a" * 32
+
+
+class _RepairingAgent:
+    def __init__(self, valid_proposal):
+        self.valid_proposal = valid_proposal
+        self.errors = []
+
+    async def run_initial(self, preparation, publish_proposal, *, message=""):
+        missing_unit = _price_proposal()
+        missing_unit["itens"][0]["unidade"] = None
+        self.errors.append(publish_proposal(missing_unit))
+
+        foreign_source = _price_proposal(source_ids=("foreign-source",))
+        self.errors.append(publish_proposal(foreign_source))
+
+        assert publish_proposal(self.valid_proposal)["status"] == "ok"
+        return "r" * 32
+
+
+class _NoPublicationAgent:
+    async def run_initial(self, preparation, publish_proposal, *, message=""):
+        return "n" * 32
+
+
+class _InvalidOnlyAgent:
+    def __init__(self, proposal):
+        self.proposal = proposal
+        self.publication = None
+
+    async def run_initial(self, preparation, publish_proposal, *, message=""):
+        self.publication = publish_proposal(self.proposal)
+        return "i" * 32
+
+
+class _ExplodingAgent:
+    async def run_initial(self, preparation, publish_proposal, *, message=""):
+        raise RuntimeError("provider secret should not leak")
+
+
+def _price_proposal(*, source_ids=()):
+    return {
+        "schema_version": 1,
+        "modo_operacao": "pesquisa_precos",
+        "titulo_workspace": "Água mineral",
+        "objeto": "Aquisição de água mineral em galões de 20 litros.",
+        "fontes": list(source_ids),
+        "itens": [
+            {
+                "item_key": "agua-20l",
+                "numero": 1,
+                "descricao": "Água mineral em galão de 20 litros",
+                "unidade": "galão de 20 litros",
+                "quantidade": None,
+                "especificacao": None,
+                "source_refs": list(source_ids),
+                "base_oficial": None,
+                "incluir_na_pesquisa": True,
+                "confirmacao_excepcional": False,
+            }
+        ],
+        "intencao_inicial": None,
+        "termos_busca": ["água mineral galão 20 litros"],
+        "lacunas": ["Quantidade não informada."],
+    }
+
+
+def _benchmark_proposal():
+    return {
+        "schema_version": 1,
+        "modo_operacao": "benchmarking",
+        "titulo_workspace": "Gestão de frota",
+        "objeto": "Modelos de gestão de frota administrativa.",
+        "fontes": [],
+        "itens": [],
+        "intencao_inicial": None,
+        "termos_busca": ["gestão de frota administrativa"],
+        "lacunas": [],
+    }
+
+
+def test_create_entry_preparation_exposes_authenticated_transient_snapshot(client):
+
+    created = client.post(
+        "/api/entry-preparations",
+        json={
+            "modo_operacao": "pesquisa_precos",
+            "texto": "Aquisição de água mineral para as unidades administrativas.",
+        },
+    )
+
+    assert created.status_code == 201
+    body = created.json()
+    assert body["schema_version"] == 1
+    assert body["modo_operacao"] == "pesquisa_precos"
+    assert body["version"] == 1
+    assert body["state"] == "ready"
+    assert body["sources"] == []
+    assert body["proposal"] is None
+    assert body["preparation_id"]
+    assert body["token"]
+    assert "workspace_id" not in body
+
+    snapshot = client.get(
+        f"/api/entry-preparations/{body['preparation_id']}",
+        headers={"X-Preparation-Token": body["token"]},
+    )
+    assert snapshot.status_code == 200
+    snapshot_body = snapshot.json()
+    assert snapshot_body["preparation_id"] == body["preparation_id"]
+    assert snapshot_body["texto"] == (
+        "Aquisição de água mineral para as unidades administrativas."
+    )
+    assert "token" not in snapshot_body
+    assert "workspace_id" not in snapshot_body
+
+
+def test_upload_pdf_uses_existing_extraction_and_exposes_coverage(client):
+    created = _create(client)
+    pdf = _pdf_bytes(
+        "TERMO DE REFERENCIA - agua mineral 20 litros para abastecimento continuo das unidades administrativas",
+        "Unidade de fornecimento: galao de 20 litros, conforme especificacoes e requisitos descritos no planejamento",
+    )
+
+    uploaded = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("../termo.pdf", pdf, "application/pdf")},
+    )
+
+    assert uploaded.status_code == 201
+    source = uploaded.json()["sources"][0]
+    assert source["name"] == "termo.pdf"
+    assert source["type"] == "pdf"
+    assert source["state"] == "ready"
+    assert source["size_bytes"] == len(pdf)
+    assert len(source["sha256"]) == 64
+    assert source["coverage"]["paginas_total"] == 2
+    assert source["coverage"]["paginas_processadas"] == 2
+    assert source["coverage"]["limite_paginas"] == 100
+    assert source["coverage"]["completa"] is True
+    assert "path" not in source
+    assert "text" not in source
+
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    assert snapshot["version"] == 2
+    assert snapshot["sources"][0]["source_id"] == source["source_id"]
+
+
+def test_token_is_scoped_to_one_preparation(client):
+    first = _create(client)
+    second = _create(client, text="Outra necessidade.")
+
+    wrong_token = client.get(
+        f"/api/entry-preparations/{first['preparation_id']}",
+        headers={"X-Preparation-Token": second["token"]},
+    )
+
+    assert wrong_token.status_code == 403
+    assert wrong_token.json()["detail"]["code"] == "preparation_access_denied"
+
+
+def test_expired_preparation_returns_410_via_public_api(tmp_path):
+    store = EntryPreparationStore(
+        root_dir=tmp_path / "expired-preparation",
+        idle_ttl_seconds=0,
+    )
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    try:
+        with TestClient(app) as local_client:
+            created = _create(local_client)
+            expired = local_client.get(
+                f"/api/entry-preparations/{created['preparation_id']}",
+                headers={"X-Preparation-Token": created["token"]},
+            )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+
+    assert expired.status_code == 410
+    assert expired.json()["detail"] == {
+        "code": "preparation_expired",
+        "message": "A preparação expirou; reenvie a entrada para continuar.",
+        "retryable": False,
+    }
+
+
+def test_process_loss_returns_410_for_a_well_formed_preparation_id(tmp_path):
+    first_store = EntryPreparationStore(root_dir=tmp_path / "before-restart")
+    app.dependency_overrides[get_entry_preparation_store] = lambda: first_store
+    try:
+        with TestClient(app) as local_client:
+            created = _create(local_client)
+
+            restarted_store = EntryPreparationStore(root_dir=tmp_path / "after-restart")
+            app.dependency_overrides[get_entry_preparation_store] = lambda: restarted_store
+            expired = local_client.get(
+                f"/api/entry-preparations/{created['preparation_id']}",
+                headers={"X-Preparation-Token": created["token"]},
+            )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+
+    assert expired.status_code == 410
+    assert expired.json()["detail"]["code"] == "preparation_expired"
+
+
+def test_store_close_removes_transient_session_directories(tmp_path):
+    root = tmp_path / "store-close"
+    store = EntryPreparationStore(root_dir=root)
+    preparation, _token = store.create(
+        mode="pesquisa_precos",
+        text="Aquisição de água mineral.",
+    )
+    assert preparation.root_dir.exists()
+
+    store.close()
+
+    assert not preparation.root_dir.exists()
+    assert not root.exists()
+
+
+def test_upload_rejects_unsupported_content_and_sanitizes_traversal_name(client):
+    created = _create(client)
+
+    unsupported = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("nota.txt", b"texto simples", "text/plain")},
+    )
+    assert unsupported.status_code == 415
+    assert unsupported.json()["detail"]["code"] == "unsupported_format"
+
+    pdf = _pdf_bytes("conteudo valido")
+    uploaded = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("../../fora/termo.pdf", pdf, "application/pdf")},
+    )
+    assert uploaded.status_code == 201
+    assert uploaded.json()["sources"][0]["name"] == "termo.pdf"
+    assert "path" not in uploaded.json()["sources"][0]
+
+
+def test_multipart_upload_rolls_back_prior_files_when_later_file_is_rejected(client):
+    created = _create(client)
+    response = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files=[
+            ("files", ("valido.pdf", _pdf_bytes("conteudo valido"), "application/pdf")),
+            ("files", ("invalido.txt", b"texto simples", "text/plain")),
+        ],
+    )
+
+    assert response.status_code == 415
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    assert snapshot["sources"] == []
+    assert snapshot["version"] == created["version"]
+
+
+def test_upload_rejects_ooxml_zip_instead_of_treating_it_as_document_container(client):
+    created = _create(client)
+    payload = BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types />")
+        archive.writestr("word/document.xml", "<document>não é PDF</document>")
+
+    response = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={
+            "files": (
+                "documento.docx",
+                payload.getvalue(),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+
+    assert response.status_code == 415
+    assert response.json()["detail"]["code"] == "unsupported_format"
+
+
+def test_upload_accepts_zip_container_with_real_pdf(client):
+    created = _create(client)
+    payload = BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("pasta/referencia.pdf", _pdf_bytes("conteudo do container"))
+
+    response = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("referencias.zip", payload.getvalue(), "application/zip")},
+    )
+
+    assert response.status_code == 201
+    source = response.json()["sources"][0]
+    assert source["type"] == "zip"
+    assert source["state"] == "ready"
+    assert source["coverage"]
+
+
+def test_long_pdf_keeps_current_100_page_limit_and_truthful_partial_warning(client):
+    created = _create(client)
+    pdf = _pdf_bytes(*(f"pagina {number}" for number in range(1, 102)))
+
+    response = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("longo.pdf", pdf, "application/pdf")},
+    )
+
+    assert response.status_code == 201
+    source = response.json()["sources"][0]
+    assert source["state"] == "ready"
+    assert source["coverage"]["limite_paginas"] == 100
+    assert source["coverage"]["completa"] is False
+    assert source["warning"]
+
+    proposal = _price_proposal(source_ids=(source["source_id"],))
+    agent = _PublishingAgent(proposal)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": response.json()["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+    published = _sse_events(turn)[1][1]["proposal"]
+    assert any("Fonte longo.pdf:" in gap for gap in published["lacunas"])
+
+
+def test_full_context_keeps_current_100k_character_budget_and_warns(client):
+    created = _create(client)
+    pdf = _pdf_bytes(*(("x" * 7_000) for _ in range(20)))
+
+    response = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("extenso.pdf", pdf, "application/pdf")},
+    )
+
+    assert response.status_code == 201
+    source = response.json()["sources"][0]
+    coverage = source["coverage"]
+    assert source["state"] == "ready"
+    assert coverage["limite_caracteres"] == 100_000
+    assert coverage["caracteres_contexto"] <= 100_000
+    assert coverage["corte_contexto"] is True
+    assert coverage["trechos_pendentes"]
+    assert coverage["completa"] is False
+    assert source["warning"]
+
+
+def test_blank_pdf_is_failed_not_ready(client):
+    created = _create(client)
+    blank = _pdf_bytes("")
+
+    response = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("vazio.pdf", blank, "application/pdf")},
+    )
+
+    assert response.status_code == 201
+    source = response.json()["sources"][0]
+    assert source["state"] == "failed"
+    assert source["error"]
+
+
+def test_corrupt_zip_is_failed_not_ready(client):
+    created = _create(client)
+    corrupt_zip = b"PK\x03\x04this-is-not-a-valid-zip"
+
+    response = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("corrompido.zip", corrupt_zip, "application/zip")},
+    )
+
+    assert response.status_code == 201
+    source = response.json()["sources"][0]
+    assert source["state"] == "failed"
+    assert source["error"]
+
+
+def test_upload_enforces_file_session_and_file_count_limits_via_public_api(tmp_path):
+    pdf = _pdf_bytes("limites")
+
+    cases = [
+        (
+            EntryPreparationStore(
+                root_dir=tmp_path / "file-limit",
+                max_file_bytes=len(pdf) - 1,
+            ),
+            "file_too_large",
+            1,
+        ),
+        (
+            EntryPreparationStore(
+                root_dir=tmp_path / "session-limit",
+                max_session_bytes=len(pdf) + 8,
+            ),
+            "session_too_large",
+            2,
+        ),
+        (
+            EntryPreparationStore(
+                root_dir=tmp_path / "count-limit",
+                max_session_files=1,
+            ),
+            "too_many_files",
+            2,
+        ),
+    ]
+
+    for store, expected_code, attempt in cases:
+        def override_store():
+            return store
+
+        app.dependency_overrides[get_entry_preparation_store] = override_store
+        try:
+            with TestClient(app) as local_client:
+                created = _create(local_client)
+                first = local_client.post(
+                    f"/api/entry-preparations/{created['preparation_id']}/files",
+                    headers={"X-Preparation-Token": created["token"]},
+                    files={"files": ("um.pdf", pdf, "application/pdf")},
+                )
+                response = first
+                if attempt == 2:
+                    assert first.status_code == 201
+                    response = local_client.post(
+                        f"/api/entry-preparations/{created['preparation_id']}/files",
+                        headers={"X-Preparation-Token": created["token"]},
+                        files={"files": ("dois.pdf", pdf, "application/pdf")},
+                    )
+        finally:
+            app.dependency_overrides.pop(get_entry_preparation_store, None)
+
+        assert response.status_code == 413
+        assert response.json()["detail"]["code"] == expected_code
+
+
+def test_initial_price_turn_publishes_validated_current_proposal_over_sse(client):
+    created = _create(client)
+    agent = _PublishingAgent(_price_proposal())
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        response = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"], "mensagem": "Interprete a necessidade."},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert response.status_code == 200
+    events = _sse_events(response)
+    assert [name for name, _ in events] == ["status", "proposal", "terminal"]
+    proposal = events[1][1]["proposal"]
+    assert proposal["modo_operacao"] == "pesquisa_precos"
+    assert proposal["itens"][0]["unidade"] == "galão de 20 litros"
+    assert proposal["itens"][0]["quantidade"] is None
+    assert "total" not in proposal["itens"][0]
+    assert proposal["version"] == 2
+
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    assert snapshot["version"] == 2
+    assert snapshot["proposal"]["objeto"] == proposal["objeto"]
+    assert "workspace_id" not in snapshot
+    assert agent.calls == [
+        {
+            "preparation_id": created["preparation_id"],
+            "mode": "pesquisa_precos",
+            "message": "Interprete a necessidade.",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_turn_claims_preparation_before_stream_body_starts(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "turn-claim")
+    preparation, token = store.create(
+        mode="pesquisa_precos",
+        text="Aquisição de água mineral.",
+    )
+    response = await run_entry_preparation_turn(
+        preparation.preparation_id,
+        EntryPreparationTurnRequest(expected_version=preparation.version),
+        preparation_token=token,
+        store=store,
+        agent=_PublishingAgent(_price_proposal()),
+    )
+
+    assert preparation.state == "running"
+    async for _chunk in response.body_iterator:
+        pass
+    assert preparation.state == "ready"
+
+
+def test_initial_benchmark_turn_accepts_object_with_nullable_question(client):
+    created = _create(client, mode="benchmarking", text="Comparar modelos de gestão de frota.")
+    agent = _PublishingAgent(_benchmark_proposal())
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        response = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert response.status_code == 200
+    proposal = _sse_events(response)[1][1]["proposal"]
+    assert proposal["modo_operacao"] == "benchmarking"
+    assert proposal["objeto"] == "Modelos de gestão de frota administrativa."
+    assert proposal["intencao_inicial"] is None
+    assert proposal["itens"] == []
+
+
+def test_invalid_proposal_can_be_repaired_and_foreign_sources_are_rejected(client):
+    created = _create(client)
+    agent = _RepairingAgent(_price_proposal())
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        response = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert response.status_code == 200
+    assert [error["status"] for error in agent.errors] == ["erro", "erro"]
+    assert agent.errors[0]["code"] == "invalid_proposal"
+    assert any("unidade" in item["field"] for item in agent.errors[0]["field_errors"])
+    assert agent.errors[1]["code"] == "invalid_proposal"
+    assert "foreign-source" in agent.errors[1]["field_errors"][0]["message"]
+    assert _sse_events(response)[-1][1]["status"] == "completed"
+
+
+def test_prose_only_turn_does_not_replace_current_proposal(client):
+    created = _create(client)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: _NoPublicationAgent()
+    try:
+        response = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    events = _sse_events(response)
+    assert [name for name, _ in events] == ["status", "error", "terminal"]
+    assert events[-1][1]["status"] == "failed"
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    assert snapshot["proposal"] is None
+    assert snapshot["version"] == 1
+
+
+def test_initial_agent_cannot_self_authorize_official_basis_exception(client):
+    created = _create(client)
+    uploaded = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("fonte.pdf", _pdf_bytes("CATMAT 123"), "application/pdf")},
+    ).json()
+    source_id = uploaded["sources"][0]["source_id"]
+    proposal = _price_proposal(source_ids=(source_id,))
+    proposal["itens"][0]["base_oficial"] = {
+        "sistema": "CATMAT",
+        "codigo": "123",
+        "source_ref": source_id,
+    }
+    proposal["itens"][0]["incluir_na_pesquisa"] = True
+    proposal["itens"][0]["confirmacao_excepcional"] = True
+    agent = _InvalidOnlyAgent(proposal)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        response = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": uploaded["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert agent.publication["status"] == "erro"
+    assert any(
+        item["field"] == "itens.0.confirmacao_excepcional"
+        for item in agent.publication["field_errors"]
+    )
+    assert _sse_events(response)[-1][1]["status"] == "failed"
+
+
+def test_unexpected_agent_failure_is_sanitized_and_releases_session(client):
+    created = _create(client)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: _ExplodingAgent()
+    try:
+        response = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    events = _sse_events(response)
+    assert [name for name, _ in events] == ["status", "error", "terminal"]
+    assert "secret" not in json.dumps(events, ensure_ascii=False)
+    snapshot = client.get(
+        f"/api/entry-preparations/{created['preparation_id']}",
+        headers={"X-Preparation-Token": created["token"]},
+    ).json()
+    assert snapshot["state"] == "ready"
+    assert snapshot["proposal"] is None
+
+
+class _EmptyChunks:
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raise StopAsyncIteration
+
+
+class _RecordingBridge:
+    model = "entry-test-model"
+    harness_base_url = "http://127.0.0.1:9"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return None
+
+
+class _RecordingAgyAgent:
+    configs = []
+    tool_results = []
+
+    def __init__(self, config):
+        self.config = config
+        self.configs.append(config)
+        self.conversation_id = "c" * 32
+        self.conversation = SimpleNamespace(receive_steps=None)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return None
+
+    async def chat(self, _prompt):
+        tools = {tool.__name__: tool for tool in self.config.tools}
+        self.tool_results.append(tools["listar_fontes"]())
+        self.tool_results.append(tools["ler_fonte"]("missing-source"))
+        self.tool_results.append(tools["publicar_proposta"](_price_proposal()))
+        return SimpleNamespace(chunks=_EmptyChunks())
+
+
+class _RepairingRecordingAgyAgent(_RecordingAgyAgent):
+    publication_results = []
+
+    async def chat(self, _prompt):
+        tools = {tool.__name__: tool for tool in self.config.tools}
+        invalid = _price_proposal()
+        invalid["itens"][0]["unidade"] = None
+        self.publication_results.append(tools["publicar_proposta"](invalid))
+        self.publication_results.append(tools["publicar_proposta"](_price_proposal()))
+        return SimpleNamespace(chunks=_EmptyChunks())
+
+
+@pytest.mark.asyncio
+async def test_agy_entry_agent_is_create_only_and_separate_from_maestro(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "prep")
+    preparation, _token = store.create(
+        mode="pesquisa_precos",
+        text="Aquisição de água mineral.",
+    )
+    _RecordingAgyAgent.configs = []
+    _RecordingAgyAgent.tool_results = []
+    published = []
+
+    def publish(payload):
+        published.append(payload)
+        return {"status": "ok"}
+
+    agent = AgyEntryPreparationAgent(
+        bridge_factory=_RecordingBridge,
+        agent_factory=_RecordingAgyAgent,
+    )
+    conversation_id = await agent.run_initial(preparation, publish)
+
+    assert conversation_id == "c" * 32
+    assert published == [_price_proposal()]
+    config = _RecordingAgyAgent.configs[0]
+    assert config.session_continuation_mode is agy_types.SessionContinuationMode.CREATE_ONLY
+    assert {tool.__name__ for tool in config.tools} == {
+        "listar_fontes",
+        "ler_fonte",
+        "publicar_proposta",
+    }
+    assert config.subagents == []
+    assert config.skills_paths == []
+    assert config.capabilities.enable_subagents is False
+    assert config.capabilities.enabled_tools == []
+    instructions = str(config._get_system_instructions())
+    assert "quantidade=1" in instructions
+    assert "Workspace" in instructions
+    assert _RecordingAgyAgent.tool_results[1]["code"] == "source_not_found"
+
+
+def test_agy_fake_runtime_can_repair_rejected_publication_without_provider(client):
+    created = _create(client)
+    _RepairingRecordingAgyAgent.configs = []
+    _RepairingRecordingAgyAgent.publication_results = []
+    agent = AgyEntryPreparationAgent(
+        bridge_factory=_RecordingBridge,
+        agent_factory=_RepairingRecordingAgyAgent,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        response = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    events = _sse_events(response)
+    assert events[-1][1]["status"] == "completed"
+    first, second = _RepairingRecordingAgyAgent.publication_results
+    assert first["status"] == "erro"
+    assert first["code"] == "invalid_proposal"
+    assert any("unidade" in item["field"] for item in first["field_errors"])
+    assert second == {"status": "ok"}

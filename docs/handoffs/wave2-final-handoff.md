@@ -1,8 +1,49 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-09-15
+`updated`: 2026-10-12
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
+
+## #174 — Home intake backend, Etapa 1
+
+Em 2026-10-12, a Etapa 1 da #174 foi implementada no branch
+`codex/issue-174-home-intake`, a partir de `bb0f8c2510c31b453c8b0bbcaf4c839021861766`.
+O recorte concluído é somente preparação/interpretação transitória antes do Workspace:
+
+- sessão process-local com ID aleatório, token em `X-Preparation-Token`, expiração e
+  limpeza de temporários no shutdown;
+- upload multipart limitado a 25 MiB por arquivo, 100 MiB por sessão e 20 arquivos,
+  com caminho interno gerado, nome externo sanitizado, detecção por conteúdo e rejeição
+  explícita de formatos não suportados/OOXML;
+- reuso de `pdf_extraction` e das funções atuais de seleção/cobertura de `full_context`,
+  preservando o limite de 100 páginas e 100 mil caracteres e expondo aviso real quando
+  a cobertura é parcial;
+- agente AGY preparatório separado do Maestro, em `CREATE_ONLY`, sem subagentes,
+  persona/skills/tools de Workspace, PNCP ou Research Referential; as únicas tools são
+  listar fontes, ler fonte e publicar proposta;
+- proposta Pydantic `schema_version=1` para Pesquisa de Preços e Benchmarking, com
+  quantidade nullable, unidade obrigatória para item incluído em Preços, ausência de
+  itens em Benchmarking, referências de fonte validadas e reparo no mesmo turno após
+  rejeição estruturada de `publicar_proposta`;
+- nenhum Workspace, candidato sintético, chamada PNCP, rev-1, confirmação ou estado de
+  discovery é criado nesta etapa. RESUME, edição/retry/remoção, confirmação e descoberta
+  permanecem para as Etapas 2 e 3.
+
+Validação local verificada: os 24 testes focais de
+`backend/tests/test_entry_preparations_174.py` passaram em três partições
+(`10 + 5 + 9`); 4 regressões de fronteira/continuação AGY passaram;
+`python -m compileall` passou; `git diff --check` passou. O ambiente local não possui
+`pytest-xdist`, por isso a suíte focal foi particionada sem instalar dependência nova.
+
+Limitação deliberadamente mantida conforme a spec: o binding pré-Workspace consegue
+reusar o extrator e a seleção/cobertura de `ler_documento`, mas o verificador estrutural
+de legibilidade desse tool está hoje fechado dentro do fluxo vinculado a
+Workspace/candidato. Reutilizá-lo exigiria criar identidade sintética ou refatorar o
+leitor compartilhado. A Etapa 1 não faz isso: ausência de texto extraído vira fonte
+`failed`, enquanto casos de texto curto seguem a capacidade atual do extrator e sua
+cobertura. Containers também conservam a cobertura que o extrator atual consegue
+reportar, inclusive totais desconhecidos. Melhorar esses limites pertence à trilha
+documental, sem ampliar a #174.
 
 ## Resume here
 
