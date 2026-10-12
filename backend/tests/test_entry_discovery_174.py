@@ -375,11 +375,7 @@ def test_initial_discovery_counts_raw_hits_before_parse_and_stops_at_budget():
 
         def fetch_page(self, *, source, term, page, page_size, only_current):
             self.calls.append((source, term, page, page_size, only_current))
-            records = (
-                [_candidate(f"raw-{page}", kind="edital")]
-                if page in {1, 3}
-                else []
-            )
+            records = [_candidate(f"raw-{page}", kind="edital")]
             return SimpleNamespace(records=records, raw_count=50)
 
     gateway = _RawBudgetGateway()
@@ -394,7 +390,7 @@ def test_initial_discovery_counts_raw_hits_before_parse_and_stops_at_budget():
         ).one()
         assert receipt.discovery_status == "complete"
         assert receipt.discovery_consumed_editais == 200
-        assert db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).count() == 2
+        assert db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).count() == 4
     engine.dispose()
 
 
@@ -439,3 +435,64 @@ def test_procurement_initial_discovery_fetches_one_raw_page_and_preserves_raw_co
     assert len(client.calls) == 1
     assert client.calls[0]["pagina"] == 3
     assert client.calls[0]["tamanho_pagina"] == 50
+
+
+def test_initial_discovery_raw_parse_failure_is_failed_not_complete_empty():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    decisions = CandidateDecisionService()
+    core = WorkspaceCoreService(decision_service=decisions)
+
+    with sessions() as db:
+        workspace = core.create_workspace(
+            db,
+            descricao_necessidade="Água mineral",
+            criterios={"objeto": "Água mineral"},
+            tipo_busca="editais",
+            commit=False,
+        )
+        db.add(
+            EntryConfirmationReceipt(
+                preparation_id="x" * 32,
+                idempotency_key_hash="a" * 64,
+                token_hash="b" * 64,
+                command_hash="c" * 64,
+                snapshot_hash="d" * 64,
+                workspace_id=workspace.id,
+                referential_revision="rev-1",
+                source_manifest_json="[]",
+                discovery_plan_json=json.dumps(
+                    {
+                        "schema_version": 1,
+                        "termos_busca": ["água mineral"],
+                        "tipo_busca": "editais",
+                        "somente_vigentes": False,
+                        "max_hits_por_fonte": 200,
+                    }
+                ),
+                discovery_status="pending",
+            )
+        )
+        db.commit()
+        workspace_id = workspace.id
+
+    class _ParseFailureGateway:
+        def fetch_page(self, *, source, term, page, page_size, only_current):
+            return SimpleNamespace(records=[], raw_count=2)
+
+    service = InitialDiscoveryService(core, _ParseFailureGateway())
+    with sessions() as db:
+        service.drain_workspace(db, workspace_id)
+        snapshot = service.snapshot(db, workspace_id)
+
+    assert snapshot["status"] == "failed"
+    assert snapshot["error"] == "Não foi possível concluir a descoberta inicial no PNCP."
+    assert snapshot["consumed"]["editais"] == 0
+    with sessions() as db:
+        assert db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).count() == 0
+    engine.dispose()

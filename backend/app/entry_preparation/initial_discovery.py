@@ -283,6 +283,10 @@ class InitialDiscoveryService:
                     or len(batch) > raw_count
                 ):
                     raise ValueError("Gateway retornou cardinalidade inválida para a página solicitada.")
+                if raw_count > 0 and not batch:
+                    raise ValueError(
+                        "Gateway recebeu registros PNCP, mas nenhum pôde ser interpretado."
+                    )
 
                 receipt = self._receipt(db, workspace_id)
                 if receipt.discovery_lease_token != lease_token:
