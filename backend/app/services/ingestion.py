@@ -182,6 +182,32 @@ class IngestionService:
 
         return contratacoes
 
+    def buscar_pagina_contratacoes(
+        self,
+        termo_busca: str,
+        *,
+        pagina: int,
+        tamanho_pagina: int,
+        status: str = "todos",
+    ) -> tuple[List[ContratacaoPNCP], int]:
+        """Fetch exactly one raw PNCP page and preserve its pre-parse cardinality."""
+        resultados = self.pncp_client.buscar_contratacoes_por_texto(
+            query=termo_busca,
+            data_inicial=None,
+            data_final=None,
+            pagina=pagina,
+            tamanho_pagina=tamanho_pagina,
+            status=status,
+        )
+        items = resultados.get("items") or resultados.get("data", [])
+        contratacoes: List[ContratacaoPNCP] = []
+        for item in items:
+            try:
+                contratacoes.append(_parse_search_item(item))
+            except Exception as exc:
+                print(f"Erro de validação Pydantic no item da busca por texto: {exc}")
+        return contratacoes, len(items)
+
 
     def buscar_atas_rp(
         self,
@@ -220,6 +246,35 @@ class IngestionService:
                 print(f"Erro ao parsear Ata de Registro de Preço: {e}")
 
         return atas
+
+    def buscar_pagina_atas_rp(
+        self,
+        *,
+        palavra_chave: str,
+        pagina: int,
+        tamanho_pagina: int,
+        somente_vigentes: bool,
+    ) -> tuple[List[AtaRegistroPrecoPNCP], int]:
+        """Fetch exactly one raw ata page and preserve its pre-parse cardinality."""
+        resultado = self.pncp_client.search_atas_rp(
+            data_inicial=None,
+            data_final=None,
+            cnpj_orgao=None,
+            somente_vigentes=somente_vigentes,
+            palavra_chave=palavra_chave,
+            pagina=pagina,
+            tamanho_pagina=tamanho_pagina,
+            permite_adesao=None,
+            uf=None,
+        )
+        items = resultado.get("items", [])
+        atas: List[AtaRegistroPrecoPNCP] = []
+        for item in items:
+            try:
+                atas.append(_parse_ata_item(item))
+            except Exception as exc:
+                print(f"Erro ao parsear Ata de Registro de Preço: {exc}")
+        return atas, len(items)
 
 
     def buscar_metadados_com_cache(self, numero_controle_pncp: str) -> Optional[ContratacaoPNCP]:

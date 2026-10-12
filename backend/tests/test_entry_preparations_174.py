@@ -1,4 +1,5 @@
 from io import BytesIO
+from hashlib import sha256
 import json
 from types import SimpleNamespace
 import zipfile
@@ -7,15 +8,31 @@ import pytest
 from fastapi.testclient import TestClient
 from google.antigravity import types as agy_types
 from reportlab.pdfgen import canvas
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.api.entry_preparation_endpoints import (
     EntryPreparationTurnRequest,
+    get_entry_confirmation_service,
     get_entry_preparation_agent,
     get_entry_preparation_store,
+    get_initial_discovery_waker,
     run_entry_preparation_turn,
 )
-from app.entry_preparation import EntryPreparationStore
+from app.entry_preparation import EntryPreparationStore, PreparationSource
+from app.entry_preparation.confirmation import EntryConfirmationService
 from app.entry_preparation.agent import AgyEntryPreparationAgent
+from app.db.models import Base
+from app.db.session import get_db
+from app.db.workspace_models import (
+    EntryConfirmationReceipt,
+    ResearchReferentialRevision,
+    Workspace,
+)
+from app.services.candidate_decision_service import CandidateDecisionService
+from app.workspace_core.referential import ReferentialRevisionService
+from app.workspace_core.service import WorkspaceCoreService
 from main import app
 
 
@@ -113,6 +130,15 @@ class _InvalidOnlyAgent:
 class _ExplodingAgent:
     async def run_initial(self, preparation, publish_proposal, *, message=""):
         raise RuntimeError("provider secret should not leak")
+
+
+class _RecordingDiscoveryWaker:
+    def __init__(self):
+        self.workspace_ids = []
+
+    def wake(self, workspace_id):
+        self.workspace_ids.append(workspace_id)
+        return True
 
 
 def _price_proposal(*, source_ids=()):
@@ -1079,3 +1105,593 @@ def test_resume_failure_is_recoverable_keeps_current_proposal_and_does_not_fallb
     assert snapshot["proposal"]["objeto"] == first_proposal["objeto"]
     assert len(_FailingResumeAgyAgent.configs) == 2
     assert _FailingResumeAgyAgent.configs[1].session_continuation_mode is agy_types.SessionContinuationMode.RESUME
+
+
+def test_confirm_price_preparation_creates_one_workspace_and_rev1(tmp_path):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+
+    def override_db():
+        db = sessions()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    waker = _RecordingDiscoveryWaker()
+    app.dependency_overrides[get_initial_discovery_waker] = lambda: waker
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        agent = _PublishingAgent(_price_proposal())
+        app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+        turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"], "mensagem": "Prepare."},
+        )
+        proposal_event = next(
+            payload for event, payload in _sse_events(turn) if event == "proposal"
+        )
+
+        confirmed = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers={
+                "X-Preparation-Token": created["token"],
+                "Idempotency-Key": "confirm-price-174-00000001",
+            },
+            json={
+                "expected_version": proposal_event["version"],
+                "escopo_pesquisa": "ampla",
+            },
+        )
+
+        assert confirmed.status_code == 201
+        body = confirmed.json()
+        assert body["referential_revision"] == "rev-1"
+        assert body["modo_operacao"] == "pesquisa_precos"
+        assert body["discovery_status"] == "pending"
+        assert waker.workspace_ids == [body["workspace_id"]]
+
+        with sessions() as db:
+            workspaces = db.query(Workspace).all()
+            assert len(workspaces) == 1
+            workspace = workspaces[0]
+            assert workspace.id == body["workspace_id"]
+            assert workspace.status == "fetching"
+            assert workspace.tipo_busca == "ambos"
+            assert workspace.modo_operacao == "pesquisa_precos"
+            assert workspace.display_title == "Água mineral"
+            assert workspace.active_referential_revision == "rev-1"
+
+            criteria = json.loads(workspace.criterios_json)
+            assert criteria["objeto"] == "Aquisição de água mineral em galões de 20 litros."
+            assert criteria["entry_reference"]["itens"][0]["quantidade"] is None
+            assert "valor_total" not in criteria["entry_reference"]["itens"][0]
+            assert (
+                db.query(ResearchReferentialRevision)
+                .filter_by(workspace_id=workspace.id)
+                .count()
+                == 1
+            )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_initial_discovery_waker, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        app.dependency_overrides.pop(get_db, None)
+        store.close()
+        engine.dispose()
+
+
+def test_confirm_replay_survives_discard_and_rejects_divergent_command(tmp_path):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+
+    def override_db():
+        db = sessions()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    waker = _RecordingDiscoveryWaker()
+    app.dependency_overrides[get_initial_discovery_waker] = lambda: waker
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        app.dependency_overrides[get_entry_preparation_agent] = lambda: _PublishingAgent(
+            _price_proposal()
+        )
+        turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        version = next(
+            payload["version"]
+            for event, payload in _sse_events(turn)
+            if event == "proposal"
+        )
+        headers = {
+            "X-Preparation-Token": created["token"],
+            "Idempotency-Key": "confirm-replay-174-0000001",
+        }
+        command = {"expected_version": version, "escopo_pesquisa": "ampla"}
+
+        first = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers=headers,
+            json=command,
+        )
+        replay = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers=headers,
+            json=command,
+        )
+        second_key_replay = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers={
+                "X-Preparation-Token": created["token"],
+                "Idempotency-Key": "confirm-replay-second-key-174",
+            },
+            json=command,
+        )
+        conflict = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers=headers,
+            json={"expected_version": version, "escopo_pesquisa": "economicidade_atas"},
+        )
+
+        assert first.status_code == 201
+        assert replay.status_code == 200
+        assert replay.json() == first.json()
+        assert second_key_replay.status_code == 200
+        assert second_key_replay.json() == first.json()
+        assert conflict.status_code == 409
+        assert conflict.json()["detail"]["code"] == "idempotency_conflict"
+        assert waker.workspace_ids == [first.json()["workspace_id"]]
+
+        with sessions() as db:
+            assert db.query(Workspace).count() == 1
+            assert db.query(ResearchReferentialRevision).count() == 1
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_initial_discovery_waker, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        app.dependency_overrides.pop(get_db, None)
+        store.close()
+        engine.dispose()
+
+
+def test_confirm_benchmarking_accepts_missing_initial_intent(tmp_path):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+
+    def override_db():
+        db = sessions()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    waker = _RecordingDiscoveryWaker()
+    app.dependency_overrides[get_initial_discovery_waker] = lambda: waker
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: _PublishingAgent(
+        _benchmark_proposal()
+    )
+    client = TestClient(app)
+    try:
+        created = _create(client, mode="benchmarking", text="Compare modelos de gestão.")
+        turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        version = next(
+            payload["version"]
+            for event, payload in _sse_events(turn)
+            if event == "proposal"
+        )
+
+        confirmed = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers={
+                "X-Preparation-Token": created["token"],
+                "Idempotency-Key": "confirm-benchmark-174-00001",
+            },
+            json={"expected_version": version, "escopo_pesquisa": "ampla"},
+        )
+
+        assert confirmed.status_code == 201
+        with sessions() as db:
+            workspace = db.query(Workspace).one()
+            criteria = json.loads(workspace.criterios_json)
+            assert workspace.modo_operacao == "benchmarking"
+            assert workspace.tipo_busca == "ambos"
+            assert criteria["entry_reference"]["itens"] == []
+            assert criteria["entry_reference"]["intencao_inicial"] is None
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_initial_discovery_waker, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        app.dependency_overrides.pop(get_db, None)
+        store.close()
+        engine.dispose()
+
+
+def test_confirm_without_current_proposal_returns_422_and_creates_nothing(tmp_path):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+
+    def override_db():
+        db = sessions()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    waker = _RecordingDiscoveryWaker()
+    app.dependency_overrides[get_initial_discovery_waker] = lambda: waker
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        response = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers={
+                "X-Preparation-Token": created["token"],
+                "Idempotency-Key": "confirm-empty-174-000000001",
+            },
+            json={"expected_version": created["version"], "escopo_pesquisa": "ampla"},
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "proposal_required"
+        with sessions() as db:
+            assert db.query(Workspace).count() == 0
+            assert db.query(ResearchReferentialRevision).count() == 0
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        app.dependency_overrides.pop(get_initial_discovery_waker, None)
+        app.dependency_overrides.pop(get_db, None)
+        store.close()
+        engine.dispose()
+
+
+def test_confirm_revalidates_current_proposal_and_rejects_mutated_invalid_json(tmp_path):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+
+    def override_db():
+        db = sessions()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    app.dependency_overrides[get_initial_discovery_waker] = lambda: _RecordingDiscoveryWaker()
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: _PublishingAgent(
+        _price_proposal()
+    )
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        version = next(
+            payload["version"]
+            for event, payload in _sse_events(turn)
+            if event == "proposal"
+        )
+        preparation = store.get(created["preparation_id"], created["token"])
+        preparation.proposal["itens"][0]["unidade"] = None
+
+        confirmed = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers={
+                "X-Preparation-Token": created["token"],
+                "Idempotency-Key": "confirm-invalid-current-174-01",
+            },
+            json={"expected_version": version, "escopo_pesquisa": "ampla"},
+        )
+
+        assert confirmed.status_code == 422
+        assert confirmed.json()["detail"]["code"] == "invalid_proposal"
+        with sessions() as db:
+            assert db.query(Workspace).count() == 0
+            assert db.query(ResearchReferentialRevision).count() == 0
+            assert db.query(EntryConfirmationReceipt).count() == 0
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_initial_discovery_waker, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        app.dependency_overrides.pop(get_db, None)
+        store.close()
+        engine.dispose()
+
+
+def test_confirmation_copies_source_and_preserves_manifest_metadata(tmp_path):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    preparation, token = store.create(mode="pesquisa_precos", text="Água mineral")
+    payload = b"referencia-validada"
+    source_path = preparation.root_dir / "source.upload"
+    source_path.write_bytes(payload)
+    source = PreparationSource(
+        source_id="source-174",
+        name="referencia.pdf",
+        sha256=sha256(payload).hexdigest(),
+        type="pdf",
+        state="ready",
+        size_bytes=len(payload),
+        path=source_path,
+        coverage={"completa": False, "paginas_lidas": 2, "paginas_total": 3},
+        warning="Cobertura parcial: 2 de 3 páginas.",
+    )
+    preparation.sources.append(source)
+    preparation.proposal = _price_proposal(source_ids=(source.source_id,))
+    storage_root = tmp_path / "final-entry-references"
+    decisions = CandidateDecisionService()
+    service = EntryConfirmationService(
+        WorkspaceCoreService(decision_service=decisions),
+        ReferentialRevisionService(decisions),
+        storage_root=storage_root,
+    )
+
+    with sessions() as db:
+        result = service.confirm(
+            db,
+            preparation,
+            token=token,
+            idempotency_key="confirm-source-manifest-174-01",
+            expected_version=preparation.version,
+            search_scope="ampla",
+        )
+        receipt = db.query(EntryConfirmationReceipt).one()
+        manifest = json.loads(receipt.source_manifest_json)
+
+    assert result.created is True
+    assert len(manifest) == 1
+    entry = manifest[0]
+    assert entry["source_id"] == source.source_id
+    assert entry["name"] == source.name
+    assert entry["sha256"] == source.sha256
+    assert entry["coverage"] == source.coverage
+    assert entry["warning"] == source.warning
+    assert entry["relative_path"].startswith(f"{result.workspace_id}/")
+    assert "entry-preparations" not in entry["relative_path"]
+    copied = storage_root / entry["relative_path"]
+    assert copied.read_bytes() == payload
+    store.close()
+    engine.dispose()
+
+
+def test_confirmation_rolls_back_workspace_revision_receipt_and_copied_source_on_failure(
+    tmp_path,
+    monkeypatch,
+):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    preparation, token = store.create(mode="pesquisa_precos", text="Água mineral")
+    payload = b"fonte-para-rollback"
+    source_path = preparation.root_dir / "source.upload"
+    source_path.write_bytes(payload)
+    source = PreparationSource(
+        source_id="source-rollback-174",
+        name="rollback.pdf",
+        sha256=sha256(payload).hexdigest(),
+        type="pdf",
+        state="ready",
+        size_bytes=len(payload),
+        path=source_path,
+        coverage={"completa": True},
+    )
+    preparation.sources.append(source)
+    preparation.proposal = _price_proposal(source_ids=(source.source_id,))
+    storage_root = tmp_path / "final-entry-references"
+    decisions = CandidateDecisionService()
+    referentials = ReferentialRevisionService(decisions)
+    service = EntryConfirmationService(
+        WorkspaceCoreService(decision_service=decisions),
+        referentials,
+        storage_root=storage_root,
+    )
+
+    def explode_after_workspace_flush(*args, **kwargs):
+        raise RuntimeError("forced referential failure")
+
+    monkeypatch.setattr(referentials, "confirm_initial", explode_after_workspace_flush)
+    with sessions() as db:
+        with pytest.raises(RuntimeError, match="forced referential failure"):
+            service.confirm(
+                db,
+                preparation,
+                token=token,
+                idempotency_key="confirm-rollback-174-000001",
+                expected_version=preparation.version,
+                search_scope="ampla",
+            )
+        assert db.query(Workspace).count() == 0
+        assert db.query(ResearchReferentialRevision).count() == 0
+        assert db.query(EntryConfirmationReceipt).count() == 0
+
+    assert preparation.root_dir.exists()
+    assert not storage_root.exists() or list(storage_root.iterdir()) == []
+    store.close()
+    engine.dispose()
+
+
+def test_confirmation_economicidade_persists_atas_only_current_plan(tmp_path):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    preparation, token = store.create(mode="pesquisa_precos", text="Água mineral")
+    preparation.proposal = _price_proposal()
+    decisions = CandidateDecisionService()
+    service = EntryConfirmationService(
+        WorkspaceCoreService(decision_service=decisions),
+        ReferentialRevisionService(decisions),
+        storage_root=tmp_path / "entry-references",
+    )
+
+    with sessions() as db:
+        result = service.confirm(
+            db,
+            preparation,
+            token=token,
+            idempotency_key="confirm-economicidade-174-001",
+            expected_version=preparation.version,
+            search_scope="economicidade_atas",
+        )
+        workspace = db.query(Workspace).one()
+        receipt = db.query(EntryConfirmationReceipt).one()
+        plan = json.loads(receipt.discovery_plan_json)
+
+    assert result.workspace_id == workspace.id
+    assert workspace.tipo_busca == "atas"
+    assert plan["tipo_busca"] == "atas"
+    assert plan["somente_vigentes"] is True
+    assert plan["max_hits_por_fonte"] == 200
+    store.close()
+    engine.dispose()
+
+
+def test_replay_retries_transient_cleanup_without_creating_another_workspace(
+    tmp_path,
+    monkeypatch,
+):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+
+    def override_db():
+        db = sessions()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    app.dependency_overrides[get_initial_discovery_waker] = lambda: _RecordingDiscoveryWaker()
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: _PublishingAgent(
+        _price_proposal()
+    )
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        version = next(
+            payload["version"]
+            for event, payload in _sse_events(turn)
+            if event == "proposal"
+        )
+        real_discard = store.discard
+        discard_calls = []
+
+        def flaky_discard(preparation_id):
+            discard_calls.append(preparation_id)
+            if len(discard_calls) == 1:
+                raise RuntimeError("temporary cleanup failure")
+            return real_discard(preparation_id)
+
+        monkeypatch.setattr(store, "discard", flaky_discard)
+        headers = {
+            "X-Preparation-Token": created["token"],
+            "Idempotency-Key": "confirm-cleanup-replay-174-01",
+        }
+        command = {"expected_version": version, "escopo_pesquisa": "ampla"}
+
+        first = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers=headers,
+            json=command,
+        )
+        replay = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers=headers,
+            json=command,
+        )
+
+        assert first.status_code == 201
+        assert replay.status_code == 200
+        assert replay.json() == first.json()
+        assert discard_calls == [created["preparation_id"], created["preparation_id"]]
+        with sessions() as db:
+            assert db.query(Workspace).count() == 1
+            assert db.query(ResearchReferentialRevision).count() == 1
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_initial_discovery_waker, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        app.dependency_overrides.pop(get_db, None)
+        store.close()
+        engine.dispose()

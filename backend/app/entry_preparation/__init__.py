@@ -172,6 +172,13 @@ class EntryPreparationStore:
         preparation.updated_at = now
         return preparation
 
+    def discard(self, preparation_id: str) -> bool:
+        preparation = self._sessions.pop(preparation_id, None)
+        if preparation is None:
+            return False
+        shutil.rmtree(preparation.root_dir, ignore_errors=True)
+        return True
+
     @staticmethod
     def _safe_name(filename: str | None) -> str:
         normalized = (filename or "arquivo").replace("\\", "/")

@@ -2,12 +2,13 @@ import logging
 import json
 import asyncio
 import re
-from typing import List, Dict, Any, Optional, AsyncGenerator
+from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session, sessionmaker
 from sse_starlette.sse import EventSourceResponse
+from starlette.responses import FileResponse
 
 from app.db.session import get_db
 from app.domain.agent_contract import AgentEventType
@@ -29,6 +30,17 @@ from app.investigation import (
     InvestigationProjectionService,
 )
 from app.price_research import PriceResearchAdmittedStateAdapter, PriceResearchCases
+from app.entry_preparation.initial_discovery import (
+    InitialDiscoveryService,
+    InitialDiscoveryWaker,
+    build_initial_discovery_service,
+    initial_discovery_waker,
+)
+from app.entry_preparation.confirmation import (
+    ENTRY_REFERENCE_STORAGE_ROOT,
+    EntryReferenceService,
+)
+from app.entry_preparation.proposal import EntryProposalItem
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.services.price_evidence_service import PriceEvidenceService
@@ -173,6 +185,35 @@ class WorkspaceChatSchema(BaseModel):
     class Config:
         from_attributes = True
 
+
+class EntrySourceManifestSchema(BaseModel):
+    source_id: str
+    name: str
+    sha256: str
+    type: str
+    size_bytes: int
+    coverage: Dict[str, Any] | None = None
+    warning: str | None = None
+    relative_path: str
+
+
+class EntryReferenceBaseSchema(BaseModel):
+    schema_version: Literal[1]
+    itens: List[EntryProposalItem]
+    fonte_ids: List[str]
+    intencao_inicial: str | None = None
+
+
+class EntryReferenceProjectionSchema(BaseModel):
+    schema_version: Literal[1]
+    workspace_id: str
+    referential_revision: str
+    objeto: str
+    sinonimos_tecnicos: List[str]
+    lacunas: List[str]
+    entry_reference: EntryReferenceBaseSchema
+    sources: List[EntrySourceManifestSchema]
+
 class SaveWorkspaceChatRequest(BaseModel):
     conversation_id: Optional[str] = None
     sdk_conversation_id: Optional[str] = None
@@ -245,6 +286,18 @@ def get_referential_service(
     decisions: CandidateDecisionService = Depends(get_candidate_decision_service),
 ) -> ReferentialRevisionService:
     return ReferentialRevisionService(decisions)
+
+
+def get_initial_discovery_service() -> InitialDiscoveryService:
+    return build_initial_discovery_service()
+
+
+def get_initial_discovery_waker() -> InitialDiscoveryWaker:
+    return initial_discovery_waker
+
+
+def get_entry_reference_service() -> EntryReferenceService:
+    return EntryReferenceService(storage_root=ENTRY_REFERENCE_STORAGE_ROOT)
 
 
 def get_price_report_cases(
@@ -451,6 +504,103 @@ def create_workspace(
         )
     except (AuthorizationDenied, ValueError) as exc:
         _raise_case_error(exc)
+
+
+@router.get(
+    "/{workspace_id}/initial-discovery",
+    summary="Consultar a descoberta inicial do Workspace",
+)
+def get_initial_discovery(
+    workspace_id: str,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    discovery: InitialDiscoveryService = Depends(get_initial_discovery_service),
+    discovery_waker: InitialDiscoveryWaker = Depends(get_initial_discovery_waker),
+):
+    try:
+        snapshot = discovery.snapshot(db, workspace_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if snapshot["status"] in {"pending", "running"}:
+        background_tasks.add_task(discovery_waker.wake, workspace_id)
+    return snapshot
+
+
+@router.post(
+    "/{workspace_id}/initial-discovery/retry",
+    summary="Retentar a descoberta inicial do Workspace",
+)
+def retry_initial_discovery(
+    workspace_id: str,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    discovery: InitialDiscoveryService = Depends(get_initial_discovery_service),
+    discovery_waker: InitialDiscoveryWaker = Depends(get_initial_discovery_waker),
+):
+    try:
+        receipt = discovery.retry(db, workspace_id)
+        snapshot = discovery.snapshot(db, workspace_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if receipt.discovery_status == "pending":
+        background_tasks.add_task(discovery_waker.wake, workspace_id)
+    return snapshot
+
+
+@router.get(
+    "/{workspace_id}/entry-reference",
+    response_model=EntryReferenceProjectionSchema,
+    summary="Consultar a base de entrada confirmada do Workspace",
+)
+def get_entry_reference(
+    workspace_id: str,
+    db: Session = Depends(get_db),
+    service: EntryReferenceService = Depends(get_entry_reference_service),
+):
+    try:
+        return service.projection(db, workspace_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "code": "entry_reference_invalid",
+                "message": "A base de entrada persistida não pôde ser lida.",
+                "retryable": False,
+            },
+        ) from exc
+
+
+@router.get(
+    "/{workspace_id}/entry-sources/{source_id}",
+    summary="Baixar uma fonte final confirmada do Workspace",
+)
+def get_entry_source(
+    workspace_id: str,
+    source_id: str,
+    db: Session = Depends(get_db),
+    service: EntryReferenceService = Depends(get_entry_reference_service),
+):
+    try:
+        path, manifest = service.source_file(db, workspace_id, source_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "code": "entry_source_invalid",
+                "message": "A fonte final não pôde ser validada.",
+                "retryable": False,
+            },
+        ) from exc
+    media_type = "application/pdf" if manifest.get("type") == "pdf" else "application/octet-stream"
+    return FileResponse(
+        path=path,
+        filename=str(manifest.get("name") or "fonte"),
+        media_type=media_type,
+    )
 
 @router.patch("/{workspace_id}/auto-triage", summary="Endpoint legado de auto-triagem aposentado")
 def toggle_auto_triage(

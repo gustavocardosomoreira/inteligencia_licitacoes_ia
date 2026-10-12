@@ -103,24 +103,60 @@ class ProcurementDiscovery:
             for result in self._ingestion.buscar_lista_contratacoes(**kwargs)
         ]
 
+    def search_contracts_page(
+        self,
+        *,
+        term: str,
+        page: int,
+        page_size: int,
+        status: str = "todos",
+    ) -> tuple[list[dict[str, Any]], int]:
+        records, raw_count = self._ingestion.buscar_pagina_contratacoes(
+            term,
+            pagina=page,
+            tamanho_pagina=page_size,
+            status=status,
+        )
+        return [self._edital_payload(record) for record in records], raw_count
+
     def search_atas(
         self,
         *,
         term: str,
         max_results: int,
         only_current: bool | None = None,
+        page: int = 1,
+        page_size: int | None = None,
     ) -> list[dict[str, Any]]:
         """Acquire ata source facts without exposing the ingestion service."""
         kwargs: dict[str, Any] = {
             "palavra_chave": term,
-            "tamanho_pagina": max_results,
+            "tamanho_pagina": page_size or max_results,
         }
+        if page != 1 or page_size is not None:
+            kwargs["pagina"] = page
         if only_current is not None:
             kwargs["somente_vigentes"] = only_current
         return [
             self._ata_payload(result)
             for result in self._ingestion.buscar_atas_rp(**kwargs)
         ]
+
+    def search_atas_page(
+        self,
+        *,
+        term: str,
+        page: int,
+        page_size: int,
+        only_current: bool,
+    ) -> tuple[list[dict[str, Any]], int]:
+        records, raw_count = self._ingestion.buscar_pagina_atas_rp(
+            palavra_chave=term,
+            pagina=page,
+            tamanho_pagina=page_size,
+            somente_vigentes=only_current,
+        )
+        return [self._ata_payload(record) for record in records], raw_count
 
     def _search_term(
         self,

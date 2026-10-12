@@ -1,9 +1,21 @@
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Header,
+    HTTPException,
+    Response,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
 from app.entry_preparation import (
@@ -20,13 +32,26 @@ from app.entry_preparation.agent import (
     EntryPreparationAgentError,
     entry_preparation_agent,
 )
+from app.entry_preparation.confirmation import (
+    EntryConfirmationError,
+    EntryConfirmationService,
+)
+from app.entry_preparation.initial_discovery import (
+    InitialDiscoveryWaker,
+    initial_discovery_waker,
+)
 from app.entry_preparation.proposal import (
     EntryProposalValidationError,
     validate_entry_proposal,
 )
+from app.db.session import get_db
+from app.services.candidate_decision_service import CandidateDecisionService
+from app.workspace_core.referential import ReferentialRevisionService
+from app.workspace_core.service import WorkspaceCoreService
 
 
 router = APIRouter(prefix="/api/entry-preparations", tags=["Entry Preparation"])
+logger = logging.getLogger(__name__)
 
 
 class CreateEntryPreparationRequest(BaseModel):
@@ -39,12 +64,39 @@ class EntryPreparationTurnRequest(BaseModel):
     mensagem: str = ""
 
 
+class ConfirmEntryPreparationRequest(BaseModel):
+    expected_version: int
+    escopo_pesquisa: Literal["ampla", "economicidade_atas"] = "ampla"
+
+
 def get_entry_preparation_store() -> EntryPreparationStore:
     return entry_preparation_store
 
 
 def get_entry_preparation_agent() -> EntryPreparationAgent:
     return entry_preparation_agent
+
+
+def get_entry_confirmation_service() -> EntryConfirmationService:
+    decisions = CandidateDecisionService()
+    return EntryConfirmationService(
+        WorkspaceCoreService(decision_service=decisions),
+        ReferentialRevisionService(decisions),
+    )
+
+
+def get_initial_discovery_waker() -> InitialDiscoveryWaker:
+    return initial_discovery_waker
+
+
+def _cleanup_confirmed_preparation(
+    store: EntryPreparationStore,
+    preparation_id: str,
+) -> None:
+    try:
+        store.discard(preparation_id)
+    except Exception:
+        logger.warning("Failed to clean confirmed entry preparation temporary state")
 
 
 def _get_preparation(
@@ -300,3 +352,73 @@ async def run_entry_preparation_turn(
                 preparation.state = "ready"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@router.post("/{preparation_id}/confirm")
+def confirm_entry_preparation(
+    preparation_id: str,
+    request: ConfirmEntryPreparationRequest,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    preparation_token: str = Header(alias="X-Preparation-Token"),
+    idempotency_key: str = Header(alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+    store: EntryPreparationStore = Depends(get_entry_preparation_store),
+    service: EntryConfirmationService = Depends(get_entry_confirmation_service),
+    discovery_waker: InitialDiscoveryWaker = Depends(get_initial_discovery_waker),
+):
+    command = {
+        "expected_version": request.expected_version,
+        "escopo_pesquisa": request.escopo_pesquisa,
+    }
+    try:
+        replay = service.replay(
+            db,
+            preparation_id=preparation_id,
+            token=preparation_token,
+            idempotency_key=idempotency_key,
+            command=command,
+        )
+        if replay is not None:
+            _cleanup_confirmed_preparation(store, preparation_id)
+            response.status_code = status.HTTP_200_OK
+            return {
+                "workspace_id": replay.workspace_id,
+                "referential_revision": replay.referential_revision,
+                "modo_operacao": replay.modo_operacao,
+                "discovery_status": replay.discovery_status,
+            }
+        preparation = _get_preparation(preparation_id, preparation_token, store)
+        result = service.confirm(
+            db,
+            preparation,
+            token=preparation_token,
+            idempotency_key=idempotency_key,
+            expected_version=request.expected_version,
+            search_scope=request.escopo_pesquisa,
+        )
+    except EntryConfirmationError as exc:
+        http_status = (
+            status.HTTP_409_CONFLICT
+            if exc.code in {"stale_version", "preparation_busy", "idempotency_conflict"}
+            else status.HTTP_422_UNPROCESSABLE_CONTENT
+        )
+        raise HTTPException(
+            status_code=http_status,
+            detail={
+                "code": exc.code,
+                "message": str(exc),
+                "field_errors": exc.field_errors or None,
+                "retryable": exc.retryable,
+            },
+        ) from exc
+
+    _cleanup_confirmed_preparation(store, preparation_id)
+    background_tasks.add_task(discovery_waker.wake, result.workspace_id)
+    response.status_code = status.HTTP_201_CREATED
+    return {
+        "workspace_id": result.workspace_id,
+        "referential_revision": result.referential_revision,
+        "modo_operacao": result.modo_operacao,
+        "discovery_status": result.discovery_status,
+    }

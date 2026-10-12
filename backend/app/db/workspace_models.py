@@ -21,6 +21,7 @@ class Workspace(Base):
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     descricao_necessidade = Column(String, nullable=False)
+    display_title = Column(String, nullable=True)
     criterios_json = Column(Text, nullable=False)  # Serialized search/research criteria
     estimated_value_min = Column(Float, nullable=True)
     estimated_value_max = Column(Float, nullable=True)
@@ -85,6 +86,12 @@ class Workspace(Base):
         cascade="all, delete-orphan",
         order_by="ResearchReferentialRevision.sequence",
     )
+    entry_confirmation = relationship(
+        "EntryConfirmationReceipt",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )
 
 
 class ResearchReferentialRevision(Base):
@@ -124,6 +131,61 @@ class ResearchReferentialRevision(Base):
     confirmed_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
     workspace = relationship("Workspace", back_populates="referential_revisions")
+
+
+class EntryConfirmationReceipt(Base):
+    """Durable idempotency receipt plus initial-discovery checkpoint for Home intake."""
+
+    __tablename__ = "entry_confirmation_receipts"
+    __table_args__ = (
+        UniqueConstraint(
+            "preparation_id",
+            name="uq_entry_confirmation_preparation",
+        ),
+        UniqueConstraint(
+            "idempotency_key_hash",
+            name="uq_entry_confirmation_idempotency_key",
+        ),
+        UniqueConstraint(
+            "workspace_id",
+            name="uq_entry_confirmation_workspace",
+        ),
+    )
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    preparation_id = Column(String, nullable=False, index=True)
+    idempotency_key_hash = Column(String(64), nullable=False)
+    token_hash = Column(String(64), nullable=False)
+    command_hash = Column(String(64), nullable=False)
+    snapshot_hash = Column(String(64), nullable=False)
+    workspace_id = Column(
+        String,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    referential_revision = Column(String, nullable=False, default="rev-1")
+    source_manifest_json = Column(Text, nullable=False, default="[]")
+    discovery_plan_json = Column(Text, nullable=False)
+    discovery_status = Column(String(20), nullable=False, default="pending")
+    discovery_source = Column(String(20), nullable=True)
+    discovery_term_index = Column(Integer, nullable=False, default=0)
+    discovery_page = Column(Integer, nullable=False, default=1)
+    discovery_consumed_editais = Column(Integer, nullable=False, default=0)
+    discovery_consumed_atas = Column(Integer, nullable=False, default=0)
+    discovery_error = Column(Text, nullable=True)
+    discovery_lease_token = Column(String, nullable=True)
+    discovery_lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+    )
+
+    workspace = relationship("Workspace", back_populates="entry_confirmation")
+
 
 class WorkspaceCandidate(Base):
     __tablename__ = "workspace_candidates"

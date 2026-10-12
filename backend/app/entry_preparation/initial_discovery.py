@@ -1,0 +1,433 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+import threading
+from typing import Any, Callable, Protocol
+import uuid
+
+from sqlalchemy.orm import Session
+
+from app.db.workspace_models import EntryConfirmationReceipt, Workspace
+from app.db.session import SessionLocal
+from app.procurement.discovery import ProcurementDiscovery
+from app.services.candidate_decision_service import CandidateDecisionService
+from app.services.ingestion import IngestionService
+from app.workspace_core.service import WorkspaceCoreService
+
+
+logger = logging.getLogger(__name__)
+DISCOVERY_PAGE_SIZE = 50
+DISCOVERY_LEASE_SECONDS = 5 * 60
+
+
+@dataclass(frozen=True)
+class InitialDiscoveryPage:
+    records: list[dict[str, Any]]
+    raw_count: int
+
+
+class InitialDiscoveryGateway(Protocol):
+    def fetch_page(
+        self,
+        *,
+        source: str,
+        term: str,
+        page: int,
+        page_size: int,
+        only_current: bool,
+    ) -> InitialDiscoveryPage:
+        ...
+
+
+class ProcurementInitialDiscoveryGateway:
+    def __init__(self, discovery: ProcurementDiscovery) -> None:
+        self._discovery = discovery
+
+    def fetch_page(
+        self,
+        *,
+        source: str,
+        term: str,
+        page: int,
+        page_size: int,
+        only_current: bool,
+    ) -> InitialDiscoveryPage:
+        if source == "editais":
+            records, raw_count = self._discovery.search_contracts_page(
+                term=term,
+                page=page,
+                page_size=page_size,
+            )
+            return InitialDiscoveryPage(records=records, raw_count=raw_count)
+        if source == "atas":
+            records, raw_count = self._discovery.search_atas_page(
+                term=term,
+                only_current=only_current,
+                page=page,
+                page_size=page_size,
+            )
+            return InitialDiscoveryPage(records=records, raw_count=raw_count)
+        raise ValueError(f"fonte de descoberta desconhecida: {source}")
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+class InitialDiscoveryService:
+    def __init__(
+        self,
+        workspace_core: WorkspaceCoreService,
+        gateway: InitialDiscoveryGateway,
+        *,
+        hydration_notifier: Callable[[str], None] | None = None,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> None:
+        self._workspace_core = workspace_core
+        self._gateway = gateway
+        self._hydration_notifier = hydration_notifier or (lambda _workspace_id: None)
+        self._clock = clock
+
+    @staticmethod
+    def _receipt(db: Session, workspace_id: str) -> EntryConfirmationReceipt:
+        receipt = (
+            db.query(EntryConfirmationReceipt)
+            .filter_by(workspace_id=workspace_id)
+            .first()
+        )
+        if receipt is None:
+            raise ValueError("Descoberta inicial não encontrada para este Workspace.")
+        return receipt
+
+    def snapshot(self, db: Session, workspace_id: str) -> dict[str, Any]:
+        receipt = self._receipt(db, workspace_id)
+        return {
+            "workspace_id": workspace_id,
+            "status": receipt.discovery_status,
+            "source": receipt.discovery_source,
+            "term_index": int(receipt.discovery_term_index or 0),
+            "page": int(receipt.discovery_page or 1),
+            "consumed": {
+                "editais": int(receipt.discovery_consumed_editais or 0),
+                "atas": int(receipt.discovery_consumed_atas or 0),
+            },
+            "error": receipt.discovery_error,
+        }
+
+    @staticmethod
+    def _enabled_sources(plan: dict[str, Any]) -> list[str]:
+        tipo_busca = str(plan.get("tipo_busca") or "")
+        if tipo_busca == "atas":
+            return ["atas"]
+        if tipo_busca == "editais":
+            return ["editais"]
+        if tipo_busca == "ambos":
+            return ["editais", "atas"]
+        raise ValueError("Plano de descoberta possui tipo_busca inválido.")
+
+    def _claim(self, db: Session, workspace_id: str) -> str | None:
+        receipt = (
+            db.query(EntryConfirmationReceipt)
+            .filter_by(workspace_id=workspace_id)
+            .with_for_update()
+            .one()
+        )
+        if receipt.discovery_status in {"complete", "failed"}:
+            db.rollback()
+            return None
+        now = self._clock()
+        lease_expiry = _aware(receipt.discovery_lease_expires_at)
+        if (
+            receipt.discovery_status == "running"
+            and lease_expiry is not None
+            and lease_expiry > now
+        ):
+            db.rollback()
+            return None
+        token = uuid.uuid4().hex
+        receipt.discovery_status = "running"
+        receipt.discovery_lease_token = token
+        receipt.discovery_lease_expires_at = now + timedelta(
+            seconds=DISCOVERY_LEASE_SECONDS
+        )
+        receipt.discovery_error = None
+        db.commit()
+        return token
+
+    @staticmethod
+    def _consumed(receipt: EntryConfirmationReceipt, source: str) -> int:
+        if source == "editais":
+            return int(receipt.discovery_consumed_editais or 0)
+        return int(receipt.discovery_consumed_atas or 0)
+
+    @staticmethod
+    def _set_consumed(
+        receipt: EntryConfirmationReceipt,
+        source: str,
+        value: int,
+    ) -> None:
+        if source == "editais":
+            receipt.discovery_consumed_editais = value
+        else:
+            receipt.discovery_consumed_atas = value
+
+    def _advance_source(
+        self,
+        receipt: EntryConfirmationReceipt,
+        sources: list[str],
+        current: str,
+    ) -> bool:
+        index = sources.index(current)
+        if index + 1 >= len(sources):
+            return False
+        receipt.discovery_source = sources[index + 1]
+        receipt.discovery_term_index = 0
+        receipt.discovery_page = 1
+        return True
+
+    def retry(self, db: Session, workspace_id: str) -> EntryConfirmationReceipt:
+        receipt = (
+            db.query(EntryConfirmationReceipt)
+            .filter_by(workspace_id=workspace_id)
+            .with_for_update()
+            .first()
+        )
+        if receipt is None:
+            db.rollback()
+            raise ValueError("Descoberta inicial não encontrada para este Workspace.")
+        if receipt.discovery_status == "complete":
+            db.rollback()
+            return receipt
+        now = self._clock()
+        lease_expiry = _aware(receipt.discovery_lease_expires_at)
+        if (
+            receipt.discovery_status == "running"
+            and lease_expiry is not None
+            and lease_expiry > now
+        ):
+            db.rollback()
+            return receipt
+        receipt.discovery_status = "pending"
+        receipt.discovery_error = None
+        receipt.discovery_lease_token = None
+        receipt.discovery_lease_expires_at = None
+        workspace = db.query(Workspace).filter_by(id=workspace_id).one()
+        workspace.status = "fetching"
+        db.commit()
+        return receipt
+
+    def drain_workspace(self, db: Session, workspace_id: str) -> None:
+        lease_token = self._claim(db, workspace_id)
+        if lease_token is None:
+            return
+
+        try:
+            while True:
+                receipt = self._receipt(db, workspace_id)
+                if receipt.discovery_lease_token != lease_token:
+                    db.rollback()
+                    return
+                plan = json.loads(receipt.discovery_plan_json)
+                terms = [str(term).strip() for term in plan.get("termos_busca", []) if str(term).strip()]
+                if not terms:
+                    raise ValueError("Plano de descoberta sem termos de busca.")
+                sources = self._enabled_sources(plan)
+                source = receipt.discovery_source or sources[0]
+                if source not in sources:
+                    raise ValueError("Cursor da descoberta aponta para fonte inválida.")
+                receipt.discovery_source = source
+                budget = int(plan.get("max_hits_por_fonte") or 200)
+                consumed = self._consumed(receipt, source)
+                if consumed >= budget or receipt.discovery_term_index >= len(terms):
+                    if self._advance_source(receipt, sources, source):
+                        db.commit()
+                        continue
+                    workspace = db.query(Workspace).filter_by(id=workspace_id).one()
+                    receipt.discovery_status = "complete"
+                    receipt.discovery_error = None
+                    receipt.discovery_lease_token = None
+                    receipt.discovery_lease_expires_at = None
+                    workspace.status = "ready"
+                    db.commit()
+                    return
+
+                term = terms[receipt.discovery_term_index]
+                page = max(1, int(receipt.discovery_page or 1))
+                page_size = min(DISCOVERY_PAGE_SIZE, budget - consumed)
+                only_current = bool(plan.get("somente_vigentes", False))
+                db.rollback()
+
+                page_result = self._gateway.fetch_page(
+                    source=source,
+                    term=term,
+                    page=page,
+                    page_size=page_size,
+                    only_current=only_current,
+                )
+                batch = page_result.records
+                raw_count = page_result.raw_count
+                if (
+                    raw_count < 0
+                    or raw_count > page_size
+                    or len(batch) > raw_count
+                ):
+                    raise ValueError("Gateway retornou cardinalidade inválida para a página solicitada.")
+
+                receipt = self._receipt(db, workspace_id)
+                if receipt.discovery_lease_token != lease_token:
+                    db.rollback()
+                    return
+                if raw_count:
+                    workspace = db.query(Workspace).filter_by(id=workspace_id).one()
+                    if batch:
+                        workspace = self._workspace_core.persist_discovered_candidates(
+                            db,
+                            workspace_id,
+                            batch,
+                            descricao_necessidade=term,
+                            commit=False,
+                            mark_ready=False,
+                        )
+                    self._set_consumed(receipt, source, consumed + raw_count)
+                    receipt.discovery_source = source
+                    receipt.discovery_page = page + 1
+                    receipt.discovery_lease_expires_at = self._clock() + timedelta(
+                        seconds=DISCOVERY_LEASE_SECONDS
+                    )
+                    workspace.status = "fetching"
+                    db.commit()
+                    if batch:
+                        self._hydration_notifier(workspace_id)
+                    continue
+
+                receipt.discovery_term_index += 1
+                receipt.discovery_page = 1
+                receipt.discovery_lease_expires_at = self._clock() + timedelta(
+                    seconds=DISCOVERY_LEASE_SECONDS
+                )
+                db.commit()
+        except Exception:
+            logger.exception("Initial PNCP discovery failed for workspace %s", workspace_id)
+            db.rollback()
+            receipt = self._receipt(db, workspace_id)
+            if receipt.discovery_lease_token == lease_token:
+                receipt.discovery_status = "failed"
+                receipt.discovery_error = (
+                    "Não foi possível concluir a descoberta inicial no PNCP."
+                )
+                receipt.discovery_lease_token = None
+                receipt.discovery_lease_expires_at = None
+                db.commit()
+            else:
+                db.rollback()
+
+
+def notify_existing_hydration(workspace_id: str) -> None:
+    """Wake #170 when present; current pre-#170 branches keep active priority only."""
+    try:
+        from app.services.scheduler import scheduler
+
+        wake = getattr(scheduler, "wake", None)
+        if callable(wake):
+            wake(
+                reason="initial_discovery_candidate_committed",
+                active_workspace_id=workspace_id,
+            )
+            return
+        set_active = getattr(scheduler, "set_active_workspace_id", None)
+        if callable(set_active):
+            set_active(workspace_id)
+    except Exception:
+        logger.exception("Failed to notify candidate hydration for workspace %s", workspace_id)
+
+
+def build_initial_discovery_service() -> InitialDiscoveryService:
+    decisions = CandidateDecisionService()
+    core = WorkspaceCoreService(decision_service=decisions)
+    gateway = ProcurementInitialDiscoveryGateway(
+        ProcurementDiscovery(IngestionService())
+    )
+    return InitialDiscoveryService(
+        core,
+        gateway,
+        hydration_notifier=notify_existing_hydration,
+    )
+
+
+class InitialDiscoveryWaker:
+    """Short-lived wake/drain coordinator; reconstructible state stays in the DB."""
+
+    def __init__(
+        self,
+        *,
+        session_factory=SessionLocal,
+        service_factory: Callable[[], InitialDiscoveryService] = build_initial_discovery_service,
+    ) -> None:
+        self._session_factory = session_factory
+        self._service_factory = service_factory
+        self._lock = threading.Lock()
+        self._active: set[str] = set()
+
+    def wake(self, workspace_id: str) -> bool:
+        with self._lock:
+            if workspace_id in self._active:
+                return False
+            self._active.add(workspace_id)
+        try:
+            worker = threading.Thread(
+                target=self._drain,
+                args=(workspace_id,),
+                daemon=True,
+                name=f"initial-discovery-{workspace_id[:8]}",
+            )
+            worker.start()
+            return True
+        except Exception:
+            with self._lock:
+                self._active.discard(workspace_id)
+            raise
+
+    def _drain(self, workspace_id: str) -> None:
+        db = self._session_factory()
+        try:
+            self._service_factory().drain_workspace(db, workspace_id)
+        except Exception:
+            logger.exception("Initial discovery worker crashed for workspace %s", workspace_id)
+        finally:
+            db.close()
+            with self._lock:
+                self._active.discard(workspace_id)
+
+    def wake_pending(self) -> int:
+        db = self._session_factory()
+        try:
+            workspace_ids = [
+                workspace_id
+                for (workspace_id,) in (
+                    db.query(EntryConfirmationReceipt.workspace_id)
+                    .filter(
+                        EntryConfirmationReceipt.discovery_status.in_(
+                            ["pending", "running"]
+                        )
+                    )
+                    .all()
+                )
+            ]
+            db.rollback()
+        finally:
+            db.close()
+        return sum(1 for workspace_id in workspace_ids if self.wake(workspace_id))
+
+
+initial_discovery_waker = InitialDiscoveryWaker()

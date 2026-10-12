@@ -13,6 +13,7 @@ from app.api.price_evidence_endpoints import router as price_evidence_router
 from app.api.e2e_endpoints import router as e2e_router
 from app.api.entry_preparation_endpoints import router as entry_preparation_router
 from app.entry_preparation import entry_preparation_store
+from app.entry_preparation.initial_discovery import initial_discovery_waker
 from app.db.session import engine, inicializar_banco
 from app.core.config import settings
 from app.services.scheduler import scheduler
@@ -56,6 +57,7 @@ def startup_event():
     inicializar_banco()
     if os.environ.get("E2E_TEST_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:
         scheduler.start()
+        initial_discovery_waker.wake_pending()
 
 # Registra os endpoints no app
 app.include_router(api_router)

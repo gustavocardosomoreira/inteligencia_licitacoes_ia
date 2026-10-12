@@ -71,6 +71,51 @@ contrato/continuidade AGY passaram (`PersistentLocalOpenAIAgentConfig`, persist�
 identidade, validação de conversation ID e harness empacotado); `python -m compileall -q
 backend/app backend/tests` passou; `git diff --check` passou sem erro de whitespace.
 
+## #174 — Home intake backend, Etapa 3
+
+Em 2026-10-12, a Etapa 3 da #174 foi concluída no mesmo branch
+`codex/issue-174-home-intake`, sobre as Etapas 1 e 2. O recorte implementado começa
+somente após confirmação explícita da preparação e transforma o snapshot validado em
+estado durável de Workspace:
+
+- a confirmação revalida o proposal JSON atual, rejeita sessão ocupada/stale, fonte
+  falha, proposta ausente/inválida e Pesquisa de Preços sem item incluído; Benchmarking
+  continua exigindo objeto, sem itens e com intenção inicial opcional;
+- `Idempotency-Key`, token, comando e snapshot são persistidos por hash em recibo
+  durável; replay devolve o mesmo Workspace/rev-1 mesmo após descarte da preparação e
+  duas chaves para a mesma preparação não criam Workspaces duplicados;
+- uma transação cria o Workspace real, `display_title` opcional, configuração canônica,
+  primeiro Research Referential `rev-1`, manifest final das fontes e o plano da
+  descoberta inicial; falha intermediária faz rollback e remove cópias finais parciais;
+- fontes confirmadas são copiadas para armazenamento definitivo com nome gerado e hash
+  verificado; manifest preserva `source_id`, nome, hash, tipo, tamanho, cobertura,
+  warning e caminho relativo, sem transportar caminho temporário privado;
+- Pesquisa ampla confirma `tipo_busca=ambos`; economicidade de atas confirma somente
+  `atas` vigentes. Quantidade/total ausentes não são inventados e unidade permanece
+  obrigatória para item de preço incluído;
+- a descoberta PNCP pós-commit mantém estado durável `pending/running/complete/failed`,
+  cursor por fonte/termo/página, orçamento de 200 hits brutos por fonte e lease; Editais
+  precedem Atas, cada cursor consome exatamente uma página bruta do PNCP, inclusive
+  itens descartados pelo parser, lotes persistidos preservam deduplicação/ordem e falha
+  mantém parcial;
+- retry explícito reutiliza o mesmo Workspace e referencial, recomeça do cursor
+  persistido e volta a `pending`; GET expõe progresso/erro público real e volta a acordar
+  trabalho `pending/running` ao reabrir, permitindo recuperar lease expirado sem polling
+  permanente. O kickoff após confirmação e retry é acordado em background e testes usam
+  gateways/wakers fake, sem chamadas PNCP externas;
+- `GET /entry-reference` projeta a base tipada da revisão ativa com manifest final e
+  `GET /entry-sources/{source_id}` serve somente o original apontado pelo manifest,
+  validando confinamento do caminho e SHA-256 antes da resposta;
+- limpeza transitória pós-commit é best-effort; falha não desfaz o Workspace e um replay
+  posterior tenta a limpeza novamente sem criar nova revisão.
+
+Validação local verificada da Etapa 3: **46 testes focais** passaram
+(`test_entry_preparations_174.py`, `test_entry_discovery_174.py` e
+`test_entry_workspace_api_174.py`); **90 regressões** relacionadas a Workspace Core,
+referencial/decisões, Procurement e endpoints passaram, com 5 skips preexistentes;
+`python -m compileall -q app tests`, `git diff --check` e `alembic heads` passaram,
+mantendo `f174a1b2c3d4` como único head.
+
 ## Resume here
 
 For current work, read this handoff first and then follow only the canonical references it names. Historical plans, philosophy notes, research records and old unchecked checklists do not define the current implementation order.
