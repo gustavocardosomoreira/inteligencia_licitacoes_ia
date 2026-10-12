@@ -116,6 +116,35 @@ referencial/decisões, Procurement e endpoints passaram, com 5 skips preexistent
 `python -m compileall -q app tests`, `git diff --check` e `alembic heads` passaram,
 mantendo `f174a1b2c3d4` como único head.
 
+### #174 — correções de Spec aceitas após revisão
+
+Ainda em 2026-10-12, quatro achados de Spec aceitos foram corrigidos no branch
+`codex/issue-174-home-intake`, sem ampliar o escopo da issue. Os commits funcionais são
+`d2dfbfb` e `a5b229d`:
+
+- foram adicionados os contratos HTTP faltantes de PATCH da preparação, remoção/retry
+  de fonte, PUT humano da proposta e abandono da preparação, todos sob o token da sessão
+  e com bloqueio de versão/turno quando aplicável;
+- alteração material de texto/modo e upload de nova fonte invalidam a proposta atual;
+  remoção invalida somente a proposta afetada e preserva as demais fontes; retry atua
+  somente sobre fonte `failed`;
+- confirmação excepcional de item com base oficial continua proibida à publicação do
+  agente, mas o PUT humano pode registrá-la explicitamente sob `expected_version`; a
+  confirmação posterior revalida esse JSON já autorizado pelo usuário;
+- abandono durante turno ativo cancela o trabalho antes da limpeza; a janela entre a
+  reivindicação do turno e o início do SSE também é protegida, impedindo que o agente
+  execute depois de a sessão ter sido abandonada;
+- a descoberta inicial agora diferencia página PNCP realmente vazia de página com hits
+  brutos em que nenhum registro pôde ser parseado. O segundo caso termina publicamente
+  em `failed`, preservando o vazio legítimo como `complete`; `ingestion.py` e seus
+  callers compartilhados não foram alterados.
+
+Validação local após essas correções: **55 testes focais** passaram nos três arquivos
+da #174; **86 regressões** focadas em ingestion, Procurement e Workspace passaram, com
+5 skips preexistentes; `python -m compileall -q app tests`, `git diff --check` e
+`alembic heads` passaram, mantendo `f174a1b2c3d4` como único head. Nenhuma
+issue remota, PR, push, merge, Railway, dado ou segredo foi alterado nesta etapa.
+
 ## Resume here
 
 For current work, read this handoff first and then follow only the canonical references it names. Historical plans, philosophy notes, research records and old unchecked checklists do not define the current implementation order.
