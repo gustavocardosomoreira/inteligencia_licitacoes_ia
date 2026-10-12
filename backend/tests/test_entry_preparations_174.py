@@ -1,3 +1,4 @@
+import asyncio
 from io import BytesIO
 from hashlib import sha256
 import json
@@ -7,6 +8,7 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 from google.antigravity import types as agy_types
+from httpx import ASGITransport, AsyncClient
 from reportlab.pdfgen import canvas
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -14,6 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.api.entry_preparation_endpoints import (
     EntryPreparationTurnRequest,
+    delete_entry_preparation,
     get_entry_confirmation_service,
     get_entry_preparation_agent,
     get_entry_preparation_store,
@@ -132,6 +135,20 @@ class _ExplodingAgent:
         raise RuntimeError("provider secret should not leak")
 
 
+class _BlockingAgent:
+    def __init__(self):
+        self.started = asyncio.Event()
+        self.cancelled = asyncio.Event()
+
+    async def run_initial(self, preparation, publish_proposal, *, message=""):
+        self.started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+
+
 class _RecordingDiscoveryWaker:
     def __init__(self):
         self.workspace_ids = []
@@ -180,6 +197,18 @@ def _benchmark_proposal():
         "termos_busca": ["gestão de frota administrativa"],
         "lacunas": [],
     }
+
+
+def _official_basis_proposal(source_id: str, *, include: bool, confirmed: bool):
+    proposal = _price_proposal(source_ids=(source_id,))
+    proposal["itens"][0]["base_oficial"] = {
+        "sistema": "CATMAT",
+        "codigo": "123456",
+        "source_ref": source_id,
+    }
+    proposal["itens"][0]["incluir_na_pesquisa"] = include
+    proposal["itens"][0]["confirmacao_excepcional"] = confirmed
+    return proposal
 
 
 def test_create_entry_preparation_exposes_authenticated_transient_snapshot(client):
@@ -611,6 +640,35 @@ async def test_turn_claims_preparation_before_stream_body_starts(tmp_path):
     async for _chunk in response.body_iterator:
         pass
     assert preparation.state == "ready"
+
+
+@pytest.mark.asyncio
+async def test_delete_preparation_before_stream_start_prevents_agent_execution(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "turn-delete-race")
+    preparation, token = store.create(
+        mode="pesquisa_precos",
+        text="Aquisição de água mineral.",
+    )
+    agent = _PublishingAgent(_price_proposal())
+    response = await run_entry_preparation_turn(
+        preparation.preparation_id,
+        EntryPreparationTurnRequest(expected_version=preparation.version),
+        preparation_token=token,
+        store=store,
+        agent=agent,
+    )
+
+    deleted = await delete_entry_preparation(
+        preparation.preparation_id,
+        preparation_token=token,
+        store=store,
+    )
+    chunks = [chunk async for chunk in response.body_iterator]
+
+    assert deleted.status_code == 204
+    assert chunks == []
+    assert agent.calls == []
+    assert not preparation.root_dir.exists()
 
 
 def test_initial_benchmark_turn_accepts_object_with_nullable_question(client):
@@ -1695,3 +1753,362 @@ def test_replay_retries_transient_cleanup_without_creating_another_workspace(
         app.dependency_overrides.pop(get_db, None)
         store.close()
         engine.dispose()
+
+
+def test_patch_preparation_requires_fresh_version_and_invalidates_material_proposal(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: _PublishingAgent(
+        _price_proposal()
+    )
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        current_version = next(
+            payload["version"]
+            for event, payload in _sse_events(turn)
+            if event == "proposal"
+        )
+
+        denied = client.patch(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": "wrong-token"},
+            json={"expected_version": current_version, "texto": "Texto revisado"},
+        )
+        stale = client.patch(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"], "texto": "Texto revisado"},
+        )
+        updated = client.patch(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": current_version, "texto": "Texto revisado"},
+        )
+
+        assert denied.status_code == 403
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["code"] == "stale_version"
+        assert updated.status_code == 200
+        assert updated.json()["texto"] == "Texto revisado"
+        assert updated.json()["version"] == current_version + 1
+        assert updated.json()["proposal"] is None
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        store.close()
+
+
+def test_delete_source_preserves_other_source_and_invalidates_affected_proposal(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        uploaded = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/files",
+            headers={"X-Preparation-Token": created["token"]},
+            files=[
+                ("files", ("primeira.pdf", _pdf_bytes("fonte primeira"), "application/pdf")),
+                ("files", ("segunda.pdf", _pdf_bytes("fonte segunda"), "application/pdf")),
+            ],
+        )
+        assert uploaded.status_code == 201
+        first, second = uploaded.json()["sources"]
+        proposal = _price_proposal(source_ids=(first["source_id"],))
+        app.dependency_overrides[get_entry_preparation_agent] = lambda: _PublishingAgent(proposal)
+        turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": uploaded.json()["version"]},
+        )
+        assert any(event == "proposal" for event, _payload in _sse_events(turn))
+
+        removed = client.delete(
+            f"/api/entry-preparations/{created['preparation_id']}/files/{first['source_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+        )
+
+        assert removed.status_code == 200
+        assert [source["source_id"] for source in removed.json()["sources"]] == [second["source_id"]]
+        assert removed.json()["proposal"] is None
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        store.close()
+
+
+def test_retry_reprocesses_only_failed_source_and_rejects_ready_source(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        uploaded = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/files",
+            headers={"X-Preparation-Token": created["token"]},
+            files=[
+                ("files", ("vazia.pdf", _pdf_bytes(), "application/pdf")),
+                ("files", ("valida.pdf", _pdf_bytes("texto valido"), "application/pdf")),
+            ],
+        )
+        assert uploaded.status_code == 201
+        failed = next(source for source in uploaded.json()["sources"] if source["state"] == "failed")
+        ready = next(source for source in uploaded.json()["sources"] if source["state"] == "ready")
+
+        retried = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/files/{failed['source_id']}/retry",
+            headers={"X-Preparation-Token": created["token"]},
+        )
+        invalid_retry = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/files/{ready['source_id']}/retry",
+            headers={"X-Preparation-Token": created["token"]},
+        )
+
+        assert retried.status_code == 200
+        assert retried.json()["source"]["source_id"] == failed["source_id"]
+        assert invalid_retry.status_code == 422
+        assert invalid_retry.json()["detail"]["code"] == "source_not_failed"
+        snapshot = client.get(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+        ).json()
+        assert {source["source_id"] for source in snapshot["sources"]} == {
+            failed["source_id"],
+            ready["source_id"],
+        }
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        store.close()
+
+
+def test_agent_cannot_authorize_official_basis_exception_but_human_put_can(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        uploaded = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/files",
+            headers={"X-Preparation-Token": created["token"]},
+            files={"files": ("base.pdf", _pdf_bytes("codigo oficial 123456"), "application/pdf")},
+        ).json()
+        source_id = uploaded["sources"][0]["source_id"]
+        agent_payload = _official_basis_proposal(source_id, include=True, confirmed=True)
+        invalid_agent = _InvalidOnlyAgent(agent_payload)
+        app.dependency_overrides[get_entry_preparation_agent] = lambda: invalid_agent
+
+        turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": uploaded["version"]},
+        )
+        assert invalid_agent.publication["status"] == "erro"
+        assert any(event == "error" for event, _payload in _sse_events(turn))
+
+        edited = client.put(
+            f"/api/entry-preparations/{created['preparation_id']}/proposal",
+            headers={"X-Preparation-Token": created["token"]},
+            json={
+                "expected_version": uploaded["version"],
+                "proposal": _official_basis_proposal(source_id, include=True, confirmed=True),
+            },
+        )
+        stale = client.put(
+            f"/api/entry-preparations/{created['preparation_id']}/proposal",
+            headers={"X-Preparation-Token": created["token"]},
+            json={
+                "expected_version": uploaded["version"],
+                "proposal": _official_basis_proposal(source_id, include=False, confirmed=False),
+            },
+        )
+
+        assert edited.status_code == 200
+        item = edited.json()["proposal"]["itens"][0]
+        assert item["incluir_na_pesquisa"] is True
+        assert item["confirmacao_excepcional"] is True
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["code"] == "stale_version"
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        store.close()
+
+
+def test_upload_invalidates_old_terms_until_human_revises_proposal_then_confirm_succeeds(tmp_path):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    decisions = CandidateDecisionService()
+    confirmation = EntryConfirmationService(
+        WorkspaceCoreService(decision_service=decisions),
+        ReferentialRevisionService(decisions),
+        storage_root=tmp_path / "entry-references",
+    )
+
+    def override_db():
+        db = sessions()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    app.dependency_overrides[get_entry_confirmation_service] = lambda: confirmation
+    app.dependency_overrides[get_initial_discovery_waker] = lambda: _RecordingDiscoveryWaker()
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: _PublishingAgent(
+        _price_proposal()
+    )
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        proposal_version = next(
+            payload["version"]
+            for event, payload in _sse_events(turn)
+            if event == "proposal"
+        )
+        uploaded = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/files",
+            headers={"X-Preparation-Token": created["token"]},
+            files={"files": ("complemento.pdf", _pdf_bytes("complemento tecnico"), "application/pdf")},
+        )
+        assert uploaded.status_code == 201
+        upload_version = uploaded.json()["version"]
+
+        rejected = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers={
+                "X-Preparation-Token": created["token"],
+                "Idempotency-Key": "upload-invalidates-174-00001",
+            },
+            json={"expected_version": upload_version, "escopo_pesquisa": "ampla"},
+        )
+        assert proposal_version < upload_version
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"]["code"] == "proposal_required"
+
+        source_id = uploaded.json()["sources"][0]["source_id"]
+        revised = _price_proposal(source_ids=(source_id,))
+        revised["termos_busca"] = ["água mineral 20 litros revisada"]
+        edited = client.put(
+            f"/api/entry-preparations/{created['preparation_id']}/proposal",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": upload_version, "proposal": revised},
+        )
+        assert edited.status_code == 200
+
+        confirmed = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers={
+                "X-Preparation-Token": created["token"],
+                "Idempotency-Key": "upload-invalidates-174-00002",
+            },
+            json={
+                "expected_version": edited.json()["version"],
+                "escopo_pesquisa": "ampla",
+            },
+        )
+        assert confirmed.status_code == 201
+        with sessions() as db:
+            plan = json.loads(db.query(EntryConfirmationReceipt).one().discovery_plan_json)
+            assert plan["termos_busca"] == ["água mineral 20 litros revisada"]
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_initial_discovery_waker, None)
+        app.dependency_overrides.pop(get_entry_confirmation_service, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        app.dependency_overrides.pop(get_db, None)
+        store.close()
+        engine.dispose()
+
+
+def test_delete_preparation_abandons_session_and_token_can_no_longer_read_it(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    client = TestClient(app)
+    try:
+        created = _create(client)
+        denied = client.delete(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": "wrong-token"},
+        )
+        deleted = client.delete(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+        )
+        gone = client.get(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+        )
+
+        assert denied.status_code == 403
+        assert deleted.status_code == 204
+        assert gone.status_code == 410
+        assert gone.json()["detail"]["code"] == "preparation_expired"
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_delete_preparation_cancels_active_turn_before_cleaning_temporaries(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    agent = _BlockingAgent()
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        try:
+            created = (
+                await client.post(
+                    "/api/entry-preparations",
+                    json={
+                        "modo_operacao": "pesquisa_precos",
+                        "texto": "Aquisição de água mineral.",
+                    },
+                )
+            ).json()
+            preparation = store.get(created["preparation_id"], created["token"])
+            root_dir = preparation.root_dir
+            turn_task = asyncio.create_task(
+                client.post(
+                    f"/api/entry-preparations/{created['preparation_id']}/turns",
+                    headers={"X-Preparation-Token": created["token"]},
+                    json={"expected_version": created["version"]},
+                )
+            )
+            await asyncio.wait_for(agent.started.wait(), timeout=2)
+
+            deleted = await client.delete(
+                f"/api/entry-preparations/{created['preparation_id']}",
+                headers={"X-Preparation-Token": created["token"]},
+            )
+
+            assert deleted.status_code == 204
+            await asyncio.wait_for(agent.cancelled.wait(), timeout=2)
+            await asyncio.wait_for(
+                asyncio.gather(turn_task, return_exceptions=True),
+                timeout=2,
+            )
+            assert turn_task.done()
+            assert not root_dir.exists()
+        finally:
+            app.dependency_overrides.pop(get_entry_preparation_agent, None)
+            app.dependency_overrides.pop(get_entry_preparation_store, None)
+            store.close()

@@ -151,7 +151,12 @@ def _validation_error(exc: ValidationError) -> EntryProposalValidationError:
     )
 
 
-def validate_entry_proposal(preparation: Any, payload: dict[str, Any]) -> dict[str, Any]:
+def validate_entry_proposal(
+    preparation: Any,
+    payload: dict[str, Any],
+    *,
+    allow_exception_confirmation: bool = False,
+) -> dict[str, Any]:
     try:
         proposal = EntryProposal.model_validate(payload)
     except ValidationError as exc:
@@ -208,7 +213,7 @@ def validate_entry_proposal(preparation: Any, payload: dict[str, Any]) -> dict[s
                         "message": "item incluído em Preços exige unidade",
                     }
                 )
-            if item.confirmacao_excepcional:
+            if item.confirmacao_excepcional and not allow_exception_confirmation:
                 item_errors.append(
                     {
                         "field": f"itens.{index}.confirmacao_excepcional",
@@ -230,6 +235,13 @@ def validate_entry_proposal(preparation: Any, payload: dict[str, Any]) -> dict[s
                             "item com base oficial não pode ser incluído "
                             "automaticamente"
                         ),
+                    }
+                )
+            if item.confirmacao_excepcional and item.base_oficial is None:
+                item_errors.append(
+                    {
+                        "field": f"itens.{index}.confirmacao_excepcional",
+                        "message": "confirmação excepcional exige base oficial rastreável",
                     }
                 )
     if item_errors:

@@ -48,6 +48,14 @@ class PreparationUnsupportedFormat(ValueError):
     pass
 
 
+class PreparationSourceNotFound(LookupError):
+    pass
+
+
+class PreparationSourceNotFailed(ValueError):
+    pass
+
+
 @dataclass
 class PreparationSource:
     source_id: str
@@ -89,6 +97,7 @@ class EntryPreparation:
     sources: list[PreparationSource] = field(default_factory=list)
     proposal: dict[str, Any] | None = None
     sdk_conversation_id: str | None = None
+    active_task: Any | None = field(default=None, repr=False)
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -178,6 +187,120 @@ class EntryPreparationStore:
             return False
         shutil.rmtree(preparation.root_dir, ignore_errors=True)
         return True
+
+    def abandon(self, preparation: EntryPreparation) -> bool:
+        current = self._sessions.get(preparation.preparation_id)
+        if current is not preparation:
+            return False
+        self._sessions.pop(preparation.preparation_id, None)
+        was_running = preparation.state == "running"
+        preparation.state = "discarded"
+        preparation.updated_at = datetime.now(timezone.utc)
+        if not was_running:
+            self.cleanup(preparation)
+        return was_running
+
+    @staticmethod
+    def cleanup(preparation: EntryPreparation) -> None:
+        shutil.rmtree(preparation.root_dir, ignore_errors=True)
+
+    @staticmethod
+    def update(
+        preparation: EntryPreparation,
+        *,
+        mode: PreparationMode | None = None,
+        text: str | None = None,
+    ) -> bool:
+        changed = False
+        if mode is not None and mode != preparation.mode:
+            preparation.mode = mode
+            changed = True
+        if text is not None and text != preparation.text:
+            preparation.text = text
+            changed = True
+        if changed:
+            preparation.proposal = None
+            preparation.version += 1
+            preparation.updated_at = datetime.now(timezone.utc)
+        return changed
+
+    @staticmethod
+    def _proposal_references_source(proposal: dict[str, Any] | None, source_id: str) -> bool:
+        if proposal is None:
+            return False
+        if source_id in proposal.get("fontes", []):
+            return True
+        for item in proposal.get("itens", []):
+            if source_id in item.get("source_refs", []):
+                return True
+            base = item.get("base_oficial")
+            if isinstance(base, dict) and base.get("source_ref") == source_id:
+                return True
+        return False
+
+    def remove_source(
+        self,
+        preparation: EntryPreparation,
+        source_id: str,
+    ) -> PreparationSource:
+        source = next(
+            (item for item in preparation.sources if item.source_id == source_id),
+            None,
+        )
+        if source is None:
+            raise PreparationSourceNotFound(source_id)
+        affected = self._proposal_references_source(preparation.proposal, source_id)
+        preparation.sources.remove(source)
+        try:
+            os.unlink(source.path)
+        except FileNotFoundError:
+            pass
+        if affected:
+            preparation.proposal = None
+        preparation.version += 1
+        preparation.updated_at = datetime.now(timezone.utc)
+        return source
+
+    def retry_source(
+        self,
+        preparation: EntryPreparation,
+        source_id: str,
+    ) -> PreparationSource:
+        source = next(
+            (item for item in preparation.sources if item.source_id == source_id),
+            None,
+        )
+        if source is None:
+            raise PreparationSourceNotFound(source_id)
+        if source.state != "failed":
+            raise PreparationSourceNotFailed(source_id)
+
+        became_ready = False
+        try:
+            extraction = extrair_de_arquivo(str(source.path))
+            text = str(extraction.get("texto") or "").strip()
+            context, coverage, warning = self._document_binding(extraction, source.name)
+            source.extraction = extraction
+            source.context = context if text else ""
+            source.coverage = coverage
+            source.warning = warning
+            if text:
+                source.state = "ready"
+                source.error = None
+                became_ready = True
+            else:
+                source.state = "failed"
+                source.error = "Nenhum texto útil pôde ser extraído desta fonte."
+        except Exception:
+            source.state = "failed"
+            source.context = ""
+            source.error = "Não foi possível reprocessar esta fonte."
+
+        if became_ready:
+            preparation.proposal = None
+        preparation.version += 1
+        preparation.updated_at = datetime.now(timezone.utc)
+        return source
 
     @staticmethod
     def _safe_name(filename: str | None) -> str:
@@ -312,6 +435,7 @@ class EntryPreparationStore:
                     warning=warning,
                 )
             preparation.sources.append(source)
+            preparation.proposal = None
             preparation.version += 1
             preparation.updated_at = datetime.now(timezone.utc)
             return source
@@ -331,6 +455,7 @@ class EntryPreparationStore:
     ) -> list[PreparationSource]:
         source_count = len(preparation.sources)
         version = preparation.version
+        proposal = preparation.proposal
         updated_at = preparation.updated_at
         try:
             return [
@@ -350,6 +475,7 @@ class EntryPreparationStore:
                     pass
             del preparation.sources[source_count:]
             preparation.version = version
+            preparation.proposal = proposal
             preparation.updated_at = updated_at
             raise
 
@@ -374,6 +500,8 @@ __all__ = [
     "PreparationMode",
     "PreparationNotFound",
     "PreparationSource",
+    "PreparationSourceNotFailed",
+    "PreparationSourceNotFound",
     "PreparationUnsupportedFormat",
     "PreparationUploadLimitError",
     "entry_preparation_store",

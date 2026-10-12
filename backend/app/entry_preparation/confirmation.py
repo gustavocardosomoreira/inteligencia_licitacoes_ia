@@ -261,7 +261,11 @@ class EntryConfirmationService:
             )
 
         try:
-            proposal = validate_entry_proposal(preparation, dict(preparation.proposal))
+            proposal = validate_entry_proposal(
+                preparation,
+                dict(preparation.proposal),
+                allow_exception_confirmation=True,
+            )
         except EntryProposalValidationError as exc:
             raise EntryConfirmationError(
                 "invalid_proposal",

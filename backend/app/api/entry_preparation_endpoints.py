@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
@@ -23,6 +24,8 @@ from app.entry_preparation import (
     PreparationAccessDenied,
     PreparationExpired,
     PreparationNotFound,
+    PreparationSourceNotFailed,
+    PreparationSourceNotFound,
     PreparationUnsupportedFormat,
     PreparationUploadLimitError,
     entry_preparation_store,
@@ -62,6 +65,17 @@ class CreateEntryPreparationRequest(BaseModel):
 class EntryPreparationTurnRequest(BaseModel):
     expected_version: int
     mensagem: str = ""
+
+
+class UpdateEntryPreparationRequest(BaseModel):
+    expected_version: int
+    modo_operacao: Literal["pesquisa_precos", "benchmarking"] | None = None
+    texto: str | None = None
+
+
+class EditEntryProposalRequest(BaseModel):
+    expected_version: int
+    proposal: dict
 
 
 class ConfirmEntryPreparationRequest(BaseModel):
@@ -135,6 +149,27 @@ def _get_preparation(
         ) from exc
 
 
+def _require_editable(preparation, *, expected_version: int | None = None) -> None:
+    if preparation.state == "running":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "preparation_busy",
+                "message": "Já existe um turno em execução nesta preparação.",
+                "retryable": True,
+            },
+        )
+    if expected_version is not None and expected_version != preparation.version:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "stale_version",
+                "message": "A preparação mudou; recarregue o snapshot atual.",
+                "retryable": True,
+            },
+        )
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_entry_preparation(
     request: CreateEntryPreparationRequest,
@@ -157,6 +192,23 @@ def get_entry_preparation(
     return preparation.public_snapshot()
 
 
+@router.patch("/{preparation_id}")
+def update_entry_preparation(
+    preparation_id: str,
+    request: UpdateEntryPreparationRequest,
+    preparation_token: str = Header(alias="X-Preparation-Token"),
+    store: EntryPreparationStore = Depends(get_entry_preparation_store),
+):
+    preparation = _get_preparation(preparation_id, preparation_token, store)
+    _require_editable(preparation, expected_version=request.expected_version)
+    store.update(
+        preparation,
+        mode=request.modo_operacao,
+        text=request.texto,
+    )
+    return preparation.public_snapshot()
+
+
 @router.post("/{preparation_id}/files", status_code=status.HTTP_201_CREATED)
 def upload_entry_preparation_files(
     preparation_id: str,
@@ -165,6 +217,7 @@ def upload_entry_preparation_files(
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
 ):
     preparation = _get_preparation(preparation_id, preparation_token, store)
+    _require_editable(preparation)
     try:
         sources = store.add_files(
             preparation,
@@ -198,6 +251,113 @@ def upload_entry_preparation_files(
         "version": preparation.version,
         "sources": [source.public_snapshot() for source in sources],
     }
+
+
+@router.delete("/{preparation_id}/files/{source_id}")
+def delete_entry_preparation_source(
+    preparation_id: str,
+    source_id: str,
+    preparation_token: str = Header(alias="X-Preparation-Token"),
+    store: EntryPreparationStore = Depends(get_entry_preparation_store),
+):
+    preparation = _get_preparation(preparation_id, preparation_token, store)
+    _require_editable(preparation)
+    try:
+        store.remove_source(preparation, source_id)
+    except PreparationSourceNotFound as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "source_not_found",
+                "message": "Fonte não encontrada nesta preparação.",
+                "retryable": False,
+            },
+        ) from exc
+    return preparation.public_snapshot()
+
+
+@router.post("/{preparation_id}/files/{source_id}/retry")
+def retry_entry_preparation_source(
+    preparation_id: str,
+    source_id: str,
+    preparation_token: str = Header(alias="X-Preparation-Token"),
+    store: EntryPreparationStore = Depends(get_entry_preparation_store),
+):
+    preparation = _get_preparation(preparation_id, preparation_token, store)
+    _require_editable(preparation)
+    try:
+        source = store.retry_source(preparation, source_id)
+    except PreparationSourceNotFound as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "source_not_found",
+                "message": "Fonte não encontrada nesta preparação.",
+                "retryable": False,
+            },
+        ) from exc
+    except PreparationSourceNotFailed as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "source_not_failed",
+                "message": "Somente uma fonte com falha pode ser reprocessada.",
+                "retryable": False,
+            },
+        ) from exc
+    return {
+        "schema_version": 1,
+        "preparation_id": preparation.preparation_id,
+        "version": preparation.version,
+        "source": source.public_snapshot(),
+    }
+
+
+@router.put("/{preparation_id}/proposal")
+def edit_entry_preparation_proposal(
+    preparation_id: str,
+    request: EditEntryProposalRequest,
+    preparation_token: str = Header(alias="X-Preparation-Token"),
+    store: EntryPreparationStore = Depends(get_entry_preparation_store),
+):
+    preparation = _get_preparation(preparation_id, preparation_token, store)
+    _require_editable(preparation, expected_version=request.expected_version)
+    try:
+        proposal = validate_entry_proposal(
+            preparation,
+            request.proposal,
+            allow_exception_confirmation=True,
+        )
+    except EntryProposalValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "invalid_proposal",
+                "message": str(exc),
+                "field_errors": exc.field_errors or None,
+                "retryable": False,
+            },
+        ) from exc
+    preparation.proposal = proposal
+    preparation.version += 1
+    preparation.updated_at = datetime.now(timezone.utc)
+    return preparation.public_snapshot()
+
+
+@router.delete("/{preparation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_entry_preparation(
+    preparation_id: str,
+    preparation_token: str = Header(alias="X-Preparation-Token"),
+    store: EntryPreparationStore = Depends(get_entry_preparation_store),
+):
+    preparation = _get_preparation(preparation_id, preparation_token, store)
+    active_task = preparation.active_task
+    was_running = store.abandon(preparation)
+    if was_running and active_task is not None and active_task is not asyncio.current_task():
+        active_task.cancel()
+    elif was_running:
+        store.cleanup(preparation)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def _sse(event: str, payload: dict) -> str:
@@ -238,6 +398,11 @@ async def run_entry_preparation_turn(
     preparation.updated_at = datetime.now(timezone.utc)
 
     async def event_stream():
+        preparation.active_task = asyncio.current_task()
+        if preparation.state == "discarded":
+            preparation.active_task = None
+            store.cleanup(preparation)
+            return
         yield _sse(
             "status",
             {
@@ -285,6 +450,8 @@ async def run_entry_preparation_turn(
                 raise EntryPreparationAgentError(
                     "O turno terminou sem uma proposta JSON válida."
                 )
+            if preparation.state == "discarded":
+                return
             preparation.proposal = latest_valid
             preparation.sdk_conversation_id = conversation_id
             preparation.version += 1
@@ -348,7 +515,10 @@ async def run_entry_preparation_turn(
                 },
             )
         finally:
-            if preparation.state == "running":
+            preparation.active_task = None
+            if preparation.state == "discarded":
+                store.cleanup(preparation)
+            elif preparation.state == "running":
                 preparation.state = "ready"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
