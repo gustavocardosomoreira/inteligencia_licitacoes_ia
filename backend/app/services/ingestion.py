@@ -199,6 +199,8 @@ class IngestionService:
             tamanho_pagina=tamanho_pagina,
             status=status,
         )
+        if resultados.get("error") == "pncp_request_failed":
+            raise RuntimeError("Falha de transporte PNCP na descoberta inicial.")
         items = resultados.get("items") or resultados.get("data", [])
         contratacoes: List[ContratacaoPNCP] = []
         for item in items:
@@ -254,7 +256,7 @@ class IngestionService:
         pagina: int,
         tamanho_pagina: int,
         somente_vigentes: bool,
-    ) -> tuple[List[AtaRegistroPrecoPNCP], int]:
+    ) -> tuple[List[AtaRegistroPrecoPNCP], int, int]:
         """Fetch exactly one raw ata page and preserve its pre-parse cardinality."""
         resultado = self.pncp_client.search_atas_rp(
             data_inicial=None,
@@ -267,14 +269,17 @@ class IngestionService:
             permite_adesao=None,
             uf=None,
         )
+        if resultado.get("error") == "pncp_request_failed":
+            raise RuntimeError("Falha de transporte PNCP na descoberta inicial.")
         items = resultado.get("items", [])
+        raw_count = int(resultado.get("raw_count", len(items)))
         atas: List[AtaRegistroPrecoPNCP] = []
         for item in items:
             try:
                 atas.append(_parse_ata_item(item))
             except Exception as exc:
                 print(f"Erro ao parsear Ata de Registro de Preço: {exc}")
-        return atas, len(items)
+        return atas, raw_count, len(items)
 
 
     def buscar_metadados_com_cache(self, numero_controle_pncp: str) -> Optional[ContratacaoPNCP]:

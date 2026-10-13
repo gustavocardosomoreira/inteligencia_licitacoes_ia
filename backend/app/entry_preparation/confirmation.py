@@ -369,12 +369,12 @@ class EntryConfirmationService:
             )
             db.add(receipt)
             db.commit()
-            db.refresh(receipt)
-            return self._public_result(receipt, created=True)
         except Exception:
             db.rollback()
             shutil.rmtree(self._storage_root / workspace_id, ignore_errors=True)
             raise
+        db.refresh(receipt)
+        return self._public_result(receipt, created=True)
 
     def _copy_sources(self, sources: list[Any], workspace_id: str) -> list[dict[str, Any]]:
         if not sources:

@@ -149,14 +149,14 @@ class ProcurementDiscovery:
         page: int,
         page_size: int,
         only_current: bool,
-    ) -> tuple[list[dict[str, Any]], int]:
-        records, raw_count = self._ingestion.buscar_pagina_atas_rp(
+    ) -> tuple[list[dict[str, Any]], int, int]:
+        records, raw_count, filtered_count = self._ingestion.buscar_pagina_atas_rp(
             palavra_chave=term,
             pagina=page,
             tamanho_pagina=page_size,
             somente_vigentes=only_current,
         )
-        return [self._ata_payload(record) for record in records], raw_count
+        return [self._ata_payload(record) for record in records], raw_count, filtered_count
 
     def _search_term(
         self,

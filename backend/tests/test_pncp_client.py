@@ -93,6 +93,35 @@ def test_search_atas_rp_success(pncp_client):
         assert called_params["permite_adesao"] == "true"
 
 
+def test_search_atas_rp_preserves_raw_page_count_before_local_current_filter(pncp_client):
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "items": [
+            {
+                "numero_controle_pncp": "111-1-1/2026-000001",
+                "cancelado": True,
+                "data_fim_vigencia": "2099-12-31",
+            },
+            {
+                "numero_controle_pncp": "111-1-1/2026-000002",
+                "cancelado": False,
+                "data_fim_vigencia": "2000-01-01",
+            },
+        ],
+        "total": 2,
+    }
+
+    with patch.object(pncp_client, "_request_with_retry", return_value=mock_response):
+        result = pncp_client.search_atas_rp(
+            palavra_chave="software",
+            somente_vigentes=True,
+        )
+
+    assert result["items"] == []
+    assert result["raw_count"] == 2
+
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # buscar_metadados_contratacao

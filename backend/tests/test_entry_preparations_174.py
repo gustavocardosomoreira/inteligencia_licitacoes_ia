@@ -24,7 +24,7 @@ from app.api.entry_preparation_endpoints import (
     run_entry_preparation_turn,
 )
 from app.entry_preparation import EntryPreparationStore, PreparationSource
-from app.entry_preparation.confirmation import EntryConfirmationService
+from app.entry_preparation.confirmation import EntryConfirmationService, EntryReferenceService
 from app.entry_preparation.agent import AgyEntryPreparationAgent
 from app.db.models import Base
 from app.db.session import get_db
@@ -1644,6 +1644,85 @@ def test_confirmation_rolls_back_workspace_revision_receipt_and_copied_source_on
 
     assert preparation.root_dir.exists()
     assert not storage_root.exists() or list(storage_root.iterdir()) == []
+    store.close()
+    engine.dispose()
+
+
+def test_confirmation_post_commit_failure_preserves_receipt_and_final_source(
+    tmp_path,
+    monkeypatch,
+):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    preparation, token = store.create(mode="pesquisa_precos", text="Água mineral")
+    payload = b"fonte-commitada"
+    source_path = preparation.root_dir / "source.upload"
+    source_path.write_bytes(payload)
+    source = PreparationSource(
+        source_id="source-post-commit-174",
+        name="commitada.pdf",
+        sha256=sha256(payload).hexdigest(),
+        type="pdf",
+        state="ready",
+        size_bytes=len(payload),
+        path=source_path,
+        coverage={"completa": True},
+    )
+    preparation.sources.append(source)
+    preparation.proposal = _price_proposal(source_ids=(source.source_id,))
+    storage_root = tmp_path / "final-entry-references"
+    decisions = CandidateDecisionService()
+    service = EntryConfirmationService(
+        WorkspaceCoreService(decision_service=decisions),
+        ReferentialRevisionService(decisions),
+        storage_root=storage_root,
+    )
+
+    with sessions() as db:
+        original_refresh = db.refresh
+
+        def fail_receipt_refresh(instance, *args, **kwargs):
+            if isinstance(instance, EntryConfirmationReceipt):
+                raise RuntimeError("forced post-commit refresh failure")
+            return original_refresh(instance, *args, **kwargs)
+
+        monkeypatch.setattr(db, "refresh", fail_receipt_refresh)
+        with pytest.raises(RuntimeError, match="forced post-commit refresh failure"):
+            service.confirm(
+                db,
+                preparation,
+                token=token,
+                idempotency_key="confirm-post-commit-174-0001",
+                expected_version=preparation.version,
+                search_scope="ampla",
+            )
+
+    command = {
+        "expected_version": preparation.version,
+        "escopo_pesquisa": "ampla",
+    }
+    with sessions() as db:
+        replay = service.replay(
+            db,
+            preparation_id=preparation.preparation_id,
+            token=token,
+            idempotency_key="confirm-post-commit-174-0001",
+            command=command,
+        )
+        assert replay is not None
+        assert replay.created is False
+        path, manifest_entry = EntryReferenceService(
+            storage_root=storage_root
+        ).source_file(db, replay.workspace_id, source.source_id)
+
+    assert manifest_entry["sha256"] == source.sha256
+    assert path.read_bytes() == payload
     store.close()
     engine.dispose()
 

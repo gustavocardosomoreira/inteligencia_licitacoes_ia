@@ -27,6 +27,7 @@ DISCOVERY_LEASE_SECONDS = 5 * 60
 class InitialDiscoveryPage:
     records: list[dict[str, Any]]
     raw_count: int
+    filtered_count: int | None = None
 
 
 class InitialDiscoveryGateway(Protocol):
@@ -61,15 +62,23 @@ class ProcurementInitialDiscoveryGateway:
                 page=page,
                 page_size=page_size,
             )
-            return InitialDiscoveryPage(records=records, raw_count=raw_count)
+            return InitialDiscoveryPage(
+                records=records,
+                raw_count=raw_count,
+                filtered_count=raw_count,
+            )
         if source == "atas":
-            records, raw_count = self._discovery.search_atas_page(
+            records, raw_count, filtered_count = self._discovery.search_atas_page(
                 term=term,
                 only_current=only_current,
                 page=page,
                 page_size=page_size,
             )
-            return InitialDiscoveryPage(records=records, raw_count=raw_count)
+            return InitialDiscoveryPage(
+                records=records,
+                raw_count=raw_count,
+                filtered_count=filtered_count,
+            )
         raise ValueError(f"fonte de descoberta desconhecida: {source}")
 
 
@@ -264,7 +273,8 @@ class InitialDiscoveryService:
 
                 term = terms[receipt.discovery_term_index]
                 page = max(1, int(receipt.discovery_page or 1))
-                page_size = min(DISCOVERY_PAGE_SIZE, budget - consumed)
+                remaining_budget = budget - consumed
+                page_size = min(DISCOVERY_PAGE_SIZE, budget)
                 only_current = bool(plan.get("somente_vigentes", False))
                 db.rollback()
 
@@ -277,16 +287,25 @@ class InitialDiscoveryService:
                 )
                 batch = page_result.records
                 raw_count = page_result.raw_count
+                filtered_count = (
+                    raw_count
+                    if getattr(page_result, "filtered_count", None) is None
+                    else page_result.filtered_count
+                )
                 if (
                     raw_count < 0
                     or raw_count > page_size
-                    or len(batch) > raw_count
+                    or filtered_count < 0
+                    or filtered_count > raw_count
+                    or len(batch) > filtered_count
                 ):
                     raise ValueError("Gateway retornou cardinalidade inválida para a página solicitada.")
-                if raw_count > 0 and not batch:
+                if filtered_count > 0 and not batch:
                     raise ValueError(
                         "Gateway recebeu registros PNCP, mas nenhum pôde ser interpretado."
                     )
+                admitted_batch = batch[:remaining_budget]
+                admitted_raw_count = min(raw_count, remaining_budget)
 
                 receipt = self._receipt(db, workspace_id)
                 if receipt.discovery_lease_token != lease_token:
@@ -294,16 +313,20 @@ class InitialDiscoveryService:
                     return
                 if raw_count:
                     workspace = db.query(Workspace).filter_by(id=workspace_id).one()
-                    if batch:
+                    if admitted_batch:
                         workspace = self._workspace_core.persist_discovered_candidates(
                             db,
                             workspace_id,
-                            batch,
+                            admitted_batch,
                             descricao_necessidade=term,
                             commit=False,
                             mark_ready=False,
                         )
-                    self._set_consumed(receipt, source, consumed + raw_count)
+                    self._set_consumed(
+                        receipt,
+                        source,
+                        consumed + admitted_raw_count,
+                    )
                     receipt.discovery_source = source
                     receipt.discovery_page = page + 1
                     receipt.discovery_lease_expires_at = self._clock() + timedelta(
@@ -311,7 +334,7 @@ class InitialDiscoveryService:
                     )
                     workspace.status = "fetching"
                     db.commit()
-                    if batch:
+                    if admitted_batch:
                         self._hydration_notifier(workspace_id)
                     continue
 

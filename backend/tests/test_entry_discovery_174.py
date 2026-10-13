@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -394,6 +395,86 @@ def test_initial_discovery_counts_raw_hits_before_parse_and_stops_at_budget():
     engine.dispose()
 
 
+def test_initial_discovery_keeps_page_size_stable_when_remaining_budget_shrinks():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    decisions = CandidateDecisionService()
+    core = WorkspaceCoreService(decision_service=decisions)
+
+    with sessions() as db:
+        workspace = core.create_workspace(
+            db,
+            descricao_necessidade="Água mineral",
+            criterios={"objeto": "Água mineral"},
+            tipo_busca="editais",
+            commit=False,
+        )
+        db.add(
+            EntryConfirmationReceipt(
+                preparation_id="s" * 32,
+                idempotency_key_hash="5" * 64,
+                token_hash="6" * 64,
+                command_hash="7" * 64,
+                snapshot_hash="8" * 64,
+                workspace_id=workspace.id,
+                referential_revision="rev-1",
+                source_manifest_json="[]",
+                discovery_plan_json=json.dumps(
+                    {
+                        "schema_version": 1,
+                        "termos_busca": ["água mineral"],
+                        "tipo_busca": "editais",
+                        "somente_vigentes": False,
+                        "max_hits_por_fonte": 75,
+                    }
+                ),
+                discovery_status="pending",
+            )
+        )
+        db.commit()
+        workspace_id = workspace.id
+
+    class _StableOffsetGateway:
+        def __init__(self):
+            self.calls = []
+
+        def fetch_page(self, *, source, term, page, page_size, only_current):
+            self.calls.append((page, page_size))
+            start = (page - 1) * page_size
+            records = [
+                _candidate(f"stable-{start + index}", kind="edital")
+                for index in range(page_size)
+            ]
+            return SimpleNamespace(
+                records=records,
+                raw_count=page_size,
+                filtered_count=page_size,
+            )
+
+    gateway = _StableOffsetGateway()
+    service = InitialDiscoveryService(core, gateway)
+    with sessions() as db:
+        service.drain_workspace(db, workspace_id)
+
+    assert gateway.calls == [(1, 50), (2, 50)]
+    with sessions() as db:
+        receipt = db.query(EntryConfirmationReceipt).filter_by(
+            workspace_id=workspace_id
+        ).one()
+        candidates = db.query(WorkspaceCandidate).filter_by(
+            workspace_id=workspace_id
+        ).all()
+        assert receipt.discovery_status == "complete"
+        assert receipt.discovery_consumed_editais == 75
+        assert len(candidates) == 75
+    engine.dispose()
+
+
 def test_procurement_initial_discovery_fetches_one_raw_page_and_preserves_raw_count():
     class _FakePncpClient:
         def __init__(self):
@@ -435,6 +516,119 @@ def test_procurement_initial_discovery_fetches_one_raw_page_and_preserves_raw_co
     assert len(client.calls) == 1
     assert client.calls[0]["pagina"] == 3
     assert client.calls[0]["tamanho_pagina"] == 50
+
+
+def test_procurement_initial_discovery_propagates_pncp_transport_error_envelope():
+    class _FailingPncpClient:
+        def buscar_contratacoes_por_texto(self, **kwargs):
+            return {"items": [], "total": 0, "error": "pncp_request_failed"}
+
+        def search_atas_rp(self, **kwargs):
+            return {"items": [], "total": 0, "error": "pncp_request_failed"}
+
+    gateway = ProcurementInitialDiscoveryGateway(
+        ProcurementDiscovery(IngestionService(pncp_client=_FailingPncpClient()))
+    )
+
+    for source in ("editais", "atas"):
+        with pytest.raises(RuntimeError, match="PNCP"):
+            gateway.fetch_page(
+                source=source,
+                term="água mineral",
+                page=1,
+                page_size=50,
+                only_current=True,
+            )
+
+
+def test_initial_discovery_ata_filtered_page_is_not_exhaustion_or_parse_failure():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    decisions = CandidateDecisionService()
+    core = WorkspaceCoreService(decision_service=decisions)
+
+    with sessions() as db:
+        workspace = core.create_workspace(
+            db,
+            descricao_necessidade="Água mineral",
+            criterios={"objeto": "Água mineral"},
+            tipo_busca="atas",
+            commit=False,
+        )
+        db.add(
+            EntryConfirmationReceipt(
+                preparation_id="f" * 32,
+                idempotency_key_hash="1" * 64,
+                token_hash="2" * 64,
+                command_hash="3" * 64,
+                snapshot_hash="4" * 64,
+                workspace_id=workspace.id,
+                referential_revision="rev-1",
+                source_manifest_json="[]",
+                discovery_plan_json=json.dumps(
+                    {
+                        "schema_version": 1,
+                        "termos_busca": ["água mineral"],
+                        "tipo_busca": "atas",
+                        "somente_vigentes": True,
+                        "max_hits_por_fonte": 200,
+                    }
+                ),
+                discovery_status="pending",
+            )
+        )
+        db.commit()
+        workspace_id = workspace.id
+
+    class _FilteredThenValidPncpClient:
+        def __init__(self):
+            self.pages = []
+
+        def search_atas_rp(self, **kwargs):
+            page = kwargs["pagina"]
+            self.pages.append(page)
+            if page == 1:
+                return {"items": [], "raw_count": 50, "total": 51}
+            if page == 2:
+                return {
+                    "items": [
+                        {
+                            "numero_controle_pncp": "ata-valid-2",
+                            "title": "Ata 2",
+                            "description": "Água mineral 20 litros",
+                            "orgao_nome": "Órgão",
+                            "uf": "RJ",
+                            "cancelado": False,
+                            "data_fim_vigencia": "2099-12-31",
+                        }
+                    ],
+                    "raw_count": 1,
+                    "total": 51,
+                }
+            return {"items": [], "raw_count": 0, "total": 51}
+
+    pncp = _FilteredThenValidPncpClient()
+    gateway = ProcurementInitialDiscoveryGateway(
+        ProcurementDiscovery(IngestionService(pncp_client=pncp))
+    )
+    service = InitialDiscoveryService(core, gateway)
+
+    with sessions() as db:
+        service.drain_workspace(db, workspace_id)
+        snapshot = service.snapshot(db, workspace_id)
+
+    assert pncp.pages == [1, 2, 3]
+    assert snapshot["status"] == "complete"
+    assert snapshot["consumed"]["atas"] == 51
+    with sessions() as db:
+        candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).all()
+        assert [candidate.numero_controle_pncp for candidate in candidates] == ["ata-valid-2"]
+    engine.dispose()
 
 
 def test_initial_discovery_raw_parse_failure_is_failed_not_complete_empty():
