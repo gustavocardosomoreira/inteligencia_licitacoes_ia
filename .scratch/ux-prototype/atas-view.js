@@ -154,4 +154,3 @@
   const modeShortcut = document.querySelector('.prototype-controls .proto-btn');
   if (modeShortcut) modeShortcut.onclick = () => { location.href = target(!isBenchmark, isAtas); };
 })();
-

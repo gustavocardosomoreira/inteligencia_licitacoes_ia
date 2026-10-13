@@ -470,6 +470,7 @@ class CandidateDecisionService:
         *,
         actor: str = "system",
         evaluated_at: Optional[datetime] = None,
+        commit: bool = True,
     ) -> CandidateDecisionState:
         value = _normalise_quick_viability(status)
         state = self._state(db, workspace_id, candidate_id)
@@ -486,7 +487,11 @@ class CandidateDecisionService:
             reason=reason,
             actor=actor,
         )
-        return self._commit(db, state)
+        if commit:
+            return self._commit(db, state)
+        state.updated_at = self.clock()
+        db.flush()
+        return state
 
     def record_quick_discard(
         self,
@@ -498,6 +503,7 @@ class CandidateDecisionService:
         reason: Optional[str] = None,
         actor: str = "system",
         evaluated_at: Optional[datetime] = None,
+        commit: bool = True,
     ) -> CandidateDecisionState:
         """Record a legacy quick-discard result without making it terminal."""
         return self.record_quick_viability(
@@ -508,6 +514,7 @@ class CandidateDecisionService:
             reason=reason,
             actor=actor,
             evaluated_at=evaluated_at,
+            commit=commit,
         )
 
     def record_semantic_triage(
@@ -673,7 +680,12 @@ class CandidateDecisionService:
         return self._commit(db, state)
 
     def advance_referential_revision(
-        self, db: Session, workspace_id: str, referential_revision: str
+        self,
+        db: Session,
+        workspace_id: str,
+        referential_revision: str,
+        *,
+        commit: bool = True,
     ) -> list[CandidateDecisionState]:
         """Move current projections to a new revision and stale old results."""
         revision = _clean_text(referential_revision)
@@ -732,7 +744,10 @@ class CandidateDecisionService:
                 referential_revision=revision,
             )
             state.updated_at = self.clock()
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return states
 
     # ------------------------------------------------------------------
