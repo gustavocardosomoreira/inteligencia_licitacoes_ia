@@ -280,6 +280,21 @@ class EntryConfirmationService:
                     "no_research_items",
                     "A Pesquisa de Preços exige pelo menos um item incluído.",
                 )
+            unit_errors = [
+                {
+                    "field": f"itens.{index}.unidade",
+                    "message": "item incluído em Preços exige unidade",
+                }
+                for index, item in enumerate(proposal["itens"])
+                if item["incluir_na_pesquisa"]
+                and not str(item.get("unidade") or "").strip()
+            ]
+            if unit_errors:
+                raise EntryConfirmationError(
+                    "invalid_proposal",
+                    "A confirmação exige unidade para todo item incluído em Pesquisa de Preços.",
+                    field_errors=unit_errors,
+                )
         elif search_scope != "ampla":
             raise EntryConfirmationError(
                 "invalid_search_scope",

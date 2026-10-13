@@ -191,6 +191,23 @@ def validate_entry_proposal(
     except ValidationError as exc:
         raise _validation_error(exc) from exc
 
+    seen_item_keys: set[str] = set()
+    duplicate_item_errors: list[dict[str, Any]] = []
+    for index, item in enumerate(proposal.itens):
+        if item.item_key in seen_item_keys:
+            duplicate_item_errors.append(
+                {
+                    "field": f"itens.{index}.item_key",
+                    "message": "item_key não pode se repetir",
+                }
+            )
+        seen_item_keys.add(item.item_key)
+    if duplicate_item_errors:
+        raise EntryProposalValidationError(
+            "A proposta publicada contém identidades de item duplicadas.",
+            field_errors=duplicate_item_errors,
+        )
+
     if proposal.modo_operacao != preparation.mode:
         raise EntryProposalValidationError(
             "modo_operacao da proposta não corresponde à preparação.",
@@ -235,13 +252,6 @@ def validate_entry_proposal(
     item_errors: list[dict[str, Any]] = []
     if proposal.modo_operacao == "pesquisa_precos":
         for index, item in enumerate(proposal.itens):
-            if item.incluir_na_pesquisa and not (item.unidade or "").strip():
-                item_errors.append(
-                    {
-                        "field": f"itens.{index}.unidade",
-                        "message": "item incluído em Preços exige unidade",
-                    }
-                )
             confirmation_key = None
             if item.base_oficial is not None:
                 confirmation_key = (

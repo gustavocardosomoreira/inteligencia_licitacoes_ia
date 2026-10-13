@@ -2,6 +2,7 @@ import asyncio
 from io import BytesIO
 from hashlib import sha256
 import json
+from threading import Barrier, Thread
 from types import SimpleNamespace
 import zipfile
 
@@ -24,7 +25,11 @@ from app.api.entry_preparation_endpoints import (
     run_entry_preparation_turn,
 )
 from app.entry_preparation import EntryPreparationStore, PreparationSource
-from app.entry_preparation.confirmation import EntryConfirmationService, EntryReferenceService
+from app.entry_preparation.confirmation import (
+    EntryConfirmationError,
+    EntryConfirmationService,
+    EntryReferenceService,
+)
 from app.entry_preparation.agent import AgyEntryPreparationAgent
 from app.db.models import Base
 from app.db.session import get_db
@@ -119,9 +124,11 @@ class _RepairingAgent:
         self.errors = []
 
     async def run_initial(self, preparation, publish_proposal, *, message=""):
-        missing_unit = _price_proposal()
-        missing_unit["itens"][0]["unidade"] = None
-        self.errors.append(publish_proposal(missing_unit))
+        duplicate_item = _price_proposal()
+        duplicate = json.loads(json.dumps(duplicate_item["itens"][0]))
+        duplicate["numero"] = 2
+        duplicate_item["itens"].append(duplicate)
+        self.errors.append(publish_proposal(duplicate_item))
 
         foreign_source = _price_proposal(source_ids=("foreign-source",))
         self.errors.append(publish_proposal(foreign_source))
@@ -133,6 +140,22 @@ class _RepairingAgent:
 class _NoPublicationAgent:
     async def run_initial(self, preparation, publish_proposal, *, message=""):
         return "n" * 32
+
+
+class _MissingPublicationThenResumeAgent:
+    def __init__(self, resumed_proposal):
+        self.resumed_proposal = resumed_proposal
+        self.calls = []
+
+    async def run_initial(self, preparation, publish_proposal, *, message=""):
+        self.calls.append(("initial", preparation.sdk_conversation_id))
+        return "h" * 32
+
+    async def run_resume(self, preparation, publish_proposal, *, message=""):
+        self.calls.append(("resume", preparation.sdk_conversation_id))
+        assert preparation.sdk_conversation_id == "h" * 32
+        assert publish_proposal(self.resumed_proposal)["status"] == "ok"
+        return "h" * 32
 
 
 class _InvalidOnlyAgent:
@@ -723,7 +746,7 @@ def test_invalid_proposal_can_be_repaired_and_foreign_sources_are_rejected(clien
     assert response.status_code == 200
     assert [error["status"] for error in agent.errors] == ["erro", "erro"]
     assert agent.errors[0]["code"] == "invalid_proposal"
-    assert any("unidade" in item["field"] for item in agent.errors[0]["field_errors"])
+    assert any("item_key" in item["field"] for item in agent.errors[0]["field_errors"])
     assert agent.errors[1]["code"] == "invalid_proposal"
     assert "foreign-source" in agent.errors[1]["field_errors"][0]["message"]
     assert _sse_events(response)[-1][1]["status"] == "completed"
@@ -750,6 +773,42 @@ def test_prose_only_turn_does_not_replace_current_proposal(client):
     ).json()
     assert snapshot["proposal"] is None
     assert snapshot["version"] == 1
+
+
+def test_invalid_initial_turn_persists_conversation_for_resume_without_accepting_proposal(client):
+    created = _create(client)
+    agent = _MissingPublicationThenResumeAgent(_price_proposal())
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        first_events = _sse_events(first)
+        snapshot_after_failure = client.get(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+        ).json()
+
+        second = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert first_events[-1][1]["status"] == "failed"
+    assert snapshot_after_failure["version"] == created["version"]
+    assert snapshot_after_failure["proposal"] is None
+    assert agent.calls == [
+        ("initial", None),
+        ("resume", "h" * 32),
+    ]
+    second_events = _sse_events(second)
+    assert second_events[-1][1]["status"] == "completed"
+    assert second_events[1][1]["proposal"]["objeto"] == _price_proposal()["objeto"]
 
 
 def test_initial_agent_cannot_self_authorize_official_basis_exception(client):
@@ -859,7 +918,9 @@ class _RepairingRecordingAgyAgent(_RecordingAgyAgent):
     async def chat(self, _prompt):
         tools = {tool.__name__: tool for tool in self.config.tools}
         invalid = _price_proposal()
-        invalid["itens"][0]["unidade"] = None
+        duplicate = json.loads(json.dumps(invalid["itens"][0]))
+        duplicate["numero"] = 2
+        invalid["itens"].append(duplicate)
         self.publication_results.append(tools["publicar_proposta"](invalid))
         self.publication_results.append(tools["publicar_proposta"](_price_proposal()))
         return SimpleNamespace(chunks=_EmptyChunks())
@@ -897,7 +958,9 @@ class _RepairingResumeAgyAgent(_ResumingRecordingAgyAgent):
         tools = {tool.__name__: tool for tool in self.config.tools}
         if self.config.session_continuation_mode is agy_types.SessionContinuationMode.RESUME:
             invalid = _price_proposal()
-            invalid["itens"][0]["unidade"] = None
+            duplicate = json.loads(json.dumps(invalid["itens"][0]))
+            duplicate["numero"] = 2
+            invalid["itens"].append(duplicate)
             self.publication_results.append(tools["publicar_proposta"](invalid))
             repaired = _price_proposal()
             repaired["objeto"] = "Aquisição revisada de água mineral em galões de 20 litros."
@@ -977,7 +1040,7 @@ def test_agy_fake_runtime_can_repair_rejected_publication_without_provider(clien
     first, second = _RepairingRecordingAgyAgent.publication_results
     assert first["status"] == "erro"
     assert first["code"] == "invalid_proposal"
-    assert any("unidade" in item["field"] for item in first["field_errors"])
+    assert any("item_key" in item["field"] for item in first["field_errors"])
     assert second == {"status": "ok"}
 
 
@@ -1100,7 +1163,7 @@ def test_resume_can_repair_structured_publication_error_and_publish_again(client
     invalid, repaired = _RepairingResumeAgyAgent.publication_results
     assert invalid["status"] == "erro"
     assert invalid["code"] == "invalid_proposal"
-    assert any("unidade" in item["field"] for item in invalid["field_errors"])
+    assert any("item_key" in item["field"] for item in invalid["field_errors"])
     assert repaired == {"status": "ok"}
     events = _sse_events(second)
     assert [name for name, _ in events] == ["status", "proposal", "terminal"]
@@ -2034,6 +2097,330 @@ def test_agent_cannot_authorize_official_basis_exception_but_human_put_can(tmp_p
         store.close()
 
 
+def test_human_material_object_edit_requires_revised_search_terms(client):
+    created = _create(client)
+    first_proposal = _price_proposal()
+    first = client.put(
+        f"/api/entry-preparations/{created['preparation_id']}/proposal",
+        headers={"X-Preparation-Token": created["token"]},
+        json={
+            "expected_version": created["version"],
+            "proposal": first_proposal,
+        },
+    )
+    assert first.status_code == 200
+
+    changed = json.loads(json.dumps(first_proposal))
+    changed["objeto"] = "Aquisição de água mineral em garrafas de 500 ml."
+    stale_terms = client.put(
+        f"/api/entry-preparations/{created['preparation_id']}/proposal",
+        headers={"X-Preparation-Token": created["token"]},
+        json={
+            "expected_version": first.json()["version"],
+            "proposal": changed,
+        },
+    )
+
+    assert stale_terms.status_code == 422
+    assert stale_terms.json()["detail"]["code"] == "stale_search_terms"
+    assert stale_terms.json()["detail"]["field_errors"] == [
+        {
+            "field": "termos_busca",
+            "message": "revise explicitamente os termos após alterar materialmente o objeto",
+        }
+    ]
+
+    reviewed = client.put(
+        f"/api/entry-preparations/{created['preparation_id']}/proposal",
+        headers={"X-Preparation-Token": created["token"]},
+        json={
+            "expected_version": first.json()["version"],
+            "termos_busca_revisados": True,
+            "proposal": changed,
+        },
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["proposal"]["objeto"] == changed["objeto"]
+
+
+def test_concurrent_proposal_puts_with_same_version_are_serialized(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    first_client = TestClient(app)
+    second_client = TestClient(app)
+    try:
+        created = _create(first_client)
+        preparation = store.get(created["preparation_id"], created["token"])
+        first_proposal = _price_proposal()
+        second_proposal = json.loads(json.dumps(first_proposal))
+        second_proposal["titulo_workspace"] = "Água mineral revisada"
+        barrier = Barrier(3)
+        responses = []
+
+        def submit(client, proposal):
+            barrier.wait()
+            responses.append(
+                client.put(
+                    f"/api/entry-preparations/{created['preparation_id']}/proposal",
+                    headers={"X-Preparation-Token": created["token"]},
+                    json={
+                        "expected_version": created["version"],
+                        "proposal": proposal,
+                    },
+                )
+            )
+
+        with preparation.mutation_lock:
+            first_thread = Thread(target=submit, args=(first_client, first_proposal))
+            second_thread = Thread(target=submit, args=(second_client, second_proposal))
+            first_thread.start()
+            second_thread.start()
+            barrier.wait()
+
+        first_thread.join(timeout=5)
+        second_thread.join(timeout=5)
+        assert not first_thread.is_alive()
+        assert not second_thread.is_alive()
+        assert sorted(response.status_code for response in responses) == [200, 409]
+        conflict = next(response for response in responses if response.status_code == 409)
+        assert conflict.json()["detail"]["code"] == "stale_version"
+        snapshot = first_client.get(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+        ).json()
+        assert snapshot["version"] == created["version"] + 1
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        first_client.close()
+        second_client.close()
+        store.close()
+
+
+def test_turn_claim_and_human_proposal_edit_share_session_serialization(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    agent = _PublishingAgent(_price_proposal())
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    first_client = TestClient(app)
+    second_client = TestClient(app)
+    try:
+        created = _create(first_client)
+        preparation = store.get(created["preparation_id"], created["token"])
+        edited_proposal = _price_proposal()
+        edited_proposal["titulo_workspace"] = "Edição humana concorrente"
+        barrier = Barrier(3)
+        responses = []
+
+        def run_turn():
+            barrier.wait()
+            responses.append(
+                first_client.post(
+                    f"/api/entry-preparations/{created['preparation_id']}/turns",
+                    headers={"X-Preparation-Token": created["token"]},
+                    json={"expected_version": created["version"]},
+                )
+            )
+
+        def edit_proposal():
+            barrier.wait()
+            responses.append(
+                second_client.put(
+                    f"/api/entry-preparations/{created['preparation_id']}/proposal",
+                    headers={"X-Preparation-Token": created["token"]},
+                    json={
+                        "expected_version": created["version"],
+                        "proposal": edited_proposal,
+                    },
+                )
+            )
+
+        with preparation.mutation_lock:
+            turn_thread = Thread(target=run_turn)
+            edit_thread = Thread(target=edit_proposal)
+            turn_thread.start()
+            edit_thread.start()
+            barrier.wait()
+
+        turn_thread.join(timeout=5)
+        edit_thread.join(timeout=5)
+        assert not turn_thread.is_alive()
+        assert not edit_thread.is_alive()
+        assert sorted(response.status_code for response in responses) == [200, 409]
+        conflict = next(response for response in responses if response.status_code == 409)
+        assert conflict.json()["detail"]["code"] in {"stale_version", "preparation_busy"}
+        snapshot = first_client.get(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+        ).json()
+        assert snapshot["version"] == created["version"] + 1
+        assert snapshot["proposal"] is not None
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        first_client.close()
+        second_client.close()
+        store.close()
+
+
+def test_confirmation_claim_and_proposal_edit_cannot_snapshot_same_version(tmp_path):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    decisions = CandidateDecisionService()
+    service = EntryConfirmationService(
+        WorkspaceCoreService(decision_service=decisions),
+        ReferentialRevisionService(decisions),
+        storage_root=tmp_path / "entry-references",
+    )
+    waker = _RecordingDiscoveryWaker()
+
+    def override_db():
+        db = sessions()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    app.dependency_overrides[get_entry_confirmation_service] = lambda: service
+    app.dependency_overrides[get_initial_discovery_waker] = lambda: waker
+    first_client = TestClient(app)
+    second_client = TestClient(app)
+    try:
+        created = _create(first_client)
+        published = first_client.put(
+            f"/api/entry-preparations/{created['preparation_id']}/proposal",
+            headers={"X-Preparation-Token": created["token"]},
+            json={
+                "expected_version": created["version"],
+                "proposal": _price_proposal(),
+            },
+        )
+        assert published.status_code == 200
+        current_version = published.json()["version"]
+        preparation = store.get(created["preparation_id"], created["token"])
+        edited_proposal = _price_proposal()
+        edited_proposal["titulo_workspace"] = "Edição concorrente à confirmação"
+        barrier = Barrier(3)
+        responses = []
+
+        def confirm():
+            barrier.wait()
+            responses.append(
+                first_client.post(
+                    f"/api/entry-preparations/{created['preparation_id']}/confirm",
+                    headers={
+                        "X-Preparation-Token": created["token"],
+                        "Idempotency-Key": "confirm-concurrency-174-0001",
+                    },
+                    json={
+                        "expected_version": current_version,
+                        "escopo_pesquisa": "ampla",
+                    },
+                )
+            )
+
+        def edit_proposal():
+            barrier.wait()
+            responses.append(
+                second_client.put(
+                    f"/api/entry-preparations/{created['preparation_id']}/proposal",
+                    headers={"X-Preparation-Token": created["token"]},
+                    json={
+                        "expected_version": current_version,
+                        "proposal": edited_proposal,
+                    },
+                )
+            )
+
+        with preparation.mutation_lock:
+            confirm_thread = Thread(target=confirm)
+            edit_thread = Thread(target=edit_proposal)
+            confirm_thread.start()
+            edit_thread.start()
+            barrier.wait()
+
+        confirm_thread.join(timeout=5)
+        edit_thread.join(timeout=5)
+        assert not confirm_thread.is_alive()
+        assert not edit_thread.is_alive()
+        status_codes = sorted(response.status_code for response in responses)
+        assert status_codes in ([200, 409], [201, 409], [201, 410])
+        assert not all(response.status_code in {200, 201} for response in responses)
+    finally:
+        app.dependency_overrides.pop(get_initial_discovery_waker, None)
+        app.dependency_overrides.pop(get_entry_confirmation_service, None)
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        app.dependency_overrides.pop(get_db, None)
+        first_client.close()
+        second_client.close()
+        store.close()
+        engine.dispose()
+
+
+def test_draft_allows_null_unit_but_confirmation_requires_unit(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "entry-preparations")
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    client = TestClient(app)
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        created = _create(client)
+        draft = _price_proposal()
+        draft["itens"][0]["unidade"] = None
+        edited = client.put(
+            f"/api/entry-preparations/{created['preparation_id']}/proposal",
+            headers={"X-Preparation-Token": created["token"]},
+            json={
+                "expected_version": created["version"],
+                "proposal": draft,
+            },
+        )
+
+        assert edited.status_code == 200
+        assert edited.json()["proposal"]["itens"][0]["unidade"] is None
+
+        preparation = store.get(created["preparation_id"], created["token"])
+        decisions = CandidateDecisionService()
+        confirmation = EntryConfirmationService(
+            WorkspaceCoreService(decision_service=decisions),
+            ReferentialRevisionService(decisions),
+            storage_root=tmp_path / "entry-references",
+        )
+        with sessions() as db:
+            with pytest.raises(EntryConfirmationError) as caught:
+                confirmation.confirm(
+                    db,
+                    preparation,
+                    token=created["token"],
+                    idempotency_key="confirm-null-unit-174-0001",
+                    expected_version=edited.json()["version"],
+                    search_scope="ampla",
+                )
+        assert caught.value.code == "invalid_proposal"
+        assert caught.value.field_errors == [
+            {
+                "field": "itens.0.unidade",
+                "message": "item incluído em Preços exige unidade",
+            }
+        ]
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        store.close()
+        engine.dispose()
+
+
 def test_resume_preserves_human_authorized_official_basis_exception(client):
     created = _create(client)
     uploaded = client.post(
@@ -2135,6 +2522,55 @@ def test_resume_cannot_reuse_human_exception_consent_for_a_new_item(client):
     ).json()
     assert snapshot["version"] == authorized_version
     assert [item["item_key"] for item in snapshot["proposal"]["itens"]] == ["agua-20l"]
+
+
+def test_resume_rejects_duplicate_item_key_before_inheriting_exception_consent(client):
+    created = _create(client)
+    uploaded = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers={"X-Preparation-Token": created["token"]},
+        files={"files": ("base.pdf", _pdf_bytes("codigo oficial 123456"), "application/pdf")},
+    ).json()
+    source_id = uploaded["sources"][0]["source_id"]
+    authorized = _official_basis_proposal(source_id, include=True, confirmed=True)
+    duplicated = json.loads(json.dumps(authorized))
+    duplicate_item = json.loads(json.dumps(authorized["itens"][0]))
+    duplicate_item["numero"] = 2
+    duplicated["itens"].append(duplicate_item)
+    agent = _SequencedPublishingAgent(
+        _price_proposal(source_ids=(source_id,)),
+        duplicated,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        first_turn = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": uploaded["version"]},
+        )
+        first_version = _sse_events(first_turn)[1][1]["version"]
+        edited = client.put(
+            f"/api/entry-preparations/{created['preparation_id']}/proposal",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": first_version, "proposal": authorized},
+        )
+        assert edited.status_code == 200
+
+        resumed = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": edited.json()["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    assert agent.resume_publication["status"] == "erro"
+    assert agent.resume_publication["code"] == "invalid_proposal"
+    assert {
+        "field": "itens.1.item_key",
+        "message": "item_key não pode se repetir",
+    } in agent.resume_publication["field_errors"]
+    assert _sse_events(resumed)[-1][1]["status"] == "failed"
 
 
 @pytest.mark.parametrize("changed_field", ["codigo", "source_ref"])

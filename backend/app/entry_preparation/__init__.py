@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import tempfile
+from threading import RLock
 from typing import Any, Literal
 import zipfile
 
@@ -98,6 +99,7 @@ class EntryPreparation:
     proposal: dict[str, Any] | None = None
     sdk_conversation_id: str | None = None
     active_task: Any | None = field(default=None, repr=False)
+    mutation_lock: Any = field(default_factory=RLock, repr=False, compare=False)
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 

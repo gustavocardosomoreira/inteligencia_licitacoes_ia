@@ -77,6 +77,7 @@ class UpdateEntryPreparationRequest(BaseModel):
 class EditEntryProposalRequest(BaseModel):
     expected_version: int
     proposal: dict
+    termos_busca_revisados: bool = False
 
 
 class ConfirmEntryPreparationRequest(BaseModel):
@@ -160,6 +161,15 @@ def _require_editable(preparation, *, expected_version: int | None = None) -> No
                 "retryable": True,
             },
         )
+    if preparation.state == "confirming":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "preparation_busy",
+                "message": "A confirmação desta preparação já está em andamento.",
+                "retryable": True,
+            },
+        )
     if expected_version is not None and expected_version != preparation.version:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -169,6 +179,10 @@ def _require_editable(preparation, *, expected_version: int | None = None) -> No
                 "retryable": True,
             },
         )
+
+
+def _normalized_review_text(value: object) -> str:
+    return " ".join(str(value or "").split()).casefold()
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -322,27 +336,67 @@ def edit_entry_preparation_proposal(
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
 ):
     preparation = _get_preparation(preparation_id, preparation_token, store)
-    _require_editable(preparation, expected_version=request.expected_version)
-    try:
-        proposal = validate_entry_proposal(
-            preparation,
-            request.proposal,
-            allow_exception_confirmation=True,
-        )
-    except EntryProposalValidationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "code": "invalid_proposal",
-                "message": str(exc),
-                "field_errors": exc.field_errors or None,
-                "retryable": False,
-            },
-        ) from exc
-    preparation.proposal = proposal
-    preparation.version += 1
-    preparation.updated_at = datetime.now(timezone.utc)
-    return preparation.public_snapshot()
+    with preparation.mutation_lock:
+        preparation = _get_preparation(preparation_id, preparation_token, store)
+        _require_editable(preparation, expected_version=request.expected_version)
+        try:
+            proposal = validate_entry_proposal(
+                preparation,
+                request.proposal,
+                allow_exception_confirmation=True,
+            )
+        except EntryProposalValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={
+                    "code": "invalid_proposal",
+                    "message": str(exc),
+                    "field_errors": exc.field_errors or None,
+                    "retryable": False,
+                },
+            ) from exc
+        previous = preparation.proposal
+        if previous is not None:
+            object_changed = _normalized_review_text(previous.get("objeto")) != (
+                _normalized_review_text(proposal.get("objeto"))
+            )
+            previous_terms = [
+                _normalized_review_text(term)
+                for term in previous.get("termos_busca", [])
+            ]
+            proposed_terms = [
+                _normalized_review_text(term)
+                for term in proposal.get("termos_busca", [])
+            ]
+            if (
+                object_changed
+                and previous_terms == proposed_terms
+                and not request.termos_busca_revisados
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail={
+                        "code": "stale_search_terms",
+                        "message": (
+                            "A alteração material do objeto exige nova interpretação "
+                            "ou revisão explícita dos termos de busca."
+                        ),
+                        "field_errors": [
+                            {
+                                "field": "termos_busca",
+                                "message": (
+                                    "revise explicitamente os termos após alterar "
+                                    "materialmente o objeto"
+                                ),
+                            }
+                        ],
+                        "retryable": False,
+                    },
+                )
+        preparation.proposal = proposal
+        preparation.version += 1
+        preparation.updated_at = datetime.now(timezone.utc)
+        return preparation.public_snapshot()
 
 
 @router.delete("/{preparation_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -377,34 +431,37 @@ async def run_entry_preparation_turn(
     agent: EntryPreparationAgent = Depends(get_entry_preparation_agent),
 ):
     preparation = _get_preparation(preparation_id, preparation_token, store)
-    if request.expected_version != preparation.version:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "stale_version",
-                "message": "A preparação mudou; recarregue o snapshot atual.",
-                "retryable": True,
-            },
-        )
-    if preparation.state == "running":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "preparation_busy",
-                "message": "Já existe um turno em execução nesta preparação.",
-                "retryable": True,
-            },
-        )
-    preparation.state = "running"
-    preparation.updated_at = datetime.now(timezone.utc)
-    preserved_exception_confirmations = exception_confirmation_keys(preparation.proposal)
+    with preparation.mutation_lock:
+        preparation = _get_preparation(preparation_id, preparation_token, store)
+        if request.expected_version != preparation.version:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "stale_version",
+                    "message": "A preparação mudou; recarregue o snapshot atual.",
+                    "retryable": True,
+                },
+            )
+        if preparation.state in {"running", "confirming"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "preparation_busy",
+                    "message": "Já existe uma operação em execução nesta preparação.",
+                    "retryable": True,
+                },
+            )
+        preparation.state = "running"
+        preparation.updated_at = datetime.now(timezone.utc)
+        preserved_exception_confirmations = exception_confirmation_keys(preparation.proposal)
 
     async def event_stream():
-        preparation.active_task = asyncio.current_task()
-        if preparation.state == "discarded":
-            preparation.active_task = None
-            store.cleanup(preparation)
-            return
+        with preparation.mutation_lock:
+            preparation.active_task = asyncio.current_task()
+            if preparation.state == "discarded":
+                preparation.active_task = None
+                store.cleanup(preparation)
+                return
         yield _sse(
             "status",
             {
@@ -452,18 +509,19 @@ async def run_entry_preparation_turn(
                     publish_proposal,
                     message=request.mensagem,
                 )
-            if not last_publication_valid or latest_valid is None:
-                raise EntryPreparationAgentError(
-                    "O turno terminou sem uma proposta JSON válida."
-                )
-            if preparation.state == "discarded":
-                return
-            preparation.proposal = latest_valid
-            preparation.sdk_conversation_id = conversation_id
-            preparation.version += 1
-            preparation.state = "ready"
-            proposal = preparation.public_proposal()
-            assert proposal is not None
+            with preparation.mutation_lock:
+                if preparation.state == "discarded":
+                    return
+                preparation.sdk_conversation_id = conversation_id
+                if not last_publication_valid or latest_valid is None:
+                    raise EntryPreparationAgentError(
+                        "O turno terminou sem uma proposta JSON válida."
+                    )
+                preparation.proposal = latest_valid
+                preparation.version += 1
+                preparation.state = "ready"
+                proposal = preparation.public_proposal()
+                assert proposal is not None
             yield _sse(
                 "proposal",
                 {
@@ -483,7 +541,9 @@ async def run_entry_preparation_turn(
                 },
             )
         except EntryPreparationAgentError as exc:
-            preparation.state = "ready"
+            with preparation.mutation_lock:
+                if preparation.state != "discarded":
+                    preparation.state = "ready"
             yield _sse(
                 "error",
                 {
@@ -502,7 +562,9 @@ async def run_entry_preparation_turn(
                 },
             )
         except Exception:
-            preparation.state = "ready"
+            with preparation.mutation_lock:
+                if preparation.state != "discarded":
+                    preparation.state = "ready"
             yield _sse(
                 "error",
                 {
@@ -521,11 +583,12 @@ async def run_entry_preparation_turn(
                 },
             )
         finally:
-            preparation.active_task = None
-            if preparation.state == "discarded":
-                store.cleanup(preparation)
-            elif preparation.state == "running":
-                preparation.state = "ready"
+            with preparation.mutation_lock:
+                preparation.active_task = None
+                if preparation.state == "discarded":
+                    store.cleanup(preparation)
+                elif preparation.state == "running":
+                    preparation.state = "ready"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -547,6 +610,8 @@ def confirm_entry_preparation(
         "expected_version": request.expected_version,
         "escopo_pesquisa": request.escopo_pesquisa,
     }
+    preparation = None
+    confirmation_claimed = False
     try:
         replay = service.replay(
             db,
@@ -565,6 +630,12 @@ def confirm_entry_preparation(
                 "discovery_status": replay.discovery_status,
             }
         preparation = _get_preparation(preparation_id, preparation_token, store)
+        with preparation.mutation_lock:
+            preparation = _get_preparation(preparation_id, preparation_token, store)
+            _require_editable(preparation, expected_version=request.expected_version)
+            preparation.state = "confirming"
+            preparation.updated_at = datetime.now(timezone.utc)
+            confirmation_claimed = True
         result = service.confirm(
             db,
             preparation,
@@ -574,6 +645,11 @@ def confirm_entry_preparation(
             search_scope=request.escopo_pesquisa,
         )
     except EntryConfirmationError as exc:
+        if confirmation_claimed and preparation is not None:
+            with preparation.mutation_lock:
+                if preparation.state == "confirming":
+                    preparation.state = "ready"
+                    preparation.updated_at = datetime.now(timezone.utc)
         http_status = (
             status.HTTP_409_CONFLICT
             if exc.code in {"stale_version", "preparation_busy", "idempotency_conflict"}
@@ -588,8 +664,17 @@ def confirm_entry_preparation(
                 "retryable": exc.retryable,
             },
         ) from exc
+    except Exception:
+        if confirmation_claimed and preparation is not None:
+            with preparation.mutation_lock:
+                if preparation.state == "confirming":
+                    preparation.state = "ready"
+                    preparation.updated_at = datetime.now(timezone.utc)
+        raise
 
-    _cleanup_confirmed_preparation(store, preparation_id)
+    assert preparation is not None
+    with preparation.mutation_lock:
+        _cleanup_confirmed_preparation(store, preparation_id)
     background_tasks.add_task(discovery_waker.wake, result.workspace_id)
     response.status_code = status.HTTP_201_CREATED
     return {
