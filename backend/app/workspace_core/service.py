@@ -146,22 +146,36 @@ class WorkspaceCoreService:
         tipo_busca: str = "editais",
         estimated_value_min: Optional[float] = None,
         estimated_value_max: Optional[float] = None,
+        modo_operacao: str = "pesquisa_precos",
+        display_title: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+        commit: bool = True,
     ) -> Workspace:
         """Create only durable Workspace state; remote discovery is an application-case concern."""
         criterios = dict(criterios or {})
         if not criterios.get("objeto"):
             criterios["objeto"] = descricao_necessidade
 
+        workspace_kwargs: Dict[str, Any] = {}
+        if workspace_id is not None:
+            workspace_kwargs["id"] = workspace_id
         workspace = Workspace(
+            **workspace_kwargs,
             descricao_necessidade=descricao_necessidade,
+            display_title=display_title,
             criterios_json=json.dumps(criterios, ensure_ascii=False),
             estimated_value_min=estimated_value_min,
             estimated_value_max=estimated_value_max,
             status="fetching",
             tipo_busca=tipo_busca,
+            modo_operacao=modo_operacao,
         )
         db.add(workspace)
-        db.commit()
+        if commit:
+            db.commit()
+            db.refresh(workspace)
+        else:
+            db.flush()
         return workspace
 
     def persist_discovered_candidates(
@@ -171,6 +185,8 @@ class WorkspaceCoreService:
         candidates: Sequence[dict[str, Any]],
         *,
         descricao_necessidade: str,
+        commit: bool = True,
+        mark_ready: bool = True,
     ) -> Workspace:
         return self._run_candidate_write_with_retry(
             db,
@@ -179,6 +195,8 @@ class WorkspaceCoreService:
                 workspace_id,
                 candidates,
                 descricao_necessidade=descricao_necessidade,
+                commit=commit,
+                mark_ready=mark_ready,
             ),
         )
 
@@ -189,6 +207,8 @@ class WorkspaceCoreService:
         candidates: Sequence[dict[str, Any]],
         *,
         descricao_necessidade: str,
+        commit: bool = True,
+        mark_ready: bool = True,
     ) -> Workspace:
         """Persist a Procurement-owned discovery result after revalidating workspace scope."""
         workspace = self._lock_workspace_for_candidate_write(db, workspace_id)
@@ -306,6 +326,7 @@ class WorkspaceCoreService:
                 candidate.id,
                 discarded=evaluation.discard,
                 reason=evaluation.justification if evaluation.discard else None,
+                commit=commit,
             )
             attention_count += int(evaluation.discard)
 
@@ -316,11 +337,15 @@ class WorkspaceCoreService:
                 len(persisted_candidates),
             )
         workspace.total_candidates = len(persisted_candidates)
-        workspace.status = "ready"
-        db.commit()
-        db.refresh(workspace)
-        if eligible_candidate_added and self._candidate_commit_notifier is not None:
-            self._candidate_commit_notifier(workspace_id)
+        if mark_ready:
+            workspace.status = "ready"
+        if commit:
+            db.commit()
+            db.refresh(workspace)
+            if eligible_candidate_added and self._candidate_commit_notifier is not None:
+                self._candidate_commit_notifier(workspace_id)
+        else:
+            db.flush()
         return workspace
 
     def _canonicalize_legacy_ata_candidates(

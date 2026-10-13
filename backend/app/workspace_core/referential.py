@@ -96,6 +96,7 @@ class ReferentialRevisionService:
         revision_id: str,
         *,
         actor: str,
+        commit: bool = True,
     ) -> ResearchReferentialRevision:
         clean_revision = " ".join(str(revision_id or "").split())
         if not clean_revision:
@@ -113,7 +114,10 @@ class ReferentialRevisionService:
                     f"Referential revision {clean_revision} já é histórica; revisão ativa é {active}"
                 )
             workspace.active_referential_revision = clean_revision
-            db.commit()
+            if commit:
+                db.commit()
+            else:
+                db.flush()
             return existing
 
         active = self.active_revision_id(db, workspace_id)
@@ -141,8 +145,14 @@ class ReferentialRevisionService:
         db.flush()
         # The decision projection owns staleness semantics. Its commit also
         # atomically commits the new immutable referential row and active pointer.
-        self._decisions.advance_referential_revision(db, workspace_id, clean_revision)
-        db.refresh(revision)
+        self._decisions.advance_referential_revision(
+            db,
+            workspace_id,
+            clean_revision,
+            commit=commit,
+        )
+        if commit:
+            db.refresh(revision)
         return revision
 
     def confirm_initial(
@@ -151,6 +161,7 @@ class ReferentialRevisionService:
         workspace_id: str,
         *,
         actor: str,
+        commit: bool = True,
     ) -> ResearchReferentialRevision:
         active = self.active_revision_id(db, workspace_id)
         if active:
@@ -159,7 +170,13 @@ class ReferentialRevisionService:
                 .filter_by(workspace_id=workspace_id, revision_id=active)
                 .one()
             )
-        return self.confirm_revision(db, workspace_id, "rev-1", actor=actor)
+        return self.confirm_revision(
+            db,
+            workspace_id,
+            "rev-1",
+            actor=actor,
+            commit=commit,
+        )
 
     def confirm_successor(
         self,

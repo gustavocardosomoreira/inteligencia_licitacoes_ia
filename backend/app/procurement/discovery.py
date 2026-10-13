@@ -134,6 +134,27 @@ class ProcurementDiscovery:
             for result in self._ingestion.buscar_lista_contratacoes(**kwargs)
         ]
 
+    def search_contracts_page(
+        self,
+        *,
+        term: str,
+        page: int,
+        page_size: int,
+        status: str = "todos",
+    ) -> tuple[list[dict[str, Any]], int]:
+        result = self._ingestion.buscar_pagina_contratacoes(
+            term,
+            pagina=page,
+            tamanho_pagina=page_size,
+            status=status,
+        )
+        if isinstance(result, dict):
+            records = result.get("items", [])
+            raw_count = int(result.get("raw_count", len(records)))
+        else:
+            records, raw_count = result
+        return [self._edital_payload(record) for record in records], raw_count
+
     def search_atas(
         self,
         *,
@@ -141,13 +162,14 @@ class ProcurementDiscovery:
         max_results: int,
         only_current: bool | None = None,
         page: int = 1,
+        page_size: int | None = None,
     ) -> list[dict[str, Any]]:
         """Acquire ata source facts without exposing the ingestion service."""
         kwargs: dict[str, Any] = {
             "palavra_chave": term,
-            "tamanho_pagina": max_results,
+            "tamanho_pagina": page_size or max_results,
         }
-        if page != 1:
+        if page != 1 or page_size is not None:
             kwargs["pagina"] = page
         if only_current is not None:
             kwargs["somente_vigentes"] = only_current
@@ -155,6 +177,28 @@ class ProcurementDiscovery:
             self._ata_payload(result)
             for result in self._ingestion.buscar_atas_rp(**kwargs)
         ]
+
+    def search_atas_page(
+        self,
+        *,
+        term: str,
+        page: int,
+        page_size: int,
+        only_current: bool,
+    ) -> tuple[list[dict[str, Any]], int, int]:
+        result = self._ingestion.buscar_pagina_atas_rp(
+            palavra_chave=term,
+            pagina=page,
+            tamanho_pagina=page_size,
+            somente_vigentes=only_current,
+        )
+        if isinstance(result, dict):
+            records = result.get("items", [])
+            raw_count = int(result.get("raw_count", len(records)))
+            filtered_count = int(result.get("filtered_count", len(records)))
+        else:
+            records, raw_count, filtered_count = result
+        return [self._ata_payload(record) for record in records], raw_count, filtered_count
 
     @staticmethod
     def _record_occurrence(

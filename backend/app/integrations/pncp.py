@@ -581,10 +581,10 @@ class PNCPClient:
             return {
                 "items": items,
                 "item_positions": item_positions,
+                "raw_count": raw_count,
                 "total": data.get("total", len(items)),
                 "pagina": pagina,
                 "total_paginas": (data.get("total", len(items)) // tam_pag_seguro) + 1,
-                "raw_count": raw_count,
                 "page_size": tam_pag_seguro,
             }
         except Exception:

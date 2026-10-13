@@ -1,5 +1,7 @@
 # Wave 2 — final post-merge handoff
 
+`updated`: 2026-10-12
+
 ## Tracker checkpoint — 2026-10-10
 
 #161 is closed with implementation e977ee4 and recorded validation limits. #162 is
@@ -17,9 +19,166 @@ expansion and #168 the general cold-start/request/SSE/passive-traffic policy.
 #127 stays completed under textual map #98: reuse the one Candidate Dossier.
 The historical Wave 2 implementation record below is preserved.
 
-`updated`: 2026-09-28
+`updated`: 2026-10-12
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
+
+## #174 — Home intake backend, Etapa 1
+
+Em 2026-10-12, a Etapa 1 da #174 foi implementada no branch
+`codex/issue-174-home-intake`, a partir de `bb0f8c2510c31b453c8b0bbcaf4c839021861766`.
+O recorte concluído é somente preparação/interpretação transitória antes do Workspace:
+
+- sessão process-local com ID aleatório, token em `X-Preparation-Token`, expiração e
+  limpeza de temporários no shutdown;
+- upload multipart limitado a 25 MiB por arquivo, 100 MiB por sessão e 20 arquivos,
+  com caminho interno gerado, nome externo sanitizado, detecção por conteúdo e rejeição
+  explícita de formatos não suportados/OOXML;
+- reuso de `pdf_extraction` e das funções atuais de seleção/cobertura de `full_context`,
+  preservando o limite de 100 páginas e 100 mil caracteres e expondo aviso real quando
+  a cobertura é parcial;
+- agente AGY preparatório separado do Maestro, em `CREATE_ONLY`, sem subagentes,
+  persona/skills/tools de Workspace, PNCP ou Research Referential; as únicas tools são
+  listar fontes, ler fonte e publicar proposta;
+- proposta Pydantic `schema_version=1` para Pesquisa de Preços e Benchmarking, com
+  quantidade nullable, unidade obrigatória para item incluído em Preços, ausência de
+  itens em Benchmarking, referências de fonte validadas e reparo no mesmo turno após
+  rejeição estruturada de `publicar_proposta`;
+- nenhum Workspace, candidato sintético, chamada PNCP, rev-1, confirmação ou estado de
+  discovery é criado nesta etapa. RESUME, edição/retry/remoção, confirmação e descoberta
+  permanecem para as Etapas 2 e 3.
+
+Validação local verificada: os 24 testes focais de
+`backend/tests/test_entry_preparations_174.py` passaram em três partições
+(`10 + 5 + 9`); 4 regressões de fronteira/continuação AGY passaram;
+`python -m compileall` passou; `git diff --check` passou. O ambiente local não possui
+`pytest-xdist`, por isso a suíte focal foi particionada sem instalar dependência nova.
+
+Limitação deliberadamente mantida conforme a spec: o binding pré-Workspace consegue
+reusar o extrator e a seleção/cobertura de `ler_documento`, mas o verificador estrutural
+de legibilidade desse tool está hoje fechado dentro do fluxo vinculado a
+Workspace/candidato. Reutilizá-lo exigiria criar identidade sintética ou refatorar o
+leitor compartilhado. A Etapa 1 não faz isso: ausência de texto extraído vira fonte
+`failed`, enquanto casos de texto curto seguem a capacidade atual do extrator e sua
+cobertura. Containers também conservam a cobertura que o extrator atual consegue
+reportar, inclusive totais desconhecidos. Melhorar esses limites pertence à trilha
+documental, sem ampliar a #174.
+
+## #174 — Home intake backend, Etapa 2
+
+Em 2026-10-12, a Etapa 2 da #174 foi implementada no mesmo branch
+`codex/issue-174-home-intake`, sobre a Etapa 1. O recorte continua estritamente
+pré-Workspace e adiciona somente a iteração da conversa preparatória:
+
+- o primeiro turno permanece `CREATE_ONLY`; turnos seguintes usam `RESUME` com o
+  `sdk_conversation_id` já pertencente à preparação e o mesmo `save_dir` transitório;
+- uma retomada que devolva outro `conversation_id` é tratada como falha recuperável,
+  sem aceitar recriação silenciosa da conversa;
+- cada novo turno recebe a proposta validada atual e a orientação adicional do usuário
+  no contexto; uma nova proposta só substitui a anterior depois de publicação válida;
+- publicação inválida continua retornando ao agente erro estruturado de schema/domínio/
+  referências, permitindo correção e nova publicação dentro do mesmo turno;
+- falha no RESUME conserva proposta e versão anteriores, libera a sessão e não tenta
+  fallback para uma nova conversa; token e isolamento process-local permanecem os da
+  Etapa 1;
+- não foi criado histórico durável de drafts/recovery, Workspace, Research Referential,
+  candidato, chamada PNCP ou qualquer parte da Etapa 3.
+
+Validação local verificada após a Etapa 2: **29 testes** de
+`backend/tests/test_entry_preparations_174.py` passaram; **8 testes** de regressão do
+contrato/continuidade AGY passaram (`PersistentLocalOpenAIAgentConfig`, persistência de
+identidade, validação de conversation ID e harness empacotado); `python -m compileall -q
+backend/app backend/tests` passou; `git diff --check` passou sem erro de whitespace.
+
+## #174 — Home intake backend, Etapa 3
+
+Em 2026-10-12, a Etapa 3 da #174 foi concluída no mesmo branch
+`codex/issue-174-home-intake`, sobre as Etapas 1 e 2. O recorte implementado começa
+somente após confirmação explícita da preparação e transforma o snapshot validado em
+estado durável de Workspace:
+
+- a confirmação revalida o proposal JSON atual, rejeita sessão ocupada/stale, fonte
+  falha, proposta ausente/inválida e Pesquisa de Preços sem item incluído; Benchmarking
+  continua exigindo objeto, sem itens e com intenção inicial opcional;
+- `Idempotency-Key`, token, comando e snapshot são persistidos por hash em recibo
+  durável; replay devolve o mesmo Workspace/rev-1 mesmo após descarte da preparação e
+  duas chaves para a mesma preparação não criam Workspaces duplicados;
+- uma transação cria o Workspace real, `display_title` opcional, configuração canônica,
+  primeiro Research Referential `rev-1`, manifest final das fontes e o plano da
+  descoberta inicial; falha intermediária faz rollback e remove cópias finais parciais;
+- fontes confirmadas são copiadas para armazenamento definitivo com nome gerado e hash
+  verificado; manifest preserva `source_id`, nome, hash, tipo, tamanho, cobertura,
+  warning e caminho relativo, sem transportar caminho temporário privado;
+- Pesquisa ampla confirma `tipo_busca=ambos`; economicidade de atas confirma somente
+  `atas` vigentes. Quantidade/total ausentes não são inventados e unidade permanece
+  obrigatória para item de preço incluído;
+- a descoberta PNCP pós-commit mantém estado durável `pending/running/complete/failed`,
+  cursor por fonte/termo/página, orçamento de 200 hits brutos por fonte e lease; Editais
+  precedem Atas, cada cursor consome exatamente uma página bruta do PNCP, inclusive
+  itens descartados pelo parser, lotes persistidos preservam deduplicação/ordem e falha
+  mantém parcial;
+- retry explícito reutiliza o mesmo Workspace e referencial, recomeça do cursor
+  persistido e volta a `pending`; GET expõe progresso/erro público real e volta a acordar
+  trabalho `pending/running` ao reabrir, permitindo recuperar lease expirado sem polling
+  permanente. O kickoff após confirmação e retry é acordado em background e testes usam
+  gateways/wakers fake, sem chamadas PNCP externas;
+- `GET /entry-reference` projeta a base tipada da revisão ativa com manifest final e
+  `GET /entry-sources/{source_id}` serve somente o original apontado pelo manifest,
+  validando confinamento do caminho e SHA-256 antes da resposta;
+- limpeza transitória pós-commit é best-effort; falha não desfaz o Workspace e um replay
+  posterior tenta a limpeza novamente sem criar nova revisão.
+
+Validação local verificada da Etapa 3: **46 testes focais** passaram
+(`test_entry_preparations_174.py`, `test_entry_discovery_174.py` e
+`test_entry_workspace_api_174.py`); **90 regressões** relacionadas a Workspace Core,
+referencial/decisões, Procurement e endpoints passaram, com 5 skips preexistentes;
+`python -m compileall -q app tests`, `git diff --check` e `alembic heads` passaram,
+mantendo `f174a1b2c3d4` como único head.
+
+### #174 — correções de Spec aceitas após revisão
+
+Ainda em 2026-10-12, quatro achados de Spec aceitos foram corrigidos no branch
+`codex/issue-174-home-intake`, sem ampliar o escopo da issue. Os commits funcionais são
+`d2dfbfb` e `a5b229d`:
+
+- foram adicionados os contratos HTTP faltantes de PATCH da preparação, remoção/retry
+  de fonte, PUT humano da proposta e abandono da preparação, todos sob o token da sessão
+  e com bloqueio de versão/turno quando aplicável;
+- alteração material de texto/modo e upload de nova fonte invalidam a proposta atual;
+  remoção invalida somente a proposta afetada e preserva as demais fontes; retry atua
+  somente sobre fonte `failed`;
+- confirmação excepcional de item com base oficial continua proibida à publicação do
+  agente, mas o PUT humano pode registrá-la explicitamente sob `expected_version`; a
+  confirmação posterior revalida esse JSON já autorizado pelo usuário;
+- abandono durante turno ativo cancela o trabalho antes da limpeza; a janela entre a
+  reivindicação do turno e o início do SSE também é protegida, impedindo que o agente
+  execute depois de a sessão ter sido abandonada;
+- a descoberta inicial agora diferencia página PNCP realmente vazia de página com hits
+  brutos em que nenhum registro pôde ser parseado. O segundo caso termina publicamente
+  em `failed`, preservando o vazio legítimo como `complete`; `ingestion.py` e seus
+  callers compartilhados não foram alterados.
+
+Validação local após essas correções: **55 testes focais** passaram nos três arquivos
+da #174; **86 regressões** focadas em ingestion, Procurement e Workspace passaram, com
+5 skips preexistentes; `python -m compileall -q app tests`, `git diff --check` e
+`alembic heads` passaram, mantendo `f174a1b2c3d4` como único head. Nenhuma
+issue remota, PR, push, merge, Railway, dado ou segredo foi alterado nesta etapa.
+
+### #174 — P2 da re-review Spec: preservar exceção humana no turno AGY
+
+Em 2026-10-12, o P2 da re-review Spec foi corrigido no branch
+`codex/issue-174-home-intake`. O PUT humano continua sendo o único caminho que cria
+`confirmacao_excepcional=true`; em turnos AGY posteriores, a publicação pode preservar
+essa exceção somente quando `item_key` e a base oficial completa
+`(sistema, codigo, source_ref)` coincidirem exatamente com uma autorização já presente
+no JSON atual. Item novo ou alteração de `codigo`/`source_ref` recebe
+`invalid_proposal`, e o snapshot humano anterior permanece atual para correção pelo
+agente. `allow_exception_confirmation` não foi relaxado globalmente.
+
+Validação local desta correção: **59 testes focais** da #174 passaram; **73 regressões**
+relacionadas a ingestion, Procurement, Workspace, decisões e Pesquisa de Preços
+passaram; `python -m compileall -q app tests`, `git diff --check` e `alembic heads`
+passaram, mantendo `f174a1b2c3d4` como único head.
 
 ## Resume here
 
