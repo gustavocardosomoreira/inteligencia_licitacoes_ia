@@ -3,10 +3,11 @@
 Seams under test:
 1. set_active_workspace_id / get_active_workspace_id (thread-safe)
 2. _get_delay (3-stage delay constants)
-3. _determine_fetch_type (70/15/15 weighting)
-4. _get_candidates_needing_enrichment (DB query)
-5. _enrich_one_candidate (orchestrates one fetch cycle)
-6. _poll_once (single poll iteration)
+3. _get_candidates_needing_enrichment (DB query)
+4. _enrich_one_candidate (shared Procurement composition)
+
+Deterministic 70/15/15 selection and wake/drain/idle lifecycle are covered by
+test_hydration_coordinator_170.py; the former random selector is superseded.
 """
 
 import pytest
@@ -86,27 +87,6 @@ class TestGetDelay:
         assert scheduler._get_delay(30) == 10.0
 
 
-class TestDetermineFetchType:
-    """Seam: _determine_fetch_type(random_val) → which data type to fetch."""
-
-    def test_metadata_range(self, scheduler):
-        assert scheduler._determine_fetch_type(0.5) == "metadata"
-
-    def test_atas_range(self, scheduler):
-        assert scheduler._determine_fetch_type(0.80) == "atas"
-
-    def test_contratos_range(self, scheduler):
-        assert scheduler._determine_fetch_type(0.95) == "contratos"
-
-    def test_boundary_metadata_to_atas(self, scheduler):
-        assert scheduler._determine_fetch_type(0.69) == "metadata"
-        assert scheduler._determine_fetch_type(0.70) == "atas"
-
-    def test_boundary_atas_to_contratos(self, scheduler):
-        assert scheduler._determine_fetch_type(0.84) == "atas"
-        assert scheduler._determine_fetch_type(0.85) == "contratos"
-
-
 class TestGetCandidatesNeedingEnrichment:
     """Seam: _get_candidates_needing_enrichment(db, workspace_id) → list of candidates."""
 
@@ -151,11 +131,11 @@ class TestGetCandidatesNeedingEnrichment:
         result = scheduler._get_candidates_needing_enrichment(db_session, "ws-1")
         assert len(result) == 1
 
-    def test_skips_non_resultado_candidates(self, scheduler, db_session):
+    def test_includes_non_resultado_candidates_for_metadata_and_ata_hydration(self, scheduler, db_session):
         self._make_candidate(db_session, "ws-1", "ncp-1", tem_resultado=False)
 
         result = scheduler._get_candidates_needing_enrichment(db_session, "ws-1")
-        assert len(result) == 0
+        assert len(result) == 1
 
     def test_orders_by_natural_pncp_rank(self, scheduler, db_session):
         self._make_candidate(db_session, "ws-1", "ncp-2", es_rank=2)

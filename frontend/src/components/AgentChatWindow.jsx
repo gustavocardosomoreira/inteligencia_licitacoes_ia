@@ -796,9 +796,17 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   if (!currentWorkspace || !isOpen) return null;
 
   const handleSendMessage = async (submittedText) => {
-    const userText = typeof submittedText === 'string' ? submittedText.trim() : '';
+    const userText = typeof submittedText === 'string'
+      ? submittedText.trim()
+      : typeof submittedText?.text === 'string'
+        ? submittedText.text.trim()
+        : '';
     if (!userText) return;
 
+    if (submittedText && typeof submittedText === 'object' && !Array.isArray(submittedText)) {
+      await onNewMessage({ ...submittedText, text: userText });
+      return;
+    }
     await onNewMessage(userText);
   };
 

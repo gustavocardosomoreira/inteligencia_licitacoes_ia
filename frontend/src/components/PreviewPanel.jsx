@@ -1,10 +1,10 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { getPncpEditalUrl } from '../services/pncpUrl';
+import { getPncpEditalUrl, getSourceSystemUrl } from '../services/pncpUrl';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import { X, ExternalLink, FileText, Download, MessageSquare, CheckCircle2, AlertTriangle, XCircle, Clock, Archive, Loader2 } from 'lucide-react';
 
-export function PreviewPanel() {
+export function PreviewPanel({ embedded = false }) {
   const isPreviewOpen = useWorkspaceStore((state) => state.isPreviewOpen);
   const isFetchingDetail = useWorkspaceStore((state) => state.isFetchingDetail);
   const isFetchingFiles = useWorkspaceStore((state) => state.isFetchingFiles);
@@ -12,8 +12,29 @@ export function PreviewPanel() {
   const closeCandidateDetail = useWorkspaceStore((state) => state.closeCandidateDetail);
   const downloadCandidateFilesZip = useWorkspaceStore((state) => state.downloadCandidateFilesZip);
   const downloadingCandidateZipIds = useWorkspaceStore((state) => state.downloadingCandidateZipIds || []);
+  const workspaceDetailPlacement = useWorkspaceStore((state) => state.workspaceDetailPlacement);
+  const revealCandidate = useWorkspaceStore((state) => state.revealCandidate);
   const handleClose = useCallback(() => closeCandidateDetail(), [closeCandidateDetail]);
-  const dialogRef = useDialogFocusTrap(isPreviewOpen, handleClose);
+  const dialogRef = useDialogFocusTrap(isPreviewOpen && !embedded, handleClose);
+  const [viewportWidth, setViewportWidth] = useState(() => (
+    typeof window === 'undefined' ? 1440 : window.innerWidth
+  ));
+
+  useEffect(() => {
+    if (!embedded) return undefined;
+    const handleResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [embedded]);
+
+  useEffect(() => {
+    if (!embedded || !isPreviewOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') handleClose();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [embedded, isPreviewOpen, handleClose]);
 
   if (!isPreviewOpen) return null;
 
@@ -21,6 +42,12 @@ export function PreviewPanel() {
   const metadata = selectedCandidateDetail?.metadata;
   const arquivos = selectedCandidateDetail?.arquivos || [];
   const isDownloadingZip = candidate ? downloadingCandidateZipIds.includes(candidate.id) : false;
+  const sourceSystemUrl = getSourceSystemUrl(candidate);
+  const effectiveDetailPlacement = (
+    embedded && workspaceDetailPlacement === 'side' && viewportWidth >= 1280
+      ? 'side'
+      : 'below'
+  );
 
   const formatValorEstimado = (val, isSigiloso) => {
     if (isSigiloso || val === -1) {
@@ -50,37 +77,41 @@ export function PreviewPanel() {
   return (
     <>
       {/* Backdrop overlay (clicking outside closes the drawer) */}
-      <div
-        onClick={handleClose}
-        data-testid="preview-backdrop"
-        className="candidate-preview-backdrop"
-        style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(15, 23, 42, 0.35)',
-          backdropFilter: 'blur(2px)',
-          zIndex: 999
-        }}
-      />
+      {!embedded && (
+        <div
+          onClick={handleClose}
+          data-testid="preview-backdrop"
+          className="candidate-preview-backdrop"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.35)',
+            backdropFilter: 'blur(2px)',
+            zIndex: 999
+          }}
+        />
+      )}
 
       <div
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
-        className="candidate-preview-panel"
+        className={`candidate-preview-panel ${embedded ? 'candidate-preview-embedded' : ''} placement-${effectiveDetailPlacement}`}
+        data-detail-placement={effectiveDetailPlacement}
         role="dialog"
-        aria-modal="true"
+        aria-modal={embedded ? undefined : 'true'}
         aria-labelledby="candidate-preview-title"
         tabIndex={-1}
         style={{
-          position: 'fixed',
-          top: 0,
-          right: 0,
-          width: '500px',
-          height: '100vh',
+          position: embedded ? 'relative' : 'fixed',
+          top: embedded ? undefined : 0,
+          right: embedded ? undefined : 0,
+          width: embedded ? '100%' : '500px',
+          height: embedded ? 'auto' : '100vh',
           backgroundColor: 'var(--color-surface)',
+          border: embedded ? '1px solid var(--color-border)' : undefined,
           borderLeft: '1px solid var(--color-border)',
-          boxShadow: '-6px 0 24px rgba(0,0,0,0.12)',
-          zIndex: 1000,
+          boxShadow: embedded ? 'none' : '-6px 0 24px rgba(0,0,0,0.12)',
+          zIndex: embedded ? 'auto' : 1000,
           display: 'flex',
           flexDirection: 'column'
         }}
@@ -90,9 +121,20 @@ export function PreviewPanel() {
         <h3 id="candidate-preview-title" style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <FileText size={18} /> Detalhes do Edital
         </h3>
-        <button onClick={handleClose} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
-          <X size={14} /> Fechar
-        </button>
+        <div className="candidate-preview-header-actions">
+          {embedded && candidate?.id !== undefined && (
+            <button
+              type="button"
+              onClick={() => revealCandidate(candidate.id)}
+              className="codex-pill-btn codex-pill-btn-secondary"
+            >
+              Voltar ao card
+            </button>
+          )}
+          <button onClick={handleClose} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
+            <X size={14} /> Fechar
+          </button>
+        </div>
       </div>
 
       {/* Content */}
@@ -123,6 +165,17 @@ export function PreviewPanel() {
                     style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 10px', fontSize: '11px', backgroundColor: '#0056b3', color: '#ffffff', textDecoration: 'none', fontFamily: "'Raleway', sans-serif", fontWeight: '700' }}
                   >
                     <ExternalLink size={12} /> Ver Edital no PNCP
+                  </a>
+                )}
+                {sourceSystemUrl && (
+                  <a
+                    href={sourceSystemUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="codex-pill-btn codex-pill-btn-secondary"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 10px', fontSize: '11px', textDecoration: 'none' }}
+                  >
+                    <ExternalLink size={12} /> Sistema de origem
                   </a>
                 )}
               </div>

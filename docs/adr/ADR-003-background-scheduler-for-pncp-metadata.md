@@ -9,11 +9,11 @@ PNCP metadata, file lists, atas, and contratos need to be pre-fetched for worksp
 
 ## Decision
 
-1. **Standalone scheduler module:** `services/scheduler.py` (class `MetadataScheduler`) owns background selection and pacing. In the final modular architecture it is separate from Workspace Core application cases and from Procurement, which owns PNCP acquisition/cache coordination. The former `WorkspaceService` compatibility facade no longer exists.
+1. **Standalone scheduler module:** `services/scheduler.py` (class `HydrationCoordinator`; `MetadataScheduler` remains only as a compatibility alias) owns background selection and pacing. In the final modular architecture it is separate from Workspace Core application cases and from Procurement, which owns PNCP acquisition/cache coordination. The former `WorkspaceService` compatibility facade no longer exists.
 
-2. **Always-on daemon:** The scheduler runs a `threading.Thread(daemon=True)` with a sleep-and-poll loop. It never exits — when all candidates are fetched, it sleeps and re-polls. New workspaces and candidates are picked up automatically on the next cycle.
+2. **Event-driven hydration coordinator (amended 2026-09-28 by #169/#170):** the scheduler follows `wake -> drain -> idle`. Startup, opening a Workspace, and committed creation of an eligible candidate issue a natural wake. One idempotent worker reconstructs pending work from Workspace candidates plus Procurement cache/resource state, drains useful work, and exits completely at `idle_complete` or `idle_deferred`. Idle owns no polling loop or timer.
 
-3. **Workspace-aware priority:** The scheduler tracks the "active workspace" via a `set_active_workspace_id()` method called from the API route when the user opens a workspace. It fetches all candidates in the active workspace first (strict priority), then rotates to other workspaces by `updated_at` recency. If no workspace is active, it falls back to the most recent workspace with unfetched candidates.
+3. **Workspace-aware priority:** Opening a Workspace calls `wake(reason="workspace_opened", active_workspace_id=...)`, which records that Workspace as the active background priority and signals the existing drain worker instead of creating a second one. The coordinator drains eligible work from the active Workspace first, then continues through inactive Workspaces by the established `updated_at` recency order. If no Workspace is active, it starts with the most recent Workspace that has eligible work.
 
 4. **Replaces inline prefetch:** `prefetch_candidate_values_sequential` is deleted. The scheduler handles the same 3-stage delay logic (300ms/5s/10s) as module-level constants, reusable across all 4 data types.
 
@@ -31,8 +31,22 @@ ADR-014 retains separate background scheduling and shared foreground acquisition
 
 #121 moved scheduler workspace selection/hydration behind `BackgroundCases` plus `ProcurementAcquisition`, using `ExecutionOrigin.SCHEDULER` and short per-candidate sessions. #122 removed the temporary `WorkspaceService` facade and the abandoned pre-triage persistence contract. The scheduler does not query Workspace ORM models or call PNCP transport directly.
 
-## Original consequences
+## 2026-09-28 drain-to-idle amendment
 
-- **Positive:** Workspace data is always warm when the user opens it. The 3-stage delay logic lives in one place. Adding new data types is a matter of adding a new `IngestionService` method and a queue entry.
-- **Negative:** The scheduler thread adds a permanent background process. If the app crashes, in-flight fetches are lost — but this is acceptable since the data is a cache and will re-fetch on restart.
+#169 supersedes the permanent polling lifecycle while preserving continuous hydration whenever the backend is awake. #170 implements one reconstructible coordinator whose public lifecycle is `draining`, `idle_complete`, or `idle_deferred`. A monotonic wake generation protects the final empty-check transition so committed work or a Workspace-priority change cannot be lost.
+
+Queue construction performs local-only Procurement state inspection. `FRESH` and authoritative `EMPTY` resources are satisfied; missing, stale, and prior failed resources become eligible only inside a naturally woken drain. Exhausted failures are persisted by Procurement and deferred for the current drain session, while healthy work continues. A later natural wake creates a new session and may retry those failures; time passing or a cached resource becoming stale never schedules a wake by itself.
+
+The 70/15/15 policy is deterministic and dynamic across metadata/items/contratação file metadata, Atas, and Contratos. It uses satisfied coverage to choose the largest weighted deficit, with stable track ties, then prefers never-attempted work and the established natural candidate order. The ratio controls ordering only: an exhausted track never prevents the others from finishing. The active Workspace drains before inactive Workspaces, which retain the existing global recency order.
+
+The coordinator never terminates FastAPI and never calls Railway scaling controls. Railway observes the resulting lack of application activity and remains responsible for scale-to-zero.
+
+#171 completes foreground admission without duplicating transport policy. A foreground Procurement acquisition registers its presence for the duration of the call; background acquisition requests admission before each resource operation. Background I/O that was already admitted continues safely when foreground arrives, but no later background resource starts until all foreground work has finished. The same Procurement interface remains authoritative for cache preference, in-flight coalescing, retry/backoff, `Retry-After`, terminal responses, and shared PNCP cooldown.
+
+#171 also publishes a bounded application contract. `POST /api/hydration/wake` returns only the wake acknowledgement (`started`, `already_running`, or `idle`), lifecycle (`draining`, `idle_complete`, or `idle_deferred`), and drain-session correlation identifier. `GET /api/hydration/status` projects only lifecycle and drain-session correlation for on-demand observability. Neither endpoint creates a heartbeat, timer, or scheduler poll; clients are not required to poll the status route.
+
+## Consequences
+
+- **Positive:** Workspace data continues warming automatically while the backend is awake, with active-Workspace priority and reconstructible progress from canonical Workspace and Procurement state. The 3-stage pacing logic remains centralized in the coordinator, and idle owns no scheduler polling loop or timer.
+- **Tradeoff:** An active drain still owns one daemon worker, and process termination can discard in-flight work. This is acceptable because the database and Procurement cache remain authoritative and a later natural wake reconstructs pending work instead of relying on a durable scheduler queue.
 - **Migration:** `prefetch_candidate_values_sequential` callers must be updated to not call it (the scheduler picks up the work). The `arquivos_fetched_at` column and `source_type` on `CacheContratacao` require ALTER TABLE statements in `inicializar_banco()`.

@@ -32,5 +32,6 @@ def mock_background_scheduler():
     """Prevents the background thread from running and locking the database during tests."""
     from unittest.mock import patch
     with patch("app.services.scheduler.scheduler.start"), \
+         patch("app.services.scheduler.scheduler.wake"), \
          patch("app.services.scheduler.scheduler.stop"):
         yield

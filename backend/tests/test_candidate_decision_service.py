@@ -1,6 +1,7 @@
 import io
 import json
 import zipfile
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import create_engine
@@ -10,6 +11,7 @@ from app.db.models import Base
 from app.db.workspace_models import Workspace, WorkspaceCandidate
 from app.db.candidate_decision_models import (
     CandidateDecisionEvent,
+    CandidateDecisionState,
 )
 from app.services.candidate_decision_service import CandidateDecisionService
 
@@ -98,6 +100,81 @@ def test_quick_discard_does_not_block_semantic_review_or_user_override(
     assert state.disposition_actor == "user-7"
     assert state.disposition_reason.startswith("Review")
     assert db_session.query(CandidateDecisionEvent).count() == 3
+
+
+def test_alias_merge_preserves_explicit_user_disposition_per_dimension(
+    db_session, workspace
+):
+    service = CandidateDecisionService()
+    parent = db_session.get(WorkspaceCandidate, 1)
+    alias = db_session.get(WorkspaceCandidate, 2)
+    parent_state = CandidateDecisionState(
+        workspace_id=workspace.id,
+        candidate_id=parent.id,
+        quick_viability="unknown",
+        semantic_triage="unknown",
+        user_disposition="excluded",
+        disposition_reason="decisão humana",
+        disposition_actor="user-1",
+        disposition_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        disposition_referential_revision="rev-1",
+        analysis_lifecycle="not_started",
+        evidence_eligibility="unknown",
+        current_referential_revision="rev-1",
+    )
+    alias_state = CandidateDecisionState(
+        workspace_id=workspace.id,
+        candidate_id=alias.id,
+        quick_viability="viable",
+        quick_viability_reason="metadados",
+        quick_viability_at=datetime(2026, 1, 2, 9, tzinfo=timezone.utc),
+        semantic_triage="MATCH",
+        semantic_triage_rationale="semântica",
+        semantic_triage_at=datetime(2026, 1, 2, 10, tzinfo=timezone.utc),
+        semantic_triage_referential_revision="rev-2",
+        user_disposition="neutral",
+        analysis_lifecycle="completed",
+        analysis_lifecycle_reason="análise pronta",
+        analysis_lifecycle_at=datetime(2026, 1, 2, 11, tzinfo=timezone.utc),
+        analysis_lifecycle_referential_revision="rev-2",
+        evidence_eligibility="eligible",
+        evidence_eligibility_reason="fonte válida",
+        evidence_eligibility_at=datetime(2026, 1, 2, 12, tzinfo=timezone.utc),
+        evidence_eligibility_referential_revision="rev-2",
+        current_referential_revision="rev-2",
+    )
+    event = CandidateDecisionEvent(
+        workspace_id=workspace.id,
+        candidate_id=alias.id,
+        dimension="semantic_triage",
+        new_value="MATCH",
+        occurred_at=datetime(2026, 1, 2, 10, tzinfo=timezone.utc),
+    )
+    db_session.add_all([parent_state, alias_state, event])
+    db_session.commit()
+    alias.merged_into_candidate_id = parent.id
+    db_session.commit()
+
+    service.merge_candidate_alias(db_session, workspace.id, alias.id, parent.id)
+    db_session.commit()
+
+    merged = service.get_state(db_session, workspace.id, parent.id)
+    assert merged.user_disposition == "excluded"
+    assert merged.disposition_reason == "decisão humana"
+    assert merged.disposition_actor == "user-1"
+    assert merged.quick_viability == "viable"
+    assert merged.semantic_triage == "MATCH"
+    assert merged.analysis_lifecycle == "completed"
+    assert merged.evidence_eligibility == "eligible"
+    assert (
+        db_session.query(CandidateDecisionState)
+        .filter_by(workspace_id=workspace.id, candidate_id=alias.id)
+        .count()
+        == 0
+    )
+    assert [row.candidate_id for row in service.list_events(db_session, workspace.id, parent.id)] == [
+        alias.id
+    ]
 
 
 def test_user_exclusion_is_reversible_and_scheduler_keeps_machine_state(

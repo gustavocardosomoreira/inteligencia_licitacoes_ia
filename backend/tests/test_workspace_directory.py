@@ -82,6 +82,17 @@ def test_directory_preserves_natural_rank_and_aggregates_only_compact_statistics
     assert directory.statistics["total_file_size_bytes"] == 8192
 
 
+def test_paged_directory_uses_supplied_global_candidate_total():
+    directory = WorkspaceDirectoryBuilder().build(
+        [_candidate(201), _candidate(202)],
+        statistics={"total_candidates": 225},
+    )
+
+    assert len(directory.candidates) == 2
+    assert directory.total_candidates == 225
+    assert directory.statistics["total_candidates"] == 225
+
+
 def test_two_hundred_candidate_directory_stays_within_prompt_budget():
     candidates = [_candidate(index) for index in range(1, 201)]
 
@@ -97,6 +108,35 @@ def test_two_hundred_candidate_directory_stays_within_prompt_budget():
     assert '"items"' not in prompt
     assert '"metadata_json"' not in prompt
     assert '"document_text"' not in prompt
+
+
+def test_four_hundred_candidate_directory_is_complete_bounded_and_excludes_ata_payloads():
+    candidates = [
+        _candidate(
+            index,
+            metadata_json='{"raw":"metadata-must-not-enter"}',
+            items=[{"descricao": "item-must-not-enter"}],
+            document_text="document-text-must-not-enter",
+            ata_files=[
+                {"name": f"ata-file-{index}-must-not-enter.pdf", "text": "ata-text-must-not-enter"}
+            ],
+        )
+        for index in range(1, 401)
+    ]
+
+    directory = WorkspaceDirectoryBuilder().build(candidates)
+    prompt = directory.to_prompt()
+
+    assert directory.total_candidates == 400
+    assert len(directory.candidates) == 400
+    assert directory.estimated_prompt_tokens <= 75_000
+    assert directory.prompt_size_bytes == len(prompt.encode("utf-8"))
+    assert "metadata-must-not-enter" not in prompt
+    assert "item-must-not-enter" not in prompt
+    assert "document-text-must-not-enter" not in prompt
+    assert "ata-file-1-must-not-enter.pdf" not in prompt
+    assert "ata-text-must-not-enter" not in prompt
+    assert '"ata_files"' not in prompt
 
 
 def test_directory_accepts_attribute_records_without_touching_lazy_detail_properties():

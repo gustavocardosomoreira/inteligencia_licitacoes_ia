@@ -598,7 +598,7 @@ def test_initial_discovery_ata_filtered_page_is_not_exhaustion_or_parse_failure(
                 return {
                     "items": [
                         {
-                            "numero_controle_pncp": "ata-valid-2",
+                                "numero_controle_pncp": "12345678000199-1-000112/2026-000001",
                             "title": "Ata 2",
                             "description": "Água mineral 20 litros",
                             "orgao_nome": "Órgão",
@@ -627,7 +627,9 @@ def test_initial_discovery_ata_filtered_page_is_not_exhaustion_or_parse_failure(
     assert snapshot["consumed"]["atas"] == 51
     with sessions() as db:
         candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).all()
-        assert [candidate.numero_controle_pncp for candidate in candidates] == ["ata-valid-2"]
+        assert [candidate.numero_controle_pncp for candidate in candidates] == [
+            "12345678000199-1-000112/2026"
+        ]
     engine.dispose()
 
 

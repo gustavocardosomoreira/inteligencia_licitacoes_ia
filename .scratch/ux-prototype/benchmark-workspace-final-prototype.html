@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LICITA.IA — Workspace Benchmarking</title>
+  <link rel="stylesheet" href="styles.css?v=lateral-layout-4" />
+  <style>
+    .benchmark-question-list{display:grid;gap:2px}
+    .benchmark-question-item{min-height:76px!important;align-items:flex-start!important;padding:10px 10px!important}
+    .benchmark-question-item .research-item-main{width:100%}
+    .benchmark-question-item strong{display:block;color:#243b53;font-size:13px;line-height:1.38}
+    .benchmark-question-item.inspected strong{color:#0056b3}
+    .question-status-row{display:flex;align-items:center;gap:6px;margin-bottom:5px;color:#687b8d;font-size:11px;line-height:1.25}
+    .question-status-row small{font-size:11px}
+    .status-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:#9dacb8}
+    .status-ready{background:#4f9275}.status-running{background:#2f78a4}.status-attention{background:#c38b1d}.status-published{background:#64748b}
+    .question-update{display:inline-flex;margin-top:7px;padding:3px 7px;border-radius:999px;background:#eaf4fb;color:#0b6092;font-size:10.5px;font-weight:700}
+    .benchmark-add-question{width:100%;margin-top:10px;padding:9px 10px;border:1px dashed #b9c9d5;border-radius:5px;background:#fff;color:#0056b3;font-size:12px;font-weight:700;text-align:left;cursor:pointer}
+    .benchmark-add-question:hover,.benchmark-add-question:focus-visible{background:#f3f8fc;border-color:#8fb3ca}
+    .benchmark-reader{margin:0 0 12px;border:1px solid #d8e2e9;border-radius:7px;background:#fff;box-shadow:0 2px 8px rgba(15,23,42,.045);overflow:hidden}
+    .benchmark-reader[hidden]{display:none!important}
+    .benchmark-reader-head{position:relative;padding-right:54px!important}
+    .benchmark-reader-close{position:absolute;top:10px;right:10px;width:30px;height:30px;border:0;border-radius:4px;background:transparent;color:#526579;font-size:24px;line-height:1;cursor:pointer}
+    .benchmark-reader-close:hover,.benchmark-reader-close:focus-visible{background:#eef5fa;color:#0056b3}
+    .benchmark-reader-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:14px 16px;border-bottom:1px solid #e8edf1;background:#fbfdff}
+    .benchmark-reader-kicker{display:block;color:#667f92;font-size:10px;font-weight:800;letter-spacing:.07em}
+    .benchmark-reader-head h2{margin:4px 0 0;color:#173f5d;font-size:16px;line-height:1.35}
+    .benchmark-reader-head p{margin:5px 0 0;color:#718497;font-size:12px;line-height:1.45}
+    .benchmark-reader-status{display:grid;justify-items:end;gap:7px;color:#607789;font-size:11px;white-space:nowrap}
+    .benchmark-reader-status button,.benchmark-reader-body button{min-height:32px;padding:6px 9px;border:1px solid #adc4d3;border-radius:4px;background:#fff;color:#0056b3;font-size:11px;font-weight:700;cursor:pointer}
+    .benchmark-reader-status button:hover,.benchmark-reader-body button:hover{background:#eef5fa;border-color:#8fb3ca}
+    .benchmark-reader-body{padding:15px 16px;color:#314b60;font-size:13px;line-height:1.58}
+    .benchmark-reader-body>p{max-width:820px;margin:0 0 13px}
+    .benchmark-reader-body h3{margin:15px 0 5px;color:#173f5d;font-size:14px}
+    .benchmark-limit{display:flex;gap:9px;align-items:flex-start;max-width:820px;margin-top:16px;padding:10px 12px;border-left:3px solid #d1a43c;background:#fff9e9;font-size:12px;line-height:1.42}
+    .benchmark-limit strong{color:#73530f}.benchmark-limit span{color:#655e4b}
+    .citation-link{border:0!important;background:transparent!important;color:#0069b4!important;font:inherit!important;font-weight:800!important;text-decoration:underline;cursor:pointer;padding:0 2px!important;min-height:0!important}
+    .citation-preview{max-width:820px;margin-top:12px;padding:12px;border:1px solid #d7e2e9;border-radius:6px;background:#f8fbfd}
+    .citation-preview[hidden]{display:none!important}
+    .citation-preview span,.citation-preview strong{display:block}.citation-preview span{color:#17689a;font-size:10px;font-weight:900;letter-spacing:.07em}.citation-preview strong{margin-top:3px;color:#29465c;font-size:12.5px}.citation-preview p{margin:8px 0;color:#64798b;font-size:12px;line-height:1.45}
+    .citation-actions{display:flex;gap:7px;flex-wrap:wrap}
+    .benchmark-progress,.benchmark-needs-user{display:flex;align-items:flex-start;gap:11px;max-width:800px;padding:4px 0}
+    .benchmark-progress strong,.benchmark-needs-user strong{display:block;color:#29465c;font-size:13px}
+    .benchmark-progress p,.benchmark-needs-user p{margin:4px 0 0;color:#718497;font-size:12px}
+    .benchmark-needs-user{display:block}
+    .running-spinner{width:17px;height:17px;flex:0 0 auto;margin-top:2px;border:2px solid #d7e4ec;border-top-color:#2f78a4;border-radius:50%;animation:benchmark-spin .9s linear infinite}
+    .benchmark-candidate-divider{display:flex;align-items:baseline;gap:9px;margin:4px 2px 10px;padding-bottom:6px;border-bottom:1px solid #e2e8ed}
+    .benchmark-candidate-divider span{color:#587083;font-size:10px;font-weight:900;letter-spacing:.08em}.benchmark-candidate-divider small{color:#8796a3;font-size:11px}
+    .benchmark-question-item .question-status-row small,
+    .benchmark-reader-head p,.benchmark-reader-kicker,
+    .benchmark-progress p,.benchmark-needs-user p,
+    .benchmark-candidate-divider small{color:#526579}
+    @keyframes benchmark-spin{to{transform:rotate(360deg)}}
+    @media(prefers-reduced-motion:reduce){.running-spinner{animation:none;border-color:#2f78a4}}
+    @media (hover:hover) and (pointer:fine){
+      .benchmark-question-item:hover{background:#f6f9fb!important}
+      .benchmark-question-item:hover strong{color:#0056b3}
+      .benchmark-reader-status button:hover,.benchmark-reader-body button:hover{transform:translateY(-1px)}
+    }
+    @media(max-width:760px){
+      .benchmark-reader-head{display:block}
+      .benchmark-reader-status{justify-items:start;margin-top:10px;white-space:normal}
+      .benchmark-reader-body{padding:13px;font-size:12.5px}
+      .benchmark-limit{display:block}.benchmark-limit strong,.benchmark-limit span{display:block}.benchmark-limit span{margin-top:3px}
+      .benchmark-question-item{min-height:68px!important}
+    }
+  </style>
+</head>
+<body>
+  <div class="app-container view-clean benchmark-final-page" id="prototypeShell" data-workspace-mode="benchmark">
+    <header class="codex-header">
+      <button class="codex-brand codex-brand-button"><svg class="lucide brand-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/></svg><span>LICITA.IA</span></button>
+      <div class="llm-status" title="Modelos configurados"><span></span></div>
+      <div class="header-workspace-context" aria-label="Contexto do workspace">
+        <span class="header-context-divider" aria-hidden="true"></span>
+        <div class="header-workspace-copy">
+          <span class="header-context-kicker">WORKSPACE</span>
+          <h1 class="header-workspace-title">Aquisição de equipamentos de informática, notebooks e monitores</h1>
+        </div>
+      </div>
+      <nav class="codex-nav clean-nav">
+        <button class="codex-pill-btn codex-pill-btn-secondary"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z"/></svg><span>Início</span></button>
+        <button class="codex-pill-btn codex-pill-btn-secondary" onclick="location.href='config-prototype.html'"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6.3 1.5 1.7-.1 1.7.1.4 1.5 1.1.5 1.4-.7 1.2 1.2-.7 1.4.5 1.1 1.5.4v1.7l-1.5.4-.5 1.1.7 1.4-1.2 1.2-1.4-.7-1.1.5-.4 1.5-1.7.1-1.7-.1-.4-1.5-1.1-.5-1.4.7-1.2-1.2.7-1.4-.5-1.1-1.5-.4V6.9l1.5-.4.5-1.1-.7-1.4L3.8 2.8l1.4.7 1.1-.5.4-1.5ZM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></svg><span>Configurações</span></button>
+      </nav>
+    </header>
+
+    <section class="mobile-app-workspace-toolbar" aria-label="Barra móvel do workspace">
+      <div class="mobile-app-workspace-heading">
+        <button class="mobile-app-back" type="button" aria-label="Voltar">←</button>
+        <div class="mobile-app-workspace-copy">
+          <strong>Aquisição de equipamentos de informática, notebooks e monitores</strong>
+          <span>31 editais</span>
+        </div>
+      </div>
+      <div class="mobile-app-workspace-actions">
+        <div class="mobile-app-layout-selector">
+          <span>Layout:</span>
+          <button type="button" class="active">Floating Bar</button>
+          <button type="button">Overlay Drawer</button>
+        </div>
+        <button type="button" class="mobile-app-report">▤ Relatório</button>
+        <button type="button">Filtros</button>
+        <button type="button">Atualizar</button>
+      </div>
+    </section>
+
+    <main class="app-main">
+      <div class="workspace-shell">
+        <div class="workspace-main">
+          <div class="workspace-content">
+            <div class="candidate-queue">
+              <div class="candidate-queue-toolbar">
+                <div class="queue-left">
+                  <nav class="source-view-tabs" aria-label="Visão da pesquisa">
+                    <a class="source-view-tab active" href="index.html" aria-current="page">Editais <b>31</b></a>
+                    <a class="source-view-tab" data-route href="atas-prototype.html">Atas <b>14</b></a>
+                  </nav>
+                </div>
+                <div class="candidate-queue-actions">
+                  <button class="mobile-app-download" type="button">▣ Baixar Anexos ZIP</button>
+                  <div class="selection-toolbar" id="selectionToolbar" hidden><span><b id="selectedToolbarCount">0</b> selecionadas</span><button>Baixar anexos</button></div>
+                  <div class="candidate-search-wrap"><input type="text" placeholder="🔍 Busca instantânea (Título, Órgão, PNCP, UF)..." /><button class="search-filter" title="Filtros" aria-label="Abrir filtros"><svg class="filter-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12M2 8h12M2 12.5h12"/><circle cx="5" cy="3.5" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/><circle cx="7" cy="12.5" r="1.3"/></svg><span class="filter-label">Filtros</span></button></div>
+                  <div class="header-workspace-actions">
+                    <button class="context-mode" title="Mudar finalidade do workspace"><span>Benchmarking</span><span aria-hidden="true">⌄</span></button>
+                    <button class="workspace-text-action report-link">Relatório</button>
+                    <button class="workspace-overflow" aria-label="Mais ações do workspace" title="Mais ações">⋯</button>
+                  </div>
+                </div>
+              </div>
+              <div class="work-area">
+                <aside class="research-rail" id="researchRail" aria-label="Perguntas de Benchmarking">
+            <div class="research-rail-heading">
+              <div><span class="research-rail-eyebrow">BENCHMARKING</span><h3>Perguntas <span>3</span></h3></div>
+              <button class="rail-pin rail-pin-left" id="pinResearchRail" type="button" aria-pressed="false" aria-label="Fixar painel" title="Fixar painel"><svg class="lucide rail-pin-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M8 3h8l-1 7 3 3v1H6v-1l3-3-1-7Z"/></svg></button>
+            </div>
+            <p class="research-rail-note">Acompanhe o estado de cada pergunta. Abra uma delas para ler a resposta publicada, o andamento ou o que precisa da sua decisão.</p>
+            <div class="research-list benchmark-question-list" id="researchList">
+              <button class="research-item benchmark-question-item inspected" type="button" data-question="answer" title="Resposta publicada; a investigação continua e há uma atualização disponível.">
+                <span class="research-item-main"><span class="question-status-row"><i class="status-dot status-ready"></i><small>Resposta disponível · investigando</small></span><strong>Como os editais estruturam garantia e suporte on-site?</strong><span class="question-update">Atualização disponível</span></span>
+              </button>
+              <button class="research-item benchmark-question-item" type="button" data-question="running" title="O Maestro ainda está examinando as fontes e não publicou uma resposta.">
+                <span class="research-item-main"><span class="question-status-row"><i class="status-dot status-running"></i><small>Em andamento</small></span><strong>Como os editais tratam SLA e prazo de atendimento?</strong></span>
+              </button>
+              <button class="research-item benchmark-question-item" type="button" data-question="needs-user" title="A investigação precisa de uma decisão sua antes de prosseguir.">
+                <span class="research-item-main"><span class="question-status-row"><i class="status-dot status-attention"></i><small>Precisa de você</small></span><strong>Devemos ampliar a comparação para contratações nacionais?</strong></span>
+              </button>
+            </div>
+            <button class="benchmark-add-question" id="addBenchmarkQuestion" type="button" title="Abre o Maestro para formular uma nova pergunta">+ Nova pergunta</button>
+          </aside>
+                <button class="research-rail-scrim" id="researchRailScrim" type="button" aria-label="Fechar painel de perguntas"></button>
+                <button class="research-rail-spine" id="researchRailSpine" type="button" aria-label="Ocultar painel de perguntas" title="Ocultar/mostrar perguntas">
+                  <span class="research-rail-spine-chevron" aria-hidden="true">‹</span>
+                </button>
+                <section class="candidate-list" id="candidateColumn">
+            <section class="benchmark-reader" data-reader="answer" aria-label="Resposta de Benchmarking" hidden>
+              <header class="benchmark-reader-head"><div><span class="benchmark-reader-kicker">RESPOSTA PUBLICADA · V1</span><h2>Como os editais estruturam garantia e suporte on-site?</h2><p>A resposta permanece preservada enquanto a investigação continua.</p></div><div class="benchmark-reader-status"><span>Investigação em andamento</span><button type="button" id="applyBenchmarkUpdate">Ver nova atualização</button></div></header>
+              <div class="benchmark-reader-body">
+                <p>Nos documentos examinados, aparecem duas formas recorrentes de definir a garantia e o atendimento on-site. A diferença parece acompanhar a criticidade do equipamento e o prazo contratual. <button class="citation-link" data-citation="1">[1]</button> <button class="citation-link" data-citation="2">[2]</button></p>
+                <h3>Uma exceção relevante</h3><p>Um dos editais vincula o atendimento on-site a uma janela específica de indisponibilidade, em vez de exigir presença imediata. <button class="citation-link" data-citation="3">[3]</button></p>
+                <div class="benchmark-limit"><strong>Limitação atual</strong><span>Ainda falta examinar o anexo contratual de duas contratações antes de tratar o padrão como estável.</span></div>
+                <section class="citation-preview" data-citation-preview="1" hidden><span>FONTE [1]</span><strong>Edital nº 90012/2026 · Prefeitura Municipal de Niterói</strong><p>Trecho fictício para demonstrar a navegação até a evidência. Na implementação, este bloco aponta ao documento e ao trecho recuperável.</p><div class="citation-actions"><button type="button">Abrir documento</button><button type="button">Ver contratação</button></div></section>
+                <section class="citation-preview" data-citation-preview="2" hidden><span>FONTE [2]</span><strong>Pregão 90081/2026 · Tribunal Regional Federal</strong><p>Trecho fictício de apoio à comparação. O protótipo apenas demonstra a superfície de leitura.</p><div class="citation-actions"><button type="button">Abrir documento</button><button type="button">Ver contratação</button></div></section>
+                <section class="citation-preview" data-citation-preview="3" hidden><span>FONTE [3]</span><strong>Edital nº 0044/2026 · Universidade Federal Fluminense</strong><p>Trecho fictício da exceção. A fonte permanece distinguível da conclusão publicada.</p><div class="citation-actions"><button type="button">Abrir documento</button><button type="button">Ver contratação</button></div></section>
+              </div>
+            </section>
+            <section class="benchmark-reader" data-reader="running" hidden><header class="benchmark-reader-head"><div><span class="benchmark-reader-kicker">PERGUNTA EM INVESTIGAÇÃO</span><h2>Como os editais tratam SLA e prazo de atendimento?</h2><p>O Maestro ainda não publicou uma resposta.</p></div></header><div class="benchmark-reader-body"><div class="benchmark-progress"><span class="running-spinner" aria-hidden="true"></span><div><strong>Investigando fontes e comparando os documentos disponíveis</strong><p>Você pode continuar navegando pelos editais ou orientar o Maestro pelo pill.</p></div></div></div></section>
+            <section class="benchmark-reader" data-reader="needs-user" hidden><header class="benchmark-reader-head"><div><span class="benchmark-reader-kicker">PRECISA DE VOCÊ</span><h2>Devemos ampliar a comparação para contratações nacionais?</h2><p>A investigação encontrou cobertura insuficiente para responder com segurança no recorte atual.</p></div></header><div class="benchmark-reader-body"><div class="benchmark-needs-user"><strong>O Maestro precisa de orientação antes de ampliar o escopo.</strong><p>Use o pill para confirmar, restringir ou reformular a expansão.</p><button type="button" class="open-maestro-text">Orientar o Maestro</button></div></div></section>
+
+            <div class="benchmark-candidate-divider"><span>EDITAIS</span><small>Continue explorando os candidatos enquanto a pesquisa acontece.</small></div>
+
+
+                  <article class="candidate-card" data-id="90012" data-title="Edital nº 90012/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary">
+                      <div class="candidate-card-copy">
+                        <div class="candidate-title-row"><a href="#">Edital nº 90012/2026</a></div>
+                        <div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 12345678000199-1-000112/2026</span><span><strong>Valor Estimado:</strong> R$ 428.000,00</span><span><strong>Valor Homologado:</strong> R$ 411.820,00</span></div>
+                        <div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Pregão - Eletrônico</span><span><strong>Última Atualização:</strong> 14/09/2026</span></div>
+                        <div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Prefeitura Municipal de Niterói</span><span><strong>Local:</strong> Niterói/RJ</span></div>
+                        <div class="candidate-object"><strong>Objeto:</strong> Aquisição de notebooks corporativos, monitores e acessórios de informática, incluindo estações de acoplamento, periféricos e licenças, com garantia on-site, entrega parcelada, instalação, configuração inicial e suporte técnico durante o período de garantia, destinados à modernização do parque computacional das unidades administrativas.</div>
+                      </div>
+                      <div class="candidate-card-actions simplified-actions">
+                        <button class="details-btn">Detalhes &amp; Arquivos</button>
+                        <div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div>
+                      </div>
+                    </div>
+                    <div class="candidate-detail">
+                      <nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>12</span></button><button class="detail-tab" data-tab="documents">Documentos <span>7</span></button><button class="detail-tab" data-tab="atas">Atas <span>2</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>1</span></button></nav>
+                      <div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Notebook corporativo i7, 16 GB, SSD 512 GB</td><td>120</td><td>UN</td><td>R$ 6.180</td><td>R$ 741.600</td></tr><tr><td>2</td><td>Monitor 27” QHD com ajuste de altura</td><td>180</td><td>UN</td><td>R$ 1.540</td><td>R$ 277.200</td></tr><tr><td>3</td><td>Docking station USB-C</td><td>100</td><td>UN</td><td>R$ 890</td><td>R$ 89.000</td></tr></tbody></table></div>
+                      <div class="detail-panel" data-panel="documents"><button class="document-row"><span class="file-icon">PDF</span><span class="document-copy"><b>Edital PE 90012/2026</b><small>Edital · 84 páginas · 2,4 MB</small></span><span class="doc-action">Abrir</span></button><button class="document-row"><span class="file-icon">PDF</span><span class="document-copy"><b>Termo de Referência</b><small>Termo de Referência · 47 páginas · 1,1 MB</small></span><span class="doc-action">Abrir</span></button><button class="document-row"><span class="file-icon">PDF</span><span class="document-copy"><b>Estudo Técnico Preliminar</b><small>Outros · 22 páginas · 680 KB</small></span><span class="doc-action">Abrir</span></button></div>
+                      <div class="detail-panel" data-panel="atas"><div class="related-row"><div><b>Ata de Registro de Preços nº 42/2026</b><small>Vigência: 15/09/2026 a 14/09/2027</small></div><button>Abrir ata</button></div></div>
+                      <div class="detail-panel" data-panel="contracts"><div class="related-row"><div><b>Contrato nº 118/2026</b><small>Objeto: fornecimento de equipamentos de informática · vigência 36 meses</small></div><button>Abrir contrato</button></div></div>
+                    </div>
+                  </article>
+
+                  <article class="candidate-card" data-id="90081" data-title="Edital nº 90081/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary">
+                      <div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Edital nº 90081/2026</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 98765432000110-1-000081/2026</span><span><strong>Valor Estimado:</strong> R$ 515.600,00</span><span><strong>Valor Homologado:</strong> R$ 498.900,00</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Pregão - Eletrônico</span><span><strong>Última Atualização:</strong> 11/09/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Tribunal Regional Federal</span><span><strong>Local:</strong> Rio de Janeiro/RJ</span></div><div class="candidate-object"><strong>Objeto:</strong> Registro de preços para aquisição de microcomputadores, estações de trabalho, monitores e acessórios, contemplando instalação, migração assistida, suporte técnico especializado e garantia mínima de 36 meses para atendimento às unidades administrativas e judiciárias.</div></div>
+                      <div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div>
+                    </div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>8</span></button><button class="detail-tab" data-tab="documents">Documentos <span>5</span></button><button class="detail-tab" data-tab="atas">Atas <span>1</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>0</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Estação de trabalho corporativa</td><td>80</td><td>UN</td><td>R$ 7.050</td><td>R$ 564.000</td></tr><tr><td>2</td><td>Monitor 24” IPS</td><td>160</td><td>UN</td><td>R$ 1.090</td><td>R$ 174.400</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><button class="document-row"><span class="file-icon">PDF</span><span class="document-copy"><b>Edital PE 90081/2026</b><small>61 páginas</small></span><span class="doc-action">Abrir</span></button></div><div class="detail-panel" data-panel="atas"><div class="related-row"><div><b>Ata nº 17/2026</b><small>vigente</small></div><button>Abrir ata</button></div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Nenhum contrato localizado.</div></div></div>
+                  </article>
+
+                  <article class="candidate-card" data-id="0044" data-title="Edital nº 0044/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary"><div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Edital nº 0044/2026</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 33445566000121-1-000044/2026</span><span><strong>Valor Estimado:</strong> R$ 392.400,00</span><span><strong>Valor Homologado:</strong> —</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Concorrência</span><span><strong>Última Atualização:</strong> 08/09/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Universidade Federal Fluminense</span><span><strong>Local:</strong> Niterói/RJ</span></div><div class="candidate-object"><strong>Objeto:</strong> Fornecimento de equipamentos, mobiliário técnico e serviços de instalação para laboratórios de ensino e pesquisa, incluindo integração dos equipamentos, testes de funcionamento, treinamento dos usuários e assistência técnica durante o período de garantia.</div></div><div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div></div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>19</span></button><button class="detail-tab" data-tab="documents">Documentos <span>9</span></button><button class="detail-tab" data-tab="atas">Atas <span>0</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>0</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Notebook para laboratório de pesquisa</td><td>45</td><td>UN</td><td>R$ 8.430</td><td>R$ 379.350</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><button class="document-row"><span class="file-icon">PDF</span><span class="document-copy"><b>Edital Concorrência 0044/2026</b><small>96 páginas</small></span><span class="doc-action">Abrir</span></button></div><div class="detail-panel" data-panel="atas"><div class="empty-state">Nenhuma ata localizada.</div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Nenhum contrato localizado.</div></div></div>
+                  </article>
+
+                  <article class="candidate-card" data-id="017" data-title="Aviso de Contratação Direta nº 017/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary"><div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Aviso de Contratação Direta nº 017/2026</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 10293847000155-1-000017/2026</span><span><strong>Valor Estimado:</strong> R$ 86.700,00</span><span><strong>Valor Homologado:</strong> R$ 82.450,00</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Dispensa</span><span><strong>Última Atualização:</strong> 06/09/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Instituto Federal Fluminense</span><span><strong>Local:</strong> Campos dos Goytacazes/RJ</span></div><div class="candidate-object"><strong>Objeto:</strong> Aquisição de materiais de expediente, suprimentos para impressão e itens de apoio administrativo para atendimento das unidades acadêmicas.</div></div><div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div></div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>7</span></button><button class="detail-tab" data-tab="documents">Documentos <span>4</span></button><button class="detail-tab" data-tab="atas">Atas <span>0</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>1</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Papel A4 75 g/m²</td><td>240</td><td>RESMA</td><td>R$ 28,50</td><td>R$ 6.840</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><div class="empty-state">Documentos fictícios disponíveis.</div></div><div class="detail-panel" data-panel="atas"><div class="empty-state">Nenhuma ata localizada.</div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Contrato em conferência.</div></div></div>
+                  </article>
+
+                  <article class="candidate-card" data-id="90110" data-title="Pregão 90110/2026 — Prefeitura de Belo Horizonte">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary"><div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Pregão 90110/2026 — Prefeitura de Belo Horizonte</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 18765432000102-1-000110/2026</span><span><strong>Valor Estimado:</strong> R$ 1.240.000,00</span><span><strong>Valor Homologado:</strong> R$ 1.198.500,00</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Pregão - Eletrônico</span><span><strong>Última Atualização:</strong> 04/09/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Prefeitura de Belo Horizonte</span><span><strong>Local:</strong> Belo Horizonte/MG</span></div><div class="candidate-object"><strong>Objeto:</strong> Registro de preços para aquisição de equipamentos de rede, pontos de acesso e serviços de instalação para modernização da infraestrutura municipal.</div></div><div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div></div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>14</span></button><button class="detail-tab" data-tab="documents">Documentos <span>6</span></button><button class="detail-tab" data-tab="atas">Atas <span>1</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>0</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Access point Wi-Fi 6 corporativo</td><td>80</td><td>UN</td><td>R$ 2.480</td><td>R$ 198.400</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><div class="empty-state">Documentos fictícios disponíveis.</div></div><div class="detail-panel" data-panel="atas"><div class="empty-state">Ata vigente em análise.</div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Nenhum contrato localizado.</div></div></div>
+                  </article>
+
+                  <article class="candidate-card" data-id="0062" data-title="Edital nº 0062/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary"><div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Edital nº 0062/2026</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 07954510000168-1-000062/2026</span><span><strong>Valor Estimado:</strong> R$ 8.760.000,00</span><span><strong>Valor Homologado:</strong> —</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Concorrência</span><span><strong>Última Atualização:</strong> 02/09/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Governo do Estado do Ceará</span><span><strong>Local:</strong> Fortaleza/CE</span></div><div class="candidate-object"><strong>Objeto:</strong> Contratação integrada para implantação de solução de mobilidade urbana, incluindo obras, equipamentos e operação assistida.</div></div><div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div></div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>4</span></button><button class="detail-tab" data-tab="documents">Documentos <span>11</span></button><button class="detail-tab" data-tab="atas">Atas <span>0</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>0</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Obras e serviços de mobilidade urbana</td><td>1</td><td>SV</td><td>R$ 8.760.000</td><td>R$ 8.760.000</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><div class="empty-state">Edital e projeto básico fictícios.</div></div><div class="detail-panel" data-panel="atas"><div class="empty-state">Nenhuma ata localizada.</div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Nenhum contrato localizado.</div></div></div>
+                  </article>
+
+                  <article class="candidate-card" data-id="0031" data-title="Edital nº 0031/2026">
+                    <div class="selection-check">✓</div>
+                    <div class="candidate-card-layout candidate-summary"><div class="candidate-card-copy"><div class="candidate-title-row"><a href="#">Edital nº 0031/2026</a></div><div class="candidate-card-meta-row"><span><strong>Id contratação PNCP:</strong> 00456789000144-1-000031/2026</span><span><strong>Valor Estimado:</strong> R$ 674.300,00</span><span><strong>Valor Homologado:</strong> R$ 661.900,00</span></div><div class="candidate-card-meta-row"><span><strong>Modalidade da Contratação:</strong> Pregão - Eletrônico</span><span><strong>Última Atualização:</strong> 29/08/2026</span></div><div class="candidate-card-meta-row"><span><strong>Órgão:</strong> Hospital Universitário de Brasília</span><span><strong>Local:</strong> Brasília/DF</span></div><div class="candidate-object"><strong>Objeto:</strong> Aquisição de equipamentos hospitalares, monitores multiparamétricos e acessórios para renovação das unidades de atendimento.</div></div><div class="candidate-card-actions simplified-actions"><button class="details-btn">Detalhes &amp; Arquivos</button><div class="quiet-actions"><button class="favorite-btn" title="Favorito" aria-label="Adicionar aos favoritos">☆</button><button class="more-btn" title="Mais opções">⋯</button></div></div></div>
+                    <div class="candidate-detail"><nav class="detail-tabs"><button class="detail-tab active" data-tab="items">Itens <span>10</span></button><button class="detail-tab" data-tab="documents">Documentos <span>8</span></button><button class="detail-tab" data-tab="atas">Atas <span>1</span></button><button class="detail-tab" data-tab="contracts">Contratos <span>1</span></button></nav><div class="detail-panel active" data-panel="items"><table class="items-table"><thead><tr><th>Item #</th><th>Descrição</th><th>Qtd</th><th>Unidade</th><th>Valor Unitário</th><th>Valor Total</th></tr></thead><tbody><tr><td>1</td><td>Monitor multiparamétrico</td><td>12</td><td>UN</td><td>R$ 18.900</td><td>R$ 226.800</td></tr></tbody></table></div><div class="detail-panel" data-panel="documents"><div class="empty-state">Documentos fictícios disponíveis.</div></div><div class="detail-panel" data-panel="atas"><div class="empty-state">Ata vigente em análise.</div></div><div class="detail-panel" data-panel="contracts"><div class="empty-state">Contrato vigente.</div></div></div>
+                  </article>
+                </section>
+
+
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <section class="maestro-popover" id="maestroPopover" aria-hidden="true"><header><div><span class="eyebrow light">MAESTRO</span><h3>Conversa do workspace</h3></div><button class="maestro-close" id="closeMaestro">×</button></header><div class="conversation"><div class="msg user">Encontre editais recentes de notebooks no RJ.</div><div class="msg assistant">A lista foi filtrada. Você continua podendo inspecionar cada edital sem alterar o contexto da conversa.</div><div class="msg user">@Edital nº 90012/2026 compare a exigência de garantia com os demais.</div><div class="msg assistant">Vou usar apenas o edital mencionado como contexto explícito e reunir as evidências relevantes.</div></div><div class="popover-composer"><input placeholder="Digite sua instrução para o Agente Maestro... (@ ou /)"><button aria-label="Enviar mensagem ao Maestro">↑</button></div></section>
+
+    <footer class="maestro-launcher" aria-label="Abrir conversa com o Maestro"><button class="maestro-pill" id="openMaestro" type="button" title="Abrir Agente Maestro AI" aria-label="Abrir Agente Maestro AI"><svg class="maestro-spark" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/><path d="M5 3v4M19 17v4M3 5h4M17 19h4"/></svg><span id="maestroPlaceholder" class="sr-only">Pergunte ao Maestro</span></button></footer>
+
+    <div class="prototype-controls" id="prototypeControls">
+      <span class="prototype-label">PROTÓTIPO</span>
+      <div class="prototype-control-group"><span class="prototype-group-label">Cards</span><div class="segmented" id="cardStyleControl"><button class="segment" data-card-style="normal">Normal</button><button class="segment active" data-card-style="clean">CleanPNCP</button></div></div>
+      <div class="prototype-control-group"><span class="prototype-group-label">Detalhe</span><div class="segmented" id="detailPlacementControl"><button class="segment active" data-detail-placement="below">Abaixo</button><button class="segment" data-detail-placement="side">Lateral</button></div></div>
+      <div class="prototype-control-group"><span class="prototype-group-label">Viewport</span><div class="segmented" id="viewportControl"><button class="segment active" data-viewport="desktop">Desktop</button><button class="segment" data-viewport="mobile">Mobile</button></div></div>
+      <button class="proto-btn" type="button" onclick="location.href='index.html'">Pesquisa de Preços</button>
+      <span class="proto-hint">Ctrl+clique = multisseleção</span>
+    </div>
+  </div>
+  <script src="atas-view.js"></script>
+  <script src="app.js?v=lateral-layout-4"></script>
+  <script src="ux-hovers.js"></script>
+  <script>
+    (() => {
+      const readerStateKey = 'ux-prototype:benchmark:open-question';
+      const readers = [...document.querySelectorAll('[data-reader]')];
+      const selectQuestion = (key, remember = true) => {
+        if (!readers.some(reader => reader.dataset.reader === key)) key = null;
+        document.querySelectorAll('[data-question]').forEach(btn => {
+          const selected = btn.dataset.question === key;
+          btn.classList.toggle('inspected', selected);
+          btn.setAttribute('aria-pressed', String(selected));
+        });
+        readers.forEach(reader => { reader.hidden = reader.dataset.reader !== key; });
+        if (remember) {
+          try {
+            if (key) sessionStorage.setItem(readerStateKey, key);
+            else sessionStorage.removeItem(readerStateKey);
+          } catch {}
+        }
+      };
+      readers.forEach(reader => {
+        const header = reader.querySelector('.benchmark-reader-head');
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'benchmark-reader-close';
+        close.textContent = '×';
+        close.setAttribute('aria-label', 'Fechar leitura da pergunta');
+        close.title = 'Fechar leitura';
+        header.appendChild(close);
+        close.addEventListener('click', () => selectQuestion(null));
+      });
+      document.addEventListener('click', event => {
+        const question = event.target.closest('[data-question]');
+        if (question) {
+          selectQuestion(question.dataset.question);
+          document.querySelector('.mobile-drawer-close')?.click();
+          document.getElementById('candidateColumn').scrollTop = 0;
+        }
+        if (event.target.closest('.benchmark-add-question')) {
+          document.querySelector('.mobile-drawer-close')?.click();
+          document.getElementById('openMaestro')?.click();
+        }
+        const citation = event.target.closest('[data-citation]');
+        if (citation) {
+          const target = document.querySelector('[data-citation-preview="' + citation.dataset.citation + '"]');
+          document.querySelectorAll('[data-citation-preview]').forEach(preview => { if (preview !== target) preview.hidden = true; });
+          if (target) target.hidden = !target.hidden;
+        }
+      });
+      const openMaestro = () => document.getElementById('openMaestro')?.click();
+      document.querySelectorAll('.open-maestro-text').forEach(btn => btn.addEventListener('click', openMaestro));
+      document.getElementById('applyBenchmarkUpdate')?.addEventListener('click', event => {
+        document.querySelector('[data-reader="answer"] .benchmark-reader-kicker').textContent = 'RESPOSTA PUBLICADA · V2';
+        document.querySelector('[data-reader="answer"] .benchmark-reader-head p').textContent = 'Nova versão exibida. A investigação continua.';
+        event.currentTarget.textContent = 'Atualização exibida';
+        event.currentTarget.disabled = true;
+        document.querySelectorAll('[data-question="answer"] .question-update').forEach(el => el.remove());
+      });
+      let rememberedQuestion = null;
+      try { rememberedQuestion = sessionStorage.getItem(readerStateKey); } catch {}
+      selectQuestion(rememberedQuestion, false);
+    })();
+  </script>
+</body>
+</html>

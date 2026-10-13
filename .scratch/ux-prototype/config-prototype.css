@@ -1,0 +1,107 @@
+/* Configurações uses the same fixed Clean shell as the current Workspace. */
+@import url('styles.css?v=lateral-layout-4');
+
+.skip-to-content{position:fixed;top:8px;left:8px;z-index:5000;padding:9px 12px;transform:translateY(-160%);background:var(--primary);color:#fff;font-weight:700;text-decoration:none}
+.skip-to-content:focus{transform:translateY(0)}
+
+.config-prototype-page{width:100%;height:100%;overflow:auto;padding:18px clamp(24px,4vw,64px) 88px;background:var(--surface-subtle)}
+.config-flow{width:min(1180px,100%);margin:0 auto}
+.config-screen{display:grid;gap:14px}
+
+.config-settings-head,.config-router-head{padding:0 2px}
+.config-settings-head h1,.config-router-head h1{color:var(--primary);font-size:20px;line-height:1.25;letter-spacing:-.2px}
+.config-settings-head p,.config-router-head p{max-width:760px;margin-top:5px;color:var(--text-2);font-size:12.5px;line-height:1.5}
+
+.config-panel{overflow:hidden;border:1px solid var(--border);border-radius:6px;background:#fff;box-shadow:none}
+.config-settings-section{background:#fff}
+.config-settings-section+.config-settings-section{border-top:1px solid var(--border)}
+.config-section-copy{padding:12px 16px 10px;background:#f8fafc}
+.config-section-copy h2,.router-prototype-heading h2{color:var(--primary);font-size:13px;line-height:1.35}
+.config-section-copy p,.router-prototype-heading p{max-width:720px;margin-top:3px;color:#526579;font-size:11px;line-height:1.45}
+.config-settings-list,.config-router-card{background:#fff}
+
+.config-setting-row{min-height:62px;padding:10px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:18px;border-top:1px solid #e2e8f0}
+.config-setting-main,.config-router-card-title{min-width:0}
+.config-setting-label strong{display:block;color:var(--text);font-size:12px;line-height:1.35}
+.config-setting-label span{display:block;margin-top:3px;color:#64748b;font-size:10.5px;line-height:1.45}
+.config-setting-control{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.config-value-text{color:#526579;font-size:10.5px;font-weight:600;white-space:nowrap}
+
+.config-segmented{display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--border);border-radius:5px;background:#f8fafc}
+.config-segmented button{min-height:30px;padding:5px 10px;border:0;border-radius:3px;background:transparent;color:#526579;cursor:pointer;font-size:10.5px;font-weight:600;white-space:nowrap}
+.config-segmented button:hover{background:#eef1f4;color:#334155}
+.config-segmented button.is-selected{background:#fff;color:var(--primary);box-shadow:0 1px 2px rgba(15,23,42,.12)}
+
+.config-switch,.config-mini-switch{position:relative;width:40px;height:34px;flex:0 0 auto;border:0;background:transparent;cursor:pointer}
+.config-switch:before,.config-mini-switch:before{content:'';position:absolute;left:1px;top:7px;width:38px;height:20px;border-radius:999px;background:#cbd5e1}
+.config-switch:after,.config-mini-switch:after{content:'';position:absolute;left:4px;top:10px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.18)}
+.config-switch.is-on:before,.config-mini-switch.is-on:before{background:var(--primary)}
+.config-switch.is-on:after,.config-mini-switch.is-on:after{transform:translateX(18px)}
+
+.config-router-card-head{min-height:56px;padding:9px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:14px;border-top:1px solid #e2e8f0}
+.config-router-card-meta{display:flex;align-items:center;gap:8px;color:#64748b;font-size:10px;white-space:nowrap}
+.config-router-health{min-height:24px;padding:0 7px;display:inline-flex;align-items:center;gap:5px;border:1px solid #a7f3d0;border-radius:999px;background:var(--success-bg);color:#047857;font-size:9.5px;font-weight:700}
+.config-router-health i,.config-router-mini-row em i{width:6px;height:6px;border-radius:50%;background:var(--success);display:inline-block}
+.config-kebab{width:34px;height:34px;border:0;border-radius:4px;background:transparent;color:#64748b;font-size:17px;cursor:pointer}
+.config-kebab:hover{background:#eef1f4;color:var(--primary)}
+
+.config-router-mini-list{display:grid;border-top:1px solid #e2e8f0}
+.config-router-mini-row{min-height:46px;padding:6px 13px;display:grid;grid-template-columns:28px minmax(0,1fr) 92px 40px 34px;align-items:center;gap:8px;border-bottom:1px solid #edf1f4}
+.config-router-mini-row:last-child{border-bottom:0}
+.config-router-mini-row>span{color:#7a8795;font:600 9.5px var(--font-mono)}
+.config-router-mini-row strong,.config-router-mini-row small{display:block}
+.config-router-mini-row strong{font-size:11px}
+.config-router-mini-row small{margin-top:1px;color:#7a8795;font-size:9px}
+.config-router-mini-row em{display:flex;align-items:center;gap:5px;color:#047857;font-size:9px;font-style:normal}
+
+.config-back{width:max-content;margin:0;padding:0;border:0;background:transparent;color:var(--primary);font-size:11px;font-weight:600;cursor:pointer}
+.config-router-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px}
+.config-router-head p{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.config-router-actions{display:flex;gap:6px}
+.config-router-actions button,.router-row button{min-height:34px;padding:0 10px;border:1px solid var(--border);border-radius:4px;background:#fff;color:#526579;font-size:10px;font-weight:600;white-space:nowrap;cursor:pointer}
+.config-router-actions button:hover,.router-row button:hover{background:#eef1f4;border-color:var(--border-hover)}
+.config-router-actions .primary{border-color:var(--primary);background:var(--primary);color:#fff}
+.config-router-actions .primary:hover{background:var(--primary-hover)}
+.router-prototype-panel{overflow:hidden;border:1px solid var(--border);border-radius:6px;background:#fff;box-shadow:none}
+.router-prototype-heading{padding:12px 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);background:#f8fafc}
+.router-prototype-heading>span{color:#7a8795;font-size:9.5px}
+.router-row{min-height:54px;padding:8px 14px;display:grid;grid-template-columns:38px minmax(0,1fr) 106px 60px 36px;align-items:center;gap:8px;border-bottom:1px solid #e2e8f0}
+.router-row:last-child{border-bottom:0}
+.router-row>b{color:#7a8795;font:600 9.5px var(--font-mono)}
+.router-row strong,.router-row small{display:block}
+.router-row strong{font-size:11px}
+.router-row small{margin-top:2px;color:#7a8795;font-size:9.5px}
+.router-row .healthy{color:#047857;font-size:9.5px;font-weight:700}
+
+.prototype-switcher{position:fixed;left:50%;bottom:12px;z-index:5000;max-width:calc(100vw - 20px);transform:translateX(-50%);padding:6px 8px;border:0;border-radius:6px;background:rgba(15,23,42,.94);color:#fff;box-shadow:0 5px 18px rgba(15,23,42,.24);display:flex;align-items:center;gap:8px;font:500 8.5px var(--font-mono);white-space:nowrap}
+.prototype-switcher strong{font:700 8.5px var(--font-mono);letter-spacing:.04em}.prototype-link{color:#fff;font-weight:700;text-underline-offset:2px}
+
+:where(button,a,input,textarea,select,summary):focus-visible{outline:2px solid #1d4ed8;outline-offset:2px}
+[hidden]{display:none!important}
+
+@media(max-width:760px){
+  .config-prototype-page{padding:14px 12px 76px}
+  .config-settings-head h1,.config-router-head h1{font-size:19px}
+  .config-settings-head p,.config-router-head p{font-size:12px}
+  .config-screen{gap:12px}
+  .config-section-copy{padding:11px 13px 9px}
+  .config-setting-row{min-height:68px;padding:11px 13px;grid-template-columns:1fr;gap:8px}
+  .config-setting-control{justify-content:flex-start}
+  .config-segmented{width:100%}
+  .config-segmented button{flex:1;min-height:44px;white-space:normal}
+  .config-switch{width:44px;height:44px}
+  .config-switch:before{top:12px}.config-switch:after{top:15px}
+  .config-router-card-head{padding:10px 13px;grid-template-columns:1fr}
+  .config-router-card-meta{flex-wrap:wrap}
+  .config-router-mini-row{grid-template-columns:24px minmax(0,1fr) 10px 44px 44px;gap:5px;padding-left:11px;padding-right:7px}
+  .config-router-mini-row em{width:10px;overflow:hidden}.config-router-mini-row em i{flex:0 0 6px}
+  .config-mini-switch{width:44px;height:44px}.config-mini-switch:before{top:12px}.config-mini-switch:after{top:15px}
+  .config-router-head{flex-direction:column}.config-router-actions{width:100%}.config-router-actions button{flex:1;min-height:44px}
+  .router-row{grid-template-columns:30px minmax(0,1fr) 10px 58px 44px;padding-left:11px;padding-right:7px}.router-row .healthy{width:10px;overflow:hidden}.router-row button{min-height:44px}
+}
+
+@media(max-width:430px){
+  .config-prototype-page{padding-top:12px}
+  .config-setting-label span{font-size:10px}
+  .prototype-switcher{display:none}
+}

@@ -1,8 +1,24 @@
 # Caderno de produto e prática de licitações
 
+**DECIDIDO (2026-10-10 — divisão de entregas entre issues)** — #161 está fechada
+com implementação e977ee4; seu encerramento registra limites de validação. #162 está
+em execução autorizada e absorve apenas os contratos planejados de browser local,
+busca textual/paginação/contagens, apresentação de estados e referências @ata.
+#134 conserva facetas e composição de filtros; #107 conserva verificação de zero
+versus ausência e superfícies residuais; #141 passa a @ explícito, sem foco automático
+pelo card nem botões adicionais, e conserva cobertura residual de composer/histórico.
+#130 conserva expansão remota além do orçamento inicial. Cobertura prevista não fecha
+outras issues: após #162, marcar somente o que os commits/testes efetivamente entregarem.
+#169 é pai de #170/#171, já fechadas (ecbb11d/efd0a07): reconciliar essa linha antes
+da Etapa 2 da #162, reutilizando wake–drain–idle e prioridade foreground. Cold start,
+SSE e política geral de tráfego passivo continuam na #168. #127 permanece fechado
+no mapa textual #98; arquivos da ata usam seu Dossier existente. Os registros antigos
+de #162 não iniciada/needs-triage são supersedidos por este checkpoint e pela spec
+workspace_browser_editais_atas_spec.md; não comprovam integração ou deploy.
+
 `tipo`: memória de trabalho durável / second brain do projeto
 
-`atualizado_em`: `2026-09-19`
+`atualizado_em`: `2026-10-09`
 
 Este caderno preserva conhecimentos práticos trazidos pelo usuário, ideias de produto e perguntas ainda abertas. Ele evita que decisões de licitações se percam entre conversas, sem misturar níveis de autoridade:
 
@@ -156,6 +172,7 @@ Este arquivo não substitui:
 
 ## 5. Escala e cobertura PNCP
 
+- **DECIDIDO — hidratação serverless (#169/#170/#171, 2026-09-28):** a hidratação automática de metadados permanece obrigatória enquanto o backend estiver acordado, mas o scheduler segue `wake -> drain -> idle`: startup, abertura do Workspace e candidato elegível commitado acordam um único coordenador; Workspace ativo tem prioridade, a ordenação 70/15/15 é determinística e falhas esgotadas ficam adiadas somente até um wake natural posterior. Em idle não existe timer/poll próprio; Railway decide scale-to-zero. Foreground de usuário/frontend/Maestro registra prioridade na aquisição Procurement compartilhada: I/O background já admitido termina, nenhum recurso background seguinte começa enquanto houver foreground ativo, e o drain retoma depois. O backend publica acknowledgement de wake (`started`/`already_running`/`idle`) e lifecycle (`draining`/`idle_complete`/`idle_deferred`) por contrato limitado, sem criar heartbeat ou polling automático.
 - **DECIDIDO** — 200 é o orçamento operacional inicial do app, não o tamanho da amostra auditável e não deve ser apresentado como mercado completo.
 - **DECIDIDO** — o default permanece 200 por enquanto.
 - **DECIDIDO** — o Workspace acumula a união deduplicada dos candidatos obtidos pela busca inicial, novas queries, paginação e outras vias autorizadas. Query é proveniência de descoberta, não identidade do Workspace.
@@ -202,6 +219,7 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-10-09 — DECIDIDO / #161** — a identidade canônica do candidato é a contratação. Edital e ata são ocorrências de descoberta com origem, entidade, query e posição preservadas; uma ata encontrada resolve sua contratação-pai e não cria um segundo candidato. O orçamento inicial de descoberta é independente por fonte (até 200 editais e até 200 atas antes da deduplicação canônica). O enriquecimento mantém metadados, itens e arquivos da contratação, entidades/arquivos/partes/contratos das atas e entidades/arquivos dos contratos, com estados explícitos de disponibilidade. Candidatos históricos identificados como ata são migrados de forma aditiva: canonicalização em lugar quando não há conflito ou alias preservado quando já existe a contratação, sem apagar análises e decisões. A UX de Atas permanece na etapa seguinte; esta evolução fecha primeiro o contrato de dados e proveniência.
 - **2026-09-19** — refinada a ADR-012: separadas `same_basis`, derivação fundamentada a partir de valor global e conversão da base comercial. A transformação pode ser mostrada sem aprovação; `converted_basis` exige aceitação antes de integrar a estatística primária. Criada a #166 como contrato bloqueador da conclusão da #131. Fechado também o desenho mínimo de auditoria: `PriceBasisTransformation` substitui os modelos antigos nunca usados; transformações aparecem como sugestão com nota/fórmula e evidências por operando; Excel pode projetar a conta como fórmula editável; o mockup visual completo fica para a etapa posterior de visualização.
 - **2026-09-19** — revisão da #166 consolidou comparabilidade em percentual 0–100 e a regra de estatística somente sobre valor unitário, com total final calculado depois como preço unitário adotado × quantidade. Miniaturas pertencem ao visualizador do app; Excel usa notas/referências textuais após as tabelas. Em 2026-09-20 a verificação de `evidence_quote` foi simplificada para um módulo substituível com placeholder permissivo; a #167 decidirá por evals se exato, fuzzy ou LLM leve são necessários. Na conclusão da #131, `PriceEvidenceService` fica com uma única montagem canônica da população comparável e o módulo estatístico fica exclusivamente com a aritmética determinística; relatório ao vivo e congelado consomem esse mesmo contrato.
 - **2026-09-12** — dois protótipos lógicos validaram a #94: pesquisa transversal começa por batch e aprofunda incertezas seletivamente; crescimento por nova query/paginação preserva o Research Referential, deduplica candidatos, vincula cada síntese a uma população imutável e atualiza cobertura incrementalmente sem reabrir toda Investigation histórica.

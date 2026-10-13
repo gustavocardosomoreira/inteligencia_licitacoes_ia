@@ -24,6 +24,7 @@ from app.procurement.transport import PNCPMetadataTransport
 ROOT_NCP = "80881915000192-1-000044/2026"
 ATA_A = "80881915000192-1-000010/2026"
 ATA_B = "80881915000192-1-000011/2026"
+CONTRACT_A = "80881915000192-2-000055/2026"
 
 
 class FakeClock:
@@ -74,6 +75,8 @@ def test_file_acquisition_is_warm_and_collision_safe_across_parent_entities(tmp_
             f"{ResourceKind.ATA_FILES.value}:{ATA_B}": [
                 {"sequencialDocumento": 7, "titulo": "ata-b.pdf", "tipoDocumentoId": 11}
             ],
+            f"{ResourceKind.ATA_CONTRACTS.value}:{ATA_A}": [],
+            f"{ResourceKind.ATA_CONTRACTS.value}:{ATA_B}": [],
         }
     )
     files = ProcurementFileService(ProcurementAcquisition(transport))
@@ -90,7 +93,7 @@ def test_file_acquisition_is_warm_and_collision_safe_across_parent_entities(tmp_
     assert all(item["tipo_documento_nome"] == "Ata de Registro de Preço" for item in ata_files)
     assert files.resolve_file(cold.files, ata_files[0]["id"])["source_entity_id"] in {ATA_A, ATA_B}
     assert warm.files == cold.files
-    assert len(transport.calls) == 5
+    assert len(transport.calls) == 7
 
 
 def test_partial_related_failure_preserves_success_and_reports_error(tmp_path):
@@ -107,6 +110,8 @@ def test_partial_related_failure_preserves_success_and_reports_error(tmp_path):
                 {"sequencialDocumento": 3, "titulo": "ok.pdf"}
             ],
             f"{ResourceKind.ATA_FILES.value}:{ATA_B}": RuntimeError("ata files unavailable"),
+            f"{ResourceKind.ATA_CONTRACTS.value}:{ATA_A}": [],
+            f"{ResourceKind.ATA_CONTRACTS.value}:{ATA_B}": [],
         }
     )
     files = ProcurementFileService(ProcurementAcquisition(transport))
@@ -117,6 +122,50 @@ def test_partial_related_failure_preserves_success_and_reports_error(tmp_path):
     assert [item["titulo"] for item in result.files] == ["ok.pdf"]
     assert result.state == "partial"
     assert any("ata files unavailable" in error for error in result.errors.values())
+
+
+def test_ata_linked_contracts_fetch_contract_files_with_contract_identity(tmp_path):
+    sessions = _sessions(tmp_path)
+    ata_contracts_key = f"{ResourceKind.ATA_CONTRACTS.value}:{ATA_A}"
+    contract_files_key = f"{ResourceKind.CONTRATO_FILES.value}:{CONTRACT_A}"
+    transport = FakeTransport(
+        {
+            ResourceKind.CONTRATACAO_FILES.value: [],
+            ResourceKind.ATA_ENTITIES.value: [{"numeroControlePNCP": ATA_A}],
+            ResourceKind.CONTRATO_ENTITIES.value: [],
+            f"{ResourceKind.ATA_FILES.value}:{ATA_A}": [],
+            ata_contracts_key: [
+                {"numeroControlePNCP": CONTRACT_A},
+                {"numeroControlePNCP": CONTRACT_A},
+            ],
+            contract_files_key: [
+                {"sequencialDocumento": 12, "titulo": "contrato-assinado.pdf"}
+            ],
+        }
+    )
+    files = ProcurementFileService(ProcurementAcquisition(transport))
+
+    with sessions() as db:
+        result = files.list_files(db, ROOT_NCP)
+
+    assert transport.calls.count(ata_contracts_key) == 1
+    assert transport.calls.count(contract_files_key) == 1
+    contract_files = [item for item in result.files if item["source"] == "contrato"]
+    assert contract_files == [
+        {
+            "sequencialDocumento": 12,
+            "titulo": "contrato-assinado.pdf",
+            "source": "contrato",
+            "source_type": "contrato",
+            "source_entity_id": CONTRACT_A,
+            "pncp_document_id": 12,
+            "tipo_documento_nome": "Outros",
+            "id": "contrato__12",
+        }
+    ]
+    assert files.document_ref(ROOT_NCP, contract_files[0]).source_identity == (
+        f"pncp:{ROOT_NCP}:contrato:{CONTRACT_A}:12"
+    )
 
 
 def test_failed_refresh_returns_stale_file_metadata_at_file_entry_point(tmp_path):

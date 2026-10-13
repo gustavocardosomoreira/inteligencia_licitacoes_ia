@@ -19,7 +19,14 @@ from app.domain.models import ContratacaoPNCP
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.workspace_context_service import WorkspaceContextService
 from app.services.workspace_document_download import WorkspaceDocumentDownloadService
-from app.procurement import HydrationResult, ResourceKind, ResourceRef, ResourceResult, ResourceState
+from app.procurement import (
+    HydrationResult,
+    ResourceKind,
+    ResourceRef,
+    ResourceResult,
+    ResourceState,
+    get_procurement_acquisition,
+)
 from app.api.workspace_endpoints import WorkspaceChatRequest, workspace_chat_stream
 from app.domain.agent_contract import AgentEvent, AgentEventType
 from app.db.workspace_models import Workspace, WorkspaceConversation, WorkspaceConversationLease, WorkspaceTurn, WorkspaceTurnSteering
@@ -67,6 +74,15 @@ def mock_ingestion():
             uf="SP"
         )
     ]
+    mock.buscar_pagina_contratacoes.return_value = {
+        "items": list(mock.buscar_lista_contratacoes.return_value),
+        "item_positions": [1],
+        "page": 1,
+        "page_size": 10,
+        "raw_count": 1,
+        "total": 1,
+        "has_more": False,
+    }
     mock_meta = MagicMock()
     mock_meta.model_dump.return_value = {"objeto": "Aquisição de Água"}
     mock_meta.itens = []
@@ -131,6 +147,7 @@ def client(db_session, mock_ingestion):
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_candidate_decision_service] = lambda: decisions
     app.dependency_overrides[get_workspace_core] = lambda: core
+    app.dependency_overrides[get_procurement_acquisition] = lambda: procurement
     app.dependency_overrides[get_workspace_context_service] = lambda: context_service
     app.dependency_overrides[get_candidate_dossier_cases] = lambda: dossier_cases
     app.dependency_overrides[get_document_download_service] = lambda: download_service

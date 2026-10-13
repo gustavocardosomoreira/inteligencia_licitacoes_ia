@@ -247,6 +247,10 @@ export function ConfigPage() {
   const setShowThinking = useWorkspaceStore((state) => state.setShowThinking);
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
   const setDefaultChatLayout = useWorkspaceStore((state) => state.setDefaultChatLayout);
+  const workspaceBrowserAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
+  const setWorkspaceBrowserAppearance = useWorkspaceStore((state) => state.setWorkspaceBrowserAppearance);
+  const workspaceDetailPlacement = useWorkspaceStore((state) => state.workspaceDetailPlacement);
+  const setWorkspaceDetailPlacement = useWorkspaceStore((state) => state.setWorkspaceDetailPlacement);
 
   const [view, setView] = useState('root');
   const [providers, setProviders] = useState([]);
@@ -764,6 +768,62 @@ export function ConfigPage() {
                   </button>
                 </div>
               </div>
+            </div>
+          </section>
+
+          <section className="config-settings-section" aria-labelledby="config-workspace-title">
+            <div className="config-section-copy">
+              <h2 id="config-workspace-title">Workspace</h2>
+              <p>Preferências locais de apresentação do navegador de Editais e Atas.</p>
+            </div>
+            <div className="config-settings-list">
+              <fieldset className="config-choice-group">
+                <legend>Aparência do Workspace</legend>
+                <label>
+                  <input
+                    type="radio"
+                    name="workspace-appearance"
+                    value="clean"
+                    checked={workspaceBrowserAppearance === 'clean'}
+                    onChange={() => setWorkspaceBrowserAppearance('clean')}
+                  />
+                  <span>CleanPNCP</span>
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="workspace-appearance"
+                    value="normal"
+                    checked={workspaceBrowserAppearance === 'normal'}
+                    onChange={() => setWorkspaceBrowserAppearance('normal')}
+                  />
+                  <span>Normal</span>
+                </label>
+              </fieldset>
+
+              <fieldset className="config-choice-group">
+                <legend>Detalhe</legend>
+                <label>
+                  <input
+                    type="radio"
+                    name="workspace-detail-placement"
+                    value="below"
+                    checked={workspaceDetailPlacement === 'below'}
+                    onChange={() => setWorkspaceDetailPlacement('below')}
+                  />
+                  <span>Abaixo</span>
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="workspace-detail-placement"
+                    value="side"
+                    checked={workspaceDetailPlacement === 'side'}
+                    onChange={() => setWorkspaceDetailPlacement('side')}
+                  />
+                  <span>Lateral</span>
+                </label>
+              </fieldset>
             </div>
           </section>
 

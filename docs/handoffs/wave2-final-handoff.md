@@ -2,6 +2,25 @@
 
 `updated`: 2026-10-12
 
+## Tracker checkpoint — 2026-10-10
+
+#161 is closed with implementation e977ee4 and recorded validation limits. #162 is
+now authorized/in execution on codex/workspace-browser-162 with the approved UX
+reference 34804be; Stage 1 and cumulative acceptance/reviews are not declared complete.
+Resume this work from [workspace_browser_editais_atas_spec.md](../architecture/workspace_browser_editais_atas_spec.md)
+and the current #162 tracker. Before Stage 2, reconcile/include the completed scheduler
+line ecbb11d (#170) and efd0a07 (#171), under closed parent #169. Do not restore the
+permanent daemon or reconstruct foreground admission. Branch delivery is distinct
+from merge/deployment status.
+
+#162 plans partial coverage of #134 (browser/text search), #107 (metadata UX) and
+#141 (explicit references). Their residual scopes stay open; #130 still owns remote
+expansion and #168 the general cold-start/request/SSE/passive-traffic policy.
+#127 stays completed under textual map #98: reuse the one Candidate Dossier.
+The historical Wave 2 implementation record below is preserved.
+
+`updated`: 2026-10-12
+
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
 
 ## #174 — Home intake backend, Etapa 1
@@ -190,6 +209,19 @@ seven agent-sized tracer bullets. The high-level spec remains the mandatory pare
 #147 may now start from the audited trail.
 
 ## Current repository state
+
+- **Serverless hydration trail #169–#171 (2026-09-28):** #169 is the parent
+  specification. #170 is committed as `ecbb11d` on
+  `codex/serverless-hydration-169-171` with the validated `wake -> drain -> idle`
+  background coordinator. #171 is implemented in the dedicated worktree/branch
+  `codex/issue-171-foreground-priority`, based on `ecbb11d`: foreground Procurement
+  admission now pauses subsequent background resource starts while preserving
+  already-running I/O, and `/api/hydration/wake` plus `/api/hydration/status`
+  expose only bounded acknowledgement/lifecycle/session fields. The full backend
+  suite is green locally (954 passed, 10 skipped); `pytest-xdist` is declared but
+  unavailable in this environment, so that run was serial. Independent
+  Spec/Standards review and final integration are still pending. Keep this trail
+  separate from `main` until that review closes.
 
 - The accepted #94 high-level architecture/UX pass, recovery and scenario decisions
   are committed on `codex/issue-94-engineering-spec`; throwaway prototype sources are

@@ -2,7 +2,7 @@ import logging
 import json
 import asyncio
 import re
-from typing import List, Dict, Any, Optional, AsyncGenerator, Literal
+from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Sequence
 from datetime import datetime
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
@@ -41,6 +41,7 @@ from app.entry_preparation.confirmation import (
     EntryReferenceService,
 )
 from app.entry_preparation.proposal import EntryProposalItem
+from app.procurement import ProcurementAcquisition, get_procurement_acquisition
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.services.price_evidence_service import PriceEvidenceService
@@ -61,6 +62,8 @@ from app.workspace_core import (
     AgentTurnCases,
     AuthorizationDenied,
     AuthorizationPolicy,
+    CandidateNavigationCases,
+    CandidateNavigationNotFound,
     CandidateDecisionCases,
     ConversationCases,
     ConversationRetentionPort,
@@ -70,6 +73,7 @@ from app.workspace_core import (
     ResearchCohortCases,
     WorkspaceCoreReadPort,
     WorkspaceCoreService,
+    WorkspaceBrowserCases,
     WorkspaceLifecycleCases,
 )
 
@@ -92,6 +96,118 @@ class UpdateCriteriaRequest(BaseModel):
 
 class ResearchCapabilityRequest(BaseModel):
     modo_operacao: str
+
+
+class WorkspaceBrowserEditalRow(BaseModel):
+    kind: Literal["edital"]
+    candidate_id: int
+    numero_controle_pncp: str
+    title: Optional[str] = None
+    objeto: Optional[str] = None
+    orgao_nome: Optional[str] = None
+    local: Optional[str] = None
+    modalidade: Optional[str] = None
+    valor_estimado: Optional[float] = None
+    valor_homologado: Optional[float] = None
+    data_atualizacao: Optional[str] = None
+    position: int
+    pncp_url: Optional[str] = None
+    base_state: str
+
+
+class WorkspaceBrowserAtaRow(BaseModel):
+    kind: Literal["ata"]
+    candidate_id: int
+    numero_controle_pncp: str
+    ata_pncp_id: str
+    numero_ata: Optional[str] = None
+    data_atualizacao: Optional[str] = None
+    orgao_nome: Optional[str] = None
+    local: Optional[str] = None
+    permite_adesao: Optional[bool] = None
+    objeto: Optional[str] = None
+    parent_summary: WorkspaceBrowserEditalRow
+    resource_state: str
+    metadata_source: str
+    pncp_url: Optional[str] = None
+    source_url: Optional[str] = None
+    position: int
+
+
+class WorkspaceBrowserTarget(BaseModel):
+    found: bool
+    hidden_by_filter: bool
+    position: Optional[int] = None
+    page_offset: Optional[int] = None
+
+
+class WorkspaceBrowserResponse(BaseModel):
+    view: Literal["editais", "atas"]
+    rows: List[WorkspaceBrowserEditalRow | WorkspaceBrowserAtaRow]
+    total: int
+    total_candidates: int
+    total_atas: int
+    offset: int
+    limit: int
+    next_offset: Optional[int] = None
+    target: Optional[WorkspaceBrowserTarget] = None
+
+
+class WorkspaceBrowserReference(BaseModel):
+    candidate_id: int
+    title: Optional[str] = None
+    numero_controle_pncp: str
+    reference: str
+    ata_pncp_id: Optional[str] = None
+    ata_numero: Optional[str] = None
+
+
+class WorkspaceBrowserReferencesResponse(BaseModel):
+    results: List[WorkspaceBrowserReference]
+    total: int
+    offset: int
+    limit: int
+    next_offset: Optional[int] = None
+
+
+class CandidateBaseError(BaseModel):
+    reason: str
+    retryable: bool
+
+
+class CandidateBaseSummary(BaseModel):
+    candidate_id: int
+    numero_controle_pncp: str
+    title: Optional[str] = None
+    objeto: Optional[str] = None
+    orgao_nome: Optional[str] = None
+    local: Optional[str] = None
+    modalidade: Optional[str] = None
+    valor_estimado: Optional[float] = None
+    valor_homologado: Optional[float] = None
+    sigiloso: bool = False
+    data_atualizacao: Optional[str] = None
+
+
+class CandidatePrepareBaseResponse(BaseModel):
+    candidate_id: int
+    ready: bool
+    base_state: str
+    candidate_summary: CandidateBaseSummary
+    error: Optional[CandidateBaseError] = None
+
+
+class CandidateAtaFilesResponse(BaseModel):
+    candidate_id: int
+    ata_pncp_id: str
+    files: List[Dict[str, Any]]
+    state: str
+    freshness: Optional[Dict[str, Any]] = None
+    total_count: int
+    included_count: int
+    omitted_count: int
+    next_cursor: Optional[str] = None
+    errors: Dict[str, str] = Field(default_factory=dict)
 
 
 class FinishInvestigationRequest(BaseModel):
@@ -249,7 +365,12 @@ def get_candidate_decision_service() -> CandidateDecisionService:
 
 
 def get_workspace_core(db: Session = Depends(get_db)) -> WorkspaceCoreService:
-    return WorkspaceCoreService(ingestion_service=IngestionService(db_session=db))
+    from app.services.scheduler import wake_after_candidate_commit
+
+    return WorkspaceCoreService(
+        ingestion_service=IngestionService(db_session=db),
+        candidate_commit_notifier=wake_after_candidate_commit,
+    )
 
 
 def get_workspace_context_service(
@@ -330,8 +451,30 @@ def get_workspace_cases(
     core: WorkspaceCoreService = Depends(get_workspace_core),
     policy: AuthorizationPolicy = Depends(get_authorization_policy),
     referentials: ReferentialRevisionService = Depends(get_referential_service),
+    procurement: ProcurementAcquisition = Depends(get_procurement_acquisition),
 ) -> WorkspaceLifecycleCases:
-    return WorkspaceLifecycleCases(core, policy, referentials)
+    return WorkspaceLifecycleCases(
+        core,
+        policy,
+        referentials,
+        procurement_acquisition=procurement,
+    )
+
+
+def get_workspace_browser_cases(
+    core: WorkspaceCoreService = Depends(get_workspace_core),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    procurement: ProcurementAcquisition = Depends(get_procurement_acquisition),
+) -> WorkspaceBrowserCases:
+    return WorkspaceBrowserCases(core, policy, procurement)
+
+
+def get_candidate_navigation_cases(
+    core: WorkspaceCoreService = Depends(get_workspace_core),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
+    procurement: ProcurementAcquisition = Depends(get_procurement_acquisition),
+) -> CandidateNavigationCases:
+    return CandidateNavigationCases(core, policy, procurement)
 
 
 def get_conversation_retention(
@@ -389,6 +532,66 @@ def _raise_case_error(exc: Exception, *, not_found: bool = False) -> None:
     raise exc
 
 
+@router.get(
+    "/{workspace_id}/browser",
+    response_model=WorkspaceBrowserResponse,
+    summary="Listar browser local de Editais ou Atas",
+)
+def get_workspace_browser(
+    workspace_id: str,
+    view: Literal["editais", "atas"] = Query(...),
+    q: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    target_candidate_id: Optional[int] = Query(default=None),
+    target_ata_pncp_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    browser: WorkspaceBrowserCases = Depends(get_workspace_browser_cases),
+):
+    try:
+        return browser.page(
+            db,
+            context,
+            workspace_id,
+            view=view,
+            q=q,
+            limit=limit,
+            offset=offset,
+            target_candidate_id=target_candidate_id,
+            target_ata_pncp_id=target_ata_pncp_id,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found="não encontrado" in str(exc))
+
+
+@router.get(
+    "/{workspace_id}/browser/references",
+    response_model=WorkspaceBrowserReferencesResponse,
+    summary="Pesquisar referências locais de contratações e atas",
+)
+def get_workspace_browser_references(
+    workspace_id: str,
+    q: Optional[str] = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    browser: WorkspaceBrowserCases = Depends(get_workspace_browser_cases),
+):
+    try:
+        return browser.references(
+            db,
+            context,
+            workspace_id,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc, not_found="não encontrado" in str(exc))
+
+
 @router.get("/{workspace_id}/investigations", summary="Listar Investigations do Workspace")
 def list_investigations(
     workspace_id: str,
@@ -403,6 +606,66 @@ def list_investigations(
             workspace_id=workspace_id,
         )
     except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+
+
+@router.post(
+    "/{workspace_id}/candidate/{candidate_id}/prepare-base",
+    response_model=CandidatePrepareBaseResponse,
+    summary="Preparar metadados-base de uma contratação canônica",
+)
+def prepare_candidate_base(
+    workspace_id: str,
+    candidate_id: int,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    navigation: CandidateNavigationCases = Depends(get_candidate_navigation_cases),
+):
+    try:
+        return navigation.prepare_base(
+            db,
+            context,
+            workspace_id,
+            candidate_id,
+        )
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    except CandidateNavigationNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        _raise_case_error(exc)
+
+
+@router.get(
+    "/{workspace_id}/candidate/{candidate_id}/ata-files",
+    response_model=CandidateAtaFilesResponse,
+    summary="Listar arquivos paginados de uma ata vinculada ao candidato",
+)
+def get_candidate_ata_files(
+    workspace_id: str,
+    candidate_id: int,
+    ata_pncp_id: str = Query(..., min_length=1),
+    limit: int = Query(default=50, ge=1, le=100),
+    cursor: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    dossier_cases: CandidateDossierCases = Depends(get_candidate_dossier_cases),
+):
+    try:
+        return dossier_cases.ata_files_page(
+            db,
+            context,
+            workspace_id,
+            candidate_id,
+            ata_pncp_id=ata_pncp_id,
+            limit=limit,
+            cursor=cursor,
+        )
+    except AuthorizationDenied as exc:
+        _raise_case_error(exc)
+    except CandidateDossierNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
         _raise_case_error(exc)
 
 
@@ -638,13 +901,13 @@ def get_workspace(
     cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
 ):
     from app.services.scheduler import scheduler
-    scheduler.set_active_workspace_id(workspace_id)
     try:
         ws = cases.get(db, context, workspace_id)
     except AuthorizationDenied as exc:
         _raise_case_error(exc)
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace não encontrado")
+    scheduler.wake(reason="workspace_opened", active_workspace_id=workspace_id)
     return ws
 
 
@@ -1228,6 +1491,7 @@ class AgentTaskRequest(BaseModel):
 
 class WorkspaceChatRequest(BaseModel):
     candidate_id: Optional[int] = None
+    candidate_ids: List[int] = Field(default_factory=list, max_length=20)
     autonomous_candidate_id: Optional[int] = None
     investigation_id: Optional[str] = None
     message: str
@@ -1698,6 +1962,7 @@ def _workspace_turn_context(
     execution_context: Optional[ExecutionContext] = None,
     autonomous_candidate_id: Optional[int] = None,
     investigation_id: Optional[str] = None,
+    referenced_candidate_ids: Optional[Sequence[int]] = None,
 ):
     from app.domain.agent_contract import AgentInputContext
 
@@ -1711,13 +1976,24 @@ def _workspace_turn_context(
     if investigation_id:
         metadata["investigation_id"] = investigation_id
     if db is not None and context_service is not None:
+        canonical_reference_ids = context_service.resolve_candidate_ids(
+            db,
+            ws.id,
+            referenced_candidate_ids or (),
+        )
+        if canonical_reference_ids:
+            metadata["referenced_candidate_ids"] = list(canonical_reference_ids)
         at_reference = _candidate_reference_from_message(message)
         workspace_context = context_service.build_workspace_turn_context(
             db,
             ws.id,
             context=execution_context,
             at_reference=at_reference,
-            selected_candidate_id=candidate_id,
+            selected_candidate_id=(
+                candidate_id
+                if candidate_id is not None
+                else canonical_reference_ids[0] if canonical_reference_ids else None
+            ),
             autonomous_candidate_id=autonomous_candidate_id,
         )
         metadata["workspace_context"] = workspace_context
@@ -1754,6 +2030,18 @@ def _validate_workspace_conversation(ws, conversation) -> None:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _validated_chat_reference_ids(
+    context_service: WorkspaceContextService,
+    db: Session,
+    workspace_id: str,
+    candidate_ids: Sequence[int],
+) -> tuple[int, ...]:
+    try:
+        return context_service.resolve_candidate_ids(db, workspace_id, candidate_ids)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Referência de candidato não encontrada no Workspace") from exc
+
+
 @router.post("/{workspace_id}/chat", summary="Chat com o agente do workspace")
 async def workspace_chat(
     workspace_id: str,
@@ -1788,6 +2076,12 @@ async def workspace_chat(
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     _validate_workspace_conversation(ws, conversation)
     conversation_id = conversation.id
+    canonical_reference_ids = _validated_chat_reference_ids(
+        context_service,
+        db,
+        workspace_id,
+        req.candidate_ids,
+    )
 
     from app.domain.agent_contract import AgentEventType
     from app.services.maestro_agent import MaestroAgentService
@@ -1829,6 +2123,7 @@ async def workspace_chat(
         turn_id=turn_id,
         autonomous_candidate_id=req.autonomous_candidate_id,
         investigation_id=req.investigation_id,
+        referenced_candidate_ids=canonical_reference_ids,
     )
     if db.in_transaction():
         db.rollback()
@@ -1941,6 +2236,12 @@ async def workspace_chat_stream(
         raise HTTPException(status_code=404, detail="Conversa não encontrada")
     _validate_workspace_conversation(ws, conversation)
     conversation_id = conversation.id
+    canonical_reference_ids = _validated_chat_reference_ids(
+        context_service,
+        db,
+        workspace_id,
+        req.candidate_ids,
+    )
 
     try:
         lease = acquire_workspace_lease(
@@ -1979,6 +2280,7 @@ async def workspace_chat_stream(
         turn_id=turn_id,
         autonomous_candidate_id=req.autonomous_candidate_id,
         investigation_id=req.investigation_id,
+        referenced_candidate_ids=canonical_reference_ids,
     )
     if db.in_transaction():
         db.rollback()

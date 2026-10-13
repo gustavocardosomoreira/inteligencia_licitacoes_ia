@@ -19,7 +19,7 @@ const SKILLS = [
  * @param {boolean} isRunning - If the agent is currently streaming a response
  */
 export default function ChatComposer({ handleSendMessage, isRunning, draftRef }) {
-  const candidates = useWorkspaceStore(state => state.candidates) || [];
+  const searchBrowserReferences = useWorkspaceStore(state => state.searchBrowserReferences);
 
   const [draft, setDraftState] = useState(() => draftRef?.current || '');
   const setDraft = (nextDraft) => {
@@ -31,6 +31,8 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
   const [filterText, setFilterText] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isFocused, setIsFocused] = useState(false);
+  const [referenceSuggestions, setReferenceSuggestions] = useState([]);
+  const [selectedReferences, setSelectedReferences] = useState([]);
 
   const inputRef = useRef(null);
 
@@ -54,12 +56,30 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
     }
   }, [draft]);
 
+  useEffect(() => {
+    if (popoverType !== 'candidates' || !showPopover || !searchBrowserReferences) {
+      setReferenceSuggestions([]);
+      return undefined;
+    }
+    let active = true;
+    Promise.resolve(searchBrowserReferences(filterText))
+      .then((results) => {
+        if (active) setReferenceSuggestions(Array.isArray(results) ? results : []);
+      })
+      .catch(() => {
+        if (active) setReferenceSuggestions([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [filterText, popoverType, searchBrowserReferences, showPopover]);
+
   const filteredItems = useMemo(() => {
     if (!popoverType) return [];
     return popoverType === 'skills'
       ? SKILLS.filter(s => s.command.startsWith(filterText))
-      : candidates.filter(c => c.razao_social?.toLowerCase().includes(filterText) || String(c.id)?.toLowerCase().includes(filterText));
-  }, [popoverType, filterText, candidates]);
+      : referenceSuggestions;
+  }, [popoverType, filterText, referenceSuggestions]);
 
   const handleKeyDown = (e) => {
     if (!showPopover || filteredItems.length === 0) return;
@@ -81,35 +101,109 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
   };
 
   const applyCompletion = (item) => {
-    const textToInsert = popoverType === 'skills' ? item.command : `@candidato:${item.id} `;
-    
+    const textToInsert = popoverType === 'skills' ? item.command : null;
+
     if (popoverType === 'skills') {
       const replaced = draft.replace(/(?:^|\s)(\/[^\s]*)$/, ` ${textToInsert} `);
       setDraft(replaced.trimStart());
     } else {
-      const replaced = draft.replace(/(?:^|\s)(@[^\s]*)$/, ` ${textToInsert} `);
+      const candidateId = item.candidate_id ?? item.id;
+      if (candidateId === null || candidateId === undefined) return;
+      setSelectedReferences((current) => (
+        current.some((reference) => String(reference.candidateId) === String(candidateId))
+          ? current
+          : [
+              ...current,
+              {
+                candidateId,
+                reference: item.reference || `@candidate-${candidateId}`,
+                title: item.title || item.razao_social || `Candidato ${candidateId}`,
+                ataPncpId: item.ata_pncp_id || null,
+                ataNumero: item.ata_numero || null,
+              },
+            ]
+      ));
+      const replaced = draft.replace(/(?:^|\s)(@[^\s]*)$/, ' ');
       setDraft(replaced.trimStart());
     }
-    
+
     setShowPopover(false);
     inputRef.current?.focus();
   };
 
+  const removeReference = (candidateId) => {
+    setSelectedReferences((current) => current.filter(
+      (reference) => String(reference.candidateId) !== String(candidateId)
+    ));
+    inputRef.current?.focus();
+  };
+
+  const itemIdentity = (item) => (
+    popoverType === 'skills'
+      ? item.id
+      : `${item.candidate_id ?? item.id}:${item.ata_pncp_id || 'candidate'}`
+  );
+
   const activeDescendantId = showPopover && filteredItems[selectedIndex] 
-    ? `autocomplete-opt-${popoverType}-${filteredItems[selectedIndex].id}` 
+    ? `autocomplete-opt-${popoverType}-${itemIdentity(filteredItems[selectedIndex])}`
     : undefined;
 
   const handleSubmit = (event) => {
     event.preventDefault();
-    const submittedText = draft.trim();
+    const referenceText = selectedReferences.map((reference) => {
+      if (!reference.ataPncpId) return reference.reference;
+      const readableAta = reference.ataNumero || reference.ataPncpId;
+      return `${reference.reference} [Ata ${readableAta} · ${reference.ataPncpId}]`;
+    }).join(' ');
+    const submittedText = [referenceText, draft.trim()].filter(Boolean).join(' ').trim();
     if (!submittedText) return;
 
-    handleSendMessage(submittedText);
+    if (selectedReferences.length > 0) {
+      handleSendMessage({
+        text: submittedText,
+        candidateIds: selectedReferences.map((reference) => reference.candidateId),
+      });
+    } else {
+      handleSendMessage(submittedText);
+    }
     setDraft('');
+    setSelectedReferences([]);
   };
 
   return (
     <div className="maestro-composer" style={{ position: 'relative' }}>
+      {selectedReferences.length > 0 && (
+        <div
+          aria-label="Referências selecionadas"
+          style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', padding: '6px 12px 0' }}
+        >
+          {selectedReferences.map((reference) => {
+            const label = reference.ataPncpId
+              ? `Ata ${reference.ataNumero || reference.ataPncpId} · ${reference.title}`
+              : reference.title;
+            return (
+              <button
+                key={String(reference.candidateId)}
+                type="button"
+                aria-label={`Remover referência ${label}`}
+                title={reference.ataPncpId || reference.reference}
+                onClick={() => removeReference(reference.candidateId)}
+                className="interactive-btn"
+                style={{
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  borderRadius: '999px',
+                  background: 'rgba(56, 189, 248, 0.1)',
+                  color: '#e2e8f0',
+                  padding: '4px 8px',
+                  fontSize: '11px',
+                }}
+              >
+                {label} ×
+              </button>
+            );
+          })}
+        </div>
+      )}
       {showPopover && filteredItems.length > 0 && (
         <div
           id="autocomplete-listbox"
@@ -134,8 +228,8 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
         >
           {filteredItems.map((item, idx) => (
             <button
-              key={item.id}
-              id={`autocomplete-opt-${popoverType}-${item.id}`}
+              key={itemIdentity(item)}
+              id={`autocomplete-opt-${popoverType}-${itemIdentity(item)}`}
               role="option"
               aria-selected={idx === selectedIndex}
               onClick={(e) => { e.preventDefault(); applyCompletion(item); }}
@@ -156,10 +250,18 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
               onMouseEnter={() => setSelectedIndex(idx)}
             >
               <div style={{ color: idx === selectedIndex ? '#38bdf8' : '#e2e8f0', fontSize: '12px', fontWeight: '600' }}>
-                {popoverType === 'skills' ? item.command : item.razao_social || `Candidato ${item.id}`}
+                {popoverType === 'skills'
+                  ? item.command
+                  : item.ata_pncp_id
+                    ? `Ata ${item.ata_numero || item.ata_pncp_id}`
+                    : item.title || item.razao_social || `Candidato ${item.candidate_id ?? item.id}`}
               </div>
               <div style={{ color: '#94a3b8', fontSize: '10px' }}>
-                {popoverType === 'skills' ? item.desc : `ID: ${item.id} • Match: ${item.match_score || 0}%`}
+                {popoverType === 'skills'
+                  ? item.desc
+                  : item.ata_pncp_id
+                    ? `${item.title || 'Contratação'} · ${item.ata_pncp_id}`
+                    : `${item.numero_controle_pncp || `ID: ${item.candidate_id ?? item.id}`}`}
               </div>
             </button>
           ))}
@@ -210,7 +312,7 @@ export default function ChatComposer({ handleSendMessage, isRunning, draftRef })
         <button
           data-testid="chat-send"
           type="submit"
-          disabled={!draft.trim()}
+          disabled={!draft.trim() && selectedReferences.length === 0}
           className="codex-pill-btn interactive-btn"
           aria-label="Enviar mensagem ao Maestro"
           style={{ padding: '7px 14px', fontSize: '12px', backgroundColor: '#0284c7', color: '#ffffff', border: 'none' }}

@@ -1,10 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CriteriaPanel } from '../components/CriteriaPanel';
 import { BatchControls } from '../components/BatchControls';
 import { AgentChatWindow } from '../components/AgentChatWindow';
 import { CandidateQueue } from '../components/CandidateQueue';
-import { PreviewPanel } from '../components/PreviewPanel';
 import { ReportModal } from '../components/ReportModal';
 import { ArrowLeft, RefreshCw, EyeOff, Eye, Sparkles, FileText } from 'lucide-react';
 
@@ -13,9 +12,7 @@ import { ArrowLeft, RefreshCw, EyeOff, Eye, Sparkles, FileText } from 'lucide-re
 
 export function WorkspacePage() {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
-  const candidates = useWorkspaceStore((state) => state.candidates);
   const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
-  const silentReloadCandidates = useWorkspaceStore((state) => state.silentReloadCandidates);
   const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);
   const setReportModalOpen = useWorkspaceStore((state) => state.setReportModalOpen);
 
@@ -30,20 +27,6 @@ export function WorkspacePage() {
 
   const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(true);
   const [layoutMode, setLayoutMode] = useState('idea4');
-
-  // Silent 10s auto-sync for background metadata & estimated values updates
-  useEffect(() => {
-    if (!currentWorkspace) return;
-
-    const interval = setInterval(() => {
-      const hasMissingValues = candidates.some(c => c.valor_estimado === null || c.valor_estimado === undefined);
-      if (hasMissingValues) {
-        silentReloadCandidates(currentWorkspace.id);
-      }
-    }, 10000);
-
-    return () => clearInterval(interval);
-  }, [currentWorkspace, candidates, silentReloadCandidates]);
 
   if (!currentWorkspace) {
     return (
@@ -172,9 +155,6 @@ export function WorkspacePage() {
 
       {/* Floating or Overlay Drawer Agent Chat Window */}
       <AgentChatWindow displayMode={layoutMode === 'idea4' ? 'floating' : 'drawer'} />
-
-      {/* Slide-over Preview Panel */}
-      <PreviewPanel />
 
       {/* Modal de Fechamento de Pesquisa de Mercado (Art. 23) */}
       <ReportModal />

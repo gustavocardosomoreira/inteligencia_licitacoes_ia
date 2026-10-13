@@ -1,296 +1,336 @@
-import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Archive, Layers, Loader2, Search } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CandidateCard } from './CandidateCard';
-import { PrototypeSwitcher } from './PrototypeSwitcher';
-import { Layers, Archive, Loader2 } from 'lucide-react';
+import { AtaCard } from './AtaCard';
+import { PreviewPanel } from './PreviewPanel';
+
+function eventCandidateId(detail) {
+  if (typeof detail === 'number' || typeof detail === 'string') return String(detail);
+  if (!detail || typeof detail !== 'object') return '';
+  const value = (
+    detail.candidate_id
+    || detail.candidateId
+    || detail.id
+    || detail.id_licitacao
+    || detail.target_id
+  );
+  return value === null || value === undefined ? '' : String(value);
+}
 
 export function CandidateQueue() {
+  const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const candidates = useWorkspaceStore((state) => state.candidates);
-  const isLoadingCandidates = useWorkspaceStore((state) => state.isLoadingCandidates);
-  const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
+  const browserView = useWorkspaceStore((state) => state.browserView);
+  const browserRows = useWorkspaceStore((state) => state.browserRows);
+  const browserQuery = useWorkspaceStore((state) => state.browserQuery);
+  const browserOffset = useWorkspaceStore((state) => state.browserOffset);
+  const browserPageSize = useWorkspaceStore((state) => state.browserPageSize);
+  const browserTotals = useWorkspaceStore((state) => state.browserTotals);
+  const browserRevealLens = useWorkspaceStore((state) => state.browserRevealLens);
+  const browserScrollTarget = useWorkspaceStore((state) => state.browserScrollTarget);
+  const browserScrollPositions = useWorkspaceStore((state) => state.browserScrollPositions);
+  const isLoadingBrowser = useWorkspaceStore((state) => state.isLoadingBrowser);
+  const hydrationLifecycle = useWorkspaceStore((state) => state.hydrationLifecycle);
+  const isPreviewOpen = useWorkspaceStore((state) => state.isPreviewOpen);
+  const workspaceBrowserAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
+  const workspaceDetailPlacement = useWorkspaceStore((state) => state.workspaceDetailPlacement);
   const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
-  const [textSearch, setTextSearch] = useState('');
+
+  const loadBrowserPage = useWorkspaceStore((state) => state.loadBrowserPage);
+  const switchBrowserView = useWorkspaceStore((state) => state.switchBrowserView);
+  const searchBrowser = useWorkspaceStore((state) => state.searchBrowser);
+  const revealCandidate = useWorkspaceStore((state) => state.revealCandidate);
+  const restoreBrowserFilter = useWorkspaceStore((state) => state.restoreBrowserFilter);
+  const refreshHydrationLifecycle = useWorkspaceStore((state) => state.refreshHydrationLifecycle);
+  const setBrowserScrollPosition = useWorkspaceStore((state) => state.setBrowserScrollPosition);
+  const consumeBrowserScrollTarget = useWorkspaceStore((state) => state.consumeBrowserScrollTarget);
+  const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
+
+  const [textSearch, setTextSearch] = useState(browserQuery || '');
   const [highlightedCandidateId, setHighlightedCandidateId] = useState(null);
   const [recentlyAddedCandidateIds, setRecentlyAddedCandidateIds] = useState([]);
   const [recentlyAddedOnly, setRecentlyAddedOnly] = useState(false);
-  const [prototypeVariant, setPrototypeVariant] = useState('A');
-
   const listContainerRef = useRef(null);
-  const savedScrollTopRef = useRef(0);
   const highlightTimerRef = useRef(null);
+  const workspaceId = currentWorkspace?.id;
 
-  const handleScroll = (e) => {
-    savedScrollTopRef.current = e.currentTarget.scrollTop;
-  };
+  const editalRows = recentlyAddedOnly
+    ? candidates.filter((candidate) => (
+      recentlyAddedCandidateIds.some((id) => String(id) === String(candidate.id))
+    ))
+    : candidates;
+  const rows = browserView === 'atas' ? (browserRows || []) : editalRows;
+  const totalForView = browserView === 'atas'
+    ? Number(browserTotals?.atas || 0)
+    : Number(browserTotals?.editais || currentWorkspace?.total_candidates || candidates.length || 0);
+  const filteredTotal = Number(browserTotals?.filtered ?? totalForView);
+  const currentPage = Math.floor((Number(browserOffset) || 0) / (browserPageSize || 50)) + 1;
+  const totalPages = Math.max(1, Math.ceil(filteredTotal / (browserPageSize || 50)));
+  const hasPreviousPage = browserOffset > 0;
+  const hasNextPage = browserOffset + rows.length < filteredTotal;
 
-  const filteredCandidates = candidates.filter((c) => {
-    if (recentlyAddedOnly && !recentlyAddedCandidateIds.some((id) => String(id) === String(c.id))) {
-      return false;
-    }
-    if (textSearch.trim()) {
-      const q = textSearch.trim().toLowerCase();
-      const matchTitle = (c.title || c.objeto || '').toLowerCase().includes(q);
-      const matchDesc = (c.description || c.descricao || c.resumo || '').toLowerCase().includes(q);
-      const matchOrgao = (c.orgao_nome || c.orgao || c.nome_orgao || '').toLowerCase().includes(q);
-      const matchPncp = String(c.numero_controle_pncp || c.pncp_id || c.numero_controle || c.id || '').toLowerCase().includes(q);
-      const matchUf = (c.uf || c.uf_sigla || c.estado || '').toLowerCase().includes(q);
-
-      if (!matchTitle && !matchDesc && !matchOrgao && !matchPncp && !matchUf) {
-        return false;
-      }
-    }
-    return true;
-  });
-
-  const cardPositionsRef = useRef(new Map());
-  const prevCandidateIdsRef = useRef('');
+  useEffect(() => {
+    setTextSearch(browserQuery || '');
+  }, [browserQuery]);
 
   useLayoutEffect(() => {
     if (!listContainerRef.current) return;
-    
-    // Always strictly lock & restore viewport scroll position during candidate data hydration
-    listContainerRef.current.scrollTop = savedScrollTopRef.current;
+    listContainerRef.current.scrollTop = browserScrollPositions?.[browserView] || 0;
+  }, [browserView, browserScrollPositions]);
 
-    // Check if the candidate array sequence actually changed (e.g. filter/reorder vs background in-place data population)
-    const currentIdsStr = filteredCandidates.map((c) => c.id).join(',');
-    const isSameOrder = prevCandidateIdsRef.current === currentIdsStr;
-    prevCandidateIdsRef.current = currentIdsStr;
-
-    // If the sequence of candidate IDs is identical (in-place data population), skip FLIP animation to prevent layout jumps
-    if (isSameOrder) return;
-
-    // FLIP Animation (First, Last, Invert, Play) only for true candidate sequence changes
-    const container = listContainerRef.current;
-    const cardElements = container.querySelectorAll('[data-candidate-id]');
-    const newPositions = new Map();
-
-    cardElements.forEach((el) => {
-      const id = el.getAttribute('data-candidate-id');
-      const rect = el.getBoundingClientRect();
-      newPositions.set(id, rect.top);
-
-      const prevTop = cardPositionsRef.current.get(id);
-      if (prevTop !== undefined && Math.abs(prevTop - rect.top) > 1) {
-        const deltaY = prevTop - rect.top;
-        // Invert: position element back at its previous visual location instantly
-        el.style.transform = `translateY(${deltaY}px)`;
-        el.style.transition = 'none';
-
-        // Play: animate smoothly to new location
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            el.style.transform = '';
-            el.style.transition = 'transform 0.45s cubic-bezier(0.2, 0, 0, 1)';
-          });
-        });
-      }
-    });
-
-    cardPositionsRef.current = newPositions;
-  }, [filteredCandidates]);
-
-  // Decoupled DOM Event Listeners for Maestro agent interactions
   useEffect(() => {
-    const handleFiltrarLista = (e) => {
-      const detail = e.detail;
-      let query = '';
-      if (typeof detail === 'string') {
-        query = detail;
-      } else if (detail && typeof detail === 'object') {
-        query = detail.termo || detail.query || detail.busca || detail.search || detail.text || '';
-      }
+    if (!browserScrollTarget || browserView !== 'editais' || !listContainerRef.current) return;
+    const target = Array.from(
+      listContainerRef.current.querySelectorAll('[data-candidate-id]'),
+    ).find((element) => (
+      element.getAttribute('data-candidate-id') === String(browserScrollTarget)
+    ));
+    target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    setHighlightedCandidateId(String(browserScrollTarget));
+    consumeBrowserScrollTarget();
+  }, [browserScrollTarget, browserView, consumeBrowserScrollTarget]);
+
+  useEffect(() => {
+    const handleFilter = (event) => {
+      const detail = event.detail;
+      const query = typeof detail === 'string'
+        ? detail
+        : (detail?.termo || detail?.query || detail?.busca || detail?.search || detail?.text || '');
       setTextSearch(query);
+      searchBrowser(query);
     };
-
-    const handleDestacarOuRolarCard = (e) => {
-      const detail = e.detail;
-      let targetId = '';
-      if (typeof detail === 'number' || typeof detail === 'string') {
-        targetId = String(detail);
-      } else if (detail && typeof detail === 'object') {
-        targetId = String(detail.candidate_id || detail.candidateId || detail.id || detail.id_licitacao || detail.target_id || '');
-      }
-
-      if (targetId) {
-        setHighlightedCandidateId(targetId);
-
-        // Smooth scroll to target candidate card element
-        setTimeout(() => {
-          const cardEl = document.getElementById(`candidate-card-${targetId}`) ||
-                         listContainerRef.current?.querySelector(`[data-candidate-id="${targetId}"]`);
-          if (cardEl) {
-            cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }
-        }, 50);
-
-        if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
-        highlightTimerRef.current = setTimeout(() => {
-          setHighlightedCandidateId(null);
-        }, 3500);
-      }
+    const handleReveal = (event) => {
+      const targetId = eventCandidateId(event.detail);
+      if (!targetId) return;
+      setHighlightedCandidateId(targetId);
+      revealCandidate(targetId);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => setHighlightedCandidateId(null), 3500);
     };
-
-    const handleRecentlyAddedCandidates = (e) => {
-      const ids = Array.isArray(e.detail?.candidate_ids) ? e.detail.candidate_ids : [];
+    const handleRecentlyAdded = (event) => {
+      const ids = Array.isArray(event.detail?.candidate_ids) ? event.detail.candidate_ids : [];
       const uniqueIds = [...new Set(ids.map((id) => String(id)))];
       setRecentlyAddedCandidateIds(uniqueIds);
       setRecentlyAddedOnly(false);
     };
 
-    window.addEventListener('maestro:filtrar_lista', handleFiltrarLista);
-    window.addEventListener('maestro:destacar_candidato', handleDestacarOuRolarCard);
-    window.addEventListener('maestro:rolar_para_card', handleDestacarOuRolarCard);
-    window.addEventListener('maestro:recently_added_candidates', handleRecentlyAddedCandidates);
-
+    window.addEventListener('maestro:filtrar_lista', handleFilter);
+    window.addEventListener('maestro:destacar_candidato', handleReveal);
+    window.addEventListener('maestro:rolar_para_card', handleReveal);
+    window.addEventListener('maestro:recently_added_candidates', handleRecentlyAdded);
     return () => {
-      window.removeEventListener('maestro:filtrar_lista', handleFiltrarLista);
-      window.removeEventListener('maestro:destacar_candidato', handleDestacarOuRolarCard);
-      window.removeEventListener('maestro:rolar_para_card', handleDestacarOuRolarCard);
-      window.removeEventListener('maestro:recently_added_candidates', handleRecentlyAddedCandidates);
+      window.removeEventListener('maestro:filtrar_lista', handleFilter);
+      window.removeEventListener('maestro:destacar_candidato', handleReveal);
+      window.removeEventListener('maestro:rolar_para_card', handleReveal);
+      window.removeEventListener('maestro:recently_added_candidates', handleRecentlyAdded);
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     };
-  }, []);
-  const prototypeVariants = [
-    { key: 'A', name: 'Authentic PNCP 5-Line Stack + Right-Side Button Column (Raleway font, bold labels, NO emojis)' },
-    { key: 'B', name: 'Authentic PNCP 5-Line Stack + Right-Side Card Panel (Valor Estimado box + Stacked buttons)' }
-  ];
+  }, [revealCandidate, searchBrowser]);
+
+  useEffect(() => {
+    if (!workspaceId || document.hidden || hydrationLifecycle) return;
+    refreshHydrationLifecycle({ visible: true, refreshPage: false });
+  }, [workspaceId, hydrationLifecycle, refreshHydrationLifecycle]);
+
+  useEffect(() => {
+    if (!workspaceId || hydrationLifecycle !== 'draining') return undefined;
+
+    const tick = () => {
+      if (document.hidden) return;
+      refreshHydrationLifecycle({ visible: true, refreshPage: true });
+    };
+    const handleVisibility = () => {
+      if (!document.hidden) tick();
+    };
+    tick();
+    const interval = window.setInterval(tick, 10000);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [workspaceId, hydrationLifecycle, refreshHydrationLifecycle]);
+
+  const loadPage = (offset) => {
+    if (!workspaceId) return;
+    loadBrowserPage(workspaceId, {
+      view: browserView,
+      query: browserRevealLens ? '' : browserQuery,
+      offset,
+    });
+  };
+
+  const submitSearch = () => searchBrowser(textSearch);
 
   return (
-    <div className="candidate-queue">
-      {/* Single Header Bar: Todos Results Counter + Baixar Anexos ZIP + Live Search */}
-      <div className="candidate-queue-toolbar">
-        {/* Left: Todos (N) Results Counter Badge */}
-        <span
-          style={{
-            padding: '3px 10px',
-            fontSize: '11px',
-            fontWeight: '700',
-            fontFamily: "'Raleway', sans-serif",
-            backgroundColor: '#f1f5f9',
-            color: '#003366',
-            borderRadius: '4px',
-            border: '1px solid #cbd5e1',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px'
-          }}
-          title="Total de contratações PNCP encontradas"
+    <section
+      className="candidate-queue workspace-browser"
+      data-testid="workspace-browser"
+      data-appearance={workspaceBrowserAppearance}
+      data-detail-placement={workspaceDetailPlacement}
+    >
+      <div className="workspace-browser-tabs" role="tablist" aria-label="Projeção do Workspace">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={browserView === 'editais'}
+          className={browserView === 'editais' ? 'is-active' : ''}
+          onClick={() => switchBrowserView('editais')}
         >
-          <Layers size={12} /> Todos ({candidates.length})
+          Editais ({Number(browserTotals?.editais || currentWorkspace?.total_candidates || candidates.length || 0)})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={browserView === 'atas'}
+          className={browserView === 'atas' ? 'is-active' : ''}
+          onClick={() => switchBrowserView('atas')}
+        >
+          Atas ({Number(browserTotals?.atas || 0)})
+        </button>
+        <span className="workspace-browser-lifecycle" role="status">
+          {hydrationLifecycle === 'draining' ? 'Atualizando dados…' : 'Dados locais'}
         </span>
+      </div>
 
-        {recentlyAddedCandidateIds.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setRecentlyAddedOnly((current) => !current)}
-            aria-pressed={recentlyAddedOnly}
-            aria-label={`Recém-adicionados (${recentlyAddedCandidateIds.length})`}
-            className="codex-pill-btn codex-pill-btn-secondary interactive-btn"
-            style={{ minHeight: '44px', padding: '4px 10px', fontSize: '11px', fontWeight: '700' }}
-          >
-            Recém-adicionados ({recentlyAddedCandidateIds.length})
-          </button>
-        )}
+      <div className="candidate-queue-toolbar">
+        <div className="workspace-browser-toolbar-left">
+          <span className="workspace-browser-count" title="Total da projeção atual">
+            <Layers size={12} /> Todos ({totalForView})
+          </span>
 
-        {/* Right: Baixar Anexos ZIP + Live Search Input */}
+          {filteredTotal > browserPageSize && (
+            <div className="workspace-browser-pagination" aria-label="Paginação do Workspace">
+              <button
+                type="button"
+                className="codex-pill-btn codex-pill-btn-secondary"
+                disabled={!hasPreviousPage || isLoadingBrowser}
+                onClick={() => loadPage(Math.max(0, browserOffset - browserPageSize))}
+              >
+                Anterior
+              </button>
+              <span>Página {currentPage} de {totalPages}</span>
+              <button
+                type="button"
+                className="codex-pill-btn codex-pill-btn-secondary"
+                disabled={!hasNextPage || isLoadingBrowser}
+                onClick={() => loadPage(browserOffset + browserPageSize)}
+              >
+                Próxima
+              </button>
+            </div>
+          )}
+
+          {browserView === 'editais' && recentlyAddedCandidateIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setRecentlyAddedOnly((value) => !value)}
+              aria-pressed={recentlyAddedOnly}
+              aria-label={`Recém-adicionados (${recentlyAddedCandidateIds.length})`}
+              className="codex-pill-btn codex-pill-btn-secondary interactive-btn"
+            >
+              Recém-adicionados ({recentlyAddedCandidateIds.length})
+            </button>
+          )}
+        </div>
+
         <div className="candidate-queue-actions">
-          <button
-            onClick={downloadAllFilesZip}
-            disabled={isDownloadingZip}
-            className="codex-pill-btn codex-pill-btn-secondary"
-            style={{ padding: '3px 10px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px', fontFamily: "'Raleway', sans-serif", fontWeight: '700' }}
-            title="Baixar e compactar em formato ZIP todos os anexos e editais"
-          >
-            {isDownloadingZip ? (
-              <>
-                <Loader2 size={11} className="animate-spin" /> Baixando...
-              </>
-            ) : (
-              <>
-                <Archive size={11} /> Baixar Anexos ZIP
-              </>
-            )}
-          </button>
+          {browserView === 'editais' && (
+            <button
+              type="button"
+              onClick={downloadAllFilesZip}
+              disabled={isDownloadingZip}
+              className="codex-pill-btn codex-pill-btn-secondary"
+            >
+              {isDownloadingZip ? <Loader2 size={11} className="animate-spin" /> : <Archive size={11} />}
+              {isDownloadingZip ? ' Baixando…' : ' Baixar Anexos ZIP'}
+            </button>
+          )}
 
           <div className="candidate-search-wrap">
+            <Search size={13} aria-hidden="true" />
             <input
-              type="text"
-              aria-label="Buscar candidatos por título, órgão, PNCP ou UF"
-              placeholder="🔍 Busca instantânea (Título, Órgão, PNCP, UF)..."
+              type="search"
+              role="searchbox"
+              aria-label="Buscar no Workspace"
+              placeholder={browserView === 'atas' ? 'Buscar atas no Workspace…' : 'Buscar editais no Workspace…'}
               value={textSearch}
-              onChange={(e) => setTextSearch(e.target.value)}
-              style={{
-                padding: '3px 22px 3px 8px',
-                fontSize: '11px',
-                fontFamily: "'Raleway', sans-serif",
-                border: '1px solid var(--color-border)',
-                borderRadius: 'var(--radius-sm)',
-                width: '210px',
-                backgroundColor: 'var(--color-surface)',
-                outline: 'none'
+              onChange={(event) => setTextSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  submitSearch();
+                }
               }}
             />
             {textSearch && (
               <button
-                onClick={() => setTextSearch('')}
-                style={{
-                  position: 'absolute',
-                  right: '4px',
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '11px',
-                  color: 'var(--color-text-muted)',
-                  padding: '2px'
-                }}
-                title="Limpar busca"
-                aria-label="Limpar busca de candidatos"
+                type="button"
                 className="candidate-search-clear"
+                aria-label="Limpar busca do Workspace"
+                onClick={() => {
+                  setTextSearch('');
+                  searchBrowser('');
+                }}
               >
-                ✕
+                ×
               </button>
             )}
           </div>
         </div>
       </div>
 
-      {/* Candidate List Scrollable Container */}
-      <div
-        ref={listContainerRef}
-        onScroll={handleScroll}
-        className="candidate-list"
-        style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: '2px' }}
-      >
-        {isLoadingCandidates ? (
-          <div style={{ padding: '30px', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: '12px' }}>
-            Carregando lista de editais PNCP...
-          </div>
-        ) : filteredCandidates.length === 0 ? (
-          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)', border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-card)', fontSize: '12px' }}>
-            {textSearch ? `Nenhum edital encontrado para "${textSearch}".` : 'Nenhum edital encontrado neste filtro.'}
-          </div>
-        ) : (
-          filteredCandidates.map((candidate) => (
-            <div
-              key={candidate.id}
-              data-candidate-id={candidate.id}
-              style={{
-                transition: 'transform 0.45s cubic-bezier(0.2, 0, 0, 1), opacity 0.35s ease',
-                willChange: 'transform'
-              }}
-            >
-              <CandidateCard
-                candidate={candidate}
-                isHighlighted={
-                  String(candidate.id) === String(highlightedCandidateId)
-                  || recentlyAddedCandidateIds.some((id) => String(id) === String(candidate.id))
-                }
-                variant="B"
-              />
+      {browserRevealLens && (
+        <div className="workspace-browser-reveal" role="status">
+          <span>Contratação revelada temporariamente fora do filtro “{browserRevealLens.query}”.</span>
+          <button type="button" onClick={restoreBrowserFilter}>Restaurar filtro</button>
+        </div>
+      )}
+
+      <div className={`workspace-browser-body detail-preference-${workspaceDetailPlacement} ${isPreviewOpen ? 'has-detail' : ''}`}>
+        <div
+          ref={listContainerRef}
+          className="candidate-list workspace-browser-list"
+          onScroll={(event) => setBrowserScrollPosition(browserView, event.currentTarget.scrollTop)}
+        >
+          {isLoadingBrowser ? (
+            <div className="workspace-browser-empty" role="status">
+              Carregando {browserView === 'atas' ? 'atas' : 'editais'}…
             </div>
-          ))
-        )}
+          ) : rows.length === 0 ? (
+            <div className="workspace-browser-empty">
+              {browserQuery
+                ? `Nenhum resultado encontrado para “${browserQuery}”.`
+                : `Nenhum ${browserView === 'atas' ? 'registro de ata' : 'edital'} nesta projeção.`}
+            </div>
+          ) : browserView === 'atas' ? (
+            rows.map((ata) => (
+              <AtaCard
+                key={ata.ata_pncp_id}
+                ata={ata}
+                appearance={workspaceBrowserAppearance}
+                detailPlacement={workspaceDetailPlacement}
+              />
+            ))
+          ) : (
+            rows.map((candidate) => (
+              <div key={candidate.id} data-candidate-id={candidate.id}>
+                <CandidateCard
+                  candidate={candidate}
+                  appearance={workspaceBrowserAppearance}
+                  isHighlighted={
+                    String(candidate.id) === String(highlightedCandidateId)
+                    || recentlyAddedCandidateIds.some((id) => String(id) === String(candidate.id))
+                  }
+                  variant="B"
+                />
+              </div>
+            ))
+          )}
+        </div>
+        <PreviewPanel embedded />
       </div>
-    </div>
+    </section>
   );
 }

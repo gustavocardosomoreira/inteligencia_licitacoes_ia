@@ -17,7 +17,7 @@ function formatDateOnly(isoString) {
   return isoString;
 }
 
-export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' }) {
+export function CandidateCard({ candidate, isHighlighted = false, variant = 'B', appearance = 'clean' }) {
   const [isDeepAnalysisExpanded, setIsDeepAnalysisExpanded] = useState(false);
   const [isUpdatingDisposition, setIsUpdatingDisposition] = useState(false);
 
@@ -133,7 +133,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
   const modalidade = candidate.modalidade_nome || 'Pregão - Eletrônico';
   const dataAtualizacao = formatDateOnly(candidate.data_publicacao);
   const orgao = candidate.orgao_nome || 'Órgão não informado';
-  const local = `${candidate.municipio || 'Cristinápolis'}/${candidate.uf || 'SE'}`;
+  const local = candidate.local || [candidate.municipio, candidate.uf].filter(Boolean).join('/') || 'Não informado';
   const objeto = candidate.description || 'Sem descrição do objeto cadastrada.';
 
   const hasBottomLayer = !analiseParsed;
@@ -151,15 +151,16 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B' 
       data-candidate-id={candidate.id}
       data-testid="single-card-container"
       onClick={toggleCardExpansion}
-      className={`pncp-row candidate-card ${isHighlighted ? 'ring-2 ring-emerald-400' : ''}`}
+      className={`pncp-row candidate-card workspace-browser-card appearance-${appearance} ${isHighlighted ? 'ring-2 ring-emerald-400' : ''}`}
       style={{
         position: 'relative',
-        marginBottom: '20px',
+        marginBottom: appearance === 'normal' ? '20px' : '0',
         backgroundColor: isHighlighted ? 'rgba(16, 185, 129, 0.08)' : '#ffffff',
-        boxShadow: '0 4px 14px rgba(0, 0, 0, 0.06)',
+        boxShadow: appearance === 'normal' ? '0 4px 14px rgba(0, 0, 0, 0.06)' : 'none',
         transition: 'all 0.2s ease',
-        border: '1px solid #cbd5e1',
-        borderRadius: '6px',
+        border: appearance === 'normal' ? '1px solid #cbd5e1' : 'none',
+        borderBottom: appearance === 'normal' ? undefined : '1px solid #e2e8f0',
+        borderRadius: appearance === 'normal' ? '6px' : '0',
         fontFamily: "'Raleway', sans-serif",
         fontSize: '14px',
         color: '#0f172a',

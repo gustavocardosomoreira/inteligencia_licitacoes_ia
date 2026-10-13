@@ -20,10 +20,13 @@ from .read_ports import WorkspaceCoreReadPort, WorkspaceReadPort
 from .cases import (
     AgentTurnCases,
     BackgroundCases,
+    CandidateNavigationCases,
+    CandidateNavigationNotFound,
     CandidateDecisionCases,
     ConversationCases,
     FrozenReportCases,
     ResearchCohortCases,
+    WorkspaceBrowserCases,
     WorkspaceLifecycleCases,
 )
 
@@ -33,6 +36,8 @@ __all__ = [
     "AuthorizationDenied",
     "AuthorizationPolicy",
     "CandidateDecisionCases",
+    "CandidateNavigationCases",
+    "CandidateNavigationNotFound",
     "ConversationCases",
     "ConversationRetentionPort",
     "ExecutionContext",
@@ -42,6 +47,7 @@ __all__ = [
     "Principal",
     "ReferentialRevisionService",
     "ResearchCohortCases",
+    "WorkspaceBrowserCases",
     "WorkspaceLifecycleCases",
     "WorkspaceCoreService",
     "WorkspaceCoreReadPort",

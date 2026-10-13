@@ -16,6 +16,17 @@
 
 The Candidate Dossier is the single canonical focused-read model for one candidate in a Workspace. It composes source facts, the active Research Referential, candidate decisions, capability-owned research state, and trusted Workspace knowledge without taking ownership of those records or creating a separate write store.
 
+The #161 extension completed on 2026-10-09 makes discovery provenance and related
+PNCP entities first-class Dossier sections. `discovery` identifies the edital/ata
+occurrences, query text and source rank that led to the canonical contratação;
+`atas` projects each related ata together with its parties, contracts and resource
+states; `contratos` projects the deduplicated contracts reached directly from the
+contratação or through an ata. These sections use the same explicit
+`fresh`/`stale`/`empty`/`failed`/`deferred`/`not_available` vocabulary as the rest
+of the Dossier. Their presence does not change ownership: Procurement still owns
+hydration/cache state and Workspace Core owns candidate membership and discovery
+occurrences.
+
 The remaining imperative language and implementation sequence below preserve the accepted #127 contract and review evidence; they are not an open task list. Current work resumes from [`wave2-final-handoff.md`](../handoffs/wave2-final-handoff.md).
 
 The Focus Packet, the agent tool `obter_detalhes_candidato`, and the existing focused-candidate HTTP response are bounded projections of the same assembled Dossier. They may retain caller-appropriate response shapes, but they cannot disagree about candidate identity, facts, freshness, file identity, archive state, Referential Revision, research state, or partial failures.
@@ -30,6 +41,7 @@ The Dossier is a read-only composition. Existing owners remain authoritative:
 | --- | --- | --- |
 | Workspace, candidate membership, active capability, Research Referential and user disposition | Workspace Core | Authorize, read a scoped snapshot, and preserve its identity |
 | PNCP metadata, items, entities, files, cache state, source identity and document materialization | Procurement | Request supported hydration and project returned facts |
+| Edital/ata discovery occurrences and canonical candidate identity | Workspace Core | Project provenance without treating an ata as a second candidate |
 | Price Observations, Comparability Assessments, derived evidence and report participation | Price Research | Read without rewriting, converting, or reclassifying |
 | Benchmark findings | Future Benchmarking capability | Project only after that capability has a real evidence model |
 | Research Findings | The capability that produced them | Include only supported, provenance-bearing findings relevant to the candidate |
