@@ -1,14 +1,58 @@
 # Wave 2 — final post-merge handoff
 
-## Tracker checkpoint atual — 2026-10-12
+## Tracker checkpoint anterior — 2026-10-12 (superado)
 
 #161/#162 e a reconciliação #170/#171 foram integradas em main pelo PR #173
 (b82e9dd5b286204bfd22b6540e3b2cf8aca63d8e), com checks backend/frontend verdes.
 A próxima preparação UX está na #172; o usuário pediu primeiro uma auditoria de
 completude do [plano mestre](../roadmap/ux_master_plan.md). A
 [auditoria de integração](../roadmap/ux_master_plan_audit_2026-10-12.md) registra
-correções documentais, contratos ausentes e a direção Configurações → Início →
-Workspace. Nenhum código do app foi alterado nessa preparação local.
+correções documentais e contratos ausentes. A instrução mais recente do usuário
+antecipou o backend da Início: backend da Início → Configurações → frontend da
+Início → Workspace. A direção anterior de começar por Configurações está supersedida.
+Naquele checkpoint, a [spec do backend da Início](../architecture/home_intake_backend_spec.md)
+e a #174 filha da #172 ainda aguardavam implementação. O recorte de preparação foi
+então supersedido como plano executável. Esse estado foi superado em 2026-10-14 pelo
+fechamento da #174 descrito abaixo.
+
+## Checkpoint atual — 2026-10-14
+
+O backend de entrada da Início (#174) foi integrado à `main` pelo PR #176
+(`4a8fb21a22708b138c680ec09096c6d05bfbf987`), com checks backend/frontend verdes;
+a issue foi fechada. O deploy manual no Railway DEV foi confirmado como bem-sucedido.
+Uma tentativa separada de deploy automático pelo GitHub Actions falhou por
+`RAILWAY_TOKEN` inválido/vazio e não desfez o deploy DEV. A próxima fatia da #172 é
+**Configurações**, depois frontend da Início e Workspace. Para a ordem UX atual,
+retomar por [`ux_master_plan.md`](../roadmap/ux_master_plan.md) e issue #172; o restante
+deste handoff preserva contexto histórico da Wave 2/#94.
+
+O usuário confirmou agente AGY preparatório próprio, separado do Maestro, com
+histórico e ferramentas para múltiplos arquivos/cross-check/iterações. Manter apenas
+JSON atual, sem banco de rascunhos ou recuperação durável própria da preparação.
+A rev-01 só nasce na confirmação final; UX de revisão posterior rev-01 → rev-02
+não faz parte desta entrega. Q1/Q2 foram aprovadas: unidade obrigatória, quantidade
+opcional sem total quando ausente; descartar conversa somente após criação bem-sucedida,
+preservando base/fontes e conservando preparação em falha para retry. As decisões de
+produto e a spec técnica foram fechadas antes da execução; três fatias TDD sequenciais na mesma issue:
+preparar/interpretar → iterar/validar → confirmar/descobrir. Revisões finais Spec e
+Standards sequenciais. Direção final: a primeira fatia somente configura/reutiliza
+leitura documental e runtime AGY existentes, sem modificar código do Maestro ou
+leitor compartilhado. Limites atuais valem também na Início, com aviso de leitura
+parcial. Melhorias documentais ficam nas issues agênticas do app, não na #174.
+#70/ADR-008 e #148/#94 são antecedentes; #62/#63 continuam futuras. A frase de
+checkpoint que dizia “a implementação ainda não foi iniciada” descrevia apenas o
+estado anterior ao início da execução e está superada pelo PR #176.
+
+**Progresso da primeira fatia visual da #172 — 2026-10-14:** começou a integração de
+Configurações no app real, na branch `codex/ux-integration-172`. A seção Aparência foi
+movida para o topo; Normal/CleanPNCP e Abaixo/Lateral quando houver espaço usam
+controles segmentados; Abertura do chat também expõe explicitamente as duas opções.
+Os valores/defaults persistidos e setters existentes foram mantidos. Os testes
+frontend (197/197), lint e build passaram. A inspeção desktop/mobile foi local; o
+backend local não estava ativo, então RouterLLM apareceu em estado de erro e sua
+visualização com dados reais ainda requer validação. A fatia continua local e não
+está pronta para integração/publicação; semântica de Exibir raciocínio e reconciliação
+com o pill Maestro/mobile seguem pendentes.
 
 Preservar os protótipos. Reutilizar os contratos entregues na #162; não restaurar
 scheduler antigo. #107/#130/#134/#141/#168 conservam escopos residuais.

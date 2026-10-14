@@ -193,7 +193,7 @@ describe('ConfigPage visual refresh', () => {
     expect(await screen.findByRole('heading', { name: 'Configurações' })).toBeDefined();
     expect(screen.getByRole('heading', { name: 'Agente' })).toBeDefined();
     expect(screen.getByText('Exibir raciocínio')).toBeDefined();
-    expect(screen.getByText('Abertura do chat')).toBeDefined();
+    expect(screen.getByRole('group', { name: 'Abertura do chat' })).toBeDefined();
     expect(screen.getByText('RouterLLM')).toBeDefined();
     expect(screen.getByText('OpenAI principal')).toBeDefined();
     expect(screen.getByText('OpenRouter fallback')).toBeDefined();
@@ -210,9 +210,9 @@ describe('ConfigPage visual refresh', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ativar exibição de raciocínio' }));
     expect(useWorkspaceStore.getState().showThinking).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Alterar' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Painel lateral' }));
     expect(useWorkspaceStore.getState().defaultChatLayout).toBe('drawer');
-    expect(screen.getByText('Painel lateral')).toBeDefined();
+    expect(screen.getByRole('radio', { name: 'Painel lateral' }).checked).toBe(true);
   });
 
   it('exposes Workspace presentation preferences separately from operational/provider settings', async () => {
@@ -220,11 +220,11 @@ describe('ConfigPage visual refresh', () => {
     render(<ConfigPage />);
     await screen.findByText('RouterLLM');
 
-    expect(screen.getByRole('heading', { name: 'Workspace' })).toBeDefined();
+    expect(screen.getByRole('heading', { name: 'Aparência' })).toBeDefined();
     const clean = screen.getByRole('radio', { name: 'CleanPNCP' });
     const normal = screen.getByRole('radio', { name: 'Normal' });
     const below = screen.getByRole('radio', { name: 'Abaixo' });
-    const side = screen.getByRole('radio', { name: 'Lateral' });
+    const side = screen.getByRole('radio', { name: 'Lateral quando houver espaço' });
     expect(clean.checked).toBe(true);
     expect(below.checked).toBe(true);
 

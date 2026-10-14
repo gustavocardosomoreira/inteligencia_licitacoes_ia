@@ -10,12 +10,9 @@ import {
   Cpu,
   Edit2,
   ExternalLink,
-  Eye,
-  EyeOff,
   GripVertical,
   Layers,
   MoreHorizontal,
-  PanelRight,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -652,10 +649,6 @@ export function ConfigPage() {
     handleReorder(index, direction === 'up' ? index - 1 : index + 1);
   };
 
-  const toggleChatLayout = () => {
-    setDefaultChatLayout(defaultChatLayout === 'drawer' ? 'floating' : 'drawer');
-  };
-
   const renderLiveFeedback = () => (
     <div className="config-live-region" aria-live="polite" aria-atomic="true">
       {feedback && !showForm && (
@@ -718,12 +711,60 @@ export function ConfigPage() {
       {view === 'root' ? (
         <div className="config-settings-root">
           <header className="config-settings-head">
-            <div className="config-eyebrow">Preferências</div>
             <h1 ref={rootTitleRef} tabIndex="-1">Configurações</h1>
-            <p>Ajuste o comportamento do aplicativo e dos subsistemas. Os detalhes operacionais ficam disponíveis quando você precisa deles.</p>
+            <p>Ajuste a aparência do Workspace, o comportamento do Maestro e os modelos usados pelo aplicativo.</p>
           </header>
 
           {renderLiveFeedback()}
+
+          <div className="config-panel">
+          <section className="config-settings-section" aria-labelledby="config-appearance-title">
+            <div className="config-section-copy">
+              <h2 id="config-appearance-title">Aparência</h2>
+              <p>Como as contratações e seus detalhes aparecem no Workspace.</p>
+            </div>
+            <div className="config-settings-list">
+              <div className="config-setting-row">
+                <div className="config-setting-main">
+                  <div className="config-setting-label">
+                    <strong>Visual das contratações</strong>
+                    <span>Escolha entre o visual atual e a lista inspirada no PNCP.</span>
+                  </div>
+                </div>
+                <fieldset className="config-choice-group">
+                  <legend className="config-choice-legend">Visual das contratações</legend>
+                  <label className={workspaceBrowserAppearance === 'normal' ? 'is-selected' : ''}>
+                    <input type="radio" name="workspace-appearance" value="normal" checked={workspaceBrowserAppearance === 'normal'} onChange={() => setWorkspaceBrowserAppearance('normal')} />
+                    <span>Normal</span>
+                  </label>
+                  <label className={workspaceBrowserAppearance === 'clean' ? 'is-selected' : ''}>
+                    <input type="radio" name="workspace-appearance" value="clean" checked={workspaceBrowserAppearance === 'clean'} onChange={() => setWorkspaceBrowserAppearance('clean')} />
+                    <span>CleanPNCP</span>
+                  </label>
+                </fieldset>
+              </div>
+
+              <div className="config-setting-row">
+                <div className="config-setting-main">
+                  <div className="config-setting-label">
+                    <strong>Detalhes da contratação</strong>
+                    <span>Defina onde Itens, Documentos, Atas e Contratos abrem.</span>
+                  </div>
+                </div>
+                <fieldset className="config-choice-group">
+                  <legend className="config-choice-legend">Posição dos detalhes da contratação</legend>
+                  <label className={workspaceDetailPlacement === 'below' ? 'is-selected' : ''}>
+                    <input type="radio" name="workspace-detail-placement" value="below" checked={workspaceDetailPlacement === 'below'} onChange={() => setWorkspaceDetailPlacement('below')} />
+                    <span>Abaixo</span>
+                  </label>
+                  <label className={workspaceDetailPlacement === 'side' ? 'is-selected' : ''}>
+                    <input type="radio" name="workspace-detail-placement" value="side" checked={workspaceDetailPlacement === 'side'} onChange={() => setWorkspaceDetailPlacement('side')} />
+                    <span>Lateral quando houver espaço</span>
+                  </label>
+                </fieldset>
+              </div>
+            </div>
+          </section>
 
           <section className="config-settings-section" aria-labelledby="config-agent-title">
             <div className="config-section-copy">
@@ -733,9 +774,6 @@ export function ConfigPage() {
             <div className="config-settings-list">
               <div className="config-setting-row">
                 <div className="config-setting-main">
-                  <span className="config-setting-icon" aria-hidden="true">
-                    {showThinking ? <Eye size={18} /> : <EyeOff size={18} />}
-                  </span>
                   <div className="config-setting-label">
                     <strong>Exibir raciocínio</strong>
                     <span>Mostra as etapas internas do agente durante a conversa.</span>
@@ -753,77 +791,23 @@ export function ConfigPage() {
 
               <div className="config-setting-row">
                 <div className="config-setting-main">
-                  <span className="config-setting-icon" aria-hidden="true"><PanelRight size={18} /></span>
                   <div className="config-setting-label">
                     <strong>Abertura do chat</strong>
                     <span>Como o assistente abre por padrão no computador.</span>
                   </div>
                 </div>
-                <div className="config-setting-control">
-                  <span className="config-value-text">
-                    {defaultChatLayout === 'drawer' ? 'Painel lateral' : 'Janela central inferior'}
-                  </span>
-                  <button type="button" className="config-btn config-btn--secondary" onClick={toggleChatLayout}>
-                    Alterar
-                  </button>
-                </div>
+                <fieldset className="config-choice-group">
+                  <legend className="config-choice-legend">Abertura do chat</legend>
+                  <label className={defaultChatLayout === 'drawer' ? 'is-selected' : ''}>
+                    <input type="radio" name="chat-layout" value="drawer" checked={defaultChatLayout === 'drawer'} onChange={() => setDefaultChatLayout('drawer')} />
+                    <span>Painel lateral</span>
+                  </label>
+                  <label className={defaultChatLayout === 'floating' ? 'is-selected' : ''}>
+                    <input type="radio" name="chat-layout" value="floating" checked={defaultChatLayout === 'floating'} onChange={() => setDefaultChatLayout('floating')} />
+                    <span>Janela central inferior</span>
+                  </label>
+                </fieldset>
               </div>
-            </div>
-          </section>
-
-          <section className="config-settings-section" aria-labelledby="config-workspace-title">
-            <div className="config-section-copy">
-              <h2 id="config-workspace-title">Workspace</h2>
-              <p>Preferências locais de apresentação do navegador de Editais e Atas.</p>
-            </div>
-            <div className="config-settings-list">
-              <fieldset className="config-choice-group">
-                <legend>Aparência do Workspace</legend>
-                <label>
-                  <input
-                    type="radio"
-                    name="workspace-appearance"
-                    value="clean"
-                    checked={workspaceBrowserAppearance === 'clean'}
-                    onChange={() => setWorkspaceBrowserAppearance('clean')}
-                  />
-                  <span>CleanPNCP</span>
-                </label>
-                <label>
-                  <input
-                    type="radio"
-                    name="workspace-appearance"
-                    value="normal"
-                    checked={workspaceBrowserAppearance === 'normal'}
-                    onChange={() => setWorkspaceBrowserAppearance('normal')}
-                  />
-                  <span>Normal</span>
-                </label>
-              </fieldset>
-
-              <fieldset className="config-choice-group">
-                <legend>Detalhe</legend>
-                <label>
-                  <input
-                    type="radio"
-                    name="workspace-detail-placement"
-                    value="below"
-                    checked={workspaceDetailPlacement === 'below'}
-                    onChange={() => setWorkspaceDetailPlacement('below')}
-                  />
-                  <span>Abaixo</span>
-                </label>
-                <label>
-                  <input
-                    type="radio"
-                    name="workspace-detail-placement"
-                    value="side"
-                    checked={workspaceDetailPlacement === 'side'}
-                    onChange={() => setWorkspaceDetailPlacement('side')}
-                  />
-                  <span>Lateral</span>
-                </label>
-              </fieldset>
             </div>
           </section>
 
@@ -835,7 +819,6 @@ export function ConfigPage() {
             <div className="config-router-card">
               <div className="config-router-card-head">
                 <div className="config-router-card-title">
-                  <span className="config-setting-icon config-setting-icon--accent" aria-hidden="true"><Cpu size={18} /></span>
                   <div className="config-setting-label">
                     <strong>RouterLLM</strong>
                     <span>Ordem, disponibilidade e fallback.</span>
@@ -895,6 +878,7 @@ export function ConfigPage() {
               )}
             </div>
           </section>
+          </div>
         </div>
       ) : (
         <div className="config-router-view">

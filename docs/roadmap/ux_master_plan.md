@@ -1,23 +1,27 @@
 # Planejamento mestre de UX
 
-`status`: protótipos aprovados; #162 integrada em main; auditoria de completude e preparação local da #172, antes de alterar o aplicativo
+`status`: #174 concluída; integração de Configurações em andamento na #172
 
-`atualizado_em`: 2026-10-12
+`atualizado_em`: 2026-10-14
 
 `hub`: `codex://threads/01a0d019-4fd7-72a3-8b10-d183c3c1d6be`
 
-**Checkpoint atual — 2026-10-12:** #162 e a reconciliação #161/#170/#171 estão
-integradas em main pelo [PR #173](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/pull/173),
-merge b82e9dd5b286204bfd22b6540e3b2cf8aca63d8e, com checks backend/frontend verdes.
-Isso encerra a dependência de implementação específica de Editais/Atas; não comprova
-deploy nem a integração ampla dos protótipos. Os escopos residuais de #107, #130,
-#134, #141, #168 e #172 permanecem abertos.
+**Checkpoint atual — 2026-10-14:** a #174 (backend da Início) foi concluída e
+integrada à `main` pelo [PR #176](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/pull/176),
+merge `4a8fb21a22708b138c680ec09096c6d05bfbf987`; os checks de backend e frontend
+passaram e a issue foi fechada. O deploy manual no Railway DEV foi confirmado como
+bem-sucedido, incluindo a execução das migrações. O workflow automático pós-merge do
+GitHub teve uma tentativa separada que falhou por `RAILWAY_TOKEN` inválido/vazio; isso
+não desfaz o deploy DEV confirmado. A dependência de backend da jornada Início está
+resolvida para a integração visual. Os escopos residuais de #107, #130, #134, #141,
+#168 e as demais fases da #172 permanecem abertos.
 
 Antes de continuar a #172, o usuário pediu verificar a completude deste plano.
 A [auditoria de integração](ux_master_plan_audit_2026-10-12.md) distingue correções
-documentais, dependências funcionais e decisões ainda necessárias. O novo worktree
-local usa a branch codex/ux-integration-172 sobre esse main; nenhum código do app foi
-alterado durante a auditoria. Este plano, o inventário de motion e as três auditorias
+documentais, dependências funcionais e decisões ainda necessárias. O worktree local
+usa a branch codex/ux-integration-172 sobre esse main. A integração visual de
+Configurações começou nesta branch após a validação do backend da Início. Este plano,
+o inventário de motion e as três auditorias
 de continuidade de setembro foram preservados nessa branch: existiam apenas no
 checkout local do HUB e não estavam versionados no main usado como base.
 
@@ -53,9 +57,11 @@ perguntas/Achados nesses painéis.
 
 **Próxima fase — integração real das telas aprovadas:** registrada na issue
 [#172](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/172).
-Com a #162 concluída, a direção de execução solicitada em 2026-10-12 é
-Configurações → Início → Workspace, seguida de validação transversal. A sequência
-de prototipação de setembro continua abaixo como histórico. A #172
+Com o backend da Início (#174) concluído, a próxima fatia é **Configurações**;
+depois vêm o frontend da Início, Workspace Pesquisa de Preços, Workspace Benchmarking
+quando seus contratos permitirem, e validação transversal. A integração continua
+faseada, com motion e aprovação visual junto de cada tela. A sequência de
+prototipação de setembro continua abaixo como histórico. A #172
 acompanha integração e animações na mesma entrega por tela e incorpora os requisitos
 aplicáveis da #139, que é substituída e fechada por transferência de escopo, sem afirmar
 implementação concluída. #162 e backend de Benchmarking da #100 conservam seus escopos.
@@ -71,15 +77,51 @@ com o usuário durante a implementação incremental. O inventário completo est
 incorporado ao corpo da #172. A animação de pasta/folhas/difusão da economicidade e a
 rodinha girando com texto são referências aprovadas. O aviso descendente é um padrão
 geral de status do app, incluindo falha de hidratação da contratação-pai. Duração,
-curva, intensidade e demais efeitos aguardam demonstração visual. A #162 está
-concluída; o próximo gate é reconciliar as referências e fechar a fatia executável
-de Configurações, sem pressupor que todas as dependências das demais telas existem.
+curva, intensidade e demais efeitos aguardam demonstração visual. A #162 e o backend
+da Início (#174) estão concluídos; o próximo gate da #172 é integrar Configurações,
+preservando a semântica aprovada e comparando o tema com a aplicação real. Isso não
+antecipa os contratos dos painéis estatísticos ou do Benchmarking.
+
+**Backend da Início — concluído em 2026-10-13 (#174):** a
+[#174](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/174)
+é filha da #172. Sua implementação foi integrada pelo PR #176 e validada em DEV.
+As decisões de produto permanecem: unidade obrigatória, quantidade opcional sem total
+quando ausente e descarte da conversa somente após criação bem-sucedida, preservando
+base/fontes. A [spec técnica](../architecture/home_intake_backend_spec.md) documenta
+o contrato entregue; a #172 cobre a jornada visual e suas transições. A #104, fechada
+sob o mapa #98, entregou o mecanismo de revisões do
+Research Referential, mas seu fechamento não comprova interpretação pré-Workspace,
+upload ou confirmação de uma lista de itens. A #7 trata de perguntas proativas;
+não é a implementação dessa entrada. O
+[recorte de preparação](../architecture/home_intake_backend_preparation.md)
+preserva o histórico de reuso, decisões e gates que foram fechados. Ele está
+supersedido como plano executável pela spec técnica atual da #174.
+
+**Agente da Início — DECIDIDO em 2026-10-12:** usar AGY SDK em conversa própria,
+separada do Maestro, para ler/cruzar arquivos e iterar com o usuário até uma proposta
+JSON estruturada aprovada. A interface de teste do percurso foi aprovada neste fork;
+não pedir nova aprovação técnica. Manter apenas o JSON atual, sem várias revisões de rascunho
+nem infraestrutura própria de retomada durável. A rev-01 é criada somente com a
+confirmação final e o Workspace. A conversa será descartada após criação bem-sucedida,
+preservando base/fontes e o trabalho para retry se houver falha. Revisão posterior rev-01 →
+rev-02 não é a preparação da Início e sua tela/fluxo UX permanece fora desta entrega.
 
 Este documento é o índice central do planejamento UX do produto. Ele registra a
 sequência de trabalho, decisões transversais, pendências e as fontes que possuem o
 detalhe. Não substitui `CONTEXT.md`, ADRs ou specs de comportamento.
 
 ## Fontes atuais
+
+**Direção final de reuso documental — 2026-10-12:** a #174 somente reutiliza o
+comportamento documental/agêntico existente, sem alterar código do Maestro ou
+completar um leitor compartilhado. Limites atuais valem na Início com aviso/lacunas
+de cobertura parcial; melhorias de formatos/faixas/contexto ficam em issues do
+Maestro. Supersede a proposta de completá-las dentro da #174. #70/ADR-008 e
+#148/#94 são antecedentes; #62/#63 continuam estratégias futuras.
+
+- `docs/architecture/home_intake_backend_spec.md` — spec executável do backend #174,
+  agente AGY preparatório, JSON atual, confirmação atômica e descoberta progressiva;
+  três fatias TDD, sem implementar a UI ou a revisão posterior do referencial;
 
 - `docs/roadmap/ux_master_plan_audit_2026-10-12.md` — auditoria de completude para a
   integração #172 sobre main após o PR #173, com evidência, correções e gates por tela;
@@ -126,8 +168,9 @@ para que uma decisão não apareça sem o raciocínio que a tornou necessária.
 ## Sequência revisada do planejamento UX
 
 Esta numeração registra a sequência de planejamento/prototipação já realizada.
-Não é a ordem de execução atual da #172. Para a integração, começar por
-Configurações, depois Início e depois o Workspace compartilhado; a superfície
+Não é a ordem de execução atual da #172. Para a integração, o backend da Início já
+foi concluído na #174; a sequência corrente começa por Configurações, depois frontend
+da Início e Workspace compartilhado; a superfície
 funcional de perguntas/respostas de Benchmarking continua condicionada à #100.
 
 ### Preparação de integração #172 — auditoria de completude de 2026-10-12
@@ -545,6 +588,17 @@ e reconciliar Abertura do chat com o pill real e o mobile. Preservar as preferê
 existentes: aparência clean, detalhe abaixo e chat floating são os fallbacks atuais
 do código, não novos defaults aprovados para serem trocados silenciosamente.
 
+**Integração iniciada em 2026-10-14 — Configurações:** no app real, a seção
+`Aparência` passou para o topo e reúne os seletores segmentados de Normal/CleanPNCP
+e Detalhe abaixo/Lateral quando houver espaço; as duas opções de Abertura do chat
+também passaram a controles segmentados, mantendo os mesmos valores e setters. Os
+defaults existentes foram preservados. O restante da página mantém o shell real de
+RouterLLM e estados de erro/carregamento. Validação inicial: 8 testes focados,
+lint e build passaram; checagem visual local desktop/mobile feita. Esta fatia ainda
+está em integração local, sem push/deploy, e não fecha a etapa Configurações: faltam
+revisar especialmente a semântica/texto de Exibir raciocínio e validar o chat com o
+pill real e sua apresentação mobile.
+
 ### 4. Pendências de UX do Workspace — uma por cenário
 
 **Recorte de Benchmarking — DECIDIDO em 2026-10-08:** manter seus painéis de
@@ -605,7 +659,7 @@ terminologia é usada nas três superfícies.
 ### 6. Alinhamento documental e implementação faseada — EM ACOMPANHAMENTO
 
 **Objetivo:** preservar decisões UX aprovadas em documentos canônicos e acompanhar a
-implementação por fatias verificáveis sobre a #162 já integrada.
+implementação por fatias verificáveis sobre a #172, reutilizando a #162 integrada.
 
 **Inclui:** conferir o residual da #141 após sua atualização e entrega parcial na
 #162; revisar o papel histórico de #5–#7; atualizar issues de
@@ -804,8 +858,9 @@ Este contexto foi confrontado com a auditoria narrativa das primeiras 100 mensag
 fundamentou a sequência revisada. As etapas de UX de Início e Configurações estão
 fechadas; seus protótipos e o de Workspace são referências aprovadas para integração.
 O registro antigo abaixo, que dizia Configurações como próxima etapa, é histórico e foi
-superado pelos checkpoints de 2026-10-10 e 2026-10-12: #162 foi concluída e a
-integração ampla segue a preparação atual da #172, começando por Configurações.
+superado pelos checkpoints de 2026-10-10, 2026-10-12 e 2026-10-14: #162 e o backend
+da Início (#174) foram concluídos; a integração ampla segue na #172, começando por
+Configurações.
 
 ## Protocolo da auditoria 0.1
 
@@ -876,8 +931,8 @@ usuário antes de atualização normativa.
   #129/caderno ainda preservam hipótese de referencial automático/um-para-muitos.
 - A etapa 1 (princípios da experiência e jornada MVP), a etapa 2 (Início) e a etapa 3
   (Configurações) foram concluídas no planejamento/prototipação.
-- A #162 foi integrada no PR #173. A fase corrente é a auditoria/preparação da #172,
-  com direção Configurações → Início → Workspace compartilhado. Benchmarking funcional
+- A #162 foi integrada no PR #173 e a #174 foi integrada no PR #176. A fase corrente
+  da #172 é Configurações → frontend da Início → Workspace compartilhado. Benchmarking funcional
   depende da #100; sua navegação comum e o Maestro existente continuam utilizáveis.
 - A #162 especifica a falha da hidratação da contratação-pai como permanência na visão
   Atas com motivo compreensível e retry. A #172 complementa a apresentação visual no

@@ -8,7 +8,7 @@
   height: 100%;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 38px 24px 96px;
+  padding: 18px clamp(24px, 4vw, 64px) 88px;
   color: var(--color-text);
   font-family: var(--font-sans);
   background: var(--color-surface-subtle);
@@ -16,7 +16,7 @@
 
 .config-settings-root,
 .config-router-view {
-  width: min(980px, 100%);
+  width: min(1180px, 100%);
   margin: 0 auto;
 }
 
@@ -56,7 +56,7 @@
 }
 
 .config-settings-head {
-  margin-bottom: 32px;
+  margin-bottom: 14px;
 }
 
 .config-settings-head h1,
@@ -70,15 +70,18 @@
 }
 
 .config-settings-head h1 {
-  font-size: 28px;
+  color: var(--color-primary);
+  font-size: 20px;
+  line-height: 1.25;
+  letter-spacing: -0.2px;
 }
 
 .config-settings-head > p {
-  max-width: 620px;
-  margin: 9px 0 0;
-  color: var(--color-text-muted);
-  font-size: 12.5px;
-  line-height: 1.55;
+  max-width: 760px;
+  margin: 5px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .config-live-region:empty {
@@ -123,23 +126,36 @@
   background: var(--color-warning-bg);
 }
 
+.config-panel {
+  overflow: hidden;
+  border: 1px solid var(--config-line);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.config-panel .config-router-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .config-settings-section {
-  display: grid;
-  grid-template-columns: 210px minmax(0, 1fr);
-  gap: 40px;
-  padding: 28px 0;
+  background: var(--color-surface);
+}
+
+.config-settings-section + .config-settings-section {
   border-top: 1px solid var(--config-line);
 }
 
-.config-settings-section:first-of-type {
-  padding-top: 0;
-  border-top: 0;
+.config-section-copy {
+  padding: 12px 16px 10px;
+  background: var(--color-surface-subtle);
 }
 
 .config-section-copy h2,
 .config-provider-toolbar h2 {
   margin: 0;
-  color: var(--color-text);
+  color: var(--color-primary);
   font-family: var(--font-display);
   font-size: 14px;
   line-height: 1.3;
@@ -148,13 +164,17 @@
 }
 
 .config-section-copy p {
-  margin: 7px 0 0;
-  color: var(--color-text-muted);
-  font-size: 12px;
-  line-height: 1.55;
+  max-width: 720px;
+  margin: 3px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 
-.config-settings-list,
+.config-settings-list {
+  background: var(--color-surface);
+}
+
 .config-router-card,
 .config-provider-list {
   overflow: hidden;
@@ -164,17 +184,17 @@
 }
 
 .config-setting-row {
-  min-height: 76px;
-  padding: 15px 16px;
+  min-height: 62px;
+  padding: 10px 16px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 16px;
-  border-bottom: 1px solid var(--config-line);
+  gap: 18px;
+  border-top: 1px solid var(--config-line);
 }
 
-.config-setting-row:last-child {
-  border-bottom: 0;
+.config-setting-main {
+  min-width: 0;
 }
 
 .config-setting-main,
@@ -210,7 +230,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--color-text);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   line-height: 1.35;
   text-overflow: ellipsis;
@@ -219,8 +239,8 @@
 
 .config-setting-label span {
   display: block;
-  margin-top: 4px;
-  color: var(--color-text-muted);
+  margin-top: 3px;
+  color: var(--color-text-secondary);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -237,6 +257,77 @@
   min-width: 0;
   justify-content: flex-end;
   gap: 12px;
+}
+
+.config-choice-group {
+  position: relative;
+  min-width: max-content;
+  margin: 0;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--config-line-strong);
+  border-radius: 5px;
+  background: var(--color-surface-subtle);
+}
+
+.config-choice-group .config-choice-legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.config-choice-group label {
+  position: relative;
+  min-height: 32px;
+  padding: 5px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.config-choice-group input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.config-choice-group label:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.config-choice-group label.is-selected {
+  background: var(--color-surface);
+  color: var(--color-primary);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+.config-choice-group label:focus-within {
+  outline: 2px solid var(--color-secondary);
+  outline-offset: 1px;
 }
 
 .config-value-text {
@@ -1672,11 +1763,6 @@
 }
 
 @media (max-width: 900px) {
-  .config-settings-section {
-    grid-template-columns: 180px minmax(0, 1fr);
-    gap: 24px;
-  }
-
   .config-provider-row {
     grid-template-columns: 86px minmax(170px, 1fr) minmax(128px, 155px) 44px 44px;
     gap: 8px;
@@ -1693,35 +1779,29 @@
 
 @media (max-width: 760px) {
   .config-page {
-    padding: 34px 14px 80px;
+    padding: 14px 12px 76px;
   }
 
   .config-settings-head {
-    margin-bottom: 30px;
+    margin: 12px 2px 14px;
   }
 
   .config-settings-head h1 {
-    font-size: 24px;
+    font-size: 19px;
   }
 
   .config-settings-head > p {
-    font-size: 12px;
-  }
-
-  .config-settings-section {
-    grid-template-columns: 1fr;
-    gap: 12px;
-    padding: 24px 0;
+    font-size: 13px;
   }
 
   .config-section-copy p {
-    margin-top: 4px;
+    margin-top: 3px;
   }
 
   .config-setting-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 10px;
-    padding: 14px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 11px 13px;
   }
 
   .config-setting-main {
@@ -1731,7 +1811,20 @@
 
   .config-setting-control {
     gap: 8px;
-    white-space: nowrap;
+    white-space: normal;
+  }
+
+  .config-choice-group {
+    width: 100%;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .config-choice-group label {
+    min-height: 44px;
+    padding: 7px 8px;
+    white-space: normal;
   }
 
   .config-value-text {
@@ -1947,13 +2040,9 @@
 }
 
 @media (max-width: 460px) {
-  .config-setting-label span {
-    display: none;
-  }
-
   .config-setting-row {
-    min-height: 64px;
-    padding-inline: 10px;
+    min-height: 68px;
+    padding-inline: 13px;
   }
 
   .config-setting-icon {
@@ -1962,7 +2051,11 @@
   }
 
   .config-setting-label strong {
-    font-size: 12.5px;
+    font-size: 13px;
+  }
+
+  .config-setting-label span {
+    font-size: 11.5px;
   }
 
   .config-value-text {
