@@ -51,9 +51,9 @@ na revisão de Preços; testes unitários cobrem Escape, movimento reduzido imed
 bypass da View Transition sem impedir navegação. O `ReportModal` do Workspace tem saída
 animada e caminho imediato sob movimento reduzido, cobertos por teste unitário; o E2E da
 Home fixa `no-preference` para verificar a animação CSS e o cancelamento seguro. O detalhe
-do candidato também anima o fechamento, preserva o conteúdo até o fim, retorna foco e não
+do candidato anima entrada e fechamento, preserva o conteúdo até o fim, retorna foco e não
 espera quando movimento é reduzido; testes unitários cobrem Escape/botão e estado, e um E2E
-Chromium isolado confirmou a animação CSS no Workspace.
+Chromium isolado confirmou ambas as animações CSS no Workspace.
 O menu Ações do Workspace também sai com animação em Escape/seleção/clique externo,
 retorna foco ao acionador e respeita movimento reduzido; há E2E de CSS e foco.
 O trilho lateral também preserva o conteúdo durante a saída e fecha imediatamente com

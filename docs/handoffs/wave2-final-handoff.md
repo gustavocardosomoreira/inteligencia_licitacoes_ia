@@ -48,7 +48,7 @@ sob movimento reduzido; há teste unitário do ciclo. Esse escopo é parcial: n�
 auditoria visual e acessível de cada diálogo/painel do Workspace. O painel de detalhe do
 candidato também aguarda a saída antes de limpar a seleção, restaura o foco e fecha sem
 espera com movimento reduzido; testes unitários cobrem Escape, botão e preservação do estado,
-e um E2E Chromium isolado confirma a animação CSS de saída no Workspace. O menu Ações do
+e um E2E Chromium isolado confirma as animações CSS de entrada e saída no Workspace. O menu Ações do
 Workspace também fecha com saída animada em Escape/seleção/clique externo, retorna foco ao
 acionador e respeita movimento reduzido; E2E verifica animação CSS e foco. Os painéis
 laterais mantêm conteúdo durante a saída e fecham imediatamente com `prefers-reduced-motion`;

@@ -37,6 +37,8 @@ test('embedded candidate detail animates its exit before clearing the selection'
   const panel = page.getByTestId('candidate-preview-panel');
   await expect(panel).toBeVisible();
   await expect(panel).toHaveAttribute('data-phase', 'open');
+  await expect.poll(() => panel.evaluate(element => getComputedStyle(element).animationName))
+    .toContain('detailReveal');
   await page.getByRole('button', { name: 'Fechar' }).click();
   await expect(panel).toHaveAttribute('data-phase', 'exiting');
   await expect.poll(() => panel.evaluate(element => getComputedStyle(element).animationName))
