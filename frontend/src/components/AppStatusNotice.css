@@ -1,0 +1,60 @@
+.app-status-notice {
+  position: fixed;
+  z-index: 90;
+  top: max(3.25rem, calc(env(safe-area-inset-top) + .75rem));
+  inset-inline: 1rem;
+  width: fit-content;
+  max-width: min(34rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 4.5rem);
+  overflow-y: auto;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  padding: .375rem .375rem .375rem .875rem;
+  border: 1px solid var(--color-border, #cbd5e1);
+  border-radius: var(--radius-card, 6px);
+  background: var(--color-surface, #fff);
+  color: var(--color-text, #0f172a);
+  box-shadow: 0 6px 20px rgb(0 51 102 / 14%);
+  font-family: var(--font-sans, sans-serif);
+  font-size: .8125rem;
+  line-height: 1.5;
+  animation: app-status-notice-in 220ms cubic-bezier(.2, .75, .25, 1) both;
+}
+
+.app-status-notice p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.app-status-notice__icon { flex-shrink: 0; color: var(--color-primary, #003366); }
+.app-status-notice[data-tone='success'] .app-status-notice__icon { color: var(--color-success, #059669); }
+.app-status-notice[data-tone='warning'] .app-status-notice__icon { color: var(--color-warning, #d97706); }
+.app-status-notice[data-tone='error'] .app-status-notice__icon { color: var(--color-danger, #dc2626); }
+
+.app-status-notice__dismiss {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--color-text-secondary, #334155);
+  cursor: pointer;
+}
+.app-status-notice__dismiss:hover { background: var(--color-surface-hover, #f1f5f9); }
+.app-status-notice__dismiss:focus-visible { outline: 2px solid var(--color-primary, #003366); outline-offset: 2px; }
+
+/* Keep the exit duration in sync with EXIT_DURATION in AppStatusNotice.jsx. */
+.app-status-notice[data-phase='exiting'] { animation: app-status-notice-out 180ms ease-in both; }
+@keyframes app-status-notice-in {
+  from { opacity: 0; transform: translateY(calc(-100% - 3.25rem)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes app-status-notice-out {
+  to { opacity: 0; transform: translateY(-.75rem); }
+}
+.app-status-notice[data-reduced-motion='true'] { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .app-status-notice { animation: none; }
+}
