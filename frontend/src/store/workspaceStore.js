@@ -10,6 +10,10 @@ const WORKSPACE_DETAIL_PLACEMENT_KEY = 'workspace_detail_placement';
 let browserNavigationController = null;
 let workspaceCapabilityRequestSequence = 0;
 
+function invalidateWorkspaceCapabilityRequest() {
+  workspaceCapabilityRequestSequence += 1;
+}
+
 function publishStatusNotice(tone, message, duration = 6000) {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
   window.dispatchEvent(new CustomEvent('app:status-notice', { detail: { tone, message, duration } }));
@@ -326,6 +330,7 @@ export const useWorkspaceStore = create((set, get) => ({
     }));
   },
   closeWorkspace: () => {
+    invalidateWorkspaceCapabilityRequest();
     get().pncpQueueEngine.reset();
     if (browserNavigationController) {
       browserNavigationController.abort();
@@ -356,6 +361,8 @@ export const useWorkspaceStore = create((set, get) => ({
       activeThreadId: 'default',
       conversationsLoadedForWorkspace: null,
       pendingMaestroIntent: null,
+      isSwitchingWorkspaceCapability: false,
+      workspaceCapabilityError: null,
     });
   },
 
@@ -594,6 +601,7 @@ export const useWorkspaceStore = create((set, get) => ({
       }
 
       const ws = await res.json();
+      invalidateWorkspaceCapabilityRequest();
       set({
         currentWorkspace: ws,
         candidates: [],
@@ -611,6 +619,8 @@ export const useWorkspaceStore = create((set, get) => ({
         threads: [],
         activeThreadId: null,
         conversationsLoadedForWorkspace: null,
+        isSwitchingWorkspaceCapability: false,
+        workspaceCapabilityError: null,
       });
       await get().loadConversations(ws.id);
       await get().loadBrowserPage(ws.id, { view: 'editais', offset: 0, query: '' });
@@ -630,6 +640,8 @@ export const useWorkspaceStore = create((set, get) => ({
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}`);
       if (!res.ok) throw new Error("Workspace não encontrado");
       const ws = await res.json();
+      const isDifferentWorkspace = String(get().currentWorkspace?.id) !== String(ws?.id);
+      if (isDifferentWorkspace) invalidateWorkspaceCapabilityRequest();
       set({
         currentWorkspace: ws,
         candidates: [],
@@ -647,6 +659,10 @@ export const useWorkspaceStore = create((set, get) => ({
         threads: [],
         activeThreadId: null,
         conversationsLoadedForWorkspace: null,
+        ...(isDifferentWorkspace ? {
+          isSwitchingWorkspaceCapability: false,
+          workspaceCapabilityError: null,
+        } : {}),
       });
       await get().loadConversations(workspaceId);
       await get().loadBrowserPage(workspaceId, { view: 'editais', offset: 0, query: '' });

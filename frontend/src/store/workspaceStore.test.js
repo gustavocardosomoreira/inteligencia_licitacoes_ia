@@ -248,9 +248,11 @@ describe('workspace candidate metadata hydration', () => {
 });
 
 describe('workspace capability shell state', () => {
-  it('ignores a late capability response after a different Workspace becomes active', async () => {
-    let resolveResponse;
-    const pendingResponse = new Promise(resolve => { resolveResponse = resolve; });
+  it('resets capability switching across Workspace lifecycle and ignores the stale response', async () => {
+    let resolveWorkspaceAResponse;
+    let resolveWorkspaceBResponse;
+    const pendingWorkspaceAResponse = new Promise(resolve => { resolveWorkspaceAResponse = resolve; });
+    const pendingWorkspaceBResponse = new Promise(resolve => { resolveWorkspaceBResponse = resolve; });
     useWorkspaceStore.setState({
       currentWorkspace: {
         id: 'workspace-a',
@@ -261,29 +263,81 @@ describe('workspace capability shell state', () => {
       workspaceCapabilityError: null,
       isSwitchingWorkspaceCapability: false,
     });
-    vi.stubGlobal('fetch', vi.fn(() => pendingResponse));
+    vi.stubGlobal('fetch', vi.fn((url) => {
+      const requestUrl = String(url);
+      if (requestUrl === '/api/workspace/workspace-a/capability') return pendingWorkspaceAResponse;
+      if (requestUrl === '/api/workspace/workspace-b/capability') return pendingWorkspaceBResponse;
+      if (requestUrl === '/api/workspace/workspace-b') {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ id: 'workspace-b', modo_operacao: 'pesquisa_precos' }),
+        });
+      }
+      if (requestUrl === '/api/workspace/workspace-b/conversations') {
+        return Promise.resolve({ ok: true, json: async () => [] });
+      }
+      if (requestUrl.startsWith('/api/workspace/workspace-b/browser?')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            view: 'editais',
+            rows: [],
+            total: 0,
+            total_candidates: 0,
+            total_atas: 0,
+            offset: 0,
+            limit: 50,
+            next_offset: null,
+            target: null,
+          }),
+        });
+      }
+      if (requestUrl === '/api/workspace/workspace-b/candidate-decisions') {
+        return Promise.resolve({ ok: true, json: async () => [] });
+      }
+      throw new Error(`Unexpected fetch in capability lifecycle test: ${requestUrl}`);
+    }));
 
-    const switchPromise = useWorkspaceStore.getState().switchWorkspaceCapability('benchmarking');
-    useWorkspaceStore.setState({
-      currentWorkspace: {
-        id: 'workspace-b',
-        modo_operacao: 'pesquisa_precos',
-      },
-      candidates: [{ id: 2, title: 'Candidato B' }],
-      activeThreadId: 'thread-b',
+    const workspaceASwitch = useWorkspaceStore.getState().switchWorkspaceCapability('benchmarking');
+    expect(useWorkspaceStore.getState().isSwitchingWorkspaceCapability).toBe(true);
+
+    useWorkspaceStore.getState().closeWorkspace();
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      currentWorkspace: null,
       isSwitchingWorkspaceCapability: false,
+      workspaceCapabilityError: null,
     });
 
-    resolveResponse({
+    await useWorkspaceStore.getState().loadWorkspace('workspace-b');
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      currentWorkspace: { id: 'workspace-b', modo_operacao: 'pesquisa_precos' },
+      isSwitchingWorkspaceCapability: false,
+      workspaceCapabilityError: null,
+    });
+
+    const workspaceBSwitch = useWorkspaceStore.getState().switchWorkspaceCapability('benchmarking');
+    expect(useWorkspaceStore.getState().isSwitchingWorkspaceCapability).toBe(true);
+
+    resolveWorkspaceAResponse({
       ok: true,
       json: async () => ({ id: 'workspace-a', modo_operacao: 'benchmarking' }),
     });
-    await switchPromise;
+    await workspaceASwitch;
 
     expect(useWorkspaceStore.getState()).toMatchObject({
       currentWorkspace: { id: 'workspace-b', modo_operacao: 'pesquisa_precos' },
-      candidates: [{ id: 2, title: 'Candidato B' }],
-      activeThreadId: 'thread-b',
+      workspaceCapabilityError: null,
+      isSwitchingWorkspaceCapability: true,
+    });
+
+    resolveWorkspaceBResponse({
+      ok: true,
+      json: async () => ({ id: 'workspace-b', modo_operacao: 'benchmarking' }),
+    });
+    await workspaceBSwitch;
+
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      currentWorkspace: { id: 'workspace-b', modo_operacao: 'benchmarking' },
       workspaceCapabilityError: null,
       isSwitchingWorkspaceCapability: false,
     });
