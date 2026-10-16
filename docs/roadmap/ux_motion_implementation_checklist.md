@@ -35,9 +35,11 @@ ser demonstrado ao usuário para aprovação antes de ser considerado concluído
 
 - **Configurações:** baseline visual em `91d74ae`; a integração local inclui transições
   de seleção/pressão, feedback para teste/salvamento, disclosures e entrada do diálogo
-  de provider. `ConfigPage.test.jsx` passou (9 testes), build e lint focalizado passaram.
-  O default/override do chat tem testes focados; a suíte usa runtime Maestro fake. Ainda
-  falta smoke do Maestro real dentro de Workspace e aceite visual.
+  de provider. `ConfigPage.test.jsx` passou (9 testes) e Playwright passou **5/5** casos
+  E2E com APIs simuladas: desktop/RouterLLM, carregamento/erro, mobile 390/320 px e
+  reduced motion. Build/lint passaram. O default/override do chat tem testes focados; a
+  suíte usa runtime Maestro fake. Ainda falta smoke do Maestro real dentro de Workspace
+  e aceite visual.
 - **Início:** integração local consome as APIs da #174 para preparar, iterar, salvar a
   proposta e confirmar; uploads continuam desabilitados conforme decisão. E2E Chromium
   usou backend #174 real local, SQLite temporário e agentes/waker determinísticos, sem

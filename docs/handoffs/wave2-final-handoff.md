@@ -35,6 +35,10 @@ Preços/Benchmarking não tiveram overflow horizontal nos viewports 1440, 1080, 
 390 e 320 px. Não alterei nem reiniciei o servidor do usuário em `127.0.0.1:8000` ou o
 Vite existente em `127.0.0.1:5173`; o primeiro não anuncia a rota #174 no OpenAPI.
 
+Playwright também passou os **5 cenários E2E de Configurações** na branch isolada, com
+API simulada: desktop/RouterLLM, carregamento, falha recuperável, mobile a 390/320 px e
+`prefers-reduced-motion`. O teste não chama nem salva configurações reais de providers.
+
 O E2E também descobriu e corrigiu uma incompatibilidade: o snapshot da API inclui
 `version` dentro do objeto proposal, e a revisão humana reenviava esse metadado como se
 fosse parte do schema de domínio; a API rejeitava a edição com 422. `persistDraft` agora

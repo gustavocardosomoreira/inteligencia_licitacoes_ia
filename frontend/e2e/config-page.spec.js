@@ -140,12 +140,12 @@ test('desktop settings root stays simple and RouterLLM drills into operational d
   await openConfig(page);
 
   await expect(page.getByRole('heading', { name: 'Configurações' })).toBeVisible();
-  await expect(page.getByText('Exibir raciocínio')).toBeVisible();
-  await expect(page.getByText('Abertura do chat')).toBeVisible();
-  await expect(page.getByText('OpenAI principal')).toBeVisible();
-  await expect(page.getByText('OpenRouter fallback')).toBeVisible();
-  await expect(page.getByText('Worker desativado')).toBeVisible();
-  await expect(page.getByText('Circuito aberto')).toBeVisible();
+  await expect(page.locator('.config-setting-row').filter({ hasText: 'Exibir raciocínio' })).toBeVisible();
+  await expect(page.locator('legend.config-choice-legend').filter({ hasText: 'Abertura do chat' })).toBeVisible();
+  await expect(page.getByTitle('OpenAI principal')).toBeVisible();
+  await expect(page.getByTitle('OpenRouter fallback')).toBeVisible();
+  await expect(page.getByTitle('Worker desativado')).toBeVisible();
+  await expect(page.getByText('Circuito aberto', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Testar Router' })).toHaveCount(0);
   await assertNoHorizontalOverflow(page);
   await page.screenshot({ path: 'test-results/config-root-desktop.png', fullPage: true });
@@ -169,7 +169,7 @@ test('loading state preserves the settings skeleton and then resolves providers'
 
   await expect(page.locator('.config-skeleton--mini').first()).toBeVisible();
   await page.screenshot({ path: 'test-results/config-loading.png', fullPage: true });
-  await expect(page.getByText('OpenAI principal')).toBeVisible();
+  await expect(page.getByTitle('OpenAI principal')).toBeVisible();
 });
 
 test('configuration load error keeps agent preferences usable and offers retry', async ({ page }) => {
@@ -184,27 +184,27 @@ test('configuration load error keeps agent preferences usable and offers retry',
   await page.screenshot({ path: 'test-results/config-error.png', fullPage: true });
 });
 
-test('mobile root and Router rows remain single-line controls without horizontal overflow', async ({ page }) => {
+test('mobile root and Router settings stack cleanly without horizontal overflow', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockApi(page);
   await openConfig(page);
 
   await expect(page.getByRole('heading', { name: 'Configurações' })).toBeVisible();
-  await expect(page.getByText('Exibir raciocínio')).toBeVisible();
-  await expect(page.getByText('Abertura do chat')).toBeVisible();
-  await expect(page.getByText('OpenAI principal')).toBeVisible();
+  await expect(page.locator('.config-setting-row').filter({ hasText: 'Exibir raciocínio' })).toBeVisible();
+  await expect(page.locator('legend.config-choice-legend').filter({ hasText: 'Abertura do chat' })).toBeVisible();
+  await expect(page.getByTitle('OpenAI principal')).toBeVisible();
   await assertNoHorizontalOverflow(page);
 
   const rowLayouts = await page.locator('.config-setting-row').evaluateAll((rows) => rows.map((row) => ({
     height: row.getBoundingClientRect().height,
     gridColumns: getComputedStyle(row).gridTemplateColumns,
   })));
-  expect(rowLayouts.every((row) => row.gridColumns.split(' ').length >= 2), JSON.stringify(rowLayouts)).toBe(true);
+  expect(rowLayouts.every((row) => row.gridColumns.trim().split(/\s+/).length === 1), JSON.stringify(rowLayouts)).toBe(true);
   await page.screenshot({ path: 'test-results/config-root-mobile.png', fullPage: true });
 
   await page.getByRole('button', { name: 'Abrir configurações completas do RouterLLM' }).click();
   await expect(page.getByRole('heading', { name: 'RouterLLM' })).toBeVisible();
-  await expect(page.getByText('OpenAI principal')).toBeVisible();
+  await expect(page.getByTitle('OpenAI principal')).toBeVisible();
   await assertNoHorizontalOverflow(page);
   await page.screenshot({ path: 'test-results/config-router-mobile.png', fullPage: true });
 });
@@ -215,7 +215,7 @@ test('small mobile and reduced motion keep the compact layout stable', async ({ 
   await mockApi(page);
   await openConfig(page);
 
-  await expect(page.getByText('OpenRouter fallback')).toBeVisible();
+  await expect(page.getByTitle('OpenRouter fallback')).toBeVisible();
   await assertNoHorizontalOverflow(page);
   const switchTransition = await page.getByRole('button', { name: 'Ativar exibição de raciocínio' }).evaluate(
     (element) => getComputedStyle(element).transitionDuration,
