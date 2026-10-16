@@ -769,6 +769,20 @@ def create_workspace(
         _raise_case_error(exc)
 
 
+def _authorize_entry_workspace(
+    context: ExecutionContext,
+    policy: AuthorizationPolicy,
+    workspace_id: str,
+    action: str,
+) -> None:
+    try:
+        if context.workspace_id != workspace_id:
+            raise ValueError("ExecutionContext não corresponde ao workspace solicitado")
+        policy.authorize(context, action=action, workspace_id=workspace_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
+
+
 @router.get(
     "/{workspace_id}/initial-discovery",
     summary="Consultar a descoberta inicial do Workspace",
@@ -779,7 +793,10 @@ def get_initial_discovery(
     db: Session = Depends(get_db),
     discovery: InitialDiscoveryService = Depends(get_initial_discovery_service),
     discovery_waker: InitialDiscoveryWaker = Depends(get_initial_discovery_waker),
+    context: ExecutionContext = Depends(get_execution_context),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
+    _authorize_entry_workspace(context, policy, workspace_id, "workspace.read")
     try:
         snapshot = discovery.snapshot(db, workspace_id)
     except ValueError as exc:
@@ -799,7 +816,10 @@ def retry_initial_discovery(
     db: Session = Depends(get_db),
     discovery: InitialDiscoveryService = Depends(get_initial_discovery_service),
     discovery_waker: InitialDiscoveryWaker = Depends(get_initial_discovery_waker),
+    context: ExecutionContext = Depends(get_execution_context),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
+    _authorize_entry_workspace(context, policy, workspace_id, "workspace.candidates.discover")
     try:
         receipt = discovery.retry(db, workspace_id)
         snapshot = discovery.snapshot(db, workspace_id)
@@ -819,7 +839,10 @@ def get_entry_reference(
     workspace_id: str,
     db: Session = Depends(get_db),
     service: EntryReferenceService = Depends(get_entry_reference_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
+    _authorize_entry_workspace(context, policy, workspace_id, "workspace.referential.read")
     try:
         return service.projection(db, workspace_id)
     except LookupError as exc:
@@ -844,7 +867,10 @@ def get_entry_source(
     source_id: str,
     db: Session = Depends(get_db),
     service: EntryReferenceService = Depends(get_entry_reference_service),
+    context: ExecutionContext = Depends(get_execution_context),
+    policy: AuthorizationPolicy = Depends(get_authorization_policy),
 ):
+    _authorize_entry_workspace(context, policy, workspace_id, "workspace.referential.read")
     try:
         path, manifest = service.source_file(db, workspace_id, source_id)
     except LookupError as exc:

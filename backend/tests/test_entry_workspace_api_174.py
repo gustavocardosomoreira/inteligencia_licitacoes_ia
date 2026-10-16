@@ -1,12 +1,16 @@
 import json
 from hashlib import sha256
 
+import pytest
+
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api import workspace_endpoints
+from app.api.execution_dependencies import get_authorization_policy
+from app.workspace_core import AuthorizationDenied
 from app.api.workspace_endpoints import get_initial_discovery_waker
 from app.db.models import Base
 from app.db.session import get_db
@@ -16,6 +20,40 @@ from app.db.workspace_models import (
     Workspace,
 )
 from main import app
+
+
+@pytest.mark.parametrize("method, suffix, action", [
+    ("GET", "initial-discovery", "workspace.read"),
+    ("POST", "initial-discovery/retry", "workspace.candidates.discover"),
+    ("GET", "entry-reference", "workspace.referential.read"),
+    ("GET", "entry-sources/source-1", "workspace.referential.read"),
+])
+def test_entry_workspace_routes_enforce_server_context_policy_before_io(method, suffix, action):
+    seen = []
+
+    class Deny:
+        def authorize(self, context, **scope):
+            seen.append((context, scope))
+            raise AuthorizationDenied("Denied by review test")
+
+    def database():
+        # The deny path must not perform DB queries or wake discovery.
+        yield object()
+
+    app.dependency_overrides[get_authorization_policy] = Deny
+    app.dependency_overrides[get_db] = database
+    try:
+        response = TestClient(app).request(method, f"/api/workspace/scoped-workspace/{suffix}")
+        assert response.status_code == 403
+        context, scope = seen[0]
+        assert context.workspace_id == "scoped-workspace"
+        assert context.origin.value == "http"
+        assert context.principal.authenticated is False
+        assert scope["workspace_id"] == "scoped-workspace"
+        assert scope["action"] == action
+    finally:
+        app.dependency_overrides.pop(get_authorization_policy, None)
+        app.dependency_overrides.pop(get_db, None)
 
 
 class _RecordingDiscoveryWaker:
