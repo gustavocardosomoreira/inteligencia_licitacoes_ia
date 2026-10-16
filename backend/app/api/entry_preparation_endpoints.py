@@ -404,6 +404,7 @@ def edit_entry_preparation_proposal(
                     },
                 )
         preparation.proposal = proposal
+        preparation.proposal_confirmable = True
         preparation.version += 1
         preparation.updated_at = datetime.now(timezone.utc)
         return preparation.public_snapshot()
@@ -463,6 +464,8 @@ async def run_entry_preparation_turn(
             )
         preparation.state = "running"
         preparation.updated_at = datetime.now(timezone.utc)
+        if preparation.proposal is not None and str(request.mensagem or "").strip():
+            preparation.proposal_confirmable = False
         preserved_exception_confirmations = exception_confirmation_keys(preparation.proposal)
 
     async def event_stream():
@@ -528,6 +531,7 @@ async def run_entry_preparation_turn(
                         "O turno terminou sem uma proposta JSON válida."
                     )
                 preparation.proposal = latest_valid
+                preparation.proposal_confirmable = True
                 preparation.version += 1
                 preparation.state = "ready"
                 proposal = preparation.public_proposal()
@@ -643,6 +647,12 @@ def confirm_entry_preparation(
         with preparation.mutation_lock:
             preparation = _get_preparation(preparation_id, preparation_token, store)
             _require_editable(preparation, expected_version=request.expected_version)
+            if preparation.proposal is not None and not preparation.proposal_confirmable:
+                raise EntryConfirmationError(
+                    "stale_proposal",
+                    "Conclua uma nova interpretação ou edite a proposta antes de confirmar.",
+                    retryable=True,
+                )
             preparation.state = "confirming"
             preparation.updated_at = datetime.now(timezone.utc)
             confirmation_claimed = True
@@ -662,7 +672,12 @@ def confirm_entry_preparation(
                     preparation.updated_at = datetime.now(timezone.utc)
         http_status = (
             status.HTTP_409_CONFLICT
-            if exc.code in {"stale_version", "preparation_busy", "idempotency_conflict"}
+            if exc.code in {
+                "stale_version",
+                "stale_proposal",
+                "preparation_busy",
+                "idempotency_conflict",
+            }
             else status.HTTP_422_UNPROCESSABLE_CONTENT
         )
         raise HTTPException(

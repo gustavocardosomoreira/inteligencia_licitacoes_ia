@@ -97,6 +97,7 @@ class EntryPreparation:
     state: str = "ready"
     sources: list[PreparationSource] = field(default_factory=list)
     proposal: dict[str, Any] | None = None
+    proposal_confirmable: bool = True
     sdk_conversation_id: str | None = None
     active_task: Any | None = field(default=None, repr=False)
     mutation_lock: Any = field(default_factory=RLock, repr=False, compare=False)
@@ -113,6 +114,7 @@ class EntryPreparation:
             "state": self.state,
             "sources": [source.public_snapshot() for source in self.sources],
             "proposal": self.public_proposal(),
+            "proposal_confirmable": self.proposal is not None and self.proposal_confirmable,
         }
 
     def public_proposal(self) -> dict[str, Any] | None:
@@ -222,6 +224,7 @@ class EntryPreparationStore:
             changed = True
         if changed:
             preparation.proposal = None
+            preparation.proposal_confirmable = False
             preparation.version += 1
             preparation.updated_at = datetime.now(timezone.utc)
         return changed
@@ -259,6 +262,7 @@ class EntryPreparationStore:
             pass
         if affected:
             preparation.proposal = None
+            preparation.proposal_confirmable = False
         preparation.version += 1
         preparation.updated_at = datetime.now(timezone.utc)
         return source
@@ -300,6 +304,7 @@ class EntryPreparationStore:
 
         if became_ready:
             preparation.proposal = None
+            preparation.proposal_confirmable = False
         preparation.version += 1
         preparation.updated_at = datetime.now(timezone.utc)
         return source
@@ -438,6 +443,7 @@ class EntryPreparationStore:
                 )
             preparation.sources.append(source)
             preparation.proposal = None
+            preparation.proposal_confirmable = False
             preparation.version += 1
             preparation.updated_at = datetime.now(timezone.utc)
             return source
@@ -458,6 +464,7 @@ class EntryPreparationStore:
         source_count = len(preparation.sources)
         version = preparation.version
         proposal = preparation.proposal
+        proposal_confirmable = preparation.proposal_confirmable
         updated_at = preparation.updated_at
         try:
             return [
@@ -478,6 +485,7 @@ class EntryPreparationStore:
             del preparation.sources[source_count:]
             preparation.version = version
             preparation.proposal = proposal
+            preparation.proposal_confirmable = proposal_confirmable
             preparation.updated_at = updated_at
             raise
 

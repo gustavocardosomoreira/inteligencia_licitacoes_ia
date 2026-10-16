@@ -253,6 +253,12 @@ class EntryConfirmationService:
                 "proposal_required",
                 "Confirme somente depois de existir uma proposta JSON válida.",
             )
+        if not preparation.proposal_confirmable:
+            raise EntryConfirmationError(
+                "stale_proposal",
+                "A última proposta não corresponde à correção mais recente; conclua uma nova interpretação antes de confirmar.",
+                retryable=True,
+            )
         failed_sources = [source for source in preparation.sources if source.state == "failed"]
         if failed_sources:
             raise EntryConfirmationError(

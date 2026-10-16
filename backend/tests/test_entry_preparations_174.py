@@ -300,6 +300,20 @@ class _NoPublicationAgent:
         return "n" * 32
 
 
+class _NoResumePublicationAgent:
+    async def run_resume(self, preparation, publish_proposal, *, message=""):
+        return preparation.sdk_conversation_id
+
+
+class _ResumePublishingAgent:
+    def __init__(self, proposal):
+        self.proposal = proposal
+
+    async def run_resume(self, preparation, publish_proposal, *, message=""):
+        assert publish_proposal(self.proposal)["status"] == "ok"
+        return preparation.sdk_conversation_id
+
+
 class _MissingPublicationThenResumeAgent:
     def __init__(self, resumed_proposal):
         self.resumed_proposal = resumed_proposal
@@ -1399,6 +1413,130 @@ def test_resume_failure_is_recoverable_keeps_current_proposal_and_does_not_fallb
     assert snapshot["proposal"]["objeto"] == first_proposal["objeto"]
     assert len(_FailingResumeAgyAgent.configs) == 2
     assert _FailingResumeAgyAgent.configs[1].session_continuation_mode is agy_types.SessionContinuationMode.RESUME
+
+
+@pytest.mark.parametrize("repair", ["publication", "human_edit"])
+def test_failed_correction_keeps_proposal_visible_but_blocks_confirmation_until_repaired(client, repair):
+    created = _create(client)
+    initial = _price_proposal()
+    revised = {
+        **initial,
+        "objeto": "Aquisição revisada de água mineral em galões de 20 litros.",
+    }
+    confirmation_calls = []
+
+    class _AcceptingConfirmationService:
+        def replay(self, *args, **kwargs):
+            return None
+
+        def confirm(self, db, preparation, **kwargs):
+            confirmation_calls.append(preparation.public_snapshot())
+            return SimpleNamespace(
+                workspace_id="workspace-after-repair",
+                referential_revision="rev-1",
+                modo_operacao=preparation.mode,
+                discovery_status="pending",
+            )
+
+    def override_db():
+        yield object()
+
+    service = _AcceptingConfirmationService()
+    waker = _RecordingDiscoveryWaker()
+    try:
+        app.dependency_overrides[get_entry_preparation_agent] = lambda: _PublishingAgent(initial)
+        first = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"]},
+        )
+        first_proposal = next(
+            payload for event, payload in _sse_events(first) if event == "proposal"
+        )
+
+        app.dependency_overrides[get_entry_preparation_agent] = lambda: _NoResumePublicationAgent()
+        failed = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers={"X-Preparation-Token": created["token"]},
+            json={
+                "expected_version": first_proposal["version"],
+                "mensagem": "Corrija materialmente o objeto antes de confirmar.",
+            },
+        )
+        assert _sse_events(failed)[-1][1]["status"] == "failed"
+
+        snapshot = client.get(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+        ).json()
+        assert snapshot["proposal"]["objeto"] == initial["objeto"]
+        assert snapshot["proposal_confirmable"] is False
+
+        app.dependency_overrides[get_db] = override_db
+        app.dependency_overrides[get_entry_confirmation_service] = lambda: service
+        app.dependency_overrides[get_initial_discovery_waker] = lambda: waker
+        rejected = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers={
+                "X-Preparation-Token": created["token"],
+                "Idempotency-Key": "stale-correction-174-00001",
+            },
+            json={
+                "expected_version": first_proposal["version"],
+                "escopo_pesquisa": "ampla",
+            },
+        )
+        assert rejected.status_code == 409
+        assert rejected.json()["detail"]["code"] == "stale_proposal"
+        assert confirmation_calls == []
+
+        app.dependency_overrides[get_entry_preparation_agent] = lambda: _ResumePublishingAgent(revised)
+        if repair == "human_edit":
+            repaired = client.put(
+                f"/api/entry-preparations/{created['preparation_id']}/proposal",
+                headers={"X-Preparation-Token": created["token"]},
+                json={"expected_version": first_proposal["version"], "proposal": revised,
+                      "termos_busca_revisados": True},
+            )
+            assert repaired.status_code == 200
+            repaired_proposal = repaired.json()
+        else:
+            repaired = client.post(
+                f"/api/entry-preparations/{created['preparation_id']}/turns",
+                headers={"X-Preparation-Token": created["token"]},
+                json={
+                    "expected_version": first_proposal["version"],
+                    "mensagem": "Aplique a correção novamente.",
+                },
+            )
+            repaired_proposal = next(
+                payload for event, payload in _sse_events(repaired) if event == "proposal"
+            )
+        repaired_snapshot = client.get(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+        ).json()
+        assert repaired_snapshot["proposal_confirmable"] is True
+        assert repaired_snapshot["proposal"]["objeto"] == revised["objeto"]
+
+        confirmed = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/confirm",
+            headers={
+                "X-Preparation-Token": created["token"],
+                "Idempotency-Key": "stale-correction-174-00002",
+            },
+            json={
+                "expected_version": repaired_proposal["version"],
+                "escopo_pesquisa": "ampla",
+            },
+        )
+        assert confirmed.status_code == 201
+        assert len(confirmation_calls) == 1
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+        app.dependency_overrides.pop(get_initial_discovery_waker, None)
+        app.dependency_overrides.pop(get_entry_confirmation_service, None)
+        app.dependency_overrides.pop(get_db, None)
 
 
 def test_confirm_price_preparation_creates_one_workspace_and_rev1(tmp_path):
