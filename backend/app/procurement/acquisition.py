@@ -151,6 +151,10 @@ class ProcurementAcquisition:
         self._inflight: dict[tuple[str, ...], threading.Event] = {}
         self._admission = _AcquisitionAdmission()
 
+    def background_operation(self):
+        """Admit one background I/O using the shared foreground priority gate."""
+        return self._admission.background()
+
     def hydrate(
         self,
         db: Session,
@@ -173,7 +177,7 @@ class ProcurementAcquisition:
                     )
         else:
             for ref in refs:
-                with self._admission.background():
+                with self.background_operation():
                     results[ref.key] = self._hydrate_one(
                         store,
                         numero_controle_pncp,

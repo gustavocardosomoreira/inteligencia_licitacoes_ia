@@ -1,4 +1,5 @@
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -15,11 +16,173 @@ from app.db.workspace_models import (
 from app.entry_preparation.initial_discovery import (
     InitialDiscoveryService,
     ProcurementInitialDiscoveryGateway,
+    notify_existing_hydration,
 )
 from app.procurement.discovery import ProcurementDiscovery
+from app.procurement import ProcurementAcquisition, ResourceKind
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.workspace_core.service import WorkspaceCoreService
+
+
+@pytest.mark.parametrize("source", ["editais", "atas"])
+@pytest.mark.parametrize("pages_before_foreground", [0, 1])
+def test_initial_discovery_pages_wait_for_shared_foreground_admission(
+    monkeypatch, tmp_path, source, pages_before_foreground,
+):
+    from app.procurement import acquisition as acquisition_module
+
+    foreground_started = threading.Event()
+    release_foreground = threading.Event()
+    background_waiting = threading.Event()
+    page_started = threading.Event()
+    errors = []
+
+    class ObservedCondition(threading.Condition):
+        def wait(self, timeout=None):
+            background_waiting.set()
+            return super().wait(timeout)
+
+    class Transport:
+        def fetch(self, identity, ref):
+            foreground_started.set()
+            assert release_foreground.wait(5)
+            return {"objetoCompra": "Foreground"}
+
+    acquisition = ProcurementAcquisition(Transport())
+    acquisition._admission._condition = ObservedCondition()
+    monkeypatch.setattr(acquisition_module, "_default_acquisition", acquisition)
+
+    class Client:
+        def buscar_contratacoes_por_texto(self, **kwargs):
+            page_started.set()
+            return {"items": []}
+
+        def search_atas_rp(self, **kwargs):
+            page_started.set()
+            return {"items": [], "raw_count": 0}
+
+    gateway = ProcurementInitialDiscoveryGateway(
+        ProcurementDiscovery(IngestionService(pncp_client=Client())))
+    engine = create_engine(f"sqlite:///{(tmp_path / 'admission.db').as_posix()}")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+
+    def fetch_page(page):
+        return gateway.fetch_page(source=source, term="água", page=page,
+                                  page_size=50, only_current=True)
+
+    def foreground():
+        try:
+            with sessions() as db:
+                acquisition.hydrate(db, "12345678000199-1-000001/2026", [ResourceKind.METADATA])
+        except Exception as exc:
+            errors.append(exc)
+
+    def background():
+        try:
+            fetch_page(pages_before_foreground + 1)
+        except Exception as exc:
+            errors.append(exc)
+
+    if pages_before_foreground:
+        fetch_page(1)
+        assert page_started.is_set()
+        page_started.clear()
+    fg = threading.Thread(target=foreground)
+    bg = threading.Thread(target=background)
+    try:
+        fg.start()
+        assert foreground_started.wait(5)
+        bg.start()
+        assert background_waiting.wait(2), "discovery bypassed shared admission"
+        assert not page_started.is_set()
+    finally:
+        release_foreground.set()
+        fg.join(5)
+        if bg.ident is not None:
+            bg.join(5)
+        engine.dispose()
+    assert not fg.is_alive() and not bg.is_alive()
+    assert errors == []
+    assert page_started.is_set()
+
+
+def test_discovery_candidate_wake_preserves_opened_workspace_priority(monkeypatch):
+    from app.services.scheduler import scheduler
+
+    active = {"workspace_id": "opened-a"}
+    wakes = []
+
+    def wake(*, reason, active_workspace_id=None):
+        wakes.append(reason)
+        if active_workspace_id is not None:
+            active["workspace_id"] = active_workspace_id
+
+    monkeypatch.setattr(scheduler, "wake", wake)
+    notify_existing_hydration("background-b")
+    assert active["workspace_id"] == "opened-a"
+    assert wakes == ["candidate_committed"]
+
+
+@pytest.mark.parametrize("source", ["editais", "atas"])
+def test_initial_discovery_cutoff_uses_raw_positions_after_190_hits(source):
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    core = WorkspaceCoreService(decision_service=CandidateDecisionService())
+    with sessions() as db:
+        workspace = core.create_workspace(
+            db, descricao_necessidade="Água", criterios={"objeto": "Água"},
+            tipo_busca=source, commit=False,
+        )
+        receipt = EntryConfirmationReceipt(
+            preparation_id="p" * 32, idempotency_key_hash="a" * 64,
+            token_hash="b" * 64, command_hash="c" * 64, snapshot_hash="d" * 64,
+            workspace_id=workspace.id, referential_revision="rev-1",
+            source_manifest_json="[]", discovery_status="pending",
+            discovery_source=source, discovery_page=2,
+            discovery_consumed_editais=190 if source == "editais" else 0,
+            discovery_consumed_atas=190 if source == "atas" else 0,
+            discovery_plan_json=json.dumps({"termos_busca": ["água"],
+                "tipo_busca": source, "max_hits_por_fonte": 200}),
+        )
+        db.add(receipt)
+        db.commit()
+        workspace_id = workspace.id
+
+    positions = [5, *range(41, 51)]
+
+    def hit(position, *, ata=False):
+        identity = f"12345678000199-1-{position:06d}/2026"
+        return {"numero_controle_pncp": identity + ("-000007" if ata else ""),
+                "title": "Água", "description": "Água mineral", "modalidade_id": 1}
+
+    class Client:
+        def buscar_contratacoes_por_texto(self, **kwargs):
+            assert kwargs["pagina"] == 2
+            return {"items": [hit(p) if p in positions else {"modalidade_id": "invalid"}
+                              for p in range(1, 51)]}
+
+        def search_atas_rp(self, **kwargs):
+            assert kwargs["pagina"] == 2
+            return {"items": [hit(p, ata=True) for p in positions],
+                    "item_positions": positions, "raw_count": 50}
+
+    service = InitialDiscoveryService(core, ProcurementInitialDiscoveryGateway(
+        ProcurementDiscovery(IngestionService(pncp_client=Client()))))
+    try:
+        with sessions() as db:
+            service.drain_workspace(db, workspace_id)
+            assert service.snapshot(db, workspace_id)["status"] == "complete"
+            assert service.snapshot(db, workspace_id)["consumed"][source] == 200
+            candidates = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).all()
+            assert [c.numero_controle_pncp for c in candidates] == ["12345678000199-1-000005/2026"]
+            occurrence = candidates[0].discovery_occurrences[0]
+            assert occurrence.source_rank == 55
+            assert occurrence.query_text == "água"
+    finally:
+        engine.dispose()
 
 
 def _candidate(identity: str, *, kind: str) -> dict:
@@ -516,6 +679,99 @@ def test_procurement_initial_discovery_fetches_one_raw_page_and_preserves_raw_co
     assert len(client.calls) == 1
     assert client.calls[0]["pagina"] == 3
     assert client.calls[0]["tamanho_pagina"] == 50
+
+
+@pytest.mark.parametrize("only_current", [True, False])
+def test_initial_discovery_persists_ata_occurrence_on_canonical_parent_candidate(only_current):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    core = WorkspaceCoreService(decision_service=CandidateDecisionService())
+
+    with sessions() as db:
+        workspace = core.create_workspace(
+            db,
+            descricao_necessidade="Água mineral",
+            criterios={"objeto": "Água mineral"},
+            tipo_busca="atas",
+            commit=False,
+        )
+        db.add(
+            EntryConfirmationReceipt(
+                preparation_id="o" * 32,
+                idempotency_key_hash="1" * 64,
+                token_hash="2" * 64,
+                command_hash="3" * 64,
+                snapshot_hash="4" * 64,
+                workspace_id=workspace.id,
+                referential_revision="rev-1",
+                source_manifest_json="[]",
+                discovery_plan_json=json.dumps(
+                    {
+                        "schema_version": 1,
+                        "termos_busca": ["água mineral"],
+                        "tipo_busca": "atas",
+                        "somente_vigentes": only_current,
+                        "max_hits_por_fonte": 200,
+                    }
+                ),
+                discovery_status="pending",
+            )
+        )
+        db.commit()
+        workspace_id = workspace.id
+
+    ata_id = "12345678000199-1-000112/2026-000007"
+
+    class _AtaPncpClient:
+        def search_atas_rp(self, **kwargs):
+            assert kwargs["somente_vigentes"] is only_current
+            if kwargs["pagina"] > 1:
+                return {"items": [], "raw_count": 0, "total": 1}
+            return {
+                "items": [
+                    {
+                        "numero_controle_pncp": ata_id,
+                        "title": "Ata 7",
+                        "description": "Água mineral 20 litros",
+                        "orgao_nome": "Órgão Ata",
+                        "uf": "RJ",
+                        "cancelado": False,
+                        "data_fim_vigencia": "2099-12-31",
+                    }
+                ],
+                "raw_count": 1,
+                "total": 1,
+            }
+
+    service = InitialDiscoveryService(
+        core,
+        ProcurementInitialDiscoveryGateway(
+            ProcurementDiscovery(IngestionService(pncp_client=_AtaPncpClient()))
+        ),
+    )
+    with sessions() as db:
+        service.drain_workspace(db, workspace_id)
+
+    with sessions() as db:
+        candidate = db.query(WorkspaceCandidate).filter_by(workspace_id=workspace_id).one()
+        assert candidate.numero_controle_pncp == "12345678000199-1-000112/2026"
+        assert len(candidate.discovery_occurrences) == 1
+        occurrence = candidate.discovery_occurrences[0]
+        assert occurrence.source_type == "ata"
+        assert occurrence.source_entity_id == ata_id
+        assert occurrence.query_text == "água mineral"
+        assert occurrence.source_rank == 1
+        assert json.loads(occurrence.payload_json)["ata_pncp_id"] == ata_id
+        assert json.loads(occurrence.criteria_json) == {
+            "document_type": "ata", "status": "vigentes" if only_current else "todos",
+        }
+
+    engine.dispose()
 
 
 def test_procurement_initial_discovery_propagates_pncp_transport_error_envelope():

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -185,6 +186,15 @@ def _normalized_review_text(value: object) -> str:
     return " ".join(str(value or "").split()).casefold()
 
 
+@contextmanager
+def _editable_preparation(preparation_id, token, store, *, expected_version=None):
+    preparation = _get_preparation(preparation_id, token, store)
+    with preparation.mutation_lock:
+        preparation = _get_preparation(preparation_id, token, store)
+        _require_editable(preparation, expected_version=expected_version)
+        yield preparation
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_entry_preparation(
     request: CreateEntryPreparationRequest,
@@ -214,14 +224,16 @@ def update_entry_preparation(
     preparation_token: str = Header(alias="X-Preparation-Token"),
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
 ):
-    preparation = _get_preparation(preparation_id, preparation_token, store)
-    _require_editable(preparation, expected_version=request.expected_version)
-    store.update(
-        preparation,
-        mode=request.modo_operacao,
-        text=request.texto,
-    )
-    return preparation.public_snapshot()
+    with _editable_preparation(
+        preparation_id, preparation_token, store,
+        expected_version=request.expected_version,
+    ) as preparation:
+        store.update(
+            preparation,
+            mode=request.modo_operacao,
+            text=request.texto,
+        )
+        return preparation.public_snapshot()
 
 
 @router.post("/{preparation_id}/files", status_code=status.HTTP_201_CREATED)
@@ -231,13 +243,20 @@ def upload_entry_preparation_files(
     preparation_token: str = Header(alias="X-Preparation-Token"),
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
 ):
-    preparation = _get_preparation(preparation_id, preparation_token, store)
-    _require_editable(preparation)
     try:
-        sources = store.add_files(
-            preparation,
-            files=[(upload.filename, upload.file) for upload in files],
-        )
+        with _editable_preparation(preparation_id, preparation_token, store) as preparation:
+            # Limits, processing and rollback all belong to this mutation. A turn
+            # or confirmation may claim the preparation only after it completes.
+            sources = store.add_files(
+                preparation,
+                files=[(upload.filename, upload.file) for upload in files],
+            )
+            return {
+                "schema_version": 1,
+                "preparation_id": preparation.preparation_id,
+                "version": preparation.version,
+                "sources": [source.public_snapshot() for source in sources],
+            }
     except PreparationUploadLimitError as exc:
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
@@ -260,13 +279,6 @@ def upload_entry_preparation_files(
         for upload in files:
             upload.file.close()
 
-    return {
-        "schema_version": 1,
-        "preparation_id": preparation.preparation_id,
-        "version": preparation.version,
-        "sources": [source.public_snapshot() for source in sources],
-    }
-
 
 @router.delete("/{preparation_id}/files/{source_id}")
 def delete_entry_preparation_source(
@@ -275,10 +287,10 @@ def delete_entry_preparation_source(
     preparation_token: str = Header(alias="X-Preparation-Token"),
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
 ):
-    preparation = _get_preparation(preparation_id, preparation_token, store)
-    _require_editable(preparation)
     try:
-        store.remove_source(preparation, source_id)
+        with _editable_preparation(preparation_id, preparation_token, store) as preparation:
+            store.remove_source(preparation, source_id)
+            return preparation.public_snapshot()
     except PreparationSourceNotFound as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -288,7 +300,6 @@ def delete_entry_preparation_source(
                 "retryable": False,
             },
         ) from exc
-    return preparation.public_snapshot()
 
 
 @router.post("/{preparation_id}/files/{source_id}/retry")
@@ -298,10 +309,15 @@ def retry_entry_preparation_source(
     preparation_token: str = Header(alias="X-Preparation-Token"),
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
 ):
-    preparation = _get_preparation(preparation_id, preparation_token, store)
-    _require_editable(preparation)
     try:
-        source = store.retry_source(preparation, source_id)
+        with _editable_preparation(preparation_id, preparation_token, store) as preparation:
+            source = store.retry_source(preparation, source_id)
+            return {
+                "schema_version": 1,
+                "preparation_id": preparation.preparation_id,
+                "version": preparation.version,
+                "source": source.public_snapshot(),
+            }
     except PreparationSourceNotFound as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -320,12 +336,6 @@ def retry_entry_preparation_source(
                 "retryable": False,
             },
         ) from exc
-    return {
-        "schema_version": 1,
-        "preparation_id": preparation.preparation_id,
-        "version": preparation.version,
-        "source": source.public_snapshot(),
-    }
 
 
 @router.put("/{preparation_id}/proposal")

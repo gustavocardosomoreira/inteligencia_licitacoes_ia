@@ -2,7 +2,7 @@ import asyncio
 from io import BytesIO
 from hashlib import sha256
 import json
-from threading import Barrier, Thread
+from threading import Barrier, Event, Lock, RLock, Thread
 from types import SimpleNamespace
 import zipfile
 
@@ -61,6 +61,164 @@ def _create(client, mode="pesquisa_precos", text="Aquisição de água mineral."
     )
     assert response.status_code == 201
     return response.json()
+
+
+class _ContendedMutationLock:
+    """Make competing request arrival observable without sleeps."""
+
+    def __init__(self, contenders):
+        self.lock = RLock()
+        self._counter_lock = Lock()
+        self._remaining = contenders
+        self.contenders = Event()
+
+    def __enter__(self):
+        with self._counter_lock:
+            self._remaining -= 1
+            if self._remaining == 0:
+                self.contenders.set()
+        return self.lock.__enter__()
+
+    def __exit__(self, *args):
+        return self.lock.__exit__(*args)
+
+
+def test_concurrent_patches_with_same_version_have_one_stale_conflict(client):
+    created = _create(client)
+    store = app.dependency_overrides[get_entry_preparation_store]()
+    preparation = store.get(created["preparation_id"], created["token"])
+    observed = _ContendedMutationLock(2)
+    preparation.mutation_lock = observed
+    responses = []
+
+    def patch(text):
+        responses.append(client.patch(
+            f"/api/entry-preparations/{created['preparation_id']}",
+            headers={"X-Preparation-Token": created["token"]},
+            json={"expected_version": created["version"], "texto": text},
+        ))
+
+    threads = [Thread(target=patch, args=(text,)) for text in ("Água revisada A", "Água revisada B")]
+    try:
+        with observed.lock:
+            for thread in threads:
+                thread.start()
+            assert observed.contenders.wait(5), "PATCH bypassed preparation serialization"
+            assert responses == []
+    finally:
+        for thread in threads:
+            thread.join(5)
+    assert all(not thread.is_alive() for thread in threads)
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    conflict = next(response for response in responses if response.status_code == 409)
+    assert conflict.json()["detail"]["code"] == "stale_version"
+    snapshot = client.get(f"/api/entry-preparations/{created['preparation_id']}",
+                          headers={"X-Preparation-Token": created["token"]}).json()
+    assert snapshot["version"] == created["version"] + 1
+    assert snapshot["texto"] in ("Água revisada A", "Água revisada B")
+
+
+@pytest.mark.parametrize("limit, error_code", [("files", "too_many_files"), ("bytes", "session_too_large")])
+def test_concurrent_uploads_at_remaining_capacity_are_serialized(tmp_path, limit, error_code):
+    pdf = _pdf_bytes("Fonte de água mineral para a pesquisa de preços. " * 6)
+    store = EntryPreparationStore(
+        root_dir=tmp_path / "uploads",
+        max_session_files=2 if limit == "files" else 20,
+        max_session_bytes=2 * len(pdf) if limit == "bytes" else 100 * 1024 * 1024,
+    )
+    app.dependency_overrides[get_entry_preparation_store] = lambda: store
+    local_client = TestClient(app)
+    threads = []
+    try:
+        created = _create(local_client)
+        url = f"/api/entry-preparations/{created['preparation_id']}"
+        headers = {"X-Preparation-Token": created["token"]}
+        first = local_client.post(url + "/files", headers=headers,
+                                  files={"files": ("first.pdf", pdf, "application/pdf")})
+        assert first.status_code == 201
+        preparation = store.get(created["preparation_id"], created["token"])
+        observed = _ContendedMutationLock(2)
+        preparation.mutation_lock = observed
+        responses = []
+
+        def upload():
+            responses.append(local_client.post(url + "/files", headers=headers,
+                files={"files": ("next.pdf", pdf, "application/pdf")}))
+
+        threads = [Thread(target=upload), Thread(target=upload)]
+        try:
+            with observed.lock:
+                for thread in threads:
+                    thread.start()
+                assert observed.contenders.wait(5), "upload bypassed preparation serialization"
+                assert responses == []
+        finally:
+            for thread in threads:
+                thread.join(5)
+        assert all(not thread.is_alive() for thread in threads)
+        assert sorted(response.status_code for response in responses) == [201, 413]
+        rejected = next(response for response in responses if response.status_code == 413)
+        assert rejected.json()["detail"]["code"] == error_code
+        snapshot = local_client.get(url, headers=headers).json()
+        assert len(snapshot["sources"]) == 2
+        assert sum(source["size_bytes"] for source in snapshot["sources"]) == 2 * len(pdf)
+        assert snapshot["version"] == first.json()["version"] + 1
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_store, None)
+        local_client.close()
+        store.close()
+
+
+@pytest.mark.parametrize("claimed_state", ["running", "confirming"])
+@pytest.mark.parametrize("operation", ["patch", "upload", "delete", "retry"])
+def test_claimed_preparation_rejects_waiting_mutations(client, monkeypatch, claimed_state, operation):
+    # A deterministic document adapter supplies a failed source eligible for retry.
+    monkeypatch.setattr("app.entry_preparation.extrair_de_arquivo", lambda path: {"texto": ""})
+    created = _create(client)
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    pdf = _pdf_bytes("Fonte")
+    uploaded = client.post(url + "/files", headers=headers,
+                           files={"files": ("source.pdf", pdf, "application/pdf")})
+    assert uploaded.status_code == 201
+    source = uploaded.json()["sources"][0]
+    assert source["state"] == "failed"
+    before = client.get(url, headers=headers).json()
+    store = app.dependency_overrides[get_entry_preparation_store]()
+    preparation = store.get(created["preparation_id"], created["token"])
+    observed = _ContendedMutationLock(1)
+    preparation.mutation_lock = observed
+    responses = []
+
+    def mutate():
+        if operation == "patch":
+            response = client.patch(url, headers=headers, json={
+                "expected_version": before["version"], "texto": "Alterado",
+                "modo_operacao": "benchmarking"})
+        elif operation == "upload":
+            response = client.post(url + "/files", headers=headers,
+                                   files={"files": ("new.pdf", pdf, "application/pdf")})
+        elif operation == "delete":
+            response = client.delete(url + f"/files/{source['source_id']}", headers=headers)
+        else:
+            response = client.post(url + f"/files/{source['source_id']}/retry", headers=headers)
+        responses.append(response)
+
+    thread = Thread(target=mutate)
+    try:
+        with observed.lock:
+            thread.start()
+            assert observed.contenders.wait(5), f"{operation} bypassed preparation serialization"
+            # The same lock is held when the turn/confirm endpoint claims this state.
+            preparation.state = claimed_state
+            assert responses == []
+    finally:
+        thread.join(5)
+    assert not thread.is_alive()
+    assert len(responses) == 1 and responses[0].status_code == 409
+    assert responses[0].json()["detail"]["code"] == "preparation_busy"
+    after = client.get(url, headers=headers).json()
+    assert after == {**before, "state": claimed_state}
 
 
 def _pdf_bytes(*lines):

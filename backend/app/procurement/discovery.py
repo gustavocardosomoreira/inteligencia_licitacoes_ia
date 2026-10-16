@@ -151,9 +151,21 @@ class ProcurementDiscovery:
         if isinstance(result, dict):
             records = result.get("items", [])
             raw_count = int(result.get("raw_count", len(records)))
+            positions = result.get("item_positions")
+            if not isinstance(positions, list) or len(positions) != len(records):
+                positions = list(range(1, len(records) + 1))
         else:
             records, raw_count = result
-        return [self._edital_payload(record) for record in records], raw_count
+            positions = list(range(1, len(records) + 1))
+        return [
+            self._payload_with_occurrence(
+                self._edital_payload(record),
+                term=term,
+                source_rank=(page - 1) * page_size + int(raw_position),
+                status=status,
+            )
+            for record, raw_position in zip(records, positions)
+        ], raw_count
 
     def search_atas(
         self,
@@ -196,9 +208,21 @@ class ProcurementDiscovery:
             records = result.get("items", [])
             raw_count = int(result.get("raw_count", len(records)))
             filtered_count = int(result.get("filtered_count", len(records)))
+            positions = result.get("item_positions")
+            if not isinstance(positions, list) or len(positions) != len(records):
+                positions = list(range(1, len(records) + 1))
         else:
             records, raw_count, filtered_count = result
-        return [self._ata_payload(record) for record in records], raw_count, filtered_count
+            positions = list(range(1, len(records) + 1))
+        return [
+            self._payload_with_occurrence(
+                self._ata_payload(record),
+                term=term,
+                source_rank=(page - 1) * page_size + int(raw_position),
+                status="vigentes" if only_current else "todos",
+            )
+            for record, raw_position in zip(records, positions)
+        ], raw_count, filtered_count
 
     @staticmethod
     def _record_occurrence(
@@ -263,6 +287,25 @@ class ProcurementDiscovery:
             existing.update(payload)
             existing.pop("_source_payload", None)
             existing["discovery_occurrences"] = occurrences
+
+    def _payload_with_occurrence(
+        self,
+        payload: dict[str, Any],
+        *,
+        term: str,
+        source_rank: int,
+        status: str,
+    ) -> dict[str, Any]:
+        by_identity: dict[str, dict[str, Any]] = {}
+        self._record_occurrence(
+            by_identity,
+            payload,
+            term=term,
+            source_rank=source_rank,
+        )
+        candidate = by_identity[payload["numero_controle_pncp"]]
+        candidate["discovery_occurrences"][0]["criteria"]["status"] = status
+        return candidate
 
     def _search_page(
         self,

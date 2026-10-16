@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.db.workspace_models import EntryConfirmationReceipt, Workspace
 from app.db.session import SessionLocal
 from app.procurement.discovery import ProcurementDiscovery
+from app.procurement.acquisition import ProcurementAcquisition, get_procurement_acquisition
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.workspace_core.service import WorkspaceCoreService
@@ -28,6 +29,7 @@ class InitialDiscoveryPage:
     records: list[dict[str, Any]]
     raw_count: int
     filtered_count: int | None = None
+    item_positions: list[int] | None = None
 
 
 class InitialDiscoveryGateway(Protocol):
@@ -44,8 +46,13 @@ class InitialDiscoveryGateway(Protocol):
 
 
 class ProcurementInitialDiscoveryGateway:
-    def __init__(self, discovery: ProcurementDiscovery) -> None:
+    def __init__(
+        self,
+        discovery: ProcurementDiscovery,
+        acquisition: ProcurementAcquisition | None = None,
+    ) -> None:
         self._discovery = discovery
+        self._acquisition = acquisition or get_procurement_acquisition()
 
     def fetch_page(
         self,
@@ -57,29 +64,33 @@ class ProcurementInitialDiscoveryGateway:
         only_current: bool,
     ) -> InitialDiscoveryPage:
         if source == "editais":
-            records, raw_count = self._discovery.search_contracts_page(
-                term=term,
-                page=page,
-                page_size=page_size,
-            )
-            return InitialDiscoveryPage(
-                records=records,
-                raw_count=raw_count,
-                filtered_count=raw_count,
-            )
-        if source == "atas":
-            records, raw_count, filtered_count = self._discovery.search_atas_page(
-                term=term,
-                only_current=only_current,
-                page=page,
-                page_size=page_size,
-            )
-            return InitialDiscoveryPage(
-                records=records,
-                raw_count=raw_count,
-                filtered_count=filtered_count,
-            )
-        raise ValueError(f"fonte de descoberta desconhecida: {source}")
+            with self._acquisition.background_operation():
+                records, raw_count = self._discovery.search_contracts_page(
+                    term=term,
+                    page=page,
+                    page_size=page_size,
+                )
+            filtered_count = raw_count
+        elif source == "atas":
+            with self._acquisition.background_operation():
+                records, raw_count, filtered_count = self._discovery.search_atas_page(
+                    term=term,
+                    only_current=only_current,
+                    page=page,
+                    page_size=page_size,
+                )
+        else:
+            raise ValueError(f"fonte de descoberta desconhecida: {source}")
+        return InitialDiscoveryPage(
+            records=records,
+            raw_count=raw_count,
+            filtered_count=filtered_count,
+            item_positions=[
+                record["discovery_occurrences"][0]["source_rank"]
+                - (page - 1) * page_size
+                for record in records
+            ],
+        )
 
 
 def _utcnow() -> datetime:
@@ -304,7 +315,19 @@ class InitialDiscoveryService:
                     raise ValueError(
                         "Gateway recebeu registros PNCP, mas nenhum pôde ser interpretado."
                     )
-                admitted_batch = batch[:remaining_budget]
+                positions = getattr(page_result, "item_positions", None)
+                if positions is None:
+                    positions = list(range(1, len(batch) + 1))
+                if (
+                    len(positions) != len(batch)
+                    or any(not 1 <= position <= raw_count for position in positions)
+                    or positions != sorted(set(positions))
+                ):
+                    raise ValueError("Gateway retornou posições brutas inválidas.")
+                admitted_batch = [
+                    record for record, position in zip(batch, positions)
+                    if position <= remaining_budget
+                ]
                 admitted_raw_count = min(raw_count, remaining_budget)
 
                 receipt = self._receipt(db, workspace_id)
@@ -361,20 +384,11 @@ class InitialDiscoveryService:
 
 
 def notify_existing_hydration(workspace_id: str) -> None:
-    """Wake #170 when present; current pre-#170 branches keep active priority only."""
+    """Signal committed candidates without changing the user's active priority."""
     try:
-        from app.services.scheduler import scheduler
+        from app.services.scheduler import wake_after_candidate_commit
 
-        wake = getattr(scheduler, "wake", None)
-        if callable(wake):
-            wake(
-                reason="initial_discovery_candidate_committed",
-                active_workspace_id=workspace_id,
-            )
-            return
-        set_active = getattr(scheduler, "set_active_workspace_id", None)
-        if callable(set_active):
-            set_active(workspace_id)
+        wake_after_candidate_commit(workspace_id)
     except Exception:
         logger.exception("Failed to notify candidate hydration for workspace %s", workspace_id)
 
