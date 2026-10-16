@@ -1,6 +1,6 @@
 # Planejamento mestre de UX
 
-`status`: auditoria concluída sem decisões bloqueantes; plano amplo pronto; aguarda troca do modelo principal; Configurações com motion local parcial
+`status`: integração UX #172 em andamento no branch codex/ux-integration-172; base #174 reconciliada; Home, Configurações e Workspace em execução por fatias; verificações de browser pendentes
 
 `atualizado_em`: 2026-10-15
 
@@ -31,43 +31,49 @@ a função pendente, arquivo/página de referência e instrução de remoção a
 backend. O usuário autorizou essas indicações técnicas no código. O recorte não exige
 implementar estatística ou backend de Benchmarking para preencher os painéis.
 
-**Gate atual — auditorias concluídas:** o
+**Auditoria e base — concluídas:** o
 [parecer de prontidão](ux_integration_readiness_audit_2026-10-15.md) não encontrou
 decisões de produto bloqueantes. O
 [manifesto de fontes](ux_prototype_source_manifest_2026-10-15.md) confirma todos os
 entrypoints e assets aprovados disponíveis. Os originais do HUB em `6ec8` são referência;
 o manifesto distingue ajustes mais recentes e helpers exclusivos do protótipo.
-Parar aqui para o usuário trocar o modelo principal para Luna. Nenhum goal foi criado
-nem começou implementação ampla nesta auditoria. Usar Luna High em tarefas simples e
-Sol Medium nas tarefas de planejamento/acoplamento maior; ambos foram lançados com
-sucesso nesta sessão.
+O usuário autorizou execução completa e criou-se o goal de integração. A branch foi
+reconciliada com `origin/main`/PR #176 (#174) no merge `a3dbbc4`, preservando a base
+local; a navegação entre superfícies ganhou uma transição View Transition no commit
+`c5b9f96`, com fallback imediato e respeito a movimento reduzido. A validação atual do
+branch reconciliado: frontend 207/207, lint/build sem erros; backend 1.109 passaram,
+11 skipped e 1 timeout sob quatro workers, que passou isolado. A revisão continua aberta
+para novos testes após as fatias em andamento.
 
-**Sequência executável após o retorno do usuário:**
+Implementação foi dividida em arquivos sem sobreposição: Início, acabamento de
+Configurações, shell de Workspace, cartões/detalhes, Maestro e aviso global. Os agentes
+GPT-5.6 Sol Web High executam as fatias de UI; a fatia de aviso usa GPT-6.1 Sol Medium
+após o limite simultâneo do serviço Web. Nenhum patch destes agentes foi ainda
+incorporado/validado nesta atualização.
+
+**Sequência de execução atual:**
 
 Os gates anteriores de backend de painéis, smoke isolado ou aceite visual de uma tela
 antes de trabalhar nas demais não paralisam este recorte. Smoke/regressões continuam
 obrigatórios na verificação técnica; efeitos aguardando aceite visual serão entregues
 em uma lista finita, sem o agente inventar aprovação ou esperar indefinidamente.
 
-1. Sol Medium reconcilia a base com a #174 já merged, preservando todos os diffs e
-   arquivos locais. A auditoria confirmou que o checkout de integração ainda não contém
-   esse backend; entrega remota não significa código presente no build local. Registrar
-   base resultante e atualizar textos ativos/tracker que ainda tratam #162/#174 como
-   pendentes ou impedem shells de Benchmarking por falta da #100.
-2. Sol Medium estabelece estado compartilhado, navegação e interfaces pequenas para
-   painéis/status/motion. Preços/Benchmarking usam o mesmo Workspace, mantendo seleção,
-   detalhe, conversa e preferências. Um responsável controla App/store/WorkspacePage;
-   tarefas paralelas só recebem arquivos sem sobreposição.
-3. Completar Configurações e integrar toda a Início aprovada. Sol Medium conecta o
-   atalho textual ao backend aplicável; Luna High integra componentes/estados/efeitos.
-   Estados de anexos continuam demonstráveis em harness isolado enquanto upload fica
-   desabilitado no percurso real. Conservar confirmação da base efetiva e tratamento
-   real de falha/retry, sem inventar itens, unidades ou quantidades.
-4. Integrar o Workspace compartilhado, Editais/Atas, Normal/CleanPNCP, detalhe abaixo/
-   lateral, seleção animada, cabeçalho, filtros/menus e Maestro real. Preços tem painel
-   esquerdo e estatísticas à direita; Benchmarking conserva o painel esquerdo e a região
-   de pergunta acima dos candidatos, sem importar o painel estatístico direito. As
-   funções futuras usam vazio/placeholder e comentários com referência e remoção do stub.
+1. **Concluído:** reconciliar a branch de integração com #174 sem descartar arquivos;
+   alinhar handoff e a ordem atual de UX. A migração veio da main, e os protótipos foram
+   preservados.
+2. **Em andamento:** estado compartilhado, navegação e interfaces para painéis/status.
+   Preços/Benchmarking usam o mesmo Workspace, mantendo seleção, detalhe, conversa e
+   preferências. Os arquivos App/store/Workspace têm ownership único; fatias paralelas
+   usam arquivos sem sobreposição.
+3. **Em andamento:** completar Configurações e integrar toda a Início aprovada. O fluxo
+   real da Início usa somente texto e o backend da #174; estados de anexos ficam em
+   harness isolado enquanto upload permanece desabilitado. Conservar confirmação da
+   base efetiva e tratamento real de falha/retry, sem inventar itens/unidades/quantidades.
+4. **Em andamento:** Workspace compartilhado, Editais/Atas, Normal/CleanPNCP, detalhe
+   abaixo/lateral, seleção animada, cabeçalho, filtros/menus e Maestro real. Preços tem
+   painel esquerdo e estatísticas à direita; Benchmarking mantém painel esquerdo e
+   pergunta acima dos candidatos, sem painel estatístico à direita. Funções futuras
+   usam vazio/placeholder e comentários com referência e remoção do stub.
 5. Concluir transições entre páginas e todos os efeitos/gestos do protótipo, revisar e
    verificar no app real em browser desktop/mobile/movimento reduzido. A matriz do
    parecer detalha controles além dos grupos T01–T20/A01–A12: toolbar ao rolar, pin/
@@ -81,7 +87,8 @@ trabalho local; entrada real apenas textual, um Workspace entre capacidades e pa
 futuros honestamente vazios. A conclusão técnica exige testes apropriados, lint/build,
 verificação real em browser e cobertura rastreável por cenário. Aceite visual só é
 registrado quando o usuário o der. O texto completo do goal está na seção 7 do parecer;
-aguarda o retorno após troca de modelo, não uma nova rodada de planejamento.
+está em execução neste goal; a conclusão técnica exige os testes e validação real em
+browser descritos acima.
 
 **Checkpoint atual — 2026-10-15:** motion local de Configurações implementado para
 controles, teste/salvamento, feedback, disclosures e entrada do diálogo de provider.

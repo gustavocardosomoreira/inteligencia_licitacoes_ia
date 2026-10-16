@@ -12,17 +12,19 @@ todas as telas e estados aprovados de Início, Configurações e Workspace, junt
 as animações aplicáveis; estados sem backend pronto usam shells honestos e interativos.
 A Início real aceita texto apenas, com atalho para confirmar e criar o Workspace.
 
-O backend #174 já foi integrado pelo PR #176 e está sendo incorporado a este branch
-de integração. O commit local `885b6f5` preserva o planejamento, o audit e as mudanças
-de Configurações/chat já em andamento. Próximo: finalizar a reconciliação da base,
-depois avançar pela estrutura compartilhada de navegação, Início, Workspace e
-verificação no navegador real. Manter todos os protótipos e diffs existentes.
+O backend #174 já foi integrado pelo PR #176 e foi reconciliado com este branch no
+merge local `a3dbbc4`. O checkpoint `885b6f5` preserva o planejamento e as correções
+de Configurações/chat; `c5b9f96` implementa transição entre páginas pelo View
+Transition API, com fallback e respeito a movimento reduzido. Próximo: integrar Início,
+Workspace e os efeitos em andamento; verificar tudo no navegador real. Manter todos os
+protótipos e diffs existentes.
 
 Configurações já tem motion parcial ligado a estados reais; build e testes focais
 passaram na rodada anterior. Faltam concluir as saídas animadas, navegação entre
 seções e validar visualmente, com o backend local ativo, controles de providers e o
-comportamento responsivo. O smoke do Maestro real e as transições entre telas também
-seguem pendentes. Consultar o checklist para evidência por efeito.
+comportamento responsivo. A transição de página está implementada, mas ainda precisa
+de verificação em browser; o smoke do Maestro real também segue pendente. Consultar o
+checklist para evidência por efeito.
 
 ## Registro histórico — #161/#162 (#173)
 
