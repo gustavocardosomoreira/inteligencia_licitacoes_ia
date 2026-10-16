@@ -1,168 +1,431 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  ArrowRight, Check, ChevronDown, FileText, Folder, LoaderCircle, Plus, Trash2,
+} from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { Search, Folder, ArrowRight, Loader2, Sparkles } from 'lucide-react';
+import { homePreparation } from '../services/homePreparation';
+import './HomePage.css';
 
-export function HomePage() {
-  const [prompt, setPrompt] = useState('');
-  const [tipoBusca, setTipoBusca] = useState('editais'); // 'editais', 'atas', 'ambos'
-  const createWorkspace = useWorkspaceStore((state) => state.createWorkspace);
-  const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
-  const workspacesHistory = useWorkspaceStore((state) => state.workspacesHistory);
-  const fetchWorkspacesHistory = useWorkspaceStore((state) => state.fetchWorkspacesHistory);
-  const isLoadingWorkspace = useWorkspaceStore((state) => state.isLoadingWorkspace);
+const priceMode = 'pesquisa_precos';
+const benchmarkMode = 'benchmarking';
+const emptyItem = { descricao: '', unidade: '', quantidade: '' };
 
+function formatDate(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString('pt-BR');
+}
+
+function StatusMessage({ state }) {
+  if (!state.error) return null;
+  return <div className="home-inline-error" role="alert">
+    <strong>Não foi possível concluir esta etapa.</strong>
+    <span>{state.error}</span>
+    {state.fieldErrors?.length > 0 && <ul>{state.fieldErrors.map((error, index) => (
+      <li key={`${error.field || 'field'}-${index}`}>{error.field ? `${error.field}: ` : ''}{error.message}</li>
+    ))}</ul>}
+  </div>;
+}
+
+function Activity({ label }) {
+  return <span className="home-activity" role="status" aria-live="polite">
+    <LoaderCircle size={16} aria-hidden="true" />{label}
+  </span>;
+}
+
+function EconomicityControl({ selected, onChange }) {
+  return <div className={`home-economicity ${selected ? 'is-selected' : ''}`}>
+    <div className="home-economicity-folder" aria-hidden="true">
+      <span className="home-folder-tab" />
+      <span className="home-folder-back" />
+      <span className="home-folder-sheet home-folder-sheet-one" />
+      <span className="home-folder-sheet home-folder-sheet-two" />
+      <span className="home-folder-front" />
+    </div>
+    <div className="home-economicity-copy">
+      <strong>Economicidade de ata</strong>
+      <span>Pesquisar somente atas similares</span>
+    </div>
+    <button type="button" className="home-economicity-action" aria-pressed={selected} onClick={onChange}>
+      {selected ? <><Check size={15} aria-hidden="true" /> Selecionada</> : 'Avaliar economicidade'}
+    </button>
+  </div>;
+}
+
+function ReviewIntro({ object, onEdit, editing, onObjectChange, children }) {
+  return <>
+    <section className="home-reference" aria-label="Referência da pesquisa">
+      <div className="home-reference-content">
+        <span>Objeto</span>
+        {editing
+          ? <textarea aria-label="Objeto" value={object} onChange={event => onObjectChange(event.target.value)} rows={3} />
+          : <p>{object || 'Objeto não informado'}</p>}
+      </div>
+      <button type="button" className="home-text-action" onClick={onEdit}>
+        {editing ? 'Concluir edição' : 'Editar'}
+      </button>
+    </section>
+    {children}
+  </>;
+}
+
+function SearchTerms({ terms, onChange, onAdd, onRemove, termsReviewed, onReview }) {
+  return <details className="home-search-terms">
+    <summary><span>Termos de busca</span><ChevronDown size={15} aria-hidden="true" /></summary>
+    <div className="home-search-terms-body">
+      <p>Termos derivados do objeto. Você pode ajustá-los antes de confirmar.</p>
+      <div className="home-terms-list">
+        {terms.map((term, index) => <div className="home-term-row" key={`term-${index}`}>
+          <label>
+            <span>Termo {index + 1}</span>
+            <input value={term} onChange={event => onChange(index, event.target.value)} />
+          </label>
+          {terms.length > 1 && <button type="button" className="home-icon-action" aria-label={`Remover termo ${index + 1}`} onClick={() => onRemove(index)}><Trash2 size={15} /></button>}
+        </div>)}
+      </div>
+      {terms.length < 4 && <button type="button" className="home-text-action" onClick={onAdd}><Plus size={14} /> Adicionar termo</button>}
+      <label className="home-terms-reviewed">
+        <input type="checkbox" checked={termsReviewed} onChange={event => onReview(event.target.checked)} />
+        <span>Revisei os termos para este objeto</span>
+      </label>
+    </div>
+  </details>;
+}
+
+function PriceReview({ state, preparation, setObjectEditing }) {
+  const [newItem, setNewItem] = useState(null);
+  const [pendingOfficialItem, setPendingOfficialItem] = useState(null);
+  const officialTriggerRef = useRef(null);
+  const draft = state.draft;
+  const items = draft.itens || [];
+  const updateItem = (index, patch) => preparation.updateDraft(next => {
+    next.itens[index] = { ...next.itens[index], ...patch };
+    return next;
+  });
+  const addItem = event => {
+    event.preventDefault();
+    const description = newItem.descricao.trim();
+    if (!description || !newItem.unidade.trim()) return;
+    const quantity = newItem.quantidade.trim() ? Number(newItem.quantidade) : null;
+    if (quantity !== null && (!Number.isFinite(quantity) || quantity <= 0)) return;
+    preparation.updateDraft(next => {
+      next.itens.push({
+        item_key: `manual-${crypto.randomUUID()}`,
+        numero: Math.max(0, ...next.itens.map(item => Number(item.numero) || 0)) + 1,
+        descricao: description,
+        unidade: newItem.unidade.trim(),
+        quantidade: quantity,
+        especificacao: null,
+        source_refs: [],
+        base_oficial: null,
+        incluir_na_pesquisa: true,
+        confirmacao_excepcional: false,
+      });
+      return next;
+    });
+    setNewItem(null);
+  };
   useEffect(() => {
-    fetchWorkspacesHistory();
-  }, []);
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    if (prompt.trim()) {
-      createWorkspace(prompt.trim(), { objeto: prompt.trim() }, 200, tipoBusca);
+    if (!pendingOfficialItem) officialTriggerRef.current?.focus();
+  }, [pendingOfficialItem]);
+  useEffect(() => {
+    if (!pendingOfficialItem) return undefined;
+    const closeOnEscape = event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setPendingOfficialItem(null);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [pendingOfficialItem]);
+  const requestOfficialInclusion = item => {
+    officialTriggerRef.current = document.activeElement;
+    setPendingOfficialItem({
+      itemKey: item.item_key,
+      basisKey: JSON.stringify(item.base_oficial),
+    });
+  };
+  const confirmOfficialInclusion = () => {
+    const itemIndex = items.findIndex(item => item.item_key === pendingOfficialItem?.itemKey);
+    const item = items[itemIndex];
+    if (item && JSON.stringify(item.base_oficial) === pendingOfficialItem.basisKey) {
+      updateItem(itemIndex, { incluir_na_pesquisa: true, confirmacao_excepcional: true });
     }
+    setPendingOfficialItem(null);
   };
 
-  return (
-    <div className="home-page">
-      {/* Hero Section */}
-      <div style={{ textAlign: 'center', marginBottom: '28px' }}>
-        <h1 style={{ fontSize: '24px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-primary)', letterSpacing: '-0.4px', marginBottom: '6px' }}>
-          Levantamento de Mercado PNCP & Atas RP
-        </h1>
-        <p style={{ fontSize: '13px', color: 'var(--color-text-secondary)', maxWidth: '580px', margin: '0 auto', lineHeight: '1.5' }}>
-          Pesquise editais e atas de registro de preços no PNCP com estruturação agêntica, extração automatizada de metadados e relatório estatístico (Art. 23 da Lei 14.133/2021).
-        </p>
+  return <>
+    <ReviewIntro
+      object={draft.objeto}
+      editing={state.objectEditing}
+      onEdit={() => setObjectEditing(!state.objectEditing)}
+      onObjectChange={value => preparation.updateDraft(next => { next.objeto = value; return next; }, { termsReviewed: false })}
+    />
+    <section className="home-items-section" aria-labelledby="home-price-items-title">
+      <div className="home-section-heading"><h2 id="home-price-items-title">Itens da pesquisa</h2><span>{items.filter(item => item.incluir_na_pesquisa).length} incluído(s)</span></div>
+      <div className="home-price-table-scroll">
+        <table className="home-price-table">
+          <thead><tr><th scope="col">Nº</th><th scope="col">Item</th><th scope="col">Unidade</th><th scope="col">Quantidade</th><th scope="col">Tratamento</th></tr></thead>
+          <tbody>
+            {items.map((item, index) => {
+              const excluded = !item.incluir_na_pesquisa;
+              const official = item.base_oficial;
+              return <tr key={item.item_key} className={excluded ? 'is-excluded' : ''}>
+                <td className="home-item-number">{String(item.numero).padStart(2, '0')}</td>
+                <td>
+                  <label className="home-visually-hidden" htmlFor={`home-item-description-${item.item_key}`}>Descrição do item {item.numero}</label>
+                  <input id={`home-item-description-${item.item_key}`} className="home-table-input home-item-description" value={item.descricao} onChange={event => updateItem(index, { descricao: event.target.value })} />
+                  {item.especificacao && <small className="home-item-specification">{item.especificacao}</small>}
+                  {official && <small className="home-official-code">{official.sistema} {official.codigo}</small>}
+                </td>
+                <td><label className="home-visually-hidden" htmlFor={`home-item-unit-${item.item_key}`}>Unidade do item {item.numero}</label><input id={`home-item-unit-${item.item_key}`} className="home-table-input" value={item.unidade || ''} onChange={event => updateItem(index, { unidade: event.target.value })} placeholder="Unidade" /></td>
+                <td><label className="home-visually-hidden" htmlFor={`home-item-quantity-${item.item_key}`}>Quantidade do item {item.numero}</label><input id={`home-item-quantity-${item.item_key}`} className="home-table-input home-quantity-input" inputMode="decimal" value={item.quantidade ?? ''} onChange={event => updateItem(index, { quantidade: event.target.value === '' ? null : Number(event.target.value.replace(',', '.')) })} placeholder="Não informada" /></td>
+                <td className="home-item-treatment">
+                  {excluded ? <div className="home-excluded-treatment"><span>Fora da pesquisa</span>{official && <button type="button" onClick={() => requestOfficialInclusion(item)}>Incluir na cesta</button>}</div>
+                    : <div className="home-included-treatment"><span>{item.confirmacao_excepcional ? 'Incluído excepcionalmente' : 'Pesquisar no PNCP'}</span><button type="button" className="home-icon-action" aria-label={`Remover item ${item.numero}`} onClick={() => preparation.updateDraft(next => { next.itens.splice(index, 1); return next; })}><Trash2 size={15} /></button></div>}
+                </td>
+              </tr>;
+            })}
+            {items.length === 0 && <tr><td colSpan="5" className="home-empty-items">Nenhum item foi identificado. Adicione os itens que deseja pesquisar.</td></tr>}
+          </tbody>
+        </table>
       </div>
-
-      {/* Input Card */}
-      <div className="codex-card" style={{ padding: '20px', marginBottom: '28px', backgroundColor: 'var(--color-surface)', boxShadow: '0 2px 8px rgba(0, 0, 0, 0.03)' }}>
-        <form onSubmit={handleSubmit}>
-          <label style={{ display: 'block', fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', fontFamily: 'var(--font-mono)', color: 'var(--color-text-muted)', marginBottom: '8px', letterSpacing: '0.5px' }}>
-            Objeto ou Necessidade da Contratação
-          </label>
-
-          <textarea
-            rows={3}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Ex: Contratação de empresa especializada para prestação de serviços de limpeza predial e conservação para 50 postos de trabalho..."
-            style={{
-              width: '100%',
-              padding: '12px 14px',
-              fontSize: '13px',
-              border: '1px solid var(--color-border)',
-              borderRadius: 'var(--radius-card)',
-              resize: 'vertical',
-              fontFamily: 'var(--font-sans)',
-              marginBottom: '14px',
-              backgroundColor: 'var(--color-surface-subtle)',
-              color: 'var(--color-text)',
-              outline: 'none',
-              lineHeight: '1.5'
-            }}
-          />
-
-          <div className="home-search-actions">
-            {/* Scope Pill Buttons */}
-            <div className="home-scope-controls">
-              <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--color-text-muted)', marginRight: '2px', fontFamily: 'var(--font-sans)' }}>Âmbito:</span>
-              <button
-                type="button"
-                onClick={() => setTipoBusca('editais')}
-                className={`codex-pill-btn ${tipoBusca === 'editais' ? '' : 'codex-pill-btn-secondary'}`}
-                style={{ padding: '4px 12px', fontSize: '11px', fontWeight: '700', fontFamily: 'var(--font-sans)' }}
-              >
-                📄 Editais Vivos
-              </button>
-              <button
-                type="button"
-                onClick={() => setTipoBusca('atas')}
-                className={`codex-pill-btn ${tipoBusca === 'atas' ? '' : 'codex-pill-btn-secondary'}`}
-                style={{ padding: '4px 12px', fontSize: '11px', fontWeight: '700', fontFamily: 'var(--font-sans)' }}
-              >
-                📜 Atas de RP
-              </button>
-              <button
-                type="button"
-                onClick={() => setTipoBusca('ambos')}
-                className={`codex-pill-btn ${tipoBusca === 'ambos' ? '' : 'codex-pill-btn-secondary'}`}
-                style={{ padding: '4px 12px', fontSize: '11px', fontWeight: '700', fontFamily: 'var(--font-sans)' }}
-              >
-                🔀 Ambos
-              </button>
-            </div>
-
-            <button
-              type="submit"
-              disabled={isLoadingWorkspace || !prompt.trim()}
-              className="codex-pill-btn"
-              style={{ padding: '6px 20px', fontSize: '12px', fontWeight: '700', fontFamily: 'var(--font-sans)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-            >
-              {isLoadingWorkspace ? (
-                <>
-                  <Loader2 size={14} className="animate-spin" /> Criando...
-                </>
-              ) : (
-                <>
-                  <Sparkles size={14} /> Criar Workspace <ArrowRight size={14} />
-                </>
-              )}
-            </button>
-          </div>
-        </form>
+      <div className="home-add-item-area">
+        {newItem ? <form className="home-add-item-form" onSubmit={addItem}>
+          <label>Descrição<input autoFocus value={newItem.descricao} onChange={event => setNewItem({ ...newItem, descricao: event.target.value })} required /></label>
+          <label>Unidade<input value={newItem.unidade} onChange={event => setNewItem({ ...newItem, unidade: event.target.value })} required /></label>
+          <label>Quantidade (opcional)<input inputMode="decimal" value={newItem.quantidade} onChange={event => setNewItem({ ...newItem, quantidade: event.target.value })} /></label>
+          <div className="home-add-item-actions"><button className="home-secondary-button" type="button" onClick={() => setNewItem(null)}>Cancelar</button><button className="home-primary-button" type="submit" disabled={!newItem.descricao.trim() || !newItem.unidade.trim()}>Adicionar à tabela</button></div>
+        </form> : <button type="button" className="home-text-action home-add-item-trigger" onClick={() => setNewItem({ ...emptyItem })}><Plus size={14} /> Adicionar item</button>}
       </div>
+    </section>
 
-      {/* Recent Workspaces Section */}
-      <div>
-        <h3 style={{ fontSize: '14px', fontWeight: '700', fontFamily: 'var(--font-display)', color: 'var(--color-primary)', marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Folder size={16} color="var(--color-primary)" /> Workspaces Recentes
-        </h3>
-
-        {workspacesHistory.length === 0 ? (
-          <div className="codex-card" style={{ padding: '30px', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: '12px' }}>
-            Nenhum workspace anterior encontrado. Crie o seu primeiro workspace acima!
-          </div>
-        ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '12px' }}>
-            {workspacesHistory.map((ws) => (
-              <button
-                type="button"
-                key={ws.id}
-                onClick={() => loadWorkspace(ws.id)}
-                className="codex-card home-workspace-card"
-                style={{
-                  cursor: 'pointer',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justify: 'space-between',
-                  padding: '14px 16px',
-                  backgroundColor: 'var(--color-surface)',
-                  transition: 'all 0.2s ease'
-                }}
-                aria-label={`Abrir workspace: ${ws.descricao_necessidade}`}
-              >
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                    <span className="codex-badge codex-badge-neutral" style={{ fontSize: '10px', fontWeight: '700', fontFamily: 'var(--font-sans)' }}>
-                      {ws.total_candidates} editais
-                    </span>
-                    <span style={{ fontSize: '10px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)' }}>
-                      {ws.tipo_busca ? ws.tipo_busca.toUpperCase() : 'EDITAIS'}
-                    </span>
-                  </div>
-                  <h4 style={{ fontSize: '13px', fontWeight: '600', fontFamily: 'var(--font-display)', color: 'var(--color-text)', marginTop: '2px', marginBottom: '6px', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', lineHeight: '1.4' }}>
-                    {ws.descricao_necessidade}
-                  </h4>
-                </div>
-                <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', borderTop: '1px solid var(--color-border)', paddingTop: '8px', marginTop: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span>{new Date(ws.created_at).toLocaleDateString('pt-BR')}</span>
-                  <span style={{ color: 'var(--color-primary)', fontWeight: '600' }}>Abrir →</span>
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
+    <SearchTerms
+      terms={draft.termos_busca || []}
+      onChange={(index, value) => preparation.updateDraft(next => { next.termos_busca[index] = value; return next; })}
+      onAdd={() => preparation.updateDraft(next => { next.termos_busca.push(''); return next; })}
+      onRemove={index => preparation.updateDraft(next => { next.termos_busca.splice(index, 1); return next; })}
+      termsReviewed={state.termsReviewed}
+      onReview={value => preparation.setTermsReviewed(value)}
+    />
+    <div className="home-review-footer">
+      <button type="button" className="home-secondary-button" onClick={() => preparation.update({ phase: 'entry' })}>Editar entrada</button>
+      <EconomicityControl selected={state.scope === 'economicidade_atas'} onChange={() => preparation.setScope(state.scope === 'economicidade_atas' ? 'ampla' : 'economicidade_atas')} />
+      <div className="home-confirm-block">
+        <span>{state.scope === 'economicidade_atas' ? 'A busca inicial considerará somente atas similares.' : 'A busca ampla considera Editais e Atas.'}</span>
+        <button className="home-primary-button" type="button" disabled={state.phase === 'creating' || state.phase === 'saving' || items.filter(item => item.incluir_na_pesquisa).length === 0} onClick={() => preparation.confirm()}>
+          {state.phase === 'creating' || state.phase === 'saving' ? <><LoaderCircle size={16} /> Confirmando…</> : state.scope === 'economicidade_atas' ? 'Confirmar e avaliar ata' : 'Confirmar pesquisa ampla'}
+        </button>
       </div>
     </div>
-  );
+    {pendingOfficialItem && <div className="home-confirmation-backdrop" onMouseDown={event => {
+      if (event.target === event.currentTarget) setPendingOfficialItem(null);
+    }}>
+      <section
+        className="home-confirmation-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="home-official-confirmation-title"
+        aria-describedby="home-official-confirmation-copy"
+        tabIndex={-1}
+        onKeyDown={event => {
+          if (event.key !== 'Tab') return;
+          const controls = event.currentTarget.querySelectorAll('button:not(:disabled)');
+          const first = controls[0];
+          const last = controls[controls.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last?.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first?.focus();
+          }
+        }}
+      >
+        <h2 id="home-official-confirmation-title">Incluir item fora da pesquisa?</h2>
+        <p id="home-official-confirmation-copy">
+          Este item possui um preço em sistema oficial de custos. Em respeito ao art. 23, § 2º da Lei nº 14.133/2021, este deve ser o valor adotado como referência. Por isso, ele foi excluído da cesta ampla de preços. Deseja incluí-lo na cesta ampla mesmo assim?
+        </p>
+        <div className="home-confirmation-actions">
+          <button type="button" className="home-secondary-button" onClick={() => setPendingOfficialItem(null)} autoFocus>
+            Manter fora da cesta
+          </button>
+          <button type="button" className="home-confirmation-include" onClick={confirmOfficialInclusion}>
+            Incluir na cesta
+          </button>
+        </div>
+      </section>
+    </div>}
+  </>;
+}
+
+function BenchmarkReview({ state, preparation, setObjectEditing }) {
+  const draft = state.draft;
+  const [focusEditor, setFocusEditor] = useState(false);
+  const intent = draft.intencao_inicial || '';
+  return <>
+    <ReviewIntro
+      object={draft.objeto}
+      editing={state.objectEditing}
+      onEdit={() => setObjectEditing(!state.objectEditing)}
+      onObjectChange={value => preparation.updateDraft(next => { next.objeto = value; return next; }, { termsReviewed: false })}
+    />
+    <section className="home-benchmark-question" aria-labelledby="home-benchmark-question-title">
+      <h2 id="home-benchmark-question-title">O que você quer descobrir?</h2>
+      {intent ? <div className="home-benchmark-intent">
+        {focusEditor ? <>
+          <label className="home-visually-hidden" htmlFor="home-intent-input">Pergunta ou objetivo</label>
+          <textarea id="home-intent-input" autoFocus rows={3} value={intent} onChange={event => preparation.updateDraft(next => { next.intencao_inicial = event.target.value || null; return next; })} />
+          <button type="button" className="home-text-action" onClick={() => { preparation.updateDraft(next => { next.intencao_inicial = null; return next; }); setFocusEditor(false); }}>Remover pergunta ou objetivo</button>
+        </> : <>
+          <p>{intent}</p>
+          <button type="button" className="home-text-action" onClick={() => setFocusEditor(true)}>Editar pergunta ou objetivo</button>
+          <button type="button" className="home-text-action" onClick={() => preparation.updateDraft(next => { next.intencao_inicial = null; return next; })}>Remover</button>
+        </>}
+      </div> : <div className="home-optional-intent">
+        <p>Nenhuma pergunta específica foi identificada. Você pode começar com uma visão geral do objeto e conversar com o Maestro depois.</p>
+        {focusEditor ? <>
+          <label className="home-visually-hidden" htmlFor="home-intent-input">O que você quer descobrir?</label>
+          <textarea id="home-intent-input" autoFocus rows={3} placeholder="O que você quer descobrir? (opcional)" value={intent} onChange={event => preparation.updateDraft(next => { next.intencao_inicial = event.target.value || null; return next; })} />
+          <button type="button" className="home-text-action" onClick={() => setFocusEditor(false)}>Cancelar</button>
+        </> : <button type="button" className="home-add-question" aria-expanded="false" onClick={() => setFocusEditor(true)}><span className="home-add-question-icon"><Plus size={18} /></span><span><strong>Adicionar pergunta ou objetivo (opcional)</strong><small>Se já souber o que quer investigar, escreva aqui. Você também pode começar apenas pelo objeto e conversar com o Maestro depois.</small></span></button>}
+      </div>}
+      <p className="home-question-help">A pergunta orientará a busca no PNCP e a comparação posterior.</p>
+    </section>
+    <SearchTerms
+      terms={draft.termos_busca || []}
+      onChange={(index, value) => preparation.updateDraft(next => { next.termos_busca[index] = value; return next; })}
+      onAdd={() => preparation.updateDraft(next => { next.termos_busca.push(''); return next; })}
+      onRemove={index => preparation.updateDraft(next => { next.termos_busca.splice(index, 1); return next; })}
+      termsReviewed={state.termsReviewed}
+      onReview={value => preparation.setTermsReviewed(value)}
+    />
+    <div className="home-review-footer benchmark-footer">
+      <button type="button" className="home-secondary-button" onClick={() => preparation.update({ phase: 'entry' })}>Editar entrada</button>
+      <div className="home-confirm-block"><span>A confirmação inicia a descoberta PNCP, não uma análise profunda.</span>
+        <button className="home-primary-button" type="button" disabled={state.phase === 'creating' || state.phase === 'saving'} onClick={() => preparation.confirm()}>{state.phase === 'creating' || state.phase === 'saving' ? <><LoaderCircle size={16} /> Confirmando…</> : 'Confirmar e abrir Workspace'}</button>
+      </div>
+    </div>
+  </>;
+}
+
+export function HomePage({ preparation = homePreparation }) {
+  const state = useSyncExternalStore(preparation.subscribe, preparation.getSnapshot);
+  const loadWorkspace = useWorkspaceStore(store => store.loadWorkspace);
+  const workspaces = useWorkspaceStore(store => store.workspacesHistory || []);
+  const fetchWorkspacesHistory = useWorkspaceStore(store => store.fetchWorkspacesHistory);
+  const currentWorkspace = useWorkspaceStore(store => store.currentWorkspace);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [openingWorkspace, setOpeningWorkspace] = useState(false);
+  const [objectEditing, setObjectEditing] = useState(false);
+  const opened = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    Promise.resolve(fetchWorkspacesHistory()).finally(() => { if (active) setHistoryLoaded(true); });
+    return () => { active = false; };
+  }, [fetchWorkspacesHistory]);
+
+  const openConfirmedWorkspace = useCallback(async () => {
+    const id = state.confirmed?.workspace_id;
+    if (!id || openingWorkspace) return;
+    setOpeningWorkspace(true);
+    opened.current = id;
+    try {
+      await loadWorkspace(id);
+      const loaded = useWorkspaceStore.getState().currentWorkspace;
+      if (String(loaded?.id) !== String(id)) {
+        throw new Error('O Workspace foi criado, mas não foi possível abri-lo agora. Você pode tentar novamente.');
+      }
+    } catch (error) {
+      preparation.setError(error.message);
+    } finally {
+      setOpeningWorkspace(false);
+    }
+  }, [loadWorkspace, openingWorkspace, preparation, state.confirmed?.workspace_id]);
+
+  useEffect(() => {
+    if (!state.confirmed || opened.current === state.confirmed.workspace_id) return;
+    if (String(currentWorkspace?.id) === String(state.confirmed.workspace_id)) return;
+    openConfirmedWorkspace();
+  }, [state.confirmed, currentWorkspace?.id, openConfirmedWorkspace]);
+
+  const isBusy = ['interpreting', 'iterating', 'saving', 'creating'].includes(state.phase);
+  const isReview = state.phase === 'review' || state.phase === 'iterating' || state.phase === 'saving' || state.phase === 'creating';
+
+  return <div className="home-page">
+    {state.phase === 'confirmed' ? <section className="home-confirmed-state" aria-labelledby="home-confirmed-title">
+      <div className="home-confirmed-icon"><Check size={22} /></div>
+      <h1 id="home-confirmed-title">Workspace criado</h1>
+      <p>A descoberta no PNCP continuará no Workspace. Sua preparação foi confirmada.</p>
+      <StatusMessage state={state} />
+      <button className="home-primary-button" type="button" disabled={openingWorkspace} onClick={openConfirmedWorkspace}>
+        {openingWorkspace ? <><LoaderCircle size={16} /> Abrindo Workspace…</> : <>Abrir Workspace <ArrowRight size={16} /></>}
+      </button>
+    </section> : <>
+      <StatusMessage state={state} />
+      {isReview && state.draft ? <section className="home-review-screen">
+        {state.phase === 'iterating' && <Activity label="Reinterpretando sua entrada…" />}
+        <header className="home-review-intro">
+          <div>
+            <h1>{state.mode === benchmarkMode ? 'Confirme o objeto do Benchmarking' : 'Confirme a pesquisa de preços'}</h1>
+            <p>{state.mode === benchmarkMode ? 'Revise o que será pesquisado antes de abrir o Workspace.' : 'Revise os itens, unidades e quantidades antes de abrir o Workspace.'}</p>
+          </div>
+        </header>
+        <div className="home-review-panel">
+          <div className="home-review-body">
+            {state.mode === benchmarkMode
+              ? <BenchmarkReview state={{ ...state, objectEditing }} preparation={preparation} setObjectEditing={setObjectEditing} />
+              : <PriceReview state={{ ...state, objectEditing }} preparation={preparation} setObjectEditing={setObjectEditing} />}
+            {state.dirty && <div className="home-unsaved-note" role="status">Suas alterações serão validadas e salvas antes da confirmação.</div>}
+            <div className="home-iteration">
+              <label htmlFor="home-iteration-message">Pedir um ajuste à preparação (opcional)</label>
+              <div className="home-iteration-controls">
+                <textarea id="home-iteration-message" rows={2} value={state.iterationMessage} onChange={event => preparation.update({ iterationMessage: event.target.value })} placeholder="Explique o que deseja corrigir ou esclarecer…" disabled={isBusy} />
+                <button type="button" className="home-secondary-button" disabled={!state.iterationMessage.trim() || isBusy} onClick={() => preparation.iterate(state.iterationMessage)}>
+                  {state.phase === 'iterating' ? <><LoaderCircle size={15} /> Reinterpretando…</> : 'Pedir ajuste'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section> : <section className="home-entry-screen" aria-labelledby="home-entry-title">
+        <header className="home-entry-intro">
+          <h1 id="home-entry-title">Comece uma nova pesquisa</h1>
+          <p>Descreva sua necessidade para preparar a pesquisa com o Maestro.</p>
+        </header>
+        <div className="home-entry-panel">
+          <label htmlFor="home-text">Objeto ou necessidade da contratação</label>
+          <textarea id="home-text" rows={5} value={state.text} onChange={event => preparation.update({ text: event.target.value })} placeholder="Descreva o que precisa pesquisar ou cole aqui o conteúdo relevante…" disabled={isBusy} />
+          <p className="home-text-only-note"><FileText size={14} aria-hidden="true" /> Nesta etapa, a entrada aceita somente texto. O envio de arquivos ainda não está disponível.</p>
+          <div className="home-entry-actions">
+            <fieldset className="home-mode-fieldset" disabled={isBusy}>
+              <legend>O que você quer fazer?</legend>
+              <label><input type="radio" name="home-mode" value={priceMode} checked={state.mode === priceMode} onChange={() => preparation.update({ mode: priceMode })} /><span>Pesquisa de Preços</span></label>
+              <label><input type="radio" name="home-mode" value={benchmarkMode} checked={state.mode === benchmarkMode} onChange={() => preparation.update({ mode: benchmarkMode })} /><span>Benchmarking</span></label>
+            </fieldset>
+            <button className="home-primary-button" type="button" disabled={!state.text.trim() || !state.mode || isBusy} onClick={() => state.session && state.draft && !state.inputDirty ? preparation.update({ phase: 'review' }) : preparation.interpret()}>
+              {state.phase === 'interpreting' ? <><LoaderCircle size={16} /> Interpretando…</> : state.session ? state.draft && !state.inputDirty ? 'Voltar à revisão' : state.draft ? 'Reinterpretar entrada' : 'Tentar interpretar novamente' : <>Criar Workspace <ArrowRight size={16} /></>}
+            </button>
+          </div>
+          {state.phase === 'interpreting' && <Activity label="Interpretando sua entrada…" />}
+        </div>
+      </section>}
+      {!isReview && <section className="home-recent" aria-labelledby="home-recent-title">
+        <div className="home-recent-heading"><h2 id="home-recent-title"><Folder size={16} aria-hidden="true" /> Workspaces recentes</h2><span>Retome um trabalho anterior</span></div>
+        {!historyLoaded ? <div className="home-recent-empty" role="status">Carregando seus Workspaces…</div>
+          : workspaces.length === 0 ? <div className="home-recent-empty">Seus Workspaces aparecerão aqui depois da primeira pesquisa.</div>
+            : <div className="home-recent-grid">{workspaces.map(workspace => {
+              const title = workspace.display_title || workspace.titulo_workspace || workspace.descricao_necessidade || 'Workspace';
+              const total = Number(workspace.total_candidates);
+              const mode = workspace.modo_operacao === benchmarkMode ? 'BENCHMARKING' : 'PESQUISA DE PREÇOS';
+              return <button className="home-recent-card" type="button" key={workspace.id} onClick={() => loadWorkspace(workspace.id)} aria-label={`Abrir Workspace: ${title}`}>
+                <span className="home-workspace-meta"><strong>{Number.isFinite(total) ? `${total} contratações` : 'Workspace'}</strong><span>{mode}</span></span>
+                <span className="home-workspace-title">{title}</span>
+                <span className="home-workspace-footer"><span>{formatDate(workspace.created_at) || 'Data indisponível'}</span><span>Abrir <ArrowRight size={14} /></span></span>
+              </button>;
+            })}</div>}
+      </section>}
+    </>}
+  </div>;
 }

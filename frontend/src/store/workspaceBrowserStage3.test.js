@@ -141,6 +141,8 @@ describe('workspace browser parent navigation', () => {
       candidate_summary: { candidate_id: 7 },
       error: { reason: 'pncp_metadata_failed', retryable: true },
     })));
+    const notice = vi.fn();
+    window.addEventListener('app:status-notice', notice);
 
     const result = await useWorkspaceStore.getState().navigateToParent(7);
 
@@ -152,6 +154,13 @@ describe('workspace browser parent navigation', () => {
       retryable: true,
       reason: 'pncp_metadata_failed',
     });
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(notice.mock.calls[0][0].detail).toMatchObject({
+      tone: 'error',
+      message: expect.stringContaining('Consulte o motivo e tente novamente na Ata.'),
+      duration: 6000,
+    });
+    window.removeEventListener('app:status-notice', notice);
   });
 
   it('ignores an aborted stale navigation after a newer target succeeds', async () => {

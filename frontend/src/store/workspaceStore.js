@@ -9,6 +9,11 @@ const WORKSPACE_DETAIL_PLACEMENT_KEY = 'workspace_detail_placement';
 
 let browserNavigationController = null;
 
+function publishStatusNotice(tone, message, duration = 6000) {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  window.dispatchEvent(new CustomEvent('app:status-notice', { detail: { tone, message, duration } }));
+}
+
 function readPreference(key, allowed, fallback) {
   if (typeof window === 'undefined' || !window.localStorage) return fallback;
   try {
@@ -760,6 +765,10 @@ export const useWorkspaceStore = create((set, get) => ({
               retryable: Boolean(prepared.error?.retryable),
             },
           });
+          publishStatusNotice(
+            'error',
+            'A contratação vinculada não pôde ser carregada. Consulte o motivo e tente novamente na Ata.',
+          );
           return false;
         }
       }
@@ -819,6 +828,10 @@ export const useWorkspaceStore = create((set, get) => ({
           retryable: true,
         },
       });
+      publishStatusNotice(
+        'error',
+        'Não foi possível abrir a contratação vinculada. Consulte o motivo e tente novamente na Ata.',
+      );
       browserNavigationController = null;
       return false;
     }
