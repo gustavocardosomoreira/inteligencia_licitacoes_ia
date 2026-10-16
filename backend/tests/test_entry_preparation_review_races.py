@@ -20,6 +20,29 @@ from main import app
 from tests.test_entry_preparations_174 import _price_proposal, _PublishingAgent
 
 
+@pytest.mark.asyncio
+async def test_closing_stream_after_first_status_releases_turn_claim(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "preparations")
+    preparation, token = store.create(mode="pesquisa_precos", text="Água mineral")
+    try:
+        response = await run_entry_preparation_turn(
+            preparation.preparation_id, EntryPreparationTurnRequest(expected_version=1),
+            preparation_token=token, store=store, agent=_PublishingAgent(_price_proposal()))
+        stream = response.body_iterator
+        assert "event: status" in await anext(stream)
+        await stream.aclose()
+        assert preparation.state == "ready"
+        assert preparation.active_task is None
+        retry = await run_entry_preparation_turn(
+            preparation.preparation_id, EntryPreparationTurnRequest(expected_version=1),
+            preparation_token=token, store=store, agent=_PublishingAgent(_price_proposal()))
+        events = [event async for event in retry.body_iterator]
+        assert "event: terminal" in events[-1]
+        assert preparation.active_task is None
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("winner", ["confirmation", "delete"])
 def test_abandon_and_confirmation_have_one_winner(tmp_path, winner):
     store = EntryPreparationStore(root_dir=tmp_path / "preparations")

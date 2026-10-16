@@ -498,16 +498,6 @@ async def run_entry_preparation_turn(
                 preparation.active_task = None
                 store.cleanup(preparation)
                 return
-        yield _sse(
-            "status",
-            {
-                "schema_version": 1,
-                "preparation_id": preparation.preparation_id,
-                "status": "running",
-                "version": preparation.version,
-            },
-        )
-
         latest_valid: dict | None = None
         last_publication_valid = False
 
@@ -533,6 +523,15 @@ async def run_entry_preparation_turn(
             return {"status": "ok"}
 
         try:
+            yield _sse(
+                "status",
+                {
+                    "schema_version": 1,
+                    "preparation_id": preparation.preparation_id,
+                    "status": "running",
+                    "version": preparation.version,
+                },
+            )
             if preparation.sdk_conversation_id is None:
                 conversation_id = await agent.run_initial(
                     preparation,
