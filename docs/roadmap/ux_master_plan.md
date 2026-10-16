@@ -1,6 +1,6 @@
 # Planejamento mestre de UX
 
-`status`: implementação local das superfícies Início, Configurações, Workspace e motion integrada por fatias na branch codex/ux-integration-172; testes/build passaram; validação real ponta a ponta e aceite visual ainda pendentes
+`status`: superfícies Início, Configurações, Workspace e motion integradas localmente na branch codex/ux-integration-172; 274 testes frontend, build, lint e E2E local determinístico passaram; cobertura transversal e aceite visual ainda pendentes
 
 `atualizado_em`: 2026-10-16
 
@@ -41,9 +41,11 @@ O usuário autorizou execução completa e criou-se o goal de integração. A br
 reconciliada com `origin/main`/PR #176 (#174) no merge `a3dbbc4`, preservando a base
 local. As fatias de Configurações, navegação, Workspace, Maestro, detalhes de candidatos,
 Início e a notificação de falha de hidratação foram incorporadas em commits locais. A
-suíte frontend completa passou 273/273, o build e o lint focalizado passaram e há smoke
-checks reais de browser para Início responsiva e efeitos isolados. Isso não equivale ao
-smoke com backend local compatível nem ao aceite visual.
+suíte frontend completa passou 274/274; build e lint focalizado também passaram. O E2E
+Chromium exercitou os dois modos da Início contra as APIs #174 reais locais, SQLite
+descartável e agente/waker determinísticos, criando e abrindo Workspace sem provider ou
+PNCP real; browser smoke cobriu responsividade e efeitos isolados. Ainda não é validação
+com PostgreSQL/AGY reais, cobertura de todas as interações nem aceite visual.
 
 Implementação foi dividida em fatias de ownership: Configurações, shell de Workspace,
 cartões/detalhes, Maestro, avisos globais e Home estão commitados nesta branch. Os
@@ -298,11 +300,12 @@ reespecifica domínio nem reabre telas aprovadas. Antes de implementar cada tela
 - registrar o que foi aprovado visualmente, integrado em código e comprovado em
   runtime como estados distintos.
 
-Configurações já possui controles reais de aparência e posição do detalhe entregues
-pela #162, além de gerenciamento de modelos. Início ainda precisa do contrato de
-interpretação/upload antes do Workspace e de criação/aquisição progressiva. O
-Workspace deve compartilhar shell e navegador entre capacidades e projeções; os
-conteúdos de perguntas de Benchmarking e mapa exploratório têm dependências próprias.
+Configurações possui controles reais de aparência e posição do detalhe entregues pela
+#162, além de gerenciamento de modelos. O backend #174 fornece a preparação textual,
+revisão e confirmação da Início; upload fica intencionalmente desabilitado no percurso
+integrado. A shell e o navegador compartilhados entre capacidades/projeções estão
+integrados; conteúdos funcionais de perguntas de Benchmarking e mapa exploratório têm
+dependências próprias.
 
 ### 0. Continuidade e contexto — concluída
 
@@ -990,7 +993,10 @@ fechadas; seus protótipos e o de Workspace são referências aprovadas para int
 O registro antigo abaixo, que dizia Configurações como próxima etapa, é histórico e foi
 superado pelos checkpoints até 2026-10-16: #162 e o backend da Início (#174) foram
 concluídos; as três superfícies principais já foram integradas localmente na #172, com
-verificação runtime e aceite visual ainda pendentes.
+validação E2E local determinística agora comprovada para Início → criação → Workspace.
+Ainda faltam smoke do Maestro com sessão real, cobertura runtime de todas as interações
+e variantes, e aceite visual do usuário; a validação não usou AGY real, PNCP ou dados
+de produção.
 
 ## Protocolo da auditoria 0.1
 
@@ -1061,10 +1067,12 @@ usuário antes de atualização normativa.
   #129/caderno ainda preservam hipótese de referencial automático/um-para-muitos.
 - A etapa 1 (princípios da experiência e jornada MVP), a etapa 2 (Início) e a etapa 3
   (Configurações) foram concluídas no planejamento/prototipação.
-- A #162 foi integrada no PR #173 e a #174 foi integrada no PR #176. A fase corrente
-  da #172 é corrigir e validar Configurações → Maestro; só depois vêm frontend da Início
-  e Workspace compartilhado. Benchmarking funcional depende da #100; sua navegação
-  comum e o Maestro existente continuam utilizáveis.
+- A #162 foi integrada no PR #173 e a #174 no PR #176. As superfícies aprovadas de
+  Configurações, Início e Workspace foram integradas localmente na #172. O fluxo Home
+  → revisão/iteração → confirmação → Workspace foi exercitado contra API real local,
+  SQLite descartável e agente determinístico; perguntas/conteúdo de Benchmarking seguem
+  dependentes da #100. Restam smoke do Maestro com sessão real, cobertura de interações
+  ainda não percorridas e revisão/aceite visual do usuário.
 - A #162 especifica a falha da hidratação da contratação-pai como permanência na visão
   Atas com motivo compreensível e retry. A #172 complementa a apresentação visual no
   app com um toast/tarja temporária descendente; o estado recuperável não desaparece

@@ -8,7 +8,7 @@ harness isolado. Seguir a sequência atual do [plano mestre](ux_master_plan.md) 
 do [parecer de prontidão](ux_integration_readiness_audit_2026-10-15.md). Distinguir
 implementação, teste de browser e aceite visual do usuário.
 
-`status`: superfícies Início, Configurações e Workspace integradas localmente em parte; aceite visual ainda não concedido, portanto nenhum item está concluído
+`status`: superfícies Início, Configurações e Workspace integradas localmente; fluxo Home → revisão → Workspace verificado por E2E determinístico; aceite visual ainda não concedido, portanto nenhum item está concluído
 `atualizado_em`: 2026-10-16
 `tracker`: #172; IDs e escopo do [inventário de motion](ux_motion_inventory.md)
 `fonte_de_status`: checkpoints atuais do [plano mestre](ux_master_plan.md) e instrução atual do usuário
@@ -39,11 +39,14 @@ ser demonstrado ao usuário para aprovação antes de ser considerado concluído
   O default/override do chat tem testes focados; a suíte usa runtime Maestro fake. Ainda
   falta smoke do Maestro real dentro de Workspace e aceite visual.
 - **Início:** integração local consome as APIs da #174 para preparar, iterar, salvar a
-  proposta e confirmar; uploads continuam desabilitados conforme decisão. Browser smoke
-  com transporte determinístico cobriu revisão, layouts desktop/mobile a 390 px,
-  economicidade e aviso global. A instância backend que já estava ativa em
-  `127.0.0.1:8000` não expunha `/api/entry-preparations`; portanto falta validar o fluxo
-  contra backend compatível e não há evidência de criação real de Workspace nesta rodada.
+  proposta e confirmar; uploads continuam desabilitados conforme decisão. E2E Chromium
+  usou backend #174 real local, SQLite temporário e agentes/waker determinísticos, sem
+  provider/PNCP real; ambos os modos criaram e abriram Workspace. Cobriu também a edição
+  manual da pergunta Benchmarking e do item de Preços, além de revisar os dois modos em
+  1440, 1080, 760, 540, 390 e 320 px sem overflow horizontal. Um 422 causado pelo campo
+  técnico `version` dentro do snapshot da proposta foi reproduzido, corrigido e ganhou
+  teste de regressão. O servidor existente em `127.0.0.1:8000` foi preservado, sem rota
+  #174; não houve uso de Postgres, AGY real, PNCP real ou upload.
 - **Workspace:** shell compartilhada Preços/Benchmarking, seletores Editais/Atas,
   painéis, detalhes de candidatos e Maestro real estão integrados localmente. A suíte
   frontend completa passou **273/273** e houve smoke Chromium isolado das transições de
@@ -65,16 +68,16 @@ animação perceptível.
 
 | Estado | ID | Origem → destino | Onde aparece | Dependências | Evidência / pendência |
 |---|---|---|---|---|---|
-| [~] | T01 | Entrada → Interpretando | Início, composer e status | Frontend Início; consumo do backend #174 entregue | Estado e spinner/texto ligados à operação real, testados com API determinística; backend local ativo não expõe a rota #174, então falta smoke E2E. |
-| [~] | T02 | Interpretando → revisão de Preços ou Benchmarking | Início, revisão do entendimento | Frontend Início e resposta estruturada #174 | Transição coberta no smoke determinístico e teste; conteúdo vem da proposta, sem inventar itens/fontes. Aceite visual pendente. |
+| [~] | T01 | Entrada → Interpretando | Início, composer e status | Frontend Início; consumo do backend #174 entregue | Estado e spinner/texto ligados à API #174 real local com agente determinístico; E2E concluído nos dois modos. Aceite visual pendente. |
+| [~] | T02 | Interpretando → revisão de Preços ou Benchmarking | Início, revisão do entendimento | Frontend Início e resposta estruturada #174 | Transição E2E nos dois modos contra a API local; conteúdo vem da proposta e preserva pergunta/item sem inventar fontes. Aceite visual pendente. |
 | [—] | T03 | Arquivo processando → falha parcial → corrigido/removido | Início, anexos | Frontend Início e estados reais por arquivo | Preservar entradas válidas; criar fica bloqueado enquanto arquivo falho permanecer. |
-| [~] | T04 | Revisão → editar entrada/objeto → reinterpretar | Início, revisão/composer | Frontend Início; interpretação #174 | Editar entrada/objeto e reinterpretar estão conectados; falha ao substituir proposta retorna à entrada sem deixar revisão obsoleta. Testes passaram; aceite visual pendente. |
-| [~] | T05 | Confirmar revisão → criando → Workspace | Início → navegador do Workspace | Ambas as superfícies integradas; criação #174 entregue | Confirmação chama a API e navega ao Workspace retornado; cobertura frontend determinística, mas sem E2E com backend local compatível. |
+| [~] | T04 | Revisão → editar entrada/objeto → reinterpretar | Início, revisão/composer | Frontend Início; interpretação #174 | Edição manual/iteração validada; falha de iteração é coberta por teste e preserva a proposta/entrada conforme o caso. E2E funcional nos dois modos; aceite visual pendente. |
+| [~] | T05 | Confirmar revisão → criando → Workspace | Início → navegador do Workspace | Ambas as superfícies integradas; criação #174 entregue | Confirmação 201 via API #174 real local cria e abre Workspace nos dois modos; SQLite temporário e descoberta fake; PostgreSQL/PNCP reais não exercitados. |
 | [~] | T06 | Criando → falha → tentar novamente | Início, faixa sobre revisão ativa dos dois modos | Frontend Início; erro/retry reais de criação | Estado de erro recuperável preserva proposta e oferece retry; falta verificar com backend #174 ativo. |
 | [~] | T07 | Abrir recente → carregando → retomada | Início, Recentes → Workspace | Início e Workspace integrados; restauração real | Lista/ação de abrir recente integradas e navegação ligada ao store; exercício E2E e continuidade visual pendentes. |
 | [~] | T08 | Início ↔ Configurações ↔ Workspace; Configurações ↔ roteamento | Shell, cabeçalho e retorno | Rotas/superfícies integradas | View Transition API com fallback e reduced-motion; Configurações/Workspace/Home estão ligadas. Smoke do Maestro real em Workspace e aceite visual continuam pendentes. |
 | [~] | T09 | Editais ↔ Atas | Workspace, seletor de projeção e navegador | Shell/navegador #172 integrados | Seletor/projeção integrados na shell compartilhada; falta validação visual completa de contexto/contagens/preferências. |
-| [~] | T10 | Pesquisa de Preços ↔ Benchmarking | Workspace, seletor de capacidade | Workspace integrado; confirmação da primeira base conforme contrato | Troca usa o mesmo Workspace e mantém seleção/contexto; painéis de Benchmarking sem backend #100 ficam honestamente vazios. |
+| [~] | T10 | Pesquisa de Preços ↔ Benchmarking | Workspace, seletor de capacidade | Workspace integrado; confirmação da primeira base conforme contrato | Home criou Workspaces distintos nos dois modos; ambos abriram na shell compartilhada e o leitor/painel sem backend #100 permaneceu identificado/vazio. Continuidade de troca de modo no mesmo Workspace segue para revisão visual/funcional. |
 | [~] | T11 | Ata → preparando contratação-pai → Editais | Workspace, card de Ata e destino | Workspace visual integrado; comportamento #162 existente | Navegação preserva Atas até preparação do pai; estado integrado, mas falta verificar motion no app real. |
 | [~] | T12 | Preparando contratação-pai → falha → retry | Workspace, Atas e aviso geral | Falha/retry #162; A03 | Evento da falha emite aviso global temporário; motivo e retry persistem na visão Atas. Falta validação visual E2E. |
 | [~] | T13 | Card fechado ↔ detalhe aberto; trocar card | Workspace, navegador/detalhe abaixo ou lateral | Workspace integrado; layouts responsivos reais | Seleção/detalhe com continuidade de scroll/foco e smoke Chromium isolado; aceite desktop/mobile final pendente. |
@@ -90,7 +93,7 @@ animação perceptível.
 
 | Estado | ID | Ação/estado | Tela/local | Dependências | Evidência / pendência |
 |---|---|---|---|---|---|
-| [~] | A01 | Atividade sem medida: interpretar/criar/carregar/executar | Início, status/botões; Workspace, unidades em atividade; Configurações, ações assíncronas existentes | Operação real e respectiva superfície integrada | Home e ações de Configurações ligam spinner/texto a estados reais; browser Home foi testado com API determinística. Backend local compatível e demais operações ainda faltam. |
+| [~] | A01 | Atividade sem medida: interpretar/criar/carregar/executar | Início, status/botões; Workspace, unidades em atividade; Configurações, ações assíncronas existentes | Operação real e respectiva superfície integrada | Home ligou spinner/status à API #174 local com agente determinístico; criação e abertura passaram nos dois modos. Outras operações e aceite visual pendem. |
 | [—] | A02 | Arquivos carregando → pronto/falhou; remover/retry | Início, anexos do composer | Frontend Início; processamento real #174 | Proposta/execução pendentes; spinner apenas durante processamento, X ao pronto, falha corrigível; preservar alturas. |
 | [~] | A03 | Status geral breve de falha/recuperação/conclusão | Aviso flutuante do app; em especial falha Ata → contratação-pai | Aviso integrado às superfícies e estados reais; T12 | Toast descendente global implementado e browser smoke verificou entrada e reduced-motion; retry/motivo persistem. Duração/saída e aceite visual pendentes. |
 | [~] | A04 | Ativar economicidade de ata ↔ pesquisa ampla | Início, revisão final de Pesquisa de Preços | Frontend Início; opção ligada à ação real | Pasta/folhas/difusão da referência prototipada foram integradas; smoke determinístico observou as animações. Aceite e validação com backend real pendentes. |

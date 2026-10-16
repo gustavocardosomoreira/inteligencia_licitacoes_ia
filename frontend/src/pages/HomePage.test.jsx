@@ -32,7 +32,7 @@ function preparationTransport({ confirm, prepared = proposal, turnResults = [] }
       const result = turnResults[turnIndex++] || { proposal: prepared, version: turnIndex + 1 };
       if (result.error) return json({ detail: result.error }, 503);
       return new Response(
-        `event: proposal\r\ndata: ${JSON.stringify({ preparation_id: 'prep-1', version: result.version, proposal: result.proposal })}\r\n\r\nevent: terminal\r\ndata: ${JSON.stringify({ status: 'completed', version: result.version })}\r\n\r\n`,
+        `event: proposal\r\ndata: ${JSON.stringify({ preparation_id: 'prep-1', version: result.version, proposal: { ...result.proposal, version: result.version } })}\r\n\r\nevent: terminal\r\ndata: ${JSON.stringify({ status: 'completed', version: result.version })}\r\n\r\n`,
         { headers: { 'Content-Type': 'text/event-stream' } });
     }
     if (String(url).endsWith('/proposal')) return json({ ...snapshot, version: 3, proposal: body.proposal });
@@ -124,6 +124,25 @@ it('allows Benchmarking confirmation with an optional question left empty', asyn
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar e abrir Workspace' }));
   await waitFor(() => expect(loadWorkspace).toHaveBeenCalledWith(81));
   expect(requests.find(request => request.url.endsWith('/confirm')).body).toEqual({ expected_version: 2, escopo_pesquisa: 'ampla' });
+});
+
+it('omits transport version from a manually edited Benchmarking proposal before confirmation', async () => {
+  const benchmark = { ...proposal, modo_operacao: 'benchmarking', itens: [], intencao_inicial: null, objeto: 'Serviços continuados de limpeza predial' };
+  const requests = preparationTransport({ prepared: benchmark });
+  const loadWorkspace = vi.fn();
+  useWorkspaceStore.setState({ loadWorkspace });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter('Benchmarking');
+
+  fireEvent.click(screen.getByRole('button', { name: /Adicionar pergunta ou objetivo/ }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'O que você quer descobrir?' }), { target: { value: 'Como os órgãos definem a disponibilidade da frota?' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar e abrir Workspace' }));
+
+  await waitFor(() => expect(loadWorkspace).toHaveBeenCalledWith(81));
+  const proposalRequest = requests.find(request => request.url.endsWith('/proposal'));
+  expect(proposalRequest.body.proposal.intencao_inicial).toBe('Como os órgãos definem a disponibilidade da frota?');
+  expect(proposalRequest.body.proposal).not.toHaveProperty('version');
+  expect(proposalRequest.body.expected_version).toBe(2);
 });
 
 it('asks before re-including an official-cost item and preserves the selected economicity scope across a retry', async () => {

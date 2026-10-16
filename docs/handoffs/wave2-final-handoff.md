@@ -24,20 +24,31 @@ Início e o evento de falha de hidratação da contratação-pai foram integrado
 permanece deliberadamente desabilitado. Pesquisa de Preços e Benchmarking usam um
 Workspace, e os painéis sem backend funcional seguem vazios/identificados.
 
-Verificações desta rodada: **273/273 testes frontend**, `npm run build`, lint
-focalizado e `git diff --check` passaram. Browser smoke determinístico cobriu a Home,
-revisão, larguras desktop/mobile (390 px), economicidade, aviso global e movimento
-reduzido; Chromium isolado cobriu transições de detalhe. O backend já ativo em
-`127.0.0.1:8000` não anuncia `/api/entry-preparations` no OpenAPI. Não foi parado nem
-substituído; portanto ainda falta E2E com um backend compatível e não se afirma que a
-criação real de Workspace foi exercitada nesta rodada. O smoke do Maestro real dentro
-de um Workspace também permanece pendente.
+Verificações desta rodada: **274/274 testes frontend**, `npm run build`, lint
+focalizado e `git diff --check` passaram. O build mantém apenas o aviso existente de
+chunk JS acima de 500 kB. Chromium executou E2E contra uma instância isolada da API
+real #174, SQLite descartável e agente/waker determinísticos: Pesquisa de Preços
+interpretou, iterou, salvou edição manual de item e criou/abriu Workspace; Benchmarking
+aceitou pergunta opcional editada, salvou a proposta e criou/abriu Workspace. Ambos
+usaram descoberta fake, sem chamar AGY/provider ou PNCP real. As revisões e Workspaces
+Preços/Benchmarking não tiveram overflow horizontal nos viewports 1440, 1080, 760, 540,
+390 e 320 px. Não alterei nem reiniciei o servidor do usuário em `127.0.0.1:8000` ou o
+Vite existente em `127.0.0.1:5173`; o primeiro não anuncia a rota #174 no OpenAPI.
+
+O E2E também descobriu e corrigiu uma incompatibilidade: o snapshot da API inclui
+`version` dentro do objeto proposal, e a revisão humana reenviava esse metadado como se
+fosse parte do schema de domínio; a API rejeitava a edição com 422. `persistDraft` agora
+remove o campo de transporte antes de enviar, mantendo `expected_version` no envelope.
+Uma regressão cobre o caso; o fluxo foi confirmado por E2E nos dois modos. A base usada
+foi SQLite temporário; não houve validação PostgreSQL real, teste com AGY/PNCP reais ou
+upload (deliberadamente desabilitado na Home).
 
 O checklist de motion marca implementação parcial como `[~]`, nunca como aceita: o
-usuário ainda precisa ver/aprovar cada efeito e variante. Faltam validação ponta a
-ponta com backend compatível, browser abrangente desktop/mobile/teclado, correções que
-forem necessárias e aceite visual. Todos os protótipos e artefatos `.scratch` foram
-preservados.
+usuário ainda precisa ver/aprovar cada efeito e variante. O E2E fecha a lacuna técnica
+do fluxo Home → revisão → Workspace com backend compatível, mas ainda faltam smoke do
+Maestro com sessão real, browser abrangente de menus/teclado/toque/estados assíncronos,
+revisão visual e correções que ela solicitar. Todos os protótipos e artefatos `.scratch`
+foram preservados.
 
 ## Registro histórico — #161/#162 (#173)
 

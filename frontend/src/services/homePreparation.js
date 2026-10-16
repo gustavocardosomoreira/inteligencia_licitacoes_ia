@@ -106,12 +106,14 @@ export function createHomePreparation() {
 
   const persistDraft = async () => {
     if (!state.dirty) return state.draft;
+    const proposal = clone(state.draft);
+    delete proposal.version;
     const response = await request(`/${state.session.preparation_id}/proposal`, {
       session: state.session,
       method: 'PUT',
       body: {
         expected_version: state.session.version,
-        proposal: state.draft,
+        proposal,
         termos_busca_revisados: state.termsReviewed,
       },
     });
