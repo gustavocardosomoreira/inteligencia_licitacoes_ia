@@ -3784,7 +3784,7 @@ body.prototype-page-scroll::-webkit-scrollbar{
   top:10px;
 }
 .view-mobile-prototype .candidate-detail{overflow:hidden}
-.view-mobile-prototype .detail-tabs{ 
+.view-mobile-prototype .detail-tabs{
   min-height:44px;
   height:auto;
   overflow-x:auto;

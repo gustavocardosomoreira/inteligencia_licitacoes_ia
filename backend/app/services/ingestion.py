@@ -312,6 +312,8 @@ class IngestionService:
             tamanho_pagina=page_size,
             status=status,
         )
+        if resultados.get("error") == "pncp_request_failed":
+            raise RuntimeError("Falha de transporte PNCP na descoberta inicial.")
         raw_items = resultados.get("items") or resultados.get("data", [])
         parsed_items: List[ContratacaoPNCP] = []
         item_positions: List[int] = []
@@ -403,8 +405,11 @@ class IngestionService:
             permite_adesao=permite_adesao,
             uf=uf,
         )
+        if resultado.get("error") == "pncp_request_failed":
+            raise RuntimeError("Falha de transporte PNCP na descoberta inicial.")
 
         source_items = resultado.get("items", [])
+        filtered_count = len(source_items)
         source_positions = resultado.get("item_positions")
         if not isinstance(source_positions, list) or len(source_positions) != len(source_items):
             source_positions = list(range(1, len(source_items) + 1))
@@ -431,6 +436,7 @@ class IngestionService:
             "page": pagina,
             "page_size": provider_page_size,
             "raw_count": raw_count,
+            "filtered_count": filtered_count,
             "total": total,
             "has_more": has_more,
         }

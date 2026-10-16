@@ -1,91 +1,32 @@
 # Wave 2 — final post-merge handoff
 
-## Gate de planejamento UX — 2026-10-15
+`updated`: 2026-10-15
 
-O usuário ampliou explicitamente a integração visual #172 para todas as telas/estados
-aprovados e todas as animações aplicáveis, com shells vazias/placeholder para funções
-de backend ainda indisponíveis. Entrada real da Início somente textual, com atalho após
-OK à confirmação final/criação. O plano mestre e o caderno registram a direção atual,
-que supersede o uso de backends faltantes de painéis como bloqueio da integração visual.
-Auditor Sol Medium e inventário de fontes Luna High concluídos, sem decisão de produto
-bloqueante: [parecer](../roadmap/ux_integration_readiness_audit_2026-10-15.md) e
-[fontes](../roadmap/ux_prototype_source_manifest_2026-10-15.md). O plano mestre contém
-a sequência executável e o objetivo preparado. Primeiro reconciliar a base: #174 está
-merged remotamente, mas o backend ainda não está neste checkout de integração. Preservar
-todos os diffs/protótipos. Planejamento encerrado; parar para o usuário trocar o modelo
-principal para Luna antes de criar o goal/iniciar implementação ampla.
+## Status atual da integração UX #172
 
-## Tracker checkpoint anterior — 2026-10-12 (superado)
+A auditoria de prontidão e o inventário de fontes foram concluídos, sem decisão de
+produto bloqueante: [parecer](../roadmap/ux_integration_readiness_audit_2026-10-15.md)
+e [fontes](../roadmap/ux_prototype_source_manifest_2026-10-15.md). A direção atual
+está consolidada em [`ux_master_plan.md`](../roadmap/ux_master_plan.md): integrar
+todas as telas e estados aprovados de Início, Configurações e Workspace, junto com
+as animações aplicáveis; estados sem backend pronto usam shells honestos e interativos.
+A Início real aceita texto apenas, com atalho para confirmar e criar o Workspace.
 
-#161/#162 e a reconciliação #170/#171 foram integradas em main pelo PR #173
-(b82e9dd5b286204bfd22b6540e3b2cf8aca63d8e), com checks backend/frontend verdes.
-A próxima preparação UX está na #172; o usuário pediu primeiro uma auditoria de
-completude do [plano mestre](../roadmap/ux_master_plan.md). A
-[auditoria de integração](../roadmap/ux_master_plan_audit_2026-10-12.md) registra
-correções documentais e contratos ausentes. A instrução mais recente do usuário
-antecipou o backend da Início: backend da Início → Configurações → frontend da
-Início → Workspace. A direção anterior de começar por Configurações está supersedida.
-Naquele checkpoint, a [spec do backend da Início](../architecture/home_intake_backend_spec.md)
-e a #174 filha da #172 ainda aguardavam implementação. O recorte de preparação foi
-então supersedido como plano executável. Esse estado foi superado em 2026-10-14 pelo
-fechamento da #174 descrito abaixo.
+O backend #174 já foi integrado pelo PR #176 e está sendo incorporado a este branch
+de integração. O commit local `885b6f5` preserva o planejamento, o audit e as mudanças
+de Configurações/chat já em andamento. Próximo: finalizar a reconciliação da base,
+depois avançar pela estrutura compartilhada de navegação, Início, Workspace e
+verificação no navegador real. Manter todos os protótipos e diffs existentes.
 
-## Checkpoint atual — 2026-10-14
+Configurações já tem motion parcial ligado a estados reais; build e testes focais
+passaram na rodada anterior. Faltam concluir as saídas animadas, navegação entre
+seções e validar visualmente, com o backend local ativo, controles de providers e o
+comportamento responsivo. O smoke do Maestro real e as transições entre telas também
+seguem pendentes. Consultar o checklist para evidência por efeito.
 
-O backend de entrada da Início (#174) foi integrado à `main` pelo PR #176
-(`4a8fb21a22708b138c680ec09096c6d05bfbf987`), com checks backend/frontend verdes;
-a issue foi fechada. O deploy manual no Railway DEV foi confirmado como bem-sucedido.
-Uma tentativa separada de deploy automático pelo GitHub Actions falhou por
-`RAILWAY_TOKEN` inválido/vazio e não desfez o deploy DEV. A próxima fatia da #172 é
-**Configurações**, depois frontend da Início e Workspace. Para a ordem UX atual,
-retomar por [`ux_master_plan.md`](../roadmap/ux_master_plan.md) e issue #172; o restante
-deste handoff preserva contexto histórico da Wave 2/#94.
+## Registro histórico — #161/#162 (#173)
 
-## Checkpoint local de UX — 2026-10-15
-
-Em `codex/ux-integration-172`, Configurações tem motion local parcial vinculado a
-estados reais: seletores/botões, teste e salvamento, feedback/resultados, disclosures
-de diagnóstico/detalhes e entrada do diálogo de provider. A suíte focal da página
-passou (9 testes), build passou, lint não teve erros (há avisos) e `git diff --check`
-passou. O checklist `../roadmap/ux_motion_implementation_checklist.md` marca A05,
-A10, A11 e T20 como parciais. Não há aprovação visual ainda; não marcar concluído.
-O smoke check do Maestro real no Workspace continua pendente. Não houve alteração
-nas transições entre rotas nem integração visual da Início/Workspace nesta rodada.
-
-O usuário confirmou agente AGY preparatório próprio, separado do Maestro, com
-histórico e ferramentas para múltiplos arquivos/cross-check/iterações. Manter apenas
-JSON atual, sem banco de rascunhos ou recuperação durável própria da preparação.
-A rev-01 só nasce na confirmação final; UX de revisão posterior rev-01 → rev-02
-não faz parte desta entrega. Q1/Q2 foram aprovadas: unidade obrigatória, quantidade
-opcional sem total quando ausente; descartar conversa somente após criação bem-sucedida,
-preservando base/fontes e conservando preparação em falha para retry. As decisões de
-produto e a spec técnica foram fechadas antes da execução; três fatias TDD sequenciais na mesma issue:
-preparar/interpretar → iterar/validar → confirmar/descobrir. Revisões finais Spec e
-Standards sequenciais. Direção final: a primeira fatia somente configura/reutiliza
-leitura documental e runtime AGY existentes, sem modificar código do Maestro ou
-leitor compartilhado. Limites atuais valem também na Início, com aviso de leitura
-parcial. Melhorias documentais ficam nas issues agênticas do app, não na #174.
-#70/ADR-008 e #148/#94 são antecedentes; #62/#63 continuam futuras. A frase de
-checkpoint que dizia “a implementação ainda não foi iniciada” descrevia apenas o
-estado anterior ao início da execução e está superada pelo PR #176.
-
-**Progresso da primeira fatia visual da #172 — 2026-10-14:** começou a integração de
-Configurações no app real, na branch `codex/ux-integration-172`. A seção Aparência foi
-movida para o topo; Normal/CleanPNCP e Abaixo/Lateral quando houver espaço usam
-controles segmentados; Abertura do chat também expõe explicitamente as duas opções.
-Os valores/defaults persistidos e setters existentes foram mantidos. Os testes
-frontend (197/197), lint e build passaram. A inspeção desktop/mobile foi local; o
-backend local não estava ativo, então RouterLLM apareceu em estado de erro e sua
-visualização com dados reais ainda requer validação. A fatia continua local e não
-está pronta para integração/publicação; semântica de Exibir raciocínio e reconciliação
-com o pill Maestro/mobile seguem pendentes.
-
-Preservar os protótipos. Reutilizar os contratos entregues na #162; não restaurar
-scheduler antigo. #107/#130/#134/#141/#168 conservam escopos residuais.
-Benchmarking funcional continua condicionado à #100. Integração não afirma deploy.
-O checkpoint de 2026-10-10 abaixo é histórico quanto a andamento e próxima etapa.
-
-## Tracker checkpoint histórico — 2026-10-10
+`updated`: 2026-10-12; este estado foi concluído pelo merge subsequente do PR #173.
 
 #161 is closed with implementation e977ee4 and recorded validation limits. #162 is
 now authorized/in execution on codex/workspace-browser-162 with the approved UX
@@ -105,6 +46,163 @@ The historical Wave 2 implementation record below is preserved.
 `updated`: 2026-10-12
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
+
+## #174 — Home intake backend, Etapa 1
+
+Em 2026-10-12, a Etapa 1 da #174 foi implementada no branch
+`codex/issue-174-home-intake`, a partir de `bb0f8c2510c31b453c8b0bbcaf4c839021861766`.
+O recorte concluído é somente preparação/interpretação transitória antes do Workspace:
+
+- sessão process-local com ID aleatório, token em `X-Preparation-Token`, expiração e
+  limpeza de temporários no shutdown;
+- upload multipart limitado a 25 MiB por arquivo, 100 MiB por sessão e 20 arquivos,
+  com caminho interno gerado, nome externo sanitizado, detecção por conteúdo e rejeição
+  explícita de formatos não suportados/OOXML;
+- reuso de `pdf_extraction` e das funções atuais de seleção/cobertura de `full_context`,
+  preservando o limite de 100 páginas e 100 mil caracteres e expondo aviso real quando
+  a cobertura é parcial;
+- agente AGY preparatório separado do Maestro, em `CREATE_ONLY`, sem subagentes,
+  persona/skills/tools de Workspace, PNCP ou Research Referential; as únicas tools são
+  listar fontes, ler fonte e publicar proposta;
+- proposta Pydantic `schema_version=1` para Pesquisa de Preços e Benchmarking, com
+  quantidade nullable, unidade obrigatória para item incluído em Preços, ausência de
+  itens em Benchmarking, referências de fonte validadas e reparo no mesmo turno após
+  rejeição estruturada de `publicar_proposta`;
+- nenhum Workspace, candidato sintético, chamada PNCP, rev-1, confirmação ou estado de
+  discovery é criado nesta etapa. RESUME, edição/retry/remoção, confirmação e descoberta
+  permanecem para as Etapas 2 e 3.
+
+Validação local verificada: os 24 testes focais de
+`backend/tests/test_entry_preparations_174.py` passaram em três partições
+(`10 + 5 + 9`); 4 regressões de fronteira/continuação AGY passaram;
+`python -m compileall` passou; `git diff --check` passou. O ambiente local não possui
+`pytest-xdist`, por isso a suíte focal foi particionada sem instalar dependência nova.
+
+Limitação deliberadamente mantida conforme a spec: o binding pré-Workspace consegue
+reusar o extrator e a seleção/cobertura de `ler_documento`, mas o verificador estrutural
+de legibilidade desse tool está hoje fechado dentro do fluxo vinculado a
+Workspace/candidato. Reutilizá-lo exigiria criar identidade sintética ou refatorar o
+leitor compartilhado. A Etapa 1 não faz isso: ausência de texto extraído vira fonte
+`failed`, enquanto casos de texto curto seguem a capacidade atual do extrator e sua
+cobertura. Containers também conservam a cobertura que o extrator atual consegue
+reportar, inclusive totais desconhecidos. Melhorar esses limites pertence à trilha
+documental, sem ampliar a #174.
+
+## #174 — Home intake backend, Etapa 2
+
+Em 2026-10-12, a Etapa 2 da #174 foi implementada no mesmo branch
+`codex/issue-174-home-intake`, sobre a Etapa 1. O recorte continua estritamente
+pré-Workspace e adiciona somente a iteração da conversa preparatória:
+
+- o primeiro turno permanece `CREATE_ONLY`; turnos seguintes usam `RESUME` com o
+  `sdk_conversation_id` já pertencente à preparação e o mesmo `save_dir` transitório;
+- uma retomada que devolva outro `conversation_id` é tratada como falha recuperável,
+  sem aceitar recriação silenciosa da conversa;
+- cada novo turno recebe a proposta validada atual e a orientação adicional do usuário
+  no contexto; uma nova proposta só substitui a anterior depois de publicação válida;
+- publicação inválida continua retornando ao agente erro estruturado de schema/domínio/
+  referências, permitindo correção e nova publicação dentro do mesmo turno;
+- falha no RESUME conserva proposta e versão anteriores, libera a sessão e não tenta
+  fallback para uma nova conversa; token e isolamento process-local permanecem os da
+  Etapa 1;
+- não foi criado histórico durável de drafts/recovery, Workspace, Research Referential,
+  candidato, chamada PNCP ou qualquer parte da Etapa 3.
+
+Validação local verificada após a Etapa 2: **29 testes** de
+`backend/tests/test_entry_preparations_174.py` passaram; **8 testes** de regressão do
+contrato/continuidade AGY passaram (`PersistentLocalOpenAIAgentConfig`, persistência de
+identidade, validação de conversation ID e harness empacotado); `python -m compileall -q
+backend/app backend/tests` passou; `git diff --check` passou sem erro de whitespace.
+
+## #174 — Home intake backend, Etapa 3
+
+Em 2026-10-12, a Etapa 3 da #174 foi concluída no mesmo branch
+`codex/issue-174-home-intake`, sobre as Etapas 1 e 2. O recorte implementado começa
+somente após confirmação explícita da preparação e transforma o snapshot validado em
+estado durável de Workspace:
+
+- a confirmação revalida o proposal JSON atual, rejeita sessão ocupada/stale, fonte
+  falha, proposta ausente/inválida e Pesquisa de Preços sem item incluído; Benchmarking
+  continua exigindo objeto, sem itens e com intenção inicial opcional;
+- `Idempotency-Key`, token, comando e snapshot são persistidos por hash em recibo
+  durável; replay devolve o mesmo Workspace/rev-1 mesmo após descarte da preparação e
+  duas chaves para a mesma preparação não criam Workspaces duplicados;
+- uma transação cria o Workspace real, `display_title` opcional, configuração canônica,
+  primeiro Research Referential `rev-1`, manifest final das fontes e o plano da
+  descoberta inicial; falha intermediária faz rollback e remove cópias finais parciais;
+- fontes confirmadas são copiadas para armazenamento definitivo com nome gerado e hash
+  verificado; manifest preserva `source_id`, nome, hash, tipo, tamanho, cobertura,
+  warning e caminho relativo, sem transportar caminho temporário privado;
+- Pesquisa ampla confirma `tipo_busca=ambos`; economicidade de atas confirma somente
+  `atas` vigentes. Quantidade/total ausentes não são inventados e unidade permanece
+  obrigatória para item de preço incluído;
+- a descoberta PNCP pós-commit mantém estado durável `pending/running/complete/failed`,
+  cursor por fonte/termo/página, orçamento de 200 hits brutos por fonte e lease; Editais
+  precedem Atas, cada cursor consome exatamente uma página bruta do PNCP, inclusive
+  itens descartados pelo parser, lotes persistidos preservam deduplicação/ordem e falha
+  mantém parcial;
+- retry explícito reutiliza o mesmo Workspace e referencial, recomeça do cursor
+  persistido e volta a `pending`; GET expõe progresso/erro público real e volta a acordar
+  trabalho `pending/running` ao reabrir, permitindo recuperar lease expirado sem polling
+  permanente. O kickoff após confirmação e retry é acordado em background e testes usam
+  gateways/wakers fake, sem chamadas PNCP externas;
+- `GET /entry-reference` projeta a base tipada da revisão ativa com manifest final e
+  `GET /entry-sources/{source_id}` serve somente o original apontado pelo manifest,
+  validando confinamento do caminho e SHA-256 antes da resposta;
+- limpeza transitória pós-commit é best-effort; falha não desfaz o Workspace e um replay
+  posterior tenta a limpeza novamente sem criar nova revisão.
+
+Validação local verificada da Etapa 3: **46 testes focais** passaram
+(`test_entry_preparations_174.py`, `test_entry_discovery_174.py` e
+`test_entry_workspace_api_174.py`); **90 regressões** relacionadas a Workspace Core,
+referencial/decisões, Procurement e endpoints passaram, com 5 skips preexistentes;
+`python -m compileall -q app tests`, `git diff --check` e `alembic heads` passaram,
+mantendo `f174a1b2c3d4` como único head.
+
+### #174 — correções de Spec aceitas após revisão
+
+Ainda em 2026-10-12, quatro achados de Spec aceitos foram corrigidos no branch
+`codex/issue-174-home-intake`, sem ampliar o escopo da issue. Os commits funcionais são
+`d2dfbfb` e `a5b229d`:
+
+- foram adicionados os contratos HTTP faltantes de PATCH da preparação, remoção/retry
+  de fonte, PUT humano da proposta e abandono da preparação, todos sob o token da sessão
+  e com bloqueio de versão/turno quando aplicável;
+- alteração material de texto/modo e upload de nova fonte invalidam a proposta atual;
+  remoção invalida somente a proposta afetada e preserva as demais fontes; retry atua
+  somente sobre fonte `failed`;
+- confirmação excepcional de item com base oficial continua proibida à publicação do
+  agente, mas o PUT humano pode registrá-la explicitamente sob `expected_version`; a
+  confirmação posterior revalida esse JSON já autorizado pelo usuário;
+- abandono durante turno ativo cancela o trabalho antes da limpeza; a janela entre a
+  reivindicação do turno e o início do SSE também é protegida, impedindo que o agente
+  execute depois de a sessão ter sido abandonada;
+- a descoberta inicial agora diferencia página PNCP realmente vazia de página com hits
+  brutos em que nenhum registro pôde ser parseado. O segundo caso termina publicamente
+  em `failed`, preservando o vazio legítimo como `complete`; `ingestion.py` e seus
+  callers compartilhados não foram alterados.
+
+Validação local após essas correções: **55 testes focais** passaram nos três arquivos
+da #174; **86 regressões** focadas em ingestion, Procurement e Workspace passaram, com
+5 skips preexistentes; `python -m compileall -q app tests`, `git diff --check` e
+`alembic heads` passaram, mantendo `f174a1b2c3d4` como único head. Nenhuma
+issue remota, PR, push, merge, Railway, dado ou segredo foi alterado nesta etapa.
+
+### #174 — P2 da re-review Spec: preservar exceção humana no turno AGY
+
+Em 2026-10-12, o P2 da re-review Spec foi corrigido no branch
+`codex/issue-174-home-intake`. O PUT humano continua sendo o único caminho que cria
+`confirmacao_excepcional=true`; em turnos AGY posteriores, a publicação pode preservar
+essa exceção somente quando `item_key` e a base oficial completa
+`(sistema, codigo, source_ref)` coincidirem exatamente com uma autorização já presente
+no JSON atual. Item novo ou alteração de `codigo`/`source_ref` recebe
+`invalid_proposal`, e o snapshot humano anterior permanece atual para correção pelo
+agente. `allow_exception_confirmation` não foi relaxado globalmente.
+
+Validação local desta correção: **59 testes focais** da #174 passaram; **73 regressões**
+relacionadas a ingestion, Procurement, Workspace, decisões e Pesquisa de Preços
+passaram; `python -m compileall -q app tests`, `git diff --check` e `alembic heads`
+passaram, mantendo `f174a1b2c3d4` como único head.
 
 ## Resume here
 

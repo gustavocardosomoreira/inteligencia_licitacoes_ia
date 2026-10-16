@@ -1,6 +1,7 @@
 """Scheduler application wiring, updated by issue #170."""
 
 import importlib
+from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
@@ -19,16 +20,19 @@ def test_singleton_exposes_event_driven_coordinator_seam():
     assert callable(scheduler.stop)
 
 
-def test_startup_issues_one_natural_wake(monkeypatch):
+def test_startup_wakes_scheduler_and_rechecks_pending_discovery(monkeypatch):
     mod = importlib.import_module("main")
     monkeypatch.setenv("E2E_TEST_MODE", "0")
     monkeypatch.setattr(mod, "validate_agy_storage_configuration", lambda: None)
     monkeypatch.setattr(mod, "inicializar_banco", lambda: None)
+    wake_pending = Mock(return_value=0)
+    monkeypatch.setattr(mod.initial_discovery_waker, "wake_pending", wake_pending)
     scheduler.wake.reset_mock()
 
     mod.startup_event()
 
     scheduler.wake.assert_called_once_with(reason="startup")
+    wake_pending.assert_called_once_with()
 
 
 def test_opening_workspace_wakes_and_sets_active_priority():
