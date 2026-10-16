@@ -22,6 +22,7 @@ function formatDateOnly(isoString) {
 
 export function CandidateCard({ candidate, isHighlighted = false, variant = 'B', appearance = 'clean' }) {
   const [isDeepAnalysisExpanded, setIsDeepAnalysisExpanded] = useState(false);
+  const [isObjectExpanded, setIsObjectExpanded] = useState(false);
   const [isUpdatingDisposition, setIsUpdatingDisposition] = useState(false);
 
   const openCandidateDetail = useWorkspaceStore((state) => state.openCandidateDetail);
@@ -351,14 +352,15 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
             <span><strong style={{ fontWeight: '700' }}>Local:</strong> {local}</span>
           </div>
 
-          {/* Line 5 (L5): Objeto (Continuous paragraph flow, 3-line clamp) */}
+          {/* Line 5 (L5): Objeto */}
           <div
+            id={`candidate-object-${candidate.id}`}
             style={{
               color: '#334155',
               lineHeight: '1.5',
               marginTop: '2px',
-              display: isCardExpanded ? 'block' : '-webkit-box',
-              WebkitLineClamp: isCardExpanded ? 'unset' : 3,
+              display: isObjectExpanded ? 'block' : '-webkit-box',
+              WebkitLineClamp: isObjectExpanded ? 'unset' : 3,
               WebkitBoxOrient: 'vertical',
               overflow: 'hidden',
               textOverflow: 'ellipsis'
@@ -366,6 +368,19 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
           >
             <strong style={{ fontWeight: '700', color: '#0f172a' }}>Objeto:</strong> {objeto}
           </div>
+          <button
+            type="button"
+            className="codex-pill-btn codex-pill-btn-secondary"
+            aria-expanded={isObjectExpanded}
+            aria-controls={`candidate-object-${candidate.id}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              setIsObjectExpanded((current) => !current);
+            }}
+            style={{ marginTop: '6px', padding: '2px 8px', fontSize: '11px' }}
+          >
+            {isObjectExpanded ? 'Recolher objeto' : 'Ver objeto completo'}
+          </button>
 
           {/* Deep Analysis View */}
           {analiseParsed && (

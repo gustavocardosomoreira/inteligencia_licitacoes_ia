@@ -132,6 +132,24 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     expect(screen.getByRole('button', { name: 'Recolher itens' }).getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('keeps a long analyzed object reachable when there is no item disclosure', () => {
+    const analyzedCandidate = {
+      ...dummyCandidateA,
+      description: 'Contratação continuada de solução corporativa '.repeat(20),
+      analise_profunda_json: JSON.stringify({}),
+    };
+    render(<CandidateCard candidate={analyzedCandidate} />);
+
+    expect(screen.queryByRole('button', { name: 'Ver itens' })).toBeNull();
+    const objectDisclosure = screen.getByRole('button', { name: 'Ver objeto completo' });
+    expect(objectDisclosure.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(objectDisclosure);
+
+    expect(screen.getByRole('button', { name: 'Recolher objeto' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByRole('button', { name: 'Ver itens' })).toBeNull();
+  });
+
   it('keeps item reading and explicit controls independent from detail activation', () => {
     const openCandidateDetail = vi.fn();
     useWorkspaceStore.setState({ openCandidateDetail });
