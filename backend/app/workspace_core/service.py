@@ -178,6 +178,32 @@ class WorkspaceCoreService:
             db.flush()
         return workspace
 
+    @staticmethod
+    def set_workspace_status(
+        db: Session,
+        workspace_id: str,
+        status: str,
+        *,
+        commit: bool = True,
+    ) -> Workspace:
+        if status not in {"fetching", "ready", "archived"}:
+            raise ValueError(f"Status de Workspace inválido: {status}")
+        workspace = (
+            db.query(Workspace)
+            .filter_by(id=workspace_id)
+            .with_for_update()
+            .one_or_none()
+        )
+        if workspace is None:
+            raise ValueError(f"Workspace {workspace_id} não encontrado")
+        workspace.status = status
+        if commit:
+            db.commit()
+            db.refresh(workspace)
+        else:
+            db.flush()
+        return workspace
+
     def persist_discovered_candidates(
         self,
         db: Session,

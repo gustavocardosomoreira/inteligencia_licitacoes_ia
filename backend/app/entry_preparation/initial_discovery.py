@@ -10,12 +10,17 @@ import uuid
 
 from sqlalchemy.orm import Session
 
-from app.db.workspace_models import EntryConfirmationReceipt, Workspace
+from app.db.workspace_models import EntryConfirmationReceipt
 from app.db.session import SessionLocal
 from app.procurement.discovery import ProcurementDiscovery
 from app.procurement.acquisition import ProcurementAcquisition, get_procurement_acquisition
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
+from app.workspace_core import (
+    AuthorizationPolicy,
+    ExecutionContext,
+    PermitAllAuthorizationPolicy,
+)
 from app.workspace_core.service import WorkspaceCoreService
 
 
@@ -242,8 +247,12 @@ class InitialDiscoveryService:
         receipt.discovery_error = None
         receipt.discovery_lease_token = None
         receipt.discovery_lease_expires_at = None
-        workspace = db.query(Workspace).filter_by(id=workspace_id).one()
-        workspace.status = "fetching"
+        self._workspace_core.set_workspace_status(
+            db,
+            workspace_id,
+            "fetching",
+            commit=False,
+        )
         db.commit()
         return receipt
 
@@ -273,12 +282,16 @@ class InitialDiscoveryService:
                     if self._advance_source(receipt, sources, source):
                         db.commit()
                         continue
-                    workspace = db.query(Workspace).filter_by(id=workspace_id).one()
                     receipt.discovery_status = "complete"
                     receipt.discovery_error = None
                     receipt.discovery_lease_token = None
                     receipt.discovery_lease_expires_at = None
-                    workspace.status = "ready"
+                    self._workspace_core.set_workspace_status(
+                        db,
+                        workspace_id,
+                        "ready",
+                        commit=False,
+                    )
                     db.commit()
                     return
 
@@ -335,9 +348,8 @@ class InitialDiscoveryService:
                     db.rollback()
                     return
                 if raw_count:
-                    workspace = db.query(Workspace).filter_by(id=workspace_id).one()
                     if admitted_batch:
-                        workspace = self._workspace_core.persist_discovered_candidates(
+                        self._workspace_core.persist_discovered_candidates(
                             db,
                             workspace_id,
                             admitted_batch,
@@ -355,7 +367,12 @@ class InitialDiscoveryService:
                     receipt.discovery_lease_expires_at = self._clock() + timedelta(
                         seconds=DISCOVERY_LEASE_SECONDS
                     )
-                    workspace.status = "fetching"
+                    self._workspace_core.set_workspace_status(
+                        db,
+                        workspace_id,
+                        "fetching",
+                        commit=False,
+                    )
                     db.commit()
                     if admitted_batch:
                         self._hydration_notifier(workspace_id)
@@ -370,17 +387,28 @@ class InitialDiscoveryService:
         except Exception:
             logger.exception("Initial PNCP discovery failed for workspace %s", workspace_id)
             db.rollback()
-            receipt = self._receipt(db, workspace_id)
-            if receipt.discovery_lease_token == lease_token:
-                receipt.discovery_status = "failed"
-                receipt.discovery_error = (
-                    "Não foi possível concluir a descoberta inicial no PNCP."
+            (
+                db.query(EntryConfirmationReceipt)
+                .filter(
+                    EntryConfirmationReceipt.workspace_id == workspace_id,
+                    EntryConfirmationReceipt.discovery_lease_token == lease_token,
                 )
-                receipt.discovery_lease_token = None
-                receipt.discovery_lease_expires_at = None
-                db.commit()
-            else:
-                db.rollback()
+                .update(
+                    {
+                        EntryConfirmationReceipt.discovery_status: "failed",
+                        EntryConfirmationReceipt.discovery_error: (
+                            "Não foi possível concluir a descoberta inicial no PNCP."
+                        ),
+                        EntryConfirmationReceipt.discovery_lease_token: None,
+                        EntryConfirmationReceipt.discovery_lease_expires_at: None,
+                    },
+                    synchronize_session=False,
+                )
+            )
+            # The lease-token predicate is the stale-worker guard. If an explicit
+            # retry already cleared/replaced the lease, this commits no failure
+            # mutation and preserves the newer retry state.
+            db.commit()
 
 
 def notify_existing_hydration(workspace_id: str) -> None:
@@ -414,14 +442,27 @@ class InitialDiscoveryWaker:
         *,
         session_factory=SessionLocal,
         service_factory: Callable[[], InitialDiscoveryService] = build_initial_discovery_service,
+        authorization_policy: AuthorizationPolicy | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._service_factory = service_factory
+        self._authorization_policy = (
+            authorization_policy or PermitAllAuthorizationPolicy()
+        )
         self._lock = threading.Lock()
         self._active: set[str] = set()
         self._pending: set[str] = set()
 
     def wake(self, workspace_id: str) -> bool:
+        context = ExecutionContext.system(
+            workspace_id,
+            subject="initial_discovery",
+        )
+        self._authorization_policy.authorize(
+            context,
+            action="workspace.initial_discovery.run",
+            workspace_id=workspace_id,
+        )
         with self._lock:
             if workspace_id in self._active:
                 self._pending.add(workspace_id)
@@ -466,6 +507,11 @@ class InitialDiscoveryWaker:
                 return
 
     def wake_pending(self) -> int:
+        context = ExecutionContext.system(subject="initial_discovery")
+        self._authorization_policy.authorize(
+            context,
+            action="workspace.initial_discovery.wake_pending",
+        )
         db = self._session_factory()
         try:
             workspace_ids = [
