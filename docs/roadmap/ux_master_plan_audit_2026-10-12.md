@@ -141,6 +141,10 @@ Links podem continuar sendo o gesto visível de navegação. URL/histórico do n
 e preservação do estado devem ser tratados no app, em vez de links entre os HTMLs
 do protótipo. Não está escolhida uma biblioteca de roteamento. Preservação em
 refresh/reabertura e ciclo de vida de uploads precisam de contrato na fatia da Home.
+**Clarificação posterior do usuário (2026-10-12):** conservar estado durante a sessão
+não exige recuperação durável da preparação após reinício. A Início usa agente AGY
+próprio com histórico e um JSON atual; não criar coleção de rascunhos ou arquivos de
+retomada. Fontes da base final são vinculadas na confirmação, que cria somente rev-01.
 
 ### U08 — Painel direito tem papéis diferentes — explicitar antes de compor o Workspace
 
@@ -198,6 +202,11 @@ funcionamento com backend e disponibilidade no ambiente publicado são evidênci
 diferentes.
 
 ## Encaminhamento após a auditoria
+
+**Sequência supersedida no mesmo dia:** a lista abaixo conserva a recomendação
+inicial. O usuário depois decidiu começar pelo backend da Início, antes de
+Configurações. Seguir a ordem atual do ux_master_plan e a preparação em
+home_intake_backend_preparation.md; esta auditoria não a revoga.
 
 1. Versionar o plano/inventário/fontes e registrar a base integrada.
 2. Fechar a fatia de Configurações sobre o código real e a referência local mais

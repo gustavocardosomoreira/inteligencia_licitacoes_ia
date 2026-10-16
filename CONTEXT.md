@@ -167,6 +167,12 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > tool payloads, secrets, provider metadata, or reconstructed hidden reasoning.
 > _Avoid_: raw Chain-of-Thought, provider event dump, global thoughts list.
 
+> **`domain:reasoningVisibilityPreference`** — Explicit user opt-in controlling
+> whether provider-supplied `THOUGHT` text is displayed while the model generates a
+> response, when available. It is separate from the safe `turnActivity` projection;
+> the app does not synthesize a summary of the model's reasoning.
+> _Avoid_: model effort setting, app-generated reasoning summary, unfiltered provider payloads.
+
 > **`domain:agentConversation`** — The canonical AGY SDK orchestration session,
 > identified by `conversation_id`. Its compactable step/message history supplies
 > future model context. It is distinct from `domain:turnActivity`, which is a
@@ -255,6 +261,16 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > the research need synthesized from free text, TR, planning documents, and later
 > clarification. It contains requirements, intent, concerns, assumptions, and open questions.
 > _Avoid_: contratação de referência, mutable criteria blob, conversation-owned prompt.
+
+> **`domain:entryPreparation`** — Pre-Workspace process in which supplied text/documents
+> and user corrections become one current, still-unconfirmed proposal for the research
+> need. Its iterations are not Research Referential revisions.
+> _Avoid_: confirmed referential, preparatory rev-01/rev-02, candidate Investigation.
+
+> **`domain:preparationAgent`** — Agent dedicated to entry preparation, with its own
+> conversational history for reading, cross-checking and revising the supplied material.
+> It is distinct from the Maestro that conducts research in a created Workspace.
+> _Avoid_: second Workspace Maestro, initial candidate investigation, one-shot extractor.
 
 > **`domain:referentialRevision`** — Immutable confirmed version of the Research
 > Referential. Research outputs cite the revision that produced them; a material successor

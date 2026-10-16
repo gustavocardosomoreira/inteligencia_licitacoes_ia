@@ -145,7 +145,11 @@ function makeProbePayload(rounds) {
   };
 }
 
-function installFetchMock({ configStatus = 200, probePayloadFactory = makeProbePayload } = {}) {
+function installFetchMock({
+  configStatus = 200,
+  probePayloadFactory = makeProbePayload,
+  routerTestHandler = () => jsonResponse({ response: 'pong', model_used: 'openai/gpt-4o' }),
+} = {}) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init = {}) => {
     const url = String(input);
     const method = init.method || 'GET';
@@ -157,7 +161,7 @@ function installFetchMock({ configStatus = 200, probePayloadFactory = makeProbeP
     }
     if (url.endsWith('/llm/status') && method === 'GET') return jsonResponse(statusPayload);
     if (url.endsWith('/llm/test') && method === 'POST') {
-      return jsonResponse({ response: 'pong', model_used: 'openai/gpt-4o' });
+      return routerTestHandler();
     }
     if (/\/config\/llm\/\d+\/agy-probe$/.test(url) && method === 'POST') {
       const { rounds } = JSON.parse(init.body);
@@ -193,6 +197,7 @@ describe('ConfigPage visual refresh', () => {
     expect(await screen.findByRole('heading', { name: 'Configurações' })).toBeDefined();
     expect(screen.getByRole('heading', { name: 'Agente' })).toBeDefined();
     expect(screen.getByText('Exibir raciocínio')).toBeDefined();
+    expect(screen.getByText('Quando ativado, mostra o raciocínio enviado pelo modelo enquanto ele gera a resposta.')).toBeDefined();
     expect(screen.getByRole('group', { name: 'Abertura do chat' })).toBeDefined();
     expect(screen.getByText('RouterLLM')).toBeDefined();
     expect(screen.getByText('OpenAI principal')).toBeDefined();
@@ -250,6 +255,38 @@ describe('ConfigPage visual refresh', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mais configurações para OpenRouter fallback' }));
     expect(screen.getByText('upstream timeout')).toBeDefined();
     expect(screen.getByRole('button', { name: 'Excluir provider' })).toBeDefined();
+  });
+
+  it('shows a real busy state while testing the Router and animates the disclosure accessibly', async () => {
+    let resolveRouterTest;
+    installFetchMock({
+      routerTestHandler: () => new Promise((resolve) => { resolveRouterTest = resolve; }),
+    });
+    render(<ConfigPage />);
+    await screen.findByText('OpenRouter fallback');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir configurações completas do RouterLLM' }));
+    const testButton = screen.getByRole('button', { name: 'Testar Router' });
+    fireEvent.click(testButton);
+
+    const busyButton = screen.getByRole('button', { name: /Testando/ });
+    expect(busyButton.getAttribute('aria-busy')).toBe('true');
+    expect(busyButton.querySelector('.config-icon-spin')).not.toBeNull();
+
+    resolveRouterTest(jsonResponse({ response: 'pong', model_used: 'openai/gpt-4o' }));
+    expect(await screen.findByText('Router OK')).toBeDefined();
+
+    const disclosure = screen.getByRole('button', { name: /Diagnóstico e telemetria/ });
+    fireEvent.click(disclosure);
+    const diagnostics = document.getElementById('config-diagnostics-content');
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    expect(diagnostics.getAttribute('aria-hidden')).toBe('false');
+    expect(diagnostics.hasAttribute('inert')).toBe(false);
+
+    fireEvent.click(disclosure);
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+    expect(diagnostics.getAttribute('aria-hidden')).toBe('true');
+    expect(diagnostics.hasAttribute('inert')).toBe(true);
   });
 
   it('runs the AGY probe for one or five rounds on the selected provider', async () => {

@@ -776,7 +776,7 @@ export function ConfigPage() {
                 <div className="config-setting-main">
                   <div className="config-setting-label">
                     <strong>Exibir raciocínio</strong>
-                    <span>Mostra as etapas internas do agente durante a conversa.</span>
+                    <span>Quando ativado, mostra o raciocínio enviado pelo modelo enquanto ele gera a resposta.</span>
                   </div>
                 </div>
                 <div className="config-setting-control">
@@ -902,11 +902,14 @@ export function ConfigPage() {
             <div className="config-router-actions">
               <button
                 type="button"
-                className="config-btn config-btn--secondary"
+                className={`config-btn config-btn--secondary ${routerTest.status === 'loading' ? 'is-loading' : ''}`}
+                aria-busy={routerTest.status === 'loading'}
                 onClick={handleTestRouter}
                 disabled={routerTest.status === 'loading' || Boolean(error)}
               >
-                <Activity size={15} aria-hidden="true" />
+                {routerTest.status === 'loading'
+                  ? <RefreshCw size={15} className="config-icon-spin" aria-hidden="true" />
+                  : <Activity size={15} aria-hidden="true" />}
                 {routerTest.status === 'loading' ? 'Testando…' : 'Testar Router'}
               </button>
               <button type="button" className="config-btn config-btn--primary" onClick={() => openForm()}>
@@ -1076,8 +1079,13 @@ export function ConfigPage() {
                         </button>
                       </div>
 
-                      {isExpanded && (
-                        <div className="config-provider-details" id={`provider-details-${provider.id}`}>
+                      <div
+                        className={`config-provider-details-panel ${isExpanded ? 'is-open' : ''}`}
+                        id={`provider-details-${provider.id}`}
+                        aria-hidden={!isExpanded}
+                        inert={!isExpanded}
+                      >
+                        <div className="config-provider-details">
                           <div className="config-detail-grid">
                             <section className="config-detail-panel">
                               <div className="config-detail-heading"><Layers size={14} aria-hidden="true" /> Telemetria</div>
@@ -1177,7 +1185,7 @@ export function ConfigPage() {
                             </button>
                           </div>
                         </div>
-                      )}
+                      </div>
                     </article>
                   );
                 })}
@@ -1203,8 +1211,13 @@ export function ConfigPage() {
                 </span>
               </button>
 
-              {showDiagnostics && (
-                <div className="config-diagnostics-content" id="config-diagnostics-content">
+              <div
+                className={`config-diagnostics-panel ${showDiagnostics ? 'is-open' : ''}`}
+                id="config-diagnostics-content"
+                aria-hidden={!showDiagnostics}
+                inert={!showDiagnostics}
+              >
+                <div className="config-diagnostics-content">
                   <div className="config-period-control" aria-label="Período da telemetria">
                     {PERIODS.map((item) => (
                       <button
@@ -1225,7 +1238,7 @@ export function ConfigPage() {
                     <div><span>Última chamada</span><strong>{overview.latestProvider?.name || 'Sem atividade'}</strong><small>{formatTimestamp(overview.latestStatus?.last_call?.timestamp)}</small></div>
                   </div>
                 </div>
-              )}
+              </div>
             </section>
           )}
         </div>
@@ -1363,6 +1376,7 @@ export function ConfigPage() {
                   Cancelar
                 </button>
                 <button type="submit" className="config-btn config-btn--primary" disabled={pendingAction === 'save-provider'}>
+                  {pendingAction === 'save-provider' && <RefreshCw size={14} className="config-icon-spin" aria-hidden="true" />}
                   {pendingAction === 'save-provider' ? 'Salvando…' : editingId ? 'Salvar alterações' : 'Cadastrar provider'}
                 </button>
               </div>

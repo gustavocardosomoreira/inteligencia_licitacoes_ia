@@ -1,12 +1,97 @@
 # Planejamento mestre de UX
 
-`status`: #174 concluída; integração de Configurações em andamento na #172
+`status`: auditoria concluída sem decisões bloqueantes; plano amplo pronto; aguarda troca do modelo principal; Configurações com motion local parcial
 
-`atualizado_em`: 2026-10-14
+`atualizado_em`: 2026-10-15
 
 `hub`: `codex://threads/01a0d019-4fd7-72a3-8b10-d183c3c1d6be`
 
-**Checkpoint atual — 2026-10-14:** a #174 (backend da Início) foi concluída e
+**Direção de execução atual — DECIDIDO em 2026-10-15:** integrar todas as telas e
+estados aprovados dos protótipos e seus efeitos/transições, mesmo quando uma superfície
+ainda não tiver backend funcional. A implementação visual deixa de depender da entrega
+de cada painel de domínio. Na Início, somente entrada textual estará habilitada no
+percurso real; após o OK, haverá um atalho da entrada à confirmação final/criação do
+Workspace. Os demais estados visuais também serão implementados. O agente preparatório
+e os contratos existentes da #174 devem ser inspecionados e reutilizados conforme o
+percurso, sem presumir que estejam ausentes.
+
+No Workspace de Preços, construir os painéis aprovados; onde a lista estruturada de
+itens/estatísticas ainda não puder ser alimentada, aceitar vazio ou indicação curta da
+indisponibilidade. As consultas textuais reais podem ser exibidas como consultas,
+sem representá-las como itens com preços. No Benchmarking, implementar as superfícies
+laterais e a seção de pergunta acima dos candidatos, mantendo vazio/placeholder onde
+faltarem funções. Trocar Preços/Benchmarking no mesmo Workspace, preservando seleções;
+o usuário prefere a mesma URL e delega a solução de roteamento. Reproduzir menus,
+filtros, indicadores de disponibilidade dos modelos, seleção de contratação, detalhes,
+painéis, Editais/Atas e layouts Normal/CleanPNCP, desktop/mobile, com o Maestro real.
+
+Todo controle/transição visível aprovado entra no inventário de execução; efeitos de
+seleção da contratação são prioridade. Comentários próximos aos stubs devem identificar
+a função pendente, arquivo/página de referência e instrução de remoção ao conectar o
+backend. O usuário autorizou essas indicações técnicas no código. O recorte não exige
+implementar estatística ou backend de Benchmarking para preencher os painéis.
+
+**Gate atual — auditorias concluídas:** o
+[parecer de prontidão](ux_integration_readiness_audit_2026-10-15.md) não encontrou
+decisões de produto bloqueantes. O
+[manifesto de fontes](ux_prototype_source_manifest_2026-10-15.md) confirma todos os
+entrypoints e assets aprovados disponíveis. Os originais do HUB em `6ec8` são referência;
+o manifesto distingue ajustes mais recentes e helpers exclusivos do protótipo.
+Parar aqui para o usuário trocar o modelo principal para Luna. Nenhum goal foi criado
+nem começou implementação ampla nesta auditoria. Usar Luna High em tarefas simples e
+Sol Medium nas tarefas de planejamento/acoplamento maior; ambos foram lançados com
+sucesso nesta sessão.
+
+**Sequência executável após o retorno do usuário:**
+
+Os gates anteriores de backend de painéis, smoke isolado ou aceite visual de uma tela
+antes de trabalhar nas demais não paralisam este recorte. Smoke/regressões continuam
+obrigatórios na verificação técnica; efeitos aguardando aceite visual serão entregues
+em uma lista finita, sem o agente inventar aprovação ou esperar indefinidamente.
+
+1. Sol Medium reconcilia a base com a #174 já merged, preservando todos os diffs e
+   arquivos locais. A auditoria confirmou que o checkout de integração ainda não contém
+   esse backend; entrega remota não significa código presente no build local. Registrar
+   base resultante e atualizar textos ativos/tracker que ainda tratam #162/#174 como
+   pendentes ou impedem shells de Benchmarking por falta da #100.
+2. Sol Medium estabelece estado compartilhado, navegação e interfaces pequenas para
+   painéis/status/motion. Preços/Benchmarking usam o mesmo Workspace, mantendo seleção,
+   detalhe, conversa e preferências. Um responsável controla App/store/WorkspacePage;
+   tarefas paralelas só recebem arquivos sem sobreposição.
+3. Completar Configurações e integrar toda a Início aprovada. Sol Medium conecta o
+   atalho textual ao backend aplicável; Luna High integra componentes/estados/efeitos.
+   Estados de anexos continuam demonstráveis em harness isolado enquanto upload fica
+   desabilitado no percurso real. Conservar confirmação da base efetiva e tratamento
+   real de falha/retry, sem inventar itens, unidades ou quantidades.
+4. Integrar o Workspace compartilhado, Editais/Atas, Normal/CleanPNCP, detalhe abaixo/
+   lateral, seleção animada, cabeçalho, filtros/menus e Maestro real. Preços tem painel
+   esquerdo e estatísticas à direita; Benchmarking conserva o painel esquerdo e a região
+   de pergunta acima dos candidatos, sem importar o painel estatístico direito. As
+   funções futuras usam vazio/placeholder e comentários com referência e remoção do stub.
+5. Concluir transições entre páginas e todos os efeitos/gestos do protótipo, revisar e
+   verificar no app real em browser desktop/mobile/movimento reduzido. A matriz do
+   parecer detalha controles além dos grupos T01–T20/A01–A12: toolbar ao rolar, pin/
+   clique externo, swipe/scrim, long-press com cancelamento ao rolar, retorno ao card,
+   reader de Benchmarking e estados assíncronos. Registrar evidência, corrigir defeitos
+   e entregar lista finita de telas/efeitos aguardando aceite visual do usuário.
+
+**Objetivo preparado:** integrar todas as superfícies/estados/controles e animações
+aprovados ao app real, conforme matriz e critérios do parecer, preservando funções e
+trabalho local; entrada real apenas textual, um Workspace entre capacidades e painéis
+futuros honestamente vazios. A conclusão técnica exige testes apropriados, lint/build,
+verificação real em browser e cobertura rastreável por cenário. Aceite visual só é
+registrado quando o usuário o der. O texto completo do goal está na seção 7 do parecer;
+aguarda o retorno após troca de modelo, não uma nova rodada de planejamento.
+
+**Checkpoint atual — 2026-10-15:** motion local de Configurações implementado para
+controles, teste/salvamento, feedback, disclosures e entrada do diálogo de provider.
+`ConfigPage.test.jsx` passou (9 testes), o build passou e o lint terminou sem erros,
+com avisos existentes. O preview/aceite visual ainda está pendente, portanto A05,
+A10, A11 e T20 estão parciais no checklist, não concluídos. Os efeitos usam estados
+reais; nada foi acrescentado às transições entre rotas. A preferência de abertura e o
+smoke check com Workspace real continuam registrados abaixo.
+
+**Checkpoint — 2026-10-14:** a #174 (backend da Início) foi concluída e
 integrada à `main` pelo [PR #176](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/pull/176),
 merge `4a8fb21a22708b138c680ec09096c6d05bfbf987`; os checks de backend e frontend
 passaram e a issue foi fechada. O deploy manual no Railway DEV foi confirmado como
@@ -19,34 +104,25 @@ resolvida para a integração visual. Os escopos residuais de #107, #130, #134, 
 Antes de continuar a #172, o usuário pediu verificar a completude deste plano.
 A [auditoria de integração](ux_master_plan_audit_2026-10-12.md) distingue correções
 documentais, dependências funcionais e decisões ainda necessárias. O worktree local
-usa a branch codex/ux-integration-172 sobre esse main. A integração visual de
-Configurações começou nesta branch após a validação do backend da Início. Este plano,
+usa a branch codex/ux-integration-172 sobre esse main. A baseline visual de
+Configurações foi integrada no commit local 91d74ae; o texto de `Exibir raciocínio`
+foi corrigido depois e conferido com a aplicação rodando. A verificação encontrou que
+a preferência de abertura não chegava ao chat no Workspace; a correção local já foi
+feita e passou em 73 testes focados (seis arquivos). A suíte usa um runtime Maestro
+fake; ainda não foi feito smoke check com Workspace real. Nenhum Workspace foi criado
+para isso, evitando disparar descoberta PNCP sem necessidade. Este plano,
 o inventário de motion e as três auditorias
 de continuidade de setembro foram preservados nessa branch: existiam apenas no
 checkout local do HUB e não estavam versionados no main usado como base.
 
-**Checkpoint histórico — 2026-10-10 (supersedido quanto a andamento e próxima etapa):** a UX de Editais/Atas e seu comportamento funcional
-foram consolidados na [#162](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/162).
-Inclui cards/arquivos, PNCP, vínculo com contratação-pai, hidratação antecipada,
-prioridade no clique, tratamento de falha, ordem estável e contexto canônico do
-Maestro. A issue permanece aberta; o checkpoint funcional de needs-triage foi
-substituído pelo plano de implementação abaixo.
-O plano de engenharia está em
+**Checkpoint histórico — 2026-10-10 (concluído):** a UX e a implementação de
+Editais/Atas foram integradas à `main` pelo PR #173; a [#162](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/162)
+está fechada. A entrega incluiu cards/arquivos, PNCP, contratação-pai, hidratação,
+tratamento de falha, ordenação e contexto do Maestro. A spec
 [`workspace_browser_editais_atas_spec.md`](../architecture/workspace_browser_editais_atas_spec.md)
-e integralmente no corpo da #162, agora ready-for-agent. Define leitura local
-paginada, preparo de metadados, aquisição compartilhada, arquivos, aliases @ata,
-estado frontend e quatro entregas verificáveis sobre a base da #161.
-A publicação original da spec não iniciou código de produção. A execução foi
-posteriormente autorizada em codex/workspace-browser-162 com TDD e quatro commits
-de implementação, seguidos de revisão cumulativa. Isso não declara entregas verdes,
-merge ou deploy. A divisão de responsabilidades com #134/#107/#141/#130 e com
-#169–#171/#168 está registrada na spec e nas issues; cobertura planejada não fecha
-issues residuais. A etapa corrente continua sendo concluir #162, incluindo as revisões
-sequenciais; não iniciar a integração ampla descrita abaixo antes disso.
-O protótipo agora mostra os candidatos de Atas já no fim da lista de Editais e
-navega até a posição existente. Refinamentos de leitura de Benchmarking são decisão
-separada; não tornam seu backend requisito da #162. A sequência histórica abaixo
-deve ser retomada a partir da spec atual, sem reabrir decisões funcionais fechadas.
+e as issues relacionadas registram o que foi coberto e os escopos residuais; #162
+não é uma etapa pendente da integração ampla. Refinamentos de Benchmarking continuam
+separados e dependentes do backend da #100.
 
 **Decisão de Benchmarking — 2026-10-08:** MVP de Benchmarking orientado a uma pergunta
 aprovado; sua UX será implementada depois. Agora, os painéis de acompanhamento de
@@ -55,12 +131,16 @@ está em [`benchmarking_question_mvp.md`](../architecture/benchmarking_question_
 Esta decisão tem precedência sobre as indicações anteriores de exibição imediata de
 perguntas/Achados nesses painéis.
 
-**Próxima fase — integração real das telas aprovadas:** registrada na issue
+**Fases da integração — registradas na issue
 [#172](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/172).
-Com o backend da Início (#174) concluído, a próxima fatia é **Configurações**;
-depois vêm o frontend da Início, Workspace Pesquisa de Preços, Workspace Benchmarking
-quando seus contratos permitirem, e validação transversal. A integração continua
-faseada, com motion e aprovação visual junto de cada tela. A sequência de
+O backend da Início (#174) está concluído e a baseline visual de **Configurações já foi
+integrada localmente**. A preferência salva agora determina o layout inicial do chat;
+as escolhas do Workspace são overrides de sessão e a alteração de Configurações limpa
+esse override. A correção local passou nos testes focados, mas o smoke check com
+Workspace real em desktop/mobile ainda falta antes de avançar para o frontend da Início,
+Workspace Pesquisa de Preços, Workspace Benchmarking quando seus contratos permitirem,
+e validação transversal. A integração continua faseada, com motion e aprovação visual
+junto de cada tela. A sequência de
 prototipação de setembro continua abaixo como histórico. A #172
 acompanha integração e animações na mesma entrega por tela e incorpora os requisitos
 aplicáveis da #139, que é substituída e fechada por transferência de escopo, sem afirmar
@@ -74,13 +154,24 @@ será transitória, enquanto o motivo e o retry continuam acessíveis na visão 
 estados/telas e animações dentro das telas; demonstrar e aprovar/reprovar cada efeito
 com o usuário durante a implementação incremental. O inventário completo está em
 [`ux_motion_inventory.md`](ux_motion_inventory.md), IDs T01–T20 e A01–A12, também
-incorporado ao corpo da #172. A animação de pasta/folhas/difusão da economicidade e a
+incorporado ao corpo da #172. O tracker executável por tela está em
+[`ux_motion_implementation_checklist.md`](ux_motion_implementation_checklist.md).
+A animação de pasta/folhas/difusão da economicidade e a
 rodinha girando com texto são referências aprovadas. O aviso descendente é um padrão
 geral de status do app, incluindo falha de hidratação da contratação-pai. Duração,
 curva, intensidade e demais efeitos aguardam demonstração visual. A #162 e o backend
-da Início (#174) estão concluídos; o próximo gate da #172 é integrar Configurações,
-preservando a semântica aprovada e comparando o tema com a aplicação real. Isso não
-antecipa os contratos dos painéis estatísticos ou do Benchmarking.
+da Início (#174) estão concluídos. A baseline visual de Configurações já foi integrada
+localmente; a preferência de abertura foi corrigida e passou em teste automatizado,
+mas a validação do Maestro real segue pendente. Para Configurações, T08
+(navegação/continuidade), A05 (estados de interação dos seletores) e A10 (feedback de
+seleção, teste e falha) são aplicáveis,
+mas nenhum efeito novo desses itens foi implementado no commit visual 91d74ae. Em
+2026-10-15, uma rodada local adicionou transições para seleção/pressão de controles,
+feedback de teste/salvamento, disclosures animados e entrada de resultados/diálogo;
+o checklist registra o recorte. As regras básicas de hover/foco, animação do switch e
+spinner do AGY que já existiam antes não contam como motion novo da #172. As animações
+novas ainda precisam de preview e aceite visual. Isso não antecipa os contratos dos
+painéis estatísticos ou do Benchmarking.
 
 **Backend da Início — concluído em 2026-10-13 (#174):** a
 [#174](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/174)
@@ -577,27 +668,42 @@ antecipa a futura configuração de esforço do modelo da #111.
 **Fatos já decididos:** `Normal`/`CleanPNCP` e `Detalhe abaixo`/`Detalhe lateral quando
 houver espaço` são preferências de aparência; a lateral possui fallback responsivo.
 
-**Assuntos a revisar:** nome e efeito de `Exibir raciocínio`; validade das opções de
-`Abertura do chat`; distinção da futura configuração de esforço do modelo da issue
-#111; escopo, padrão, prévia e consequência de cada preferência.
+**Semântica decidida em 2026-10-15:** `Exibir raciocínio` é o opt-in para mostrar,
+enquanto o modelo gera a resposta, o conteúdo `THOUGHT` que o provedor disponibiliza.
+O toggle existente já controla essa visibilidade; desligado, oculta esse conteúdo, mas
+mantém a atividade separada de ferramentas/progresso. O app não sintetiza um resumo do
+raciocínio. A explicação do controle foi atualizada para dizer isso claramente.
+
+**Outros assuntos a revisar:** validade das opções de `Abertura do chat`; distinção
+da futura configuração de esforço do modelo da issue #111; escopo, padrão, prévia e
+consequência de cada preferência.
 
 **Gate visual:** atendido no protótipo aprovado. Aprovar aparência não resolveu
-automaticamente as duas questões semânticas acima. A fatia inicial da #172 deverá
-conferir o efeito real e o texto de Exibir raciocínio, sem prometer raciocínio privado,
-e reconciliar Abertura do chat com o pill real e o mobile. Preservar as preferências
+automaticamente as questões semânticas acima. A fatia inicial da #172 deverá
+preservar a semântica opt-in de `Exibir raciocínio` e reconciliar Abertura do chat com
+o pill real e o mobile. Preservar as preferências
 existentes: aparência clean, detalhe abaixo e chat floating são os fallbacks atuais
 do código, não novos defaults aprovados para serem trocados silenciosamente.
 
-**Integração iniciada em 2026-10-14 — Configurações:** no app real, a seção
+**Integração local — Configurações (commit 91d74ae; atualização 2026-10-15):** no app real, a seção
 `Aparência` passou para o topo e reúne os seletores segmentados de Normal/CleanPNCP
 e Detalhe abaixo/Lateral quando houver espaço; as duas opções de Abertura do chat
 também passaram a controles segmentados, mantendo os mesmos valores e setters. Os
 defaults existentes foram preservados. O restante da página mantém o shell real de
-RouterLLM e estados de erro/carregamento. Validação inicial: 8 testes focados,
-lint e build passaram; checagem visual local desktop/mobile feita. Esta fatia ainda
-está em integração local, sem push/deploy, e não fecha a etapa Configurações: faltam
-revisar especialmente a semântica/texto de Exibir raciocínio e validar o chat com o
-pill real e sua apresentação mobile.
+RouterLLM e estados de erro/carregamento. Em 2026-10-15, o usuário confirmou que
+`Exibir raciocínio` controla a visibilidade do pensamento `THOUGHT` fornecido pelo
+modelo durante a geração; a copy foi ajustada para explicar isso, sem alterar o toggle.
+Validação local da baseline: 8 testes focados passaram, lint e build passaram (com warnings
+preexistentes), e a página foi aberta com API/RouterLLM operacionais. A checagem visual
+desktop/mobile já havia sido feita. A persistência foi confirmada no browser. A correção
+local da integração agora usa o default salvo ao abrir o chat e mantém override de sessão
+entre navegações/workspaces; mudar a preferência limpa o override e reload restaura o
+default. Os testes focados passaram (73/73 em seis arquivos), lint focalizado passou com
+warnings existentes e `git diff --check` passou. A cobertura usa Maestro runtime fake;
+o smoke check visual/funcional com Workspace real ainda não foi feito. Não foi criado
+Workspace nem iniciada descoberta PNCP apenas para esse teste. Nenhum motion novo da
+#172 foi implementado nesta tela; validar a abertura real e demonstrar motion aplicável
+continua pendente antes de avançar para a Início.
 
 ### 4. Pendências de UX do Workspace — uma por cenário
 
@@ -847,9 +953,12 @@ Configurações possui quatro assuntos diferentes que precisam permanecer separa
 - **decidido:** `Normal` e `CleanPNCP` são duas aparências selecionáveis;
 - **decidido:** `Detalhe abaixo` e `Detalhe lateral quando houver espaço` são duas
   preferências de composição, com fallback responsivo da lateral;
-- **existente, a revisar:** `Exibir raciocínio` precisa ser reconciliado com atividade
-  segura, resposta final e raciocínio privado; não é a configuração futura de esforço
-  do modelo da issue #111;
+- **decidido:** `Exibir raciocínio` é opt-in para conteúdo de raciocínio disponibilizado
+  pelo provedor durante a geração; não é um resumo produzido pelo app nem a configuração
+  futura de esforço do modelo da issue #111;
+- **decidido:** o toggle existente controla a visibilidade opt-in do conteúdo `THOUGHT`
+  enviado pelo provedor durante a geração, quando disponível; a atividade de ferramentas
+  e progresso é uma projeção separada, não um resumo do raciocínio;
 - **existente, a revisar:** `Abertura do chat` (`Painel lateral` ou `Janela central
   inferior`) precisa ser reavaliada contra a shell adaptativa e o comportamento
   mobile, sem presumir antecipadamente que as duas opções continuam corretas.
@@ -932,8 +1041,9 @@ usuário antes de atualização normativa.
 - A etapa 1 (princípios da experiência e jornada MVP), a etapa 2 (Início) e a etapa 3
   (Configurações) foram concluídas no planejamento/prototipação.
 - A #162 foi integrada no PR #173 e a #174 foi integrada no PR #176. A fase corrente
-  da #172 é Configurações → frontend da Início → Workspace compartilhado. Benchmarking funcional
-  depende da #100; sua navegação comum e o Maestro existente continuam utilizáveis.
+  da #172 é corrigir e validar Configurações → Maestro; só depois vêm frontend da Início
+  e Workspace compartilhado. Benchmarking funcional depende da #100; sua navegação
+  comum e o Maestro existente continuam utilizáveis.
 - A #162 especifica a falha da hidratação da contratação-pai como permanência na visão
   Atas com motivo compreensível e retry. A #172 complementa a apresentação visual no
   app com um toast/tarja temporária descendente; o estado recuperável não desaparece

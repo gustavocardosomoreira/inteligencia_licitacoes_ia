@@ -90,7 +90,7 @@ The frontend adapter consumes generic `AgentEvent` values from the EventSource S
 
 - **`useExternalStoreRuntime`**: Binds `messages`, `isRunning`, `onNew: onNewMessage` to the Assistant UI runtime provider (`<AssistantRuntimeProvider runtime={runtime}>`).
 - **Status Objects**: Every message in state carries `status: { type: 'complete' }` (or `status: { type: 'in_progress' }` while streaming).
-- **Safe Activity Projection**: current `thought` / `raciocinio` compatibility events must be normalized into display-safe progress summaries; raw hidden reasoning is never rendered or persisted as a user-facing explanation.
+- **Safe Activity Projection and reasoning preference**: `thought` / `raciocinio` events are normalized into display-safe progress summaries in the activity timeline. Separately, the explicit `Exibir raciocínio` preference controls whether provider-supplied `THOUGHT` text is displayed during generation when available. This is not an app-generated summary; tool arguments/results and arbitrary provider payloads remain private.
 - **Thread Persistence**: Conversation thread hydrated on workspace load via `GET /api/workspace/{id}/chat` and updated via `PUT /api/workspace/{id}/chat`.
 - **Checkpoint/HITL Resumption (`resumeCheckpoint`)**: Uses the active Maestro turn input transport (`POST /api/workspace/{id}/turns/{turn_id}/input`, with the compatibility singular-turn alias where needed). Ordinary guidance sent while the root turn is running uses the consolidated steering endpoint and the same Maestro conversation; it never opens a separate `/deep_analysis/*` stream.
 

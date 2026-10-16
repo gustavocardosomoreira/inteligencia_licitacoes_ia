@@ -578,6 +578,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
   const showThinking = useWorkspaceStore((state) => state.showThinking);
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
+  const chatLayoutOverride = useWorkspaceStore((state) => state.chatLayoutOverride);
+  const setChatLayoutOverride = useWorkspaceStore((state) => state.setChatLayoutOverride);
 
   const adapter = useMaestroRuntimeAdapter({ workspaceId: currentWorkspace?.id });
   const {
@@ -659,7 +661,14 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
   const [isMinimized, setIsMinimized] = useState(true);
   const draftRef = useRef('');
-  const [layoutMode, setLayoutMode] = useState(displayMode || defaultChatLayout || 'floating');
+  const [explicitLayoutMode, setExplicitLayoutMode] = useState(displayMode || 'floating');
+  const layoutMode = displayMode
+    ? explicitLayoutMode
+    : chatLayoutOverride || defaultChatLayout || 'floating';
+  const setLayoutMode = (layout) => {
+    if (displayMode) setExplicitLayoutMode(layout);
+    else setChatLayoutOverride(layout);
+  };
   const [isMobile, setIsMobile] = useState(typeof window !== 'undefined' ? window.innerWidth < 768 : false);
   const [inspectingSubagent, setInspectingSubagent] = useState(null);
   const [artifactInvestigationId, setArtifactInvestigationId] = useState(null);
@@ -750,7 +759,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   // Sync displayMode prop if explicitly changed
   useEffect(() => {
     if (displayMode) {
-      setLayoutMode(displayMode);
+      setExplicitLayoutMode(displayMode);
     }
   }, [displayMode]);
 

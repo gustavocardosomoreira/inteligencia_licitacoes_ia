@@ -1313,6 +1313,13 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   })(),
 
+  // Session choice survives navigation; a reload uses the saved default.
+  chatLayoutOverride: null,
+  setChatLayoutOverride: (layout) => {
+    if (!['floating', 'drawer'].includes(layout)) return;
+    set({ chatLayoutOverride: layout });
+  },
+
   workspaceBrowserAppearance: readPreference(
     WORKSPACE_BROWSER_APPEARANCE_KEY,
     ['clean', 'normal'],
@@ -1336,7 +1343,7 @@ export const useWorkspaceStore = create((set, get) => ({
     try {
       localStorage.setItem('maestro_default_chat_layout', layout);
     } catch {}
-    set({ defaultChatLayout: layout });
+    set({ defaultChatLayout: layout, chatLayoutOverride: null });
   },
 
   setWorkspaceBrowserAppearance: (appearance) => {

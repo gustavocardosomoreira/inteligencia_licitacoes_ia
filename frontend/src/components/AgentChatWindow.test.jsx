@@ -74,6 +74,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       checkpointData: null,
       showThinking: false,
       defaultChatLayout: 'floating',
+      chatLayoutOverride: null,
       respondCheckpoint: vi.fn(),
       cancelDeepAnalysis: vi.fn(),
       pendingMaestroIntent: null,

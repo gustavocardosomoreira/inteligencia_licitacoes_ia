@@ -1,5 +1,20 @@
 # Wave 2 — final post-merge handoff
 
+## Gate de planejamento UX — 2026-10-15
+
+O usuário ampliou explicitamente a integração visual #172 para todas as telas/estados
+aprovados e todas as animações aplicáveis, com shells vazias/placeholder para funções
+de backend ainda indisponíveis. Entrada real da Início somente textual, com atalho após
+OK à confirmação final/criação. O plano mestre e o caderno registram a direção atual,
+que supersede o uso de backends faltantes de painéis como bloqueio da integração visual.
+Auditor Sol Medium e inventário de fontes Luna High concluídos, sem decisão de produto
+bloqueante: [parecer](../roadmap/ux_integration_readiness_audit_2026-10-15.md) e
+[fontes](../roadmap/ux_prototype_source_manifest_2026-10-15.md). O plano mestre contém
+a sequência executável e o objetivo preparado. Primeiro reconciliar a base: #174 está
+merged remotamente, mas o backend ainda não está neste checkout de integração. Preservar
+todos os diffs/protótipos. Planejamento encerrado; parar para o usuário trocar o modelo
+principal para Luna antes de criar o goal/iniciar implementação ampla.
+
 ## Tracker checkpoint anterior — 2026-10-12 (superado)
 
 #161/#162 e a reconciliação #170/#171 foram integradas em main pelo PR #173
@@ -25,6 +40,17 @@ Uma tentativa separada de deploy automático pelo GitHub Actions falhou por
 **Configurações**, depois frontend da Início e Workspace. Para a ordem UX atual,
 retomar por [`ux_master_plan.md`](../roadmap/ux_master_plan.md) e issue #172; o restante
 deste handoff preserva contexto histórico da Wave 2/#94.
+
+## Checkpoint local de UX — 2026-10-15
+
+Em `codex/ux-integration-172`, Configurações tem motion local parcial vinculado a
+estados reais: seletores/botões, teste e salvamento, feedback/resultados, disclosures
+de diagnóstico/detalhes e entrada do diálogo de provider. A suíte focal da página
+passou (9 testes), build passou, lint não teve erros (há avisos) e `git diff --check`
+passou. O checklist `../roadmap/ux_motion_implementation_checklist.md` marca A05,
+A10, A11 e T20 como parciais. Não há aprovação visual ainda; não marcar concluído.
+O smoke check do Maestro real no Workspace continua pendente. Não houve alteração
+nas transições entre rotas nem integração visual da Início/Workspace nesta rodada.
 
 O usuário confirmou agente AGY preparatório próprio, separado do Maestro, com
 histórico e ferramentas para múltiplos arquivos/cross-check/iterações. Manter apenas

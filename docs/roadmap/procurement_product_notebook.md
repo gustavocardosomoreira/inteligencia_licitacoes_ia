@@ -1,5 +1,102 @@
 # Caderno de produto e prática de licitações
 
+**DECIDIDO (integração UX #172, 2026-10-15)** — implementar todas as superfícies e
+estados aprovados do protótipo, com suas animações, mesmo quando faltarem funções de
+backend dos painéis. Na Início, o percurso real habilita somente texto e usa atalho
+após OK para confirmação final/criação do Workspace. Painéis de itens/estatísticas de
+Preços e perguntas/acompanhamento de Benchmarking podem ficar vazios ou com placeholder
+honesto; isso não autoriza inventar resultados nem absorver o backend dessas funções.
+Preços/Benchmarking são capacidades do mesmo Workspace e preservam seleções na troca.
+Comentários de código devem apontar a função pendente, referência do protótipo e quando
+remover o stub. O plano mestre contém o recorte e o gate: terminar auditoria/planejamento
+e parar para o usuário trocar a conversa principal para Luna antes de iniciar o goal.
+
+**DECIDIDO (limite definitivo #174, 2026-10-12)** — o usuário restringiu esta issue
+à configuração/reuso do comportamento agêntico/documental existente na conversa
+temporária da Início. Não modificar código do Maestro/leitor comum nem implementar
+melhorias de formatos/faixas/orçamento de contexto aqui. Se hoje o Maestro lê só
+parte do documento, a Início conserva essa limitação com aviso/lacunas, sem prometer
+leitura integral. Melhorias pertencem às issues documentais/agênticas do app.
+Supersede a ampliação anterior da #174 para completar uma capacidade comum.
+
+**SUPERSEDIDO (correção anterior #174, 2026-10-12 — ferramentas documentais comuns)** — o usuário
+determinou que a conversa preparatória reutilize as capacidades documentais do
+Maestro via AGY, não uma implementação somente da Home. Completar leitura de faixas,
+contexto/continuação e formatos no módulo compartilhado, conectando ambos os agentes.
+Missão, história e origem/escopo das fontes são diferentes; não duplicar leitor ou
+forçar IDs PNCP/candidato para uploads. #70/ADR-008 e #148/#94 são antecedentes;
+#62/#63 planejam RAG/NotebookLM, mas não estão implementadas/ativadas e seus textos
+antigos de auto-preferência não superam ADR-008. A #174 não absorve essas estratégias.
+
+**DECIDIDO / CONSOLIDADO (engenharia Início 2026-10-12)** — a #174 tem spec executável
+home_intake_backend_spec.md e três fatias TDD na mesma issue: preparar/interpretar,
+iterar/validar, confirmar/descobrir. O recorte de preparação foi supersedido como plano.
+Sessão preparatória é volátil, com histórico SDK/temporários, sem DB de rascunhos.
+Somente após confirmar, recibo idempotente/estado compacto da descoberta pertencem
+ao Workspace e persistem sem depender da conversa apagada. São dados de um Workspace
+já criado, não infraestrutura de retomada da preparação. ready-for-agent não declara
+código, testes, merge ou deploy concluídos.
+
+**DECIDIDO (Q1/Q2, Início 2026-10-12)** — o usuário aprovou unidade obrigatória
+e quantidade opcional para confirmar itens de Preços, sem inventar quantidade 1 ou
+calcular total enquanto ela estiver ausente. A conversa preparatória será descartada
+somente após criação bem-sucedida, preservando base/JSON/fontes finais; em falha, manter
+a preparação para retry. Essas decisões encerram as duas perguntas de produto da #174.
+
+**DECIDIDO (fork Início 2026-10-12 — escopo e tracker)** — o usuário aprovou a
+interface de teste/percurso e criar issue de backend própria integrada à mãe #172.
+A #174 registra essa entrega em planejamento. Usar grill-with-docs apenas quando
+houver escolhas reais de produto; resolver boas práticas de implementação sem pedir
+aprovação artificial. Campos ausentes e política de descarte foram depois fechados
+por Q1/Q2 acima; não continuam pendentes. Nenhum código do app começou nesta preparação.
+
+**DECIDIDO (Início 2026-10-12 — agente preparatório e estado mínimo)** — interpretar
+a entrada com agente AGY próprio, separado do Maestro, com histórico e ferramentas
+para ler/cross-check de múltiplos arquivos e iterar com o usuário. Não limitar a
+extração a uma chamada LLM. A proposta em JSON estruturado é um único estado atual;
+persisti-la é uma opção barata, não uma obrigação de guardar vários rascunhos.
+Não criar infraestrutura própria de arquivos/checkpoints para retomar preparação
+após reinício. Histórico/armazenamento interno do SDK e temporários necessários à
+leitura são diferentes desse requisito. Q2 posteriormente fixou descarte da conversa
+após criação bem-sucedida, preservando base/fontes; a alternativa de retenção oculta
+não é a direção atual.
+
+**DECIDIDO (Início 2026-10-12 — confirmação não é versionamento preparatório)** —
+independentemente de quantas iterações houver, a rev-01 nasce apenas na confirmação
+final e criação do Workspace. O mecanismo existente de Research Referential só é
+reutilizado nessa passagem. Rev-01 → rev-02 é uma mudança posterior de objeto já
+confirmado; há estrutura de dados, mas a tela/fluxo UX não foi definida aqui e não
+faz parte desta entrega. Não confundir a conversa preparatória com essa revisão.
+
+**DECIDIDO (UX 2026-10-12 — ordem de integração)** — começar pelo backend da nova
+Início; somente depois integrar Configurações, o frontend da Início e o Workspace.
+Supersede a direção anterior de Configurações primeiro e encerra a alternativa de
+integrar todo o Workspace sobre a Início antiga sem preparar seus dados referenciais.
+A #172 acompanha a integração visual; a preparação do backend precisa reutilizar o
+referencial revisionado da #104/#98, sem absorver #100, #128/#129 ou #130.
+
+**IDEIA (UX 2026-10-12 — separar a nova Início da integração visual)** — o usuário
+considera preservar temporariamente a Início atual e integrar primeiro Configurações
+e o Workspace, incluindo transições/animações, para não bloquear essa entrega nos
+contratos de interpretação pré-Workspace. Depois implementar a preparação de texto/
+múltiplos arquivos e sua revisão, e então integrar a nova Início. A alternativa é
+implementar esse backend primeiro e só depois integrar todas as telas. A ordem
+foi resolvida pela decisão acima: backend da Início primeiro. Esta entrada conserva
+o histórico das alternativas, não uma ordem ainda aberta.
+
+**IDEIA SUPERSEDIDA (UX 2026-10-12 — interpretação da entrada)** — a proposta de
+chamada LLM isolada de tarefa foi substituída pelo agente preparatório AGY com
+histórico e ferramentas, conforme decisão acima. Mantém-se a separação da persona
+do Maestro; infraestrutura existente não prova que essa jornada já esteja implementada.
+
+**PRÁTICA (inspeção 2026-10-12 — compatibilidade temporária)** — a Home atual fornece
+texto/objeto e fonte de busca, não uma lista confirmada dos itens a pesquisar. Itens
+PNCP das contratações encontradas continuam disponíveis, mas são dados diferentes
+dos itens de referência do usuário. Dois testes isolados comprovaram criação e
+projeção local de Editais/Atas; isso não comprova compatibilidade com o Workspace
+aprovado inteiro. O painel de pesquisas por item depende de uma fonte real para
+essa lista. Não inferir ou preencher essa lista silenciosamente para completar o layout.
+
 **DECIDIDO (UX 2026-10-12 — continuidade antes da #172)** — antes de integrar
 as telas, auditar a completude do ux_master_plan contra protótipos finais,
 inventário de motion, documentos e trackers atuais. #162 foi integrada em main
@@ -13,8 +110,9 @@ A Home ainda cria a partir de texto e aguarda a descoberta PNCP antes do retorno
 o fluxo aprovado de interpretar texto/múltiplos arquivos, revisar e confirmar
 antes do Workspace exige fechar esses contratos reais, além das transições visuais.
 
-**PENDENTE (UX 2026-10-12 — execução da #172)** — direção solicitada:
-Configurações → Início → Workspace compartilhado. Conferir semântica/copy das duas
+**PENDENTE (UX 2026-10-12 — execução da #172)** — direção atual solicitada:
+backend da Início → Configurações → frontend da Início → Workspace compartilhado.
+Conferir semântica/copy das duas
 configurações existentes, referências visuais locais mais recentes, preservação de
 rascunhos/leitura na navegação e dependências de painéis reais. Não transformar
 protótipos fictícios de estatística/Benchmarking em dados do app. O relatório
@@ -95,6 +193,7 @@ Este arquivo não substitui:
 
 ### Turno do Maestro, atividade ao vivo e steering
 
+- **DECIDIDO (Configurações, esclarecimento do usuário em 2026-10-15)** — `Exibir raciocínio` significa mostrar, durante a geração, o conteúdo `THOUGHT` disponibilizado pelo modelo/provedor; não é um resumo produzido pelo app. O toggle existente controla essa visibilidade: desligado, oculta o texto de pensamento, mas a atividade separada de ferramentas/progresso pode continuar visível. A copy deve explicar esse efeito diretamente. Referências alinhadas: ADR-016 e `CONTEXT.md`.
 - **DECIDIDO** — ao abrir ou reabrir um Workspace, o ponto de entrada continua sendo o navegador de contratações familiar ao PNCP: cards com identificação PNCP, órgão, objeto, valores e demais metadados, expansão da lista de itens, acesso a detalhes, fontes e documentos. Chat, análise profunda, artefatos e novos painéis complementam essa superfície; não a substituem.
 - **DECIDIDO** — o Maestro pode filtrar temporariamente o navegador, destacar uma contratação e deslocar a tela até ela para tornar sua atuação espacialmente compreensível. Esses efeitos devem permanecer visíveis, explicáveis e reversíveis; não alteram disposição do candidato, elegibilidade de evidência, ordem canônica de descoberta ou presença no Workspace.
 - **DECIDIDO** — durante um turno ativo, a interface mantém separados três elementos: mensagens que dirigem o trabalho, uma atividade incremental legível e a resposta final. A atividade incremental projeta resumos seguros de progresso, ações de ferramentas e atribuição a filhos; não é resposta final, evidência canônica nem Chain-of-Thought privado. A resposta final aparece como mensagem própria quando o turno alcança um estado terminal.

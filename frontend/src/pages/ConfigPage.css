@@ -106,6 +106,7 @@
   color: var(--color-text-secondary);
   font-size: 11.5px;
   font-weight: 600;
+  animation: config-status-enter 180ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
 }
 
 .config-feedback--success {
@@ -300,6 +301,11 @@
   text-align: center;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease,
+    transform 120ms ease;
 }
 
 .config-choice-group input {
@@ -317,6 +323,10 @@
 .config-choice-group label:hover {
   background: var(--color-surface-hover);
   color: var(--color-text);
+}
+
+.config-choice-group label:active {
+  transform: scale(0.985);
 }
 
 .config-choice-group label.is-selected {
@@ -357,13 +367,19 @@
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease,
+    transform 120ms ease;
 }
 
 .config-btn:hover:not(:disabled) {
   border-color: var(--color-border-hover);
   background: var(--color-surface-hover);
   color: var(--color-text);
+  transform: translateY(-1px);
 }
 
 .config-btn:active:not(:disabled),
@@ -371,6 +387,13 @@
 .config-switch:active:not(:disabled),
 .config-priority-buttons button:active:not(:disabled) {
   background-color: var(--color-surface-hover);
+}
+
+.config-btn:active:not(:disabled),
+.config-kebab:active:not(:disabled),
+.config-switch:active:not(:disabled),
+.config-priority-buttons button:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .config-btn:disabled,
@@ -430,7 +453,7 @@
   height: 28px;
   border-radius: var(--radius-pill);
   background: var(--color-border);
-  transition: background-color 140ms ease;
+  transition: background-color 180ms ease;
 }
 
 .config-switch::after {
@@ -443,7 +466,7 @@
   border-radius: 50%;
   background: var(--color-surface);
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
-  transition: transform 140ms ease;
+  transition: transform 180ms cubic-bezier(0.2, 0.75, 0.25, 1);
 }
 
 .config-switch.is-on::before {
@@ -800,6 +823,7 @@
   border-radius: 8px;
   background: var(--color-surface);
   color: var(--color-text-secondary);
+  animation: config-status-enter 180ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
 }
 
 .config-router-result--success {
@@ -1050,9 +1074,38 @@
 }
 
 .config-provider-details {
+  min-height: 0;
+  overflow: hidden;
   padding: 14px;
   border-top: 1px solid var(--config-line);
   background: var(--color-surface-subtle);
+}
+
+.config-provider-details-panel,
+.config-diagnostics-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms ease;
+}
+
+.config-provider-details-panel.is-open,
+.config-diagnostics-panel.is-open {
+  grid-template-rows: 1fr;
+}
+
+.config-provider-details-panel .config-provider-details,
+.config-diagnostics-panel .config-diagnostics-content {
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    opacity 160ms ease,
+    transform 200ms ease;
+}
+
+.config-provider-details-panel.is-open .config-provider-details,
+.config-diagnostics-panel.is-open .config-diagnostics-content {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .config-detail-grid {
@@ -1199,6 +1252,7 @@
   background: var(--color-surface-subtle);
   font-size: 10px;
   font-weight: 600;
+  animation: config-status-enter 180ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
 }
 
 .config-probe-loading svg {
@@ -1215,6 +1269,7 @@
   margin-top: 10px;
   display: grid;
   gap: 8px;
+  animation: config-status-enter 180ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
 }
 
 .config-probe-summary {
@@ -1464,6 +1519,8 @@
 }
 
 .config-diagnostics-content {
+  min-height: 0;
+  overflow: hidden;
   padding: 12px;
   border: 1px solid var(--config-line);
   border-radius: 8px;
@@ -1583,6 +1640,7 @@
   justify-content: center;
   overflow-y: auto;
   background: rgba(15, 23, 42, 0.46);
+  animation: config-backdrop-enter 160ms ease-out both;
 }
 
 .config-dialog {
@@ -1593,6 +1651,7 @@
   border-radius: 10px;
   background: var(--color-surface);
   box-shadow: 0 20px 45px rgba(15, 23, 42, 0.24);
+  animation: config-dialog-enter 180ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
 }
 
 .config-dialog-header {
@@ -1748,6 +1807,40 @@
   color: var(--config-danger-text);
   font-size: 11px;
   font-weight: 600;
+  animation: config-status-enter 180ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+.config-icon-spin {
+  animation: config-spin 900ms linear infinite;
+}
+
+@keyframes config-status-enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes config-backdrop-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes config-dialog-enter {
+  from {
+    opacity: 0;
+    transform: translateY(7px) scale(0.99);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .config-dialog-actions {

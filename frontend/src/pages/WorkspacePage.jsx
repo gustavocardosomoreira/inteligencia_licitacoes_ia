@@ -26,7 +26,10 @@ export function WorkspacePage() {
   const cancelDeepAnalysis = useWorkspaceStore((state) => state.cancelDeepAnalysis);
 
   const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(true);
-  const [layoutMode, setLayoutMode] = useState('idea4');
+  const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
+  const chatLayoutOverride = useWorkspaceStore((state) => state.chatLayoutOverride);
+  const setChatLayoutOverride = useWorkspaceStore((state) => state.setChatLayoutOverride);
+  const layoutMode = (chatLayoutOverride || defaultChatLayout) === 'drawer' ? 'idea1' : 'idea4';
 
   if (!currentWorkspace) {
     return (
@@ -61,7 +64,7 @@ export function WorkspacePage() {
           <div className="workspace-layout-selector">
             <span className="workspace-layout-label">Layout:</span>
             <button
-              onClick={() => setLayoutMode('idea4')}
+              onClick={() => setChatLayoutOverride('floating')}
               className={`codex-pill-btn ${layoutMode === 'idea4' ? '' : 'codex-pill-btn-secondary'}`}
               style={{
                 padding: '2px 7px',
@@ -76,7 +79,7 @@ export function WorkspacePage() {
               Floating Bar
             </button>
             <button
-              onClick={() => setLayoutMode('idea1')}
+              onClick={() => setChatLayoutOverride('drawer')}
               className={`codex-pill-btn ${layoutMode === 'idea1' ? '' : 'codex-pill-btn-secondary'}`}
               style={{
                 padding: '2px 7px',
@@ -154,7 +157,7 @@ export function WorkspacePage() {
       </div>
 
       {/* Floating or Overlay Drawer Agent Chat Window */}
-      <AgentChatWindow displayMode={layoutMode === 'idea4' ? 'floating' : 'drawer'} />
+      <AgentChatWindow />
 
       {/* Modal de Fechamento de Pesquisa de Mercado (Art. 23) */}
       <ReportModal />
