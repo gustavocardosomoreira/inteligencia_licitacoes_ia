@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { flushSync } from 'react-dom';
 import { PNCPQueueEngine } from '../services/pncpQueueEngine';
 import { API_BASE } from '../config/api';
 
@@ -239,7 +240,23 @@ export const useWorkspaceStore = create((set, get) => ({
       get().pncpQueueEngine.reset();
       get().cancelBrowserNavigation();
     }
-    set({ activeTab: tab });
+    let applied = false;
+    const applyTab = () => {
+      if (applied) return;
+      applied = true;
+      set({ activeTab: tab });
+    };
+    const reducedMotion = typeof window !== 'undefined'
+      && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (typeof document !== 'undefined' && document.startViewTransition && !reducedMotion) {
+      try {
+        document.startViewTransition(() => flushSync(applyTab));
+        return;
+      } catch {
+        // Older browsers and test environments use the same state update without motion.
+      }
+    }
+    applyTab();
   },
   closeWorkspace: () => {
     get().pncpQueueEngine.reset();

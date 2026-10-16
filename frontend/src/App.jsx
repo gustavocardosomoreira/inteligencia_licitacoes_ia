@@ -5,6 +5,7 @@ import { WorkspacePage } from './pages/WorkspacePage';
 import { ConfigPage } from './pages/ConfigPage';
 import { LLMStatusBar } from './components/LLMStatusBar';
 import { LayoutGrid, FolderGit2, Settings, Sparkles } from 'lucide-react';
+import './appTransitions.css';
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
