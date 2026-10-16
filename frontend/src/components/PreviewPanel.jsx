@@ -17,18 +17,36 @@ export function PreviewPanel({ embedded = false }) {
   const revealCandidate = useWorkspaceStore((state) => state.revealCandidate);
   const [isClosing, setIsClosing] = useState(false);
   const isClosingRef = useRef(false);
+  const closingDetailRef = useRef(null);
   const finishClose = useCallback(() => {
+    const closingDetail = closingDetailRef.current;
+    const currentState = useWorkspaceStore.getState();
+    if (closingDetail && (
+      currentState.detailRequestId !== closingDetail.requestId
+      || currentState.selectedCandidateDetail?.candidate?.id !== closingDetail.candidateId
+    )) {
+      closingDetailRef.current = null;
+      isClosingRef.current = false;
+      setIsClosing(false);
+      return;
+    }
     if (embedded && document.getElementById('candidate-preview-panel')?.contains(document.activeElement)) {
-      const id = useWorkspaceStore.getState().selectedCandidateDetail?.candidate?.id;
+      const id = closingDetail?.candidateId;
       document.getElementById(`candidate-card-${id}`)
         ?.querySelector('[data-candidate-title-control]')?.focus({ preventScroll: true });
     }
+    closingDetailRef.current = null;
     isClosingRef.current = false;
     closeCandidateDetail();
     setIsClosing(false);
   }, [closeCandidateDetail, embedded]);
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
+    const state = useWorkspaceStore.getState();
+    closingDetailRef.current = {
+      requestId: state.detailRequestId,
+      candidateId: state.selectedCandidateDetail?.candidate?.id,
+    };
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       finishClose();
       return;
@@ -45,6 +63,7 @@ export function PreviewPanel({ embedded = false }) {
 
   useEffect(() => {
     if (!isPreviewOpen) {
+      closingDetailRef.current = null;
       isClosingRef.current = false;
       setIsClosing(false);
     }

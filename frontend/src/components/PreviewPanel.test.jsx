@@ -408,4 +408,36 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
     expect(useWorkspaceStore.getState().isPreviewOpen).toBe(false);
     expect(screen.queryByTestId('candidate-preview-panel')).toBeNull();
   });
+
+  it('does not let an old close timer clear a newly requested candidate detail', async () => {
+    vi.useFakeTimers();
+    let resolveDetail;
+    const pendingDetail = new Promise(resolve => { resolveDetail = resolve; });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockImplementationOnce(() => pendingDetail)
+      .mockResolvedValueOnce({ ok: true, json: async () => detailFixture(8) }));
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-test' },
+      detailRequestId: 0,
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+      selectedCandidateDetail: detailFixture(7),
+    });
+
+    render(<PreviewPanel embedded />);
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    const openingCandidateB = useWorkspaceStore.getState().openCandidateDetail(8);
+
+    act(() => vi.advanceTimersByTime(180));
+    expect(useWorkspaceStore.getState().isPreviewOpen).toBe(true);
+    expect(useWorkspaceStore.getState().detailRequestId).toBe(1);
+
+    resolveDetail({ ok: true, json: async () => detailFixture(8) });
+    await act(async () => { await openingCandidateB; });
+
+    expect(useWorkspaceStore.getState().isPreviewOpen).toBe(true);
+    expect(useWorkspaceStore.getState().detailRequestId).toBe(1);
+    expect(useWorkspaceStore.getState().selectedCandidateDetail?.candidate?.id).toBe(8);
+  });
 });
