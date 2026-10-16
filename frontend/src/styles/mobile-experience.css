@@ -491,6 +491,52 @@
   overflow: hidden;
 }
 
+.candidate-preview-backdrop {
+  animation: candidate-preview-backdrop-in 160ms ease-out both;
+}
+
+.candidate-preview-backdrop[data-phase='exiting'] {
+  animation: candidate-preview-backdrop-out 140ms ease-in both;
+}
+
+.candidate-preview-panel:not(.candidate-preview-embedded) {
+  animation: candidate-preview-drawer-in 180ms ease-out both;
+}
+
+.candidate-preview-panel.is-closing {
+  animation: candidate-preview-panel-out 140ms ease-in both;
+  pointer-events: none;
+}
+
+.candidate-preview-panel.candidate-preview-embedded.is-closing {
+  animation-name: candidate-preview-embedded-out;
+}
+
+@keyframes candidate-preview-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes candidate-preview-backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes candidate-preview-drawer-in {
+  from { opacity: 0; transform: translateX(16px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes candidate-preview-panel-out {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(18px); }
+}
+
+@keyframes candidate-preview-embedded-out {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(5px); }
+}
+
 .candidate-preview-header,
 .candidate-preview-title-row,
 .candidate-preview-files-header,
@@ -520,6 +566,11 @@
   overflow-y: auto;
   background: rgba(15, 23, 42, 0.6);
   backdrop-filter: blur(4px);
+  animation: report-modal-overlay-in 160ms ease-out both;
+}
+
+.report-modal-overlay.is-closing {
+  animation: report-modal-overlay-out 140ms ease-in both;
 }
 
 .report-modal {
@@ -533,6 +584,32 @@
   background: var(--color-surface);
   color: var(--color-text);
   box-shadow: var(--shadow-lg);
+  animation: report-modal-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.report-modal.is-closing {
+  animation: report-modal-out 140ms ease-in both;
+  pointer-events: none;
+}
+
+@keyframes report-modal-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes report-modal-overlay-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes report-modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes report-modal-out {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(5px) scale(0.99); }
 }
 
 .report-modal-header {

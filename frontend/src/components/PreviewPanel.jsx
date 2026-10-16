@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { getPncpEditalUrl, getSourceSystemUrl } from '../services/pncpUrl';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
@@ -15,20 +15,48 @@ export function PreviewPanel({ embedded = false }) {
   const downloadingCandidateZipIds = useWorkspaceStore((state) => state.downloadingCandidateZipIds || []);
   const workspaceDetailPlacement = useWorkspaceStore((state) => state.workspaceDetailPlacement);
   const revealCandidate = useWorkspaceStore((state) => state.revealCandidate);
-  const handleClose = useCallback(() => {
+  const [isClosing, setIsClosing] = useState(false);
+  const isClosingRef = useRef(false);
+  const finishClose = useCallback(() => {
     if (embedded && document.getElementById('candidate-preview-panel')?.contains(document.activeElement)) {
       const id = useWorkspaceStore.getState().selectedCandidateDetail?.candidate?.id;
       document.getElementById(`candidate-card-${id}`)
         ?.querySelector('[data-candidate-title-control]')?.focus({ preventScroll: true });
     }
+    isClosingRef.current = false;
     closeCandidateDetail();
+    setIsClosing(false);
   }, [closeCandidateDetail, embedded]);
+  const handleClose = useCallback(() => {
+    if (isClosingRef.current) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      finishClose();
+      return;
+    }
+    isClosingRef.current = true;
+    setIsClosing(true);
+  }, [finishClose]);
   const dialogRef = useDialogFocusTrap(isPreviewOpen && !embedded, handleClose);
   const [viewportWidth, setViewportWidth] = useState(() => (
     typeof window === 'undefined' ? 1440 : window.innerWidth
   ));
   const [activeTab, setActiveTab] = useState('items');
   const detailCandidateId = selectedCandidateDetail?.candidate?.id;
+
+  useEffect(() => {
+    if (!isPreviewOpen) {
+      isClosingRef.current = false;
+      setIsClosing(false);
+    }
+  }, [isPreviewOpen]);
+
+  useEffect(() => {
+    if (!isClosing) return undefined;
+    const fallback = window.setTimeout(() => {
+      finishClose();
+    }, 180);
+    return () => window.clearTimeout(fallback);
+  }, [finishClose, isClosing]);
 
   useEffect(() => {
     if (!isPreviewOpen) return undefined;
@@ -135,6 +163,7 @@ export function PreviewPanel({ embedded = false }) {
           onClick={handleClose}
           data-testid="preview-backdrop"
           className="candidate-preview-backdrop"
+          data-phase={isClosing ? 'exiting' : 'open'}
           style={{
             position: 'fixed',
             inset: 0,
@@ -150,7 +179,8 @@ export function PreviewPanel({ embedded = false }) {
         data-testid="candidate-preview-panel"
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
-        className={`candidate-preview-panel ${styles.preview} ${embedded ? 'candidate-preview-embedded' : ''} placement-${effectiveDetailPlacement}`}
+        className={`candidate-preview-panel ${styles.preview} ${embedded ? 'candidate-preview-embedded' : ''} placement-${effectiveDetailPlacement}${isClosing ? ' is-closing' : ''}`}
+        data-phase={isClosing ? 'exiting' : 'open'}
         data-detail-placement={effectiveDetailPlacement}
         role="dialog"
         aria-modal={embedded ? undefined : 'true'}

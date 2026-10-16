@@ -95,6 +95,7 @@ function SearchTerms({ terms, onChange, onAdd, onRemove, termsReviewed, onReview
 function PriceReview({ state, preparation, setObjectEditing }) {
   const [newItem, setNewItem] = useState(null);
   const [pendingOfficialItem, setPendingOfficialItem] = useState(null);
+  const [isOfficialDialogClosing, setIsOfficialDialogClosing] = useState(false);
   const officialTriggerRef = useRef(null);
   const draft = state.draft;
   const items = draft.itens || [];
@@ -129,17 +130,34 @@ function PriceReview({ state, preparation, setObjectEditing }) {
     if (!pendingOfficialItem) officialTriggerRef.current?.focus();
   }, [pendingOfficialItem]);
   useEffect(() => {
+    if (!isOfficialDialogClosing) return undefined;
+    const fallback = window.setTimeout(() => {
+      setPendingOfficialItem(null);
+      setIsOfficialDialogClosing(false);
+    }, 250);
+    return () => window.clearTimeout(fallback);
+  }, [isOfficialDialogClosing]);
+  const closeOfficialDialog = useCallback(() => {
+    if (!pendingOfficialItem || isOfficialDialogClosing) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setPendingOfficialItem(null);
+      return;
+    }
+    setIsOfficialDialogClosing(true);
+  }, [isOfficialDialogClosing, pendingOfficialItem]);
+  useEffect(() => {
     if (!pendingOfficialItem) return undefined;
     const closeOnEscape = event => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
-      setPendingOfficialItem(null);
+      closeOfficialDialog();
     };
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [pendingOfficialItem]);
+  }, [closeOfficialDialog, pendingOfficialItem]);
   const requestOfficialInclusion = item => {
     officialTriggerRef.current = document.activeElement;
+    setIsOfficialDialogClosing(false);
     setPendingOfficialItem({
       itemKey: item.item_key,
       basisKey: JSON.stringify(item.base_oficial),
@@ -151,7 +169,7 @@ function PriceReview({ state, preparation, setObjectEditing }) {
     if (item && JSON.stringify(item.base_oficial) === pendingOfficialItem.basisKey) {
       updateItem(itemIndex, { incluir_na_pesquisa: true, confirmacao_excepcional: true });
     }
-    setPendingOfficialItem(null);
+    closeOfficialDialog();
   };
 
   return <>
@@ -218,17 +236,27 @@ function PriceReview({ state, preparation, setObjectEditing }) {
         </button>
       </div>
     </div>
-    {pendingOfficialItem && <div className="home-confirmation-backdrop" onMouseDown={event => {
-      if (event.target === event.currentTarget) setPendingOfficialItem(null);
+    {pendingOfficialItem && <div className={`home-confirmation-backdrop${isOfficialDialogClosing ? ' is-closing' : ''}`} onMouseDown={event => {
+      if (event.target === event.currentTarget) closeOfficialDialog();
     }}>
       <section
-        className="home-confirmation-dialog"
+        className={`home-confirmation-dialog${isOfficialDialogClosing ? ' is-closing' : ''}`}
+        data-phase={isOfficialDialogClosing ? 'exiting' : 'open'}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="home-official-confirmation-title"
         aria-describedby="home-official-confirmation-copy"
         tabIndex={-1}
+        onAnimationEnd={event => {
+          if (event.target !== event.currentTarget || !isOfficialDialogClosing) return;
+          setPendingOfficialItem(null);
+          setIsOfficialDialogClosing(false);
+        }}
         onKeyDown={event => {
+          if (isOfficialDialogClosing) {
+            event.preventDefault();
+            return;
+          }
           if (event.key !== 'Tab') return;
           const controls = event.currentTarget.querySelectorAll('button:not(:disabled)');
           const first = controls[0];
@@ -247,10 +275,10 @@ function PriceReview({ state, preparation, setObjectEditing }) {
           Este item possui um preço em sistema oficial de custos. Em respeito ao art. 23, § 2º da Lei nº 14.133/2021, este deve ser o valor adotado como referência. Por isso, ele foi excluído da cesta ampla de preços. Deseja incluí-lo na cesta ampla mesmo assim?
         </p>
         <div className="home-confirmation-actions">
-          <button type="button" className="home-secondary-button" onClick={() => setPendingOfficialItem(null)} autoFocus>
+          <button type="button" className="home-secondary-button" onClick={closeOfficialDialog} disabled={isOfficialDialogClosing} autoFocus>
             Manter fora da cesta
           </button>
-          <button type="button" className="home-confirmation-include" onClick={confirmOfficialInclusion}>
+          <button type="button" className="home-confirmation-include" onClick={confirmOfficialInclusion} disabled={isOfficialDialogClosing}>
             Incluir na cesta
           </button>
         </div>

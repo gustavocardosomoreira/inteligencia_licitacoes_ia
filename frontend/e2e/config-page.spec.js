@@ -221,4 +221,9 @@ test('small mobile and reduced motion keep the compact layout stable', async ({ 
     (element) => getComputedStyle(element).transitionDuration,
   );
   expect(Number.parseFloat(switchTransition)).toBeLessThanOrEqual(0.00001);
+
+  const navigationTransition = await page.getByRole('button', { name: 'Início', exact: true }).evaluate(
+    (element) => getComputedStyle(element).transitionDuration,
+  );
+  expect(Number.parseFloat(navigationTransition)).toBeLessThanOrEqual(0.00001);
 });

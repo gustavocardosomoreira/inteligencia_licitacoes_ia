@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Pin, PinOff, X } from 'lucide-react';
 
 export function WorkspaceRail({
@@ -11,16 +11,53 @@ export function WorkspaceRail({
   children,
 }) {
   const [peeking, setPeeking] = useState(false);
+  const [isExiting, setIsExiting] = useState(false);
+  const exitTimeoutRef = useRef(null);
   const expanded = open || peeking;
+  const visuallyExpanded = expanded || isExiting;
   const isLeft = side === 'left';
+
+  const clearExitTimeout = () => {
+    if (exitTimeoutRef.current !== null) {
+      window.clearTimeout(exitTimeoutRef.current);
+      exitTimeoutRef.current = null;
+    }
+  };
+
+  const beginExit = () => {
+    if (!expanded) return;
+    clearExitTimeout();
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setIsExiting(false);
+      return;
+    }
+    setIsExiting(true);
+    exitTimeoutRef.current = window.setTimeout(() => {
+      exitTimeoutRef.current = null;
+      setIsExiting(false);
+    }, 140);
+  };
+
+  const beginPeek = () => {
+    clearExitTimeout();
+    setIsExiting(false);
+    setPeeking(true);
+  };
 
   const closePeek = (event) => {
     if (event?.currentTarget?.contains?.(event.relatedTarget)) return;
     setPeeking(false);
+    if (!open) beginExit();
   };
 
   const setRailOpen = (nextOpen) => {
-    if (!nextOpen) setPeeking(false);
+    if (!nextOpen) {
+      setPeeking(false);
+      beginExit();
+    } else {
+      clearExitTimeout();
+      setIsExiting(false);
+    }
     onOpenChange(nextOpen);
   };
 
@@ -29,6 +66,8 @@ export function WorkspaceRail({
     if (nextPinned && !open) setRailOpen(true);
     onPinnedChange(nextPinned);
   };
+
+  useEffect(() => () => clearExitTimeout(), []);
 
   return (
     <>
@@ -43,11 +82,14 @@ export function WorkspaceRail({
         />
       )}
       <aside
-        className={`workspace-rail workspace-rail-${side} ${expanded ? 'is-expanded' : 'is-collapsed'} ${pinned ? 'is-pinned' : ''}`}
+        className={`workspace-rail workspace-rail-${side} ${visuallyExpanded ? 'is-expanded' : 'is-collapsed'} ${pinned ? 'is-pinned' : ''}`}
         data-side={side}
-        onMouseEnter={() => !open && setPeeking(true)}
-        onMouseLeave={() => setPeeking(false)}
-        onFocus={() => !open && setPeeking(true)}
+        onMouseEnter={() => !open && beginPeek()}
+        onMouseLeave={() => {
+          setPeeking(false);
+          if (!open) beginExit();
+        }}
+        onFocus={() => !open && beginPeek()}
         onBlur={closePeek}
       >
         <button
@@ -61,8 +103,8 @@ export function WorkspaceRail({
           <span>{title}</span>
         </button>
 
-        {expanded && (
-          <div className="workspace-rail-panel">
+        {visuallyExpanded && (
+          <div className={`workspace-rail-panel${isExiting ? ' is-closing' : ''}`} data-phase={isExiting ? 'exiting' : 'open'}>
             <div className="workspace-rail-header">
               <strong>{title}</strong>
               <div className="workspace-rail-header-actions">

@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { ReportModal } from './ReportModal';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 describe('ReportModal candidate decision semantics', () => {
   const fetchReportPreview = vi.fn();
+
+  afterEach(() => vi.useRealTimers());
 
   beforeEach(() => {
     fetchReportPreview.mockReset();
@@ -44,5 +46,37 @@ describe('ReportModal candidate decision semantics', () => {
     await waitFor(() => {
       expect(fetchReportPreview).toHaveBeenLastCalledWith([1, 3], 'mediana', '', 25);
     });
+  });
+
+  it('keeps the report dialog present for its closing transition before releasing the modal state', () => {
+    vi.useFakeTimers();
+    useWorkspaceStore.setState({
+      setReportModalOpen: vi.fn(open => useWorkspaceStore.setState({ isReportModalOpen: open })),
+    });
+    render(<ReportModal />);
+
+    const dialog = document.querySelector('.report-modal');
+    fireEvent.click(document.querySelector('.report-modal-close'));
+
+    expect(dialog.dataset.phase).toBe('exiting');
+    act(() => vi.advanceTimersByTime(180));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('closes immediately when reduced motion is enabled', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn(() => ({ matches: true }));
+    const setReportModalOpen = vi.fn(open => useWorkspaceStore.setState({ isReportModalOpen: open }));
+    useWorkspaceStore.setState({ setReportModalOpen });
+
+    try {
+      render(<ReportModal />);
+      fireEvent.click(document.querySelector('.report-modal-close'));
+
+      expect(setReportModalOpen).toHaveBeenCalledWith(false);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

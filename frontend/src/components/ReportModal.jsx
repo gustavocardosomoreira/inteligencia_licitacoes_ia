@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 
@@ -19,7 +19,31 @@ export function ReportModal() {
   const [observacoes, setObservacoes] = useState('');
   const [researchQuantity, setResearchQuantity] = useState('');
   const [isExporting, setIsExporting] = useState(false);
-  const handleClose = useCallback(() => setReportModalOpen(false), [setReportModalOpen]);
+  const [isClosing, setIsClosing] = useState(false);
+  const isClosingRef = useRef(false);
+  const handleClose = useCallback(() => {
+    if (isClosingRef.current) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setReportModalOpen(false);
+      return;
+    }
+    isClosingRef.current = true;
+    setIsClosing(true);
+  }, [setReportModalOpen]);
+  useEffect(() => {
+    if (!isClosing) return undefined;
+    if (!isReportModalOpen) {
+      isClosingRef.current = false;
+      setIsClosing(false);
+      return undefined;
+    }
+    const fallback = window.setTimeout(() => {
+      isClosingRef.current = false;
+      setReportModalOpen(false);
+      setIsClosing(false);
+    }, 180);
+    return () => window.clearTimeout(fallback);
+  }, [isClosing, isReportModalOpen, setReportModalOpen]);
   const dialogRef = useDialogFocusTrap(isReportModalOpen, handleClose);
 
   // Exclusions are a reversible user decision. Machine triage remains
@@ -90,10 +114,11 @@ export function ReportModal() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto report-modal-overlay">
+    <div className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto report-modal-overlay${isClosing ? ' is-closing' : ''}`}>
       <div
         ref={dialogRef}
-        className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col border border-slate-100 overflow-hidden text-slate-800 report-modal"
+        className={`bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col border border-slate-100 overflow-hidden text-slate-800 report-modal${isClosing ? ' is-closing' : ''}`}
+        data-phase={isClosing ? 'exiting' : 'open'}
         role="dialog"
         aria-modal="true"
         aria-labelledby="report-modal-title"

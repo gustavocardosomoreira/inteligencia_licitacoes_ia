@@ -42,7 +42,40 @@ describe('Workspace chat layout preference', () => {
       pendingMaestroIntent: null,
     });
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('animates the Workspace actions menu exit before unmounting it', () => {
+    vi.useFakeTimers();
+    render(<WorkspacePage />);
+    openWorkspaceActions();
+
+    const menu = screen.getByRole('menu', { name: 'Ações do Workspace' });
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(menu.dataset.phase).toBe('exiting');
+    expect(screen.getByRole('button', { name: 'Mais ações do Workspace' }).getAttribute('aria-expanded')).toBe('true');
+    act(() => vi.advanceTimersByTime(140));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Mais ações do Workspace' }).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('closes the Workspace actions menu immediately when reduced motion is enabled', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn(() => ({ matches: true }));
+    try {
+      render(<WorkspacePage />);
+      openWorkspaceActions();
+      fireEvent.keyDown(document, { key: 'Escape' });
+
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Mais ações do Workspace' }).getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 
   it.each([
     ['drawer', 'Desafixar para Janela Central'],

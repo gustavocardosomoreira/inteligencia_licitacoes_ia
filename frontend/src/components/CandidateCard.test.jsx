@@ -51,6 +51,7 @@ const dummyCandidateC = {
 describe('CandidateCard Component - Scope Isolation TDD', () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     useWorkspaceStore.setState(initialStoreState, true);
   });
@@ -100,11 +101,14 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     render(<><CandidateCard candidate={dummyCandidateA} /><CandidateCard candidate={dummyCandidateB} /><PreviewPanel embedded /></>);
     fireEvent.click(screen.getByRole('button', { name: dummyCandidateB.title }));
     expect(await screen.findByRole('heading', { name: dummyCandidateB.title })).toBeDefined();
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
     expect(useWorkspaceStore.getState()).toMatchObject({
       pendingMaestroIntent: intent, highlightedCandidateId: 1, expandedCandidateId: 1,
       candidateDecisionStates: { 1: { user_disposition: 'prioritized' } },
     });
+    expect(screen.getByTestId('candidate-preview-panel').dataset.phase).toBe('exiting');
+    act(() => vi.advanceTimersByTime(180));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 

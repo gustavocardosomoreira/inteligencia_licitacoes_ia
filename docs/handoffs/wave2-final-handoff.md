@@ -24,8 +24,9 @@ Início e o evento de falha de hidratação da contratação-pai foram integrado
 permanece deliberadamente desabilitado. Pesquisa de Preços e Benchmarking usam um
 Workspace, e os painéis sem backend funcional seguem vazios/identificados.
 
-Verificações desta rodada: **274/274 testes frontend**, `npm run build`, lint
-focalizado e `git diff --check` passaram. O build mantém apenas o aviso existente de
+Verificações desta rodada: **283/283 testes frontend**, `npm run build`, lint
+e `git diff --check` passaram. O lint terminou com avisos preexistentes (incluindo
+dependências de efeito em `ReportModal.jsx`); nenhum novo aviso veio dos testes de motion. O build mantém apenas o aviso existente de
 chunk JS acima de 500 kB. Chromium executou E2E contra uma instância isolada da API
 real #174, SQLite descartável e agente/waker determinísticos: Pesquisa de Preços
 interpretou, iterou, salvou edição manual de item e criou/abriu Workspace; Benchmarking
@@ -38,6 +39,22 @@ Vite existente em `127.0.0.1:5173`; o primeiro não anuncia a rota #174 no OpenA
 Playwright também passou os **5 cenários E2E de Configurações** na branch isolada, com
 API simulada: desktop/RouterLLM, carregamento, falha recuperável, mobile a 390/320 px e
 `prefers-reduced-motion`. O teste não chama nem salva configurações reais de providers.
+Um cenário E2E isolado cobre a saída animada do diálogo de confirmação de custo oficial
+na Home: cancelar preserva o item fora da cesta, o diálogo expõe fase de saída e fecha sem
+backend externo. Testes unitários cobrem também Escape, o fechamento imediato sob
+movimento reduzido e o bypass da View Transition sem impedir a troca de tela. O `ReportModal`
+do Workspace também mantém o diálogo durante a animação de saída e fecha imediatamente
+sob movimento reduzido; há teste unitário do ciclo. Esse escopo é parcial: não substitui a
+auditoria visual e acessível de cada diálogo/painel do Workspace. O painel de detalhe do
+candidato também aguarda a saída antes de limpar a seleção, restaura o foco e fecha sem
+espera com movimento reduzido; testes unitários cobrem Escape, botão e preservação do estado,
+e um E2E Chromium isolado confirma a animação CSS de saída no Workspace. O menu Ações do
+Workspace também fecha com saída animada em Escape/seleção/clique externo, retorna foco ao
+acionador e respeita movimento reduzido; E2E verifica animação CSS e foco. Os painéis
+laterais mantêm conteúdo durante a saída e fecham imediatamente com `prefers-reduced-motion`;
+três testes unitários e um E2E Chromium isolado cobrem o trilho lateral. Os quatro E2Es
+locais desta rodada cobrem diálogo de custo na Home, detalhe, menu Ações e trilho lateral,
+com API simulada e sem tomar portas/servidores locais do usuário.
 
 O E2E também descobriu e corrigiu uma incompatibilidade: o snapshot da API inclui
 `version` dentro do objeto proposal, e a revisão humana reenviava esse metadado como se

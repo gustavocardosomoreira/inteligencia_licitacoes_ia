@@ -174,11 +174,13 @@ it('asks before re-including an official-cost item and preserves the selected ec
   let dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   expect(within(dialog).getByText(/art\. 23, § 2º da Lei nº 14\.133\/2021/)).toBeTruthy();
   fireEvent.keyDown(dialog, { key: 'Escape' });
-  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(dialog.dataset.phase).toBe('exiting');
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   expect(within(officialRow).getByText('Fora da pesquisa')).toBeTruthy();
   fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
   dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Incluir na cesta' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   fireEvent.click(screen.getByRole('button', { name: 'Avaliar economicidade' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar e avaliar ata' }));
   await screen.findByText('Falha de rede temporária');
@@ -186,6 +188,45 @@ it('asks before re-including an official-cost item and preserves the selected ec
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar e avaliar ata' }));
   await waitFor(() => expect(loadWorkspace).toHaveBeenCalledWith(81));
   expect(requests.filter(request => request.url.endsWith('/confirm')).map(request => request.body.escopo_pesquisa)).toEqual(['economicidade_atas', 'economicidade_atas']);
+});
+
+it('keeps the official-cost confirmation mounted for its closing transition', async () => {
+  const official = {
+    ...proposal.itens[0], item_key: 'official-100015', numero: 2, descricao: 'Composição de referência',
+    unidade: 'M2', incluir_na_pesquisa: false, confirmacao_excepcional: false,
+    base_oficial: { sistema: 'SINAPI', codigo: '100015', source_ref: 'source-1' },
+  };
+  preparationTransport({ prepared: { ...proposal, itens: [...proposal.itens, official] } });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+
+  const officialRow = screen.getByText('SINAPI 100015').closest('tr');
+  fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
+  const dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Manter fora da cesta' }));
+
+  expect(screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' }).dataset.phase).toBe('exiting');
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+});
+
+it('closes the official-cost confirmation immediately when reduced motion is requested', async () => {
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+  const official = {
+    ...proposal.itens[0], item_key: 'official-100015', numero: 2, descricao: 'Composição de referência',
+    unidade: 'M2', incluir_na_pesquisa: false, confirmacao_excepcional: false,
+    base_oficial: { sistema: 'SINAPI', codigo: '100015', source_ref: 'source-1' },
+  };
+  preparationTransport({ prepared: { ...proposal, itens: [...proposal.itens, official] } });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+
+  const officialRow = screen.getByText('SINAPI 100015').closest('tr');
+  fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
+  const dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Manter fora da cesta' }));
+
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(within(officialRow).getByText('Fora da pesquisa')).toBeTruthy();
 });
 
 it('does not enable file upload in the text-only Home flow', () => {

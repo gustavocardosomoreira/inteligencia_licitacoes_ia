@@ -79,6 +79,7 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
   });
 
   it('closes with Escape so keyboard users are not trapped in the preview', () => {
+    vi.useFakeTimers();
     useWorkspaceStore.setState({
       isPreviewOpen: true,
       isFetchingDetail: false,
@@ -93,6 +94,9 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
     render(<PreviewPanel />);
     fireEvent.keyDown(document, { key: 'Escape' });
 
+    expect(screen.getByTestId('candidate-preview-panel').dataset.phase).toBe('exiting');
+    expect(useWorkspaceStore.getState().isPreviewOpen).toBe(true);
+    act(() => vi.advanceTimersByTime(180));
     expect(useWorkspaceStore.getState().isPreviewOpen).toBe(false);
   });
 
@@ -229,10 +233,14 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
   });
 
   it('restores focus to the explored card after closing an embedded detail with Escape', () => {
+    vi.useFakeTimers();
     useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
     render(<><article id="candidate-card-7"><button data-candidate-title-control="true">Explorar edital 7</button></article><PreviewPanel embedded /></>);
     screen.getByRole('tab', { name: /Itens/i }).focus();
     fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    const panel = screen.getByTestId('candidate-preview-panel');
+    expect(panel.dataset.phase).toBe('exiting');
+    act(() => vi.advanceTimersByTime(180));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Explorar edital 7' }));
   });
@@ -315,7 +323,7 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
     expect(screen.getByRole('tabpanel').textContent).toContain('Nenhum registro informado');
   });
 
-  it('removes the closing detail immediately when reduced motion is requested', () => {
+  it('closes the detail immediately when reduced motion is requested', () => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       writable: true,
@@ -334,11 +342,30 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
 
     render(<PreviewPanel embedded />);
     expect(screen.getByTestId('candidate-preview-panel')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
 
-    act(() => {
-      useWorkspaceStore.setState({ isPreviewOpen: false, selectedCandidateDetail: null });
+    expect(useWorkspaceStore.getState().isPreviewOpen).toBe(false);
+    expect(screen.queryByTestId('candidate-preview-panel')).toBeNull();
+  });
+
+  it('keeps the candidate detail mounted until its close animation finishes', () => {
+    vi.useFakeTimers();
+    useWorkspaceStore.setState({
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+      selectedCandidateDetail: detailFixture(),
     });
 
+    render(<PreviewPanel embedded />);
+    const panel = screen.getByTestId('candidate-preview-panel');
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+
+    expect(panel.dataset.phase).toBe('exiting');
+    expect(useWorkspaceStore.getState().isPreviewOpen).toBe(true);
+    act(() => vi.advanceTimersByTime(180));
+
+    expect(useWorkspaceStore.getState().isPreviewOpen).toBe(false);
     expect(screen.queryByTestId('candidate-preview-panel')).toBeNull();
   });
 });

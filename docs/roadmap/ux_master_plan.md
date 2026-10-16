@@ -1,6 +1,6 @@
 # Planejamento mestre de UX
 
-`status`: superfícies Início, Configurações, Workspace e motion integradas localmente na branch codex/ux-integration-172; 274 testes frontend, build, lint e E2E local determinístico passaram; cobertura transversal e aceite visual ainda pendentes
+`status`: superfícies Início, Configurações, Workspace e motion integradas localmente na branch codex/ux-integration-172; 283 testes frontend, build, lint e 4 E2Es locais determinísticos passaram; cobertura transversal e aceite visual ainda pendentes
 
 `atualizado_em`: 2026-10-16
 
@@ -41,11 +41,24 @@ O usuário autorizou execução completa e criou-se o goal de integração. A br
 reconciliada com `origin/main`/PR #176 (#174) no merge `a3dbbc4`, preservando a base
 local. As fatias de Configurações, navegação, Workspace, Maestro, detalhes de candidatos,
 Início e a notificação de falha de hidratação foram incorporadas em commits locais. A
-suíte frontend completa passou 274/274; build e lint focalizado também passaram. O E2E
+suíte frontend completa passou 283/283; build e lint passaram com avisos preexistentes. O E2E
 Chromium exercitou os dois modos da Início contra as APIs #174 reais locais, SQLite
 descartável e agente/waker determinísticos, criando e abrindo Workspace sem provider ou
 PNCP real; browser smoke cobriu responsividade e efeitos isolados. Ainda não é validação
-com PostgreSQL/AGY reais, cobertura de todas as interações nem aceite visual.
+com PostgreSQL/AGY reais, cobertura de todas as interações nem aceite visual. Um browser
+E2E recente confirmou a saída animada e o cancelamento seguro do diálogo de custos oficiais
+na revisão de Preços; testes unitários cobrem Escape, movimento reduzido imediato e o
+bypass da View Transition sem impedir navegação. O `ReportModal` do Workspace tem saída
+animada e caminho imediato sob movimento reduzido, cobertos por teste unitário; o E2E da
+Home fixa `no-preference` para verificar a animação CSS e o cancelamento seguro. O detalhe
+do candidato também anima o fechamento, preserva o conteúdo até o fim, retorna foco e não
+espera quando movimento é reduzido; testes unitários cobrem Escape/botão e estado, e um E2E
+Chromium isolado confirmou a animação CSS no Workspace.
+O menu Ações do Workspace também sai com animação em Escape/seleção/clique externo,
+retorna foco ao acionador e respeita movimento reduzido; há E2E de CSS e foco.
+O trilho lateral também preserva o conteúdo durante a saída e fecha imediatamente com
+movimento reduzido; três testes unitários e um E2E verificam o comportamento. Quatro E2Es
+locais de motion passaram no total. O build mantém o aviso de chunk acima de 500 kB.
 
 Implementação foi dividida em fatias de ownership: Configurações, shell de Workspace,
 cartões/detalhes, Maestro, avisos globais e Home estão commitados nesta branch. Os
@@ -67,9 +80,8 @@ em uma lista finita, sem o agente inventar aprovação ou esperar indefinidament
 3. **Implementado localmente:** Configurações e Início. A entrada real da Home aceita
    texto; anexos permanecem desabilitados. A Home usa o backend #174 para preparar,
    revisar/iterar e confirmar, sem inventar conteúdo. Confirmação final e abertura do
-   Workspace estão conectadas no código, mas o servidor local atualmente ativo em
-   `127.0.0.1:8000` não expõe `/api/entry-preparations`, então o fluxo não foi validado
-   contra uma instância backend compatível nesta rodada.
+   Workspace foram exercitadas contra uma instância isolada compatível com #174, usando
+   SQLite descartável e agente/waker determinísticos, sem provider ou PNCP reais.
 4. **Implementado localmente:** Workspace compartilhado, Editais/Atas, Normal/CleanPNCP,
    detalhe abaixo/lateral, seleção, menus e Maestro real. Preços tem painel esquerdo e
    direito; Benchmarking tem painel esquerdo e pergunta acima dos candidatos, com
@@ -90,7 +102,7 @@ registrado quando o usuário o der. O texto completo do goal está na seção 7 
 está em execução neste goal; a conclusão técnica exige os testes e validação real em
 browser descritos acima.
 
-**Checkpoint atual — 2026-10-16:** as fatias de Configurações, shell Workspace, Maestro,
+**Checkpoint anterior — 2026-10-16 (antes do E2E local #174):** as fatias de Configurações, shell Workspace, Maestro,
 cartões/detalhes e avisos foram incorporadas em commits locais (`34bc70d`, `607c79f`,
 `0d37b07`, `22f1021`, além dos commits de navegação/aviso listados no histórico). O commit
 `848d222` integra a Home e o aviso acionado quando a hidratação da contratação-pai falha.
@@ -99,15 +111,14 @@ Preços/Benchmarking, iteração, confirmação e abertura do Workspace; upload 
 explicitamente desabilitado. O switch Preços/Benchmarking preserva o mesmo Workspace;
 painéis sem backend ficam vazios/identificados, não simulam resultados.
 
-A suíte frontend completa passou **273/273**; `npm run build`, lint focalizado e
+A suíte frontend completa passou **273/273** naquele checkpoint; `npm run build`, lint focalizado e
 `git diff --check` passaram. Browser smoke com transporte/API determinísticos verificou
 o fluxo Home até revisão, layout desktop/mobile de 390 px, animação da pasta, aviso
 global e `prefers-reduced-motion`; Chromium isolado também cobriu transições de detalhe.
-O backend já ativo na porta 8000 não anuncia a rota `/api/entry-preparations` no
-OpenAPI. Não foi reiniciado nem substituído; por isso ainda falta smoke ponta a ponta
-contra backend #174 e não se deve alegar validação real de criação de Workspace nesta
-rodada. Todos os protótipos e `.scratch` foram preservados. Nenhuma tela/efeito recebeu
-aceite visual do usuário nesta rodada; a lista finita para aprovação está no checklist.
+O backend ativo na porta 8000 não anunciava a rota `/api/entry-preparations` no
+OpenAPI. Ele não foi reiniciado nem substituído. Essa limitação foi superada para a
+validação local pela instância isolada registrada no handoff atual; PostgreSQL/AGY reais
+e aceite visual continuam pendentes. Todos os protótipos e `.scratch` foram preservados.
 
 **Checkpoint histórico — 2026-10-15:** motion local de Configurações implementado para
 controles, teste/salvamento, feedback, disclosures e entrada do diálogo de provider.

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CriteriaPanel } from '../components/CriteriaPanel';
 import { BatchControls } from '../components/BatchControls';
@@ -28,7 +28,20 @@ export function WorkspacePage() {
 
   const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(true);
   const [isActionsOpen, setIsActionsOpen] = useState(false);
+  const [isActionsClosing, setIsActionsClosing] = useState(false);
   const actionsRef = useRef(null);
+  const actionsTriggerRef = useRef(null);
+  const closeActionsMenu = useCallback(({ restoreFocus = false } = {}) => {
+    if (!isActionsOpen || isActionsClosing) return;
+    if (restoreFocus && actionsRef.current?.contains(document.activeElement)) {
+      actionsTriggerRef.current?.focus({ preventScroll: true });
+    }
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setIsActionsOpen(false);
+      return;
+    }
+    setIsActionsClosing(true);
+  }, [isActionsClosing, isActionsOpen]);
   const [capabilityUi, setCapabilityUi] = useState({
     pesquisa_precos: {
       leftOpen: false,
@@ -51,13 +64,22 @@ export function WorkspacePage() {
   const activeChatLayout = (chatLayoutOverride || defaultChatLayout) === 'drawer' ? 'drawer' : 'floating';
 
   useEffect(() => {
+    if (!isActionsClosing) return undefined;
+    const timeout = window.setTimeout(() => {
+      setIsActionsOpen(false);
+      setIsActionsClosing(false);
+    }, 140);
+    return () => window.clearTimeout(timeout);
+  }, [isActionsClosing]);
+
+  useEffect(() => {
     if (!isActionsOpen) return undefined;
 
     const handlePointerDown = (event) => {
-      if (!actionsRef.current?.contains(event.target)) setIsActionsOpen(false);
+      if (!actionsRef.current?.contains(event.target)) closeActionsMenu();
     };
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape') setIsActionsOpen(false);
+      if (event.key === 'Escape') closeActionsMenu({ restoreFocus: true });
     };
 
     document.addEventListener('mousedown', handlePointerDown);
@@ -66,7 +88,7 @@ export function WorkspacePage() {
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isActionsOpen]);
+  }, [closeActionsMenu, isActionsOpen]);
 
   if (!currentWorkspace) {
     return (
@@ -136,18 +158,33 @@ export function WorkspacePage() {
             aria-label="Mais ações do Workspace"
             aria-haspopup="menu"
             aria-expanded={isActionsOpen}
-            onClick={() => setIsActionsOpen((open) => !open)}
+            ref={actionsTriggerRef}
+            onClick={() => {
+              if (isActionsOpen) {
+                closeActionsMenu({ restoreFocus: true });
+              } else {
+                setIsActionsClosing(false);
+                setIsActionsOpen(true);
+              }
+            }}
           >
             <MoreHorizontal size={14} aria-hidden="true" /> Ações
           </button>
           {isActionsOpen && (
-            <div className="workspace-actions-menu" role="menu" aria-label="Ações do Workspace">
+            <div
+              className={`workspace-actions-menu${isActionsClosing ? ' is-closing' : ''}`}
+              data-phase={isActionsClosing ? 'exiting' : 'open'}
+              inert={isActionsClosing}
+              aria-hidden={isActionsClosing ? 'true' : undefined}
+              role="menu"
+              aria-label="Ações do Workspace"
+            >
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => {
                   setIsPanelsCollapsed((collapsed) => !collapsed);
-                  setIsActionsOpen(false);
+                  closeActionsMenu({ restoreFocus: true });
                 }}
               >
                 <SlidersHorizontal size={13} aria-hidden="true" />
@@ -158,7 +195,7 @@ export function WorkspacePage() {
                 role="menuitem"
                 onClick={() => {
                   loadWorkspace(currentWorkspace.id);
-                  setIsActionsOpen(false);
+                  closeActionsMenu({ restoreFocus: true });
                 }}
               >
                 <RefreshCw size={13} aria-hidden="true" /> Atualizar fila
@@ -173,7 +210,7 @@ export function WorkspacePage() {
                     '',
                   );
                   if (question && question.trim()) startDeepAnalysis(null, question.trim());
-                  setIsActionsOpen(false);
+                  closeActionsMenu({ restoreFocus: true });
                 }}
               >
                 <Sparkles size={13} aria-hidden="true" /> Análise profunda
@@ -183,7 +220,7 @@ export function WorkspacePage() {
                 role="menuitem"
                 onClick={() => {
                   setReportModalOpen(true);
-                  setIsActionsOpen(false);
+                  closeActionsMenu({ restoreFocus: true });
                 }}
               >
                 <FileText size={13} aria-hidden="true" /> Relatório Art. 23
@@ -196,7 +233,7 @@ export function WorkspacePage() {
                 aria-checked={activeChatLayout === 'floating'}
                 onClick={() => {
                   setChatLayoutOverride('floating');
-                  setIsActionsOpen(false);
+                  closeActionsMenu({ restoreFocus: true });
                 }}
               >
                 Maestro flutuante
@@ -207,7 +244,7 @@ export function WorkspacePage() {
                 aria-checked={activeChatLayout === 'drawer'}
                 onClick={() => {
                   setChatLayoutOverride('drawer');
-                  setIsActionsOpen(false);
+                  closeActionsMenu({ restoreFocus: true });
                 }}
               >
                 Maestro lateral
