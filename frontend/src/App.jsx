@@ -4,6 +4,7 @@ import { HomePage } from './pages/HomePage';
 import { WorkspacePage } from './pages/WorkspacePage';
 import { ConfigPage } from './pages/ConfigPage';
 import { LLMStatusBar } from './components/LLMStatusBar';
+import { AppStatusNotice } from './components/AppStatusNotice';
 import { LayoutGrid, FolderGit2, Settings, Sparkles } from 'lucide-react';
 import './appTransitions.css';
 
@@ -102,6 +103,8 @@ export default function App() {
           </button>
         </nav>
       </header>
+
+      <AppStatusNotice />
 
       {/* Main View Container */}
       <main id="main-content" className="app-main" tabIndex={-1}>

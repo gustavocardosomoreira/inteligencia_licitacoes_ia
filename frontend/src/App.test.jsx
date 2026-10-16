@@ -1,0 +1,46 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import App from './App';
+import { useWorkspaceStore } from './store/workspaceStore';
+
+vi.mock('./pages/HomePage', () => ({ HomePage: () => <div>Home mock</div> }));
+vi.mock('./pages/WorkspacePage', () => ({ WorkspacePage: () => <div>Workspace mock</div> }));
+vi.mock('./pages/ConfigPage', () => ({ ConfigPage: () => <div>Config mock</div> }));
+vi.mock('./components/LLMStatusBar', () => ({ LLMStatusBar: () => <div /> }));
+
+afterEach(() => {
+  cleanup();
+  useWorkspaceStore.setState({ activeTab: 'home', currentWorkspace: null });
+});
+
+describe('App status notice integration', () => {
+  it('mounts the notice in the app shell and shows only real published messages', () => {
+    render(<App />);
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('app:status-notice', {
+        detail: { tone: 'error', message: 'Não foi possível abrir a contratação.' },
+      }));
+    });
+
+    expect(screen.getByRole('alert').textContent).toBe('Não foi possível abrir a contratação.');
+  });
+
+  it('keeps a notice mounted while navigating between app screens', () => {
+    useWorkspaceStore.setState({ currentWorkspace: { id: 4 } });
+    render(<App />);
+    act(() => {
+      window.dispatchEvent(new CustomEvent('app:status-notice', {
+        detail: { tone: 'warning', message: 'A contratação ainda está carregando.' },
+      }));
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Configurações' }));
+
+    expect(screen.getByText('Config mock')).toBeDefined();
+    expect(screen.getByRole('status').textContent).toBe('A contratação ainda está carregando.');
+  });
+});
