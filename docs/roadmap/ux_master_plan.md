@@ -1,8 +1,8 @@
 # Planejamento mestre de UX
 
-`status`: integração UX #172 em andamento no branch codex/ux-integration-172; base #174 reconciliada; Home, Configurações e Workspace em execução por fatias; verificações de browser pendentes
+`status`: implementação local das superfícies Início, Configurações, Workspace e motion integrada por fatias na branch codex/ux-integration-172; testes/build passaram; validação real ponta a ponta e aceite visual ainda pendentes
 
-`atualizado_em`: 2026-10-15
+`atualizado_em`: 2026-10-16
 
 `hub`: `codex://threads/01a0d019-4fd7-72a3-8b10-d183c3c1d6be`
 
@@ -39,17 +39,15 @@ entrypoints e assets aprovados disponíveis. Os originais do HUB em `6ec8` são 
 o manifesto distingue ajustes mais recentes e helpers exclusivos do protótipo.
 O usuário autorizou execução completa e criou-se o goal de integração. A branch foi
 reconciliada com `origin/main`/PR #176 (#174) no merge `a3dbbc4`, preservando a base
-local; a navegação entre superfícies ganhou uma transição View Transition no commit
-`c5b9f96`, com fallback imediato e respeito a movimento reduzido. A validação atual do
-branch reconciliado: frontend 207/207, lint/build sem erros; backend 1.109 passaram,
-11 skipped e 1 timeout sob quatro workers, que passou isolado. A revisão continua aberta
-para novos testes após as fatias em andamento.
+local. As fatias de Configurações, navegação, Workspace, Maestro, detalhes de candidatos,
+Início e a notificação de falha de hidratação foram incorporadas em commits locais. A
+suíte frontend completa passou 273/273, o build e o lint focalizado passaram e há smoke
+checks reais de browser para Início responsiva e efeitos isolados. Isso não equivale ao
+smoke com backend local compatível nem ao aceite visual.
 
-Implementação foi dividida em arquivos sem sobreposição: Início, acabamento de
-Configurações, shell de Workspace, cartões/detalhes, Maestro e aviso global. Os agentes
-GPT-5.6 Sol Web High executam as fatias de UI; a fatia de aviso usa GPT-6.1 Sol Medium
-após o limite simultâneo do serviço Web. Nenhum patch destes agentes foi ainda
-incorporado/validado nesta atualização.
+Implementação foi dividida em fatias de ownership: Configurações, shell de Workspace,
+cartões/detalhes, Maestro, avisos globais e Home estão commitados nesta branch. Os
+protótipos e todos os artefatos `.scratch` foram preservados.
 
 **Sequência de execução atual:**
 
@@ -61,25 +59,25 @@ em uma lista finita, sem o agente inventar aprovação ou esperar indefinidament
 1. **Concluído:** reconciliar a branch de integração com #174 sem descartar arquivos;
    alinhar handoff e a ordem atual de UX. A migração veio da main, e os protótipos foram
    preservados.
-2. **Em andamento:** estado compartilhado, navegação e interfaces para painéis/status.
-   Preços/Benchmarking usam o mesmo Workspace, mantendo seleção, detalhe, conversa e
-   preferências. Os arquivos App/store/Workspace têm ownership único; fatias paralelas
-   usam arquivos sem sobreposição.
-3. **Em andamento:** completar Configurações e integrar toda a Início aprovada. O fluxo
-   real da Início usa somente texto e o backend da #174; estados de anexos ficam em
-   harness isolado enquanto upload permanece desabilitado. Conservar confirmação da
-   base efetiva e tratamento real de falha/retry, sem inventar itens/unidades/quantidades.
-4. **Em andamento:** Workspace compartilhado, Editais/Atas, Normal/CleanPNCP, detalhe
-   abaixo/lateral, seleção animada, cabeçalho, filtros/menus e Maestro real. Preços tem
-   painel esquerdo e estatísticas à direita; Benchmarking mantém painel esquerdo e
-   pergunta acima dos candidatos, sem painel estatístico à direita. Funções futuras
-   usam vazio/placeholder e comentários com referência e remoção do stub.
-5. Concluir transições entre páginas e todos os efeitos/gestos do protótipo, revisar e
-   verificar no app real em browser desktop/mobile/movimento reduzido. A matriz do
-   parecer detalha controles além dos grupos T01–T20/A01–A12: toolbar ao rolar, pin/
-   clique externo, swipe/scrim, long-press com cancelamento ao rolar, retorno ao card,
-   reader de Benchmarking e estados assíncronos. Registrar evidência, corrigir defeitos
-   e entregar lista finita de telas/efeitos aguardando aceite visual do usuário.
+2. **Implementado localmente:** navegação, estado compartilhado e shell de Workspace.
+   Preços/Benchmarking usam o mesmo Workspace e mantêm seleção, detalhe e conversa;
+   painéis ainda sem backend usam estados vazios/placeholder.
+3. **Implementado localmente:** Configurações e Início. A entrada real da Home aceita
+   texto; anexos permanecem desabilitados. A Home usa o backend #174 para preparar,
+   revisar/iterar e confirmar, sem inventar conteúdo. Confirmação final e abertura do
+   Workspace estão conectadas no código, mas o servidor local atualmente ativo em
+   `127.0.0.1:8000` não expõe `/api/entry-preparations`, então o fluxo não foi validado
+   contra uma instância backend compatível nesta rodada.
+4. **Implementado localmente:** Workspace compartilhado, Editais/Atas, Normal/CleanPNCP,
+   detalhe abaixo/lateral, seleção, menus e Maestro real. Preços tem painel esquerdo e
+   direito; Benchmarking tem painel esquerdo e pergunta acima dos candidatos, com
+   conteúdo funcional futuro vazio/placeholder.
+5. **Em validação:** executar regressões e browser checks abrangentes em desktop/mobile,
+   conferir continuidade do Maestro com Workspace real, demonstrar os efeitos e coletar
+   aceite visual do usuário. A matriz do parecer detalha também toolbar ao rolar,
+   pin/clique externo, swipe/scrim, long-press com cancelamento ao rolar, retorno ao
+   card, reader de Benchmarking e estados assíncronos. Não afirmar cobertura desses
+   gestos só por a shell estar integrada.
 
 **Objetivo preparado:** integrar todas as superfícies/estados/controles e animações
 aprovados ao app real, conforme matriz e critérios do parecer, preservando funções e
@@ -90,7 +88,26 @@ registrado quando o usuário o der. O texto completo do goal está na seção 7 
 está em execução neste goal; a conclusão técnica exige os testes e validação real em
 browser descritos acima.
 
-**Checkpoint atual — 2026-10-15:** motion local de Configurações implementado para
+**Checkpoint atual — 2026-10-16:** as fatias de Configurações, shell Workspace, Maestro,
+cartões/detalhes e avisos foram incorporadas em commits locais (`34bc70d`, `607c79f`,
+`0d37b07`, `22f1021`, além dos commits de navegação/aviso listados no histórico). O commit
+`848d222` integra a Home e o aviso acionado quando a hidratação da contratação-pai falha.
+Home usa texto + APIs #174, possui revisão de Pesquisa de
+Preços/Benchmarking, iteração, confirmação e abertura do Workspace; upload fica
+explicitamente desabilitado. O switch Preços/Benchmarking preserva o mesmo Workspace;
+painéis sem backend ficam vazios/identificados, não simulam resultados.
+
+A suíte frontend completa passou **273/273**; `npm run build`, lint focalizado e
+`git diff --check` passaram. Browser smoke com transporte/API determinísticos verificou
+o fluxo Home até revisão, layout desktop/mobile de 390 px, animação da pasta, aviso
+global e `prefers-reduced-motion`; Chromium isolado também cobriu transições de detalhe.
+O backend já ativo na porta 8000 não anuncia a rota `/api/entry-preparations` no
+OpenAPI. Não foi reiniciado nem substituído; por isso ainda falta smoke ponta a ponta
+contra backend #174 e não se deve alegar validação real de criação de Workspace nesta
+rodada. Todos os protótipos e `.scratch` foram preservados. Nenhuma tela/efeito recebeu
+aceite visual do usuário nesta rodada; a lista finita para aprovação está no checklist.
+
+**Checkpoint histórico — 2026-10-15:** motion local de Configurações implementado para
 controles, teste/salvamento, feedback, disclosures e entrada do diálogo de provider.
 `ConfigPage.test.jsx` passou (9 testes), o build passou e o lint terminou sem erros,
 com avisos existentes. O preview/aceite visual ainda está pendente, portanto A05,
@@ -138,17 +155,13 @@ está em [`benchmarking_question_mvp.md`](../architecture/benchmarking_question_
 Esta decisão tem precedência sobre as indicações anteriores de exibição imediata de
 perguntas/Achados nesses painéis.
 
-**Fases da integração — registradas na issue
+**Checkpoint histórico — 2026-10-10 (superado):** fases da integração registradas na issue
 [#172](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/172).
-O backend da Início (#174) está concluído e a baseline visual de **Configurações já foi
-integrada localmente**. A preferência salva agora determina o layout inicial do chat;
-as escolhas do Workspace são overrides de sessão e a alteração de Configurações limpa
-esse override. A correção local passou nos testes focados, mas o smoke check com
-Workspace real em desktop/mobile ainda falta antes de avançar para o frontend da Início,
-Workspace Pesquisa de Preços, Workspace Benchmarking quando seus contratos permitirem,
-e validação transversal. A integração continua faseada, com motion e aprovação visual
-junto de cada tela. A sequência de
-prototipação de setembro continua abaixo como histórico. A #172
+Naquele checkpoint, somente a baseline de Configurações havia sido integrada. O estado
+atual é o checkpoint de 2026-10-16 acima: Início e Workspace também foram integrados
+localmente; seguem pendentes validação runtime ponta a ponta e aceite visual. A
+preferência salva determina o layout inicial do chat; escolhas do Workspace são
+overrides de sessão e mudar Configurações limpa esse override. A #172
 acompanha integração e animações na mesma entrega por tela e incorpora os requisitos
 aplicáveis da #139, que é substituída e fechada por transferência de escopo, sem afirmar
 implementação concluída. #162 e backend de Benchmarking da #100 conservam seus escopos.
@@ -266,10 +279,10 @@ para que uma decisão não apareça sem o raciocínio que a tornou necessária.
 ## Sequência revisada do planejamento UX
 
 Esta numeração registra a sequência de planejamento/prototipação já realizada.
-Não é a ordem de execução atual da #172. Para a integração, o backend da Início já
-foi concluído na #174; a sequência corrente começa por Configurações, depois frontend
-da Início e Workspace compartilhado; a superfície
-funcional de perguntas/respostas de Benchmarking continua condicionada à #100.
+Não é a ordem de execução atual da #172. A integração local avançou por Configurações,
+Início e Workspace compartilhado; resta validação runtime ponta a ponta, revisão visual
+e eventuais correções. Conteúdo funcional de Benchmarking continua condicionado à #100,
+enquanto sua shell vazia aprovada e a navegação comum estão integradas localmente.
 
 ### Preparação de integração #172 — auditoria de completude de 2026-10-12
 
@@ -709,8 +722,9 @@ default. Os testes focados passaram (73/73 em seis arquivos), lint focalizado pa
 warnings existentes e `git diff --check` passou. A cobertura usa Maestro runtime fake;
 o smoke check visual/funcional com Workspace real ainda não foi feito. Não foi criado
 Workspace nem iniciada descoberta PNCP apenas para esse teste. Nenhum motion novo da
-#172 foi implementado nesta tela; validar a abertura real e demonstrar motion aplicável
-continua pendente antes de avançar para a Início.
+#172 havia sido implementado nessa tela naquele checkpoint. Esse estado foi supersedido
+pelo checkpoint de 2026-10-16, que registra a implementação local subsequente; preview/
+aceite e verificação com Maestro em Workspace real permanecem pendentes.
 
 ### 4. Pendências de UX do Workspace — uma por cenário
 
@@ -974,9 +988,9 @@ Este contexto foi confrontado com a auditoria narrativa das primeiras 100 mensag
 fundamentou a sequência revisada. As etapas de UX de Início e Configurações estão
 fechadas; seus protótipos e o de Workspace são referências aprovadas para integração.
 O registro antigo abaixo, que dizia Configurações como próxima etapa, é histórico e foi
-superado pelos checkpoints de 2026-10-10, 2026-10-12 e 2026-10-14: #162 e o backend
-da Início (#174) foram concluídos; a integração ampla segue na #172, começando por
-Configurações.
+superado pelos checkpoints até 2026-10-16: #162 e o backend da Início (#174) foram
+concluídos; as três superfícies principais já foram integradas localmente na #172, com
+verificação runtime e aceite visual ainda pendentes.
 
 ## Protocolo da auditoria 0.1
 

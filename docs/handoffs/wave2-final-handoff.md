@@ -1,30 +1,43 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-10-15
+`updated`: 2026-10-16
 
 ## Status atual da integração UX #172
 
-A auditoria de prontidão e o inventário de fontes foram concluídos, sem decisão de
-produto bloqueante: [parecer](../roadmap/ux_integration_readiness_audit_2026-10-15.md)
-e [fontes](../roadmap/ux_prototype_source_manifest_2026-10-15.md). A direção atual
-está consolidada em [`ux_master_plan.md`](../roadmap/ux_master_plan.md): integrar
-todas as telas e estados aprovados de Início, Configurações e Workspace, junto com
-as animações aplicáveis; estados sem backend pronto usam shells honestos e interativos.
-A Início real aceita texto apenas, com atalho para confirmar e criar o Workspace.
+A auditoria de prontidão e o inventário de fontes continuam sendo a base de produto:
+[parecer](../roadmap/ux_integration_readiness_audit_2026-10-15.md) e
+[fontes](../roadmap/ux_prototype_source_manifest_2026-10-15.md). A direção consolidada
+está em [`ux_master_plan.md`](../roadmap/ux_master_plan.md): integrar as telas/estados
+aprovados e motion de Início, Configurações e Workspace; a Home real aceita texto, e
+estados sem backend usam shells honestas.
 
-O backend #174 já foi integrado pelo PR #176 e foi reconciliado com este branch no
-merge local `a3dbbc4`. O checkpoint `885b6f5` preserva o planejamento e as correções
-de Configurações/chat; `c5b9f96` implementa transição entre páginas pelo View
-Transition API, com fallback e respeito a movimento reduzido. Próximo: integrar Início,
-Workspace e os efeitos em andamento; verificar tudo no navegador real. Manter todos os
-protótipos e diffs existentes.
+## Estado atual #172 — 2026-10-16
 
-Configurações já tem motion parcial ligado a estados reais; build e testes focais
-passaram na rodada anterior. Faltam concluir as saídas animadas, navegação entre
-seções e validar visualmente, com o backend local ativo, controles de providers e o
-comportamento responsivo. A transição de página está implementada, mas ainda precisa
-de verificação em browser; o smoke do Maestro real também segue pendente. Consultar o
-checklist para evidência por efeito.
+Branch local: `codex/ux-integration-172` no worktree
+`C:\Users\gusta\.codex\worktrees\ux-integration-172\inteligencia_licitacoes_ia`.
+O backend #174 já está em `main` pelo PR #176; a branch foi reconciliada em `a3dbbc4`.
+Fatias integradas/commitadas incluem motion de Configurações (`34bc70d`), shell de
+Workspace (`607c79f`), avisos globais (`e7430a5`), Maestro real (`0d37b07`) e detalhe/
+seleção de candidatos (`22f1021`), além dos commits anteriores de navegação e aviso.
+Início e o evento de falha de hidratação da contratação-pai foram integrados no commit
+`848d222`. A Home conecta preparar, iterar, revisar e confirmar com as APIs #174; upload
+permanece deliberadamente desabilitado. Pesquisa de Preços e Benchmarking usam um
+Workspace, e os painéis sem backend funcional seguem vazios/identificados.
+
+Verificações desta rodada: **273/273 testes frontend**, `npm run build`, lint
+focalizado e `git diff --check` passaram. Browser smoke determinístico cobriu a Home,
+revisão, larguras desktop/mobile (390 px), economicidade, aviso global e movimento
+reduzido; Chromium isolado cobriu transições de detalhe. O backend já ativo em
+`127.0.0.1:8000` não anuncia `/api/entry-preparations` no OpenAPI. Não foi parado nem
+substituído; portanto ainda falta E2E com um backend compatível e não se afirma que a
+criação real de Workspace foi exercitada nesta rodada. O smoke do Maestro real dentro
+de um Workspace também permanece pendente.
+
+O checklist de motion marca implementação parcial como `[~]`, nunca como aceita: o
+usuário ainda precisa ver/aprovar cada efeito e variante. Faltam validação ponta a
+ponta com backend compatível, browser abrangente desktop/mobile/teclado, correções que
+forem necessárias e aceite visual. Todos os protótipos e artefatos `.scratch` foram
+preservados.
 
 ## Registro histórico — #161/#162 (#173)
 
