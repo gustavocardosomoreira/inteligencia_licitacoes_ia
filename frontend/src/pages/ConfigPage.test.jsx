@@ -188,6 +188,7 @@ describe('ConfigPage visual refresh', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('keeps the settings root simple while exposing the top providers and health', async () => {
@@ -287,6 +288,65 @@ describe('ConfigPage visual refresh', () => {
     expect(disclosure.getAttribute('aria-expanded')).toBe('false');
     expect(diagnostics.getAttribute('aria-hidden')).toBe('true');
     expect(diagnostics.hasAttribute('inert')).toBe(true);
+  });
+
+  it('keeps the provider dialog mounted but inaccessible through its exit animation, then restores focus', async () => {
+    installFetchMock();
+    render(<ConfigPage />);
+    await screen.findByText('OpenRouter fallback');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir configurações completas do RouterLLM' }));
+    const opener = screen.getByRole('button', { name: 'Adicionar' });
+    opener.focus();
+    fireEvent.click(opener);
+
+    const dialog = screen.getByRole('dialog', { name: 'Novo provider LLM' });
+    const nameInput = screen.getByLabelText('Nome do provider');
+    await waitFor(() => expect(document.activeElement).toBe(nameInput));
+    fireEvent.change(nameInput, { target: { value: 'Rascunho preservado' } });
+
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    const backdrop = dialog.parentElement;
+    expect(backdrop.classList.contains('is-closing')).toBe(true);
+    expect(backdrop.getAttribute('aria-hidden')).toBe('true');
+    expect(dialog.hasAttribute('inert')).toBe(true);
+    expect(dialog.getAttribute('role')).toBeNull();
+    expect(nameInput.value).toBe('Rascunho preservado');
+    expect(document.activeElement).not.toBe(opener);
+
+    fireEvent.animationEnd(dialog);
+
+    expect(screen.queryByText('Novo provider LLM')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('finishes provider dialog closing immediately when reduced motion is requested', async () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockImplementation((query) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })));
+    installFetchMock();
+    render(<ConfigPage />);
+    await screen.findByText('OpenRouter fallback');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir configurações completas do RouterLLM' }));
+    const opener = screen.getByRole('button', { name: 'Adicionar' });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = screen.getByRole('dialog', { name: 'Novo provider LLM' });
+
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    expect(screen.queryByRole('dialog', { name: 'Novo provider LLM' })).toBeNull();
+    expect(screen.queryByText('Novo provider LLM')).toBeNull();
+    expect(document.activeElement).toBe(opener);
   });
 
   it('runs the AGY probe for one or five rounds on the selected provider', async () => {

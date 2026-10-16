@@ -266,7 +266,7 @@ export function ConfigPage() {
   const [draggedIndex, setDraggedIndex] = useState(null);
   const [dragOverIndex, setDragOverIndex] = useState(null);
 
-  const [showForm, setShowForm] = useState(false);
+  const [formPhase, setFormPhase] = useState('closed');
   const [editingId, setEditingId] = useState(null);
   const [formData, setFormData] = useState({
     name: '',
@@ -290,6 +290,8 @@ export function ConfigPage() {
   const restoreFocusRef = useRef(null);
   const rootTitleRef = useRef(null);
   const routerTitleRef = useRef(null);
+  const showForm = formPhase !== 'closed';
+  const isFormClosing = formPhase === 'closing';
 
   const fetchData = async ({ background = false } = {}) => {
     if (background) setRefreshing(true);
@@ -332,43 +334,31 @@ export function ConfigPage() {
   }, []);
 
   useEffect(() => {
-    if (!showForm) return undefined;
+    if (formPhase === 'open') {
+      firstFieldRef.current?.focus();
+      return;
+    }
+    if (formPhase === 'closed' && restoreFocusRef.current) {
+      restoreFocusRef.current.focus?.();
+      restoreFocusRef.current = null;
+    }
+  }, [formPhase]);
 
+  useEffect(() => {
+    if (formPhase !== 'closing') return undefined;
     const dialog = dialogRef.current;
-    const previousFocus = restoreFocusRef.current;
-    firstFieldRef.current?.focus();
+    if (!dialog) return undefined;
 
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setShowForm(false);
-        return;
-      }
-      if (event.key !== 'Tab' || !dialog) return;
-
-      const focusable = Array.from(
-        dialog.querySelectorAll(
-          'button:not(:disabled), input:not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
+    const handleExitComplete = (event) => {
+      if (event.target === dialog) setFormPhase('closed');
     };
-
-    dialog?.addEventListener('keydown', handleKeyDown);
+    dialog.addEventListener('animationend', handleExitComplete);
+    dialog.addEventListener('animationcancel', handleExitComplete);
     return () => {
-      dialog?.removeEventListener('keydown', handleKeyDown);
-      previousFocus?.focus?.();
+      dialog.removeEventListener('animationend', handleExitComplete);
+      dialog.removeEventListener('animationcancel', handleExitComplete);
     };
-  }, [showForm]);
+  }, [formPhase]);
 
   const statusById = useMemo(
     () => new Map(statusData.map((status) => [status.id, status])),
@@ -441,6 +431,41 @@ export function ConfigPage() {
     requestAnimationFrame(() => rootTitleRef.current?.focus());
   };
 
+  const requestCloseForm = () => {
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    setFormPhase((currentPhase) => (
+      currentPhase === 'open' ? (reduceMotion ? 'closed' : 'closing') : currentPhase
+    ));
+  };
+
+  const handleDialogKeyDown = (event) => {
+    if (formPhase !== 'open') return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      requestCloseForm();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const focusable = Array.from(
+      dialog.querySelectorAll(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   const openForm = (provider = null) => {
     restoreFocusRef.current = document.activeElement;
     setEditingId(provider?.id ?? null);
@@ -480,7 +505,7 @@ export function ConfigPage() {
             priority: providers.length + 1,
           },
     );
-    setShowForm(true);
+    setFormPhase('open');
   };
 
   const handleTestRouter = async () => {
@@ -602,7 +627,7 @@ export function ConfigPage() {
       if (!res.ok) throw new Error(await responseErrorMessage(res, 'Falha ao salvar o provedor de LLM'));
       const providerName = formData.name;
       const wasEditing = Boolean(editingId);
-      setShowForm(false);
+      requestCloseForm();
       setFeedback({
         type: 'success',
         message: wasEditing ? `${providerName} foi atualizado.` : `${providerName} foi adicionado ao Router.`,
@@ -1246,18 +1271,27 @@ export function ConfigPage() {
 
       {showForm && (
         <div
-          className="config-dialog-backdrop"
+          className={`config-dialog-backdrop ${isFormClosing ? 'is-closing' : ''}`}
+          aria-hidden={isFormClosing ? 'true' : undefined}
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setShowForm(false);
+            if (formPhase === 'open' && event.target === event.currentTarget) requestCloseForm();
           }}
         >
-          <div ref={dialogRef} className="config-dialog" role="dialog" aria-modal="true" aria-labelledby="config-dialog-title">
+          <div
+            ref={dialogRef}
+            className={`config-dialog ${isFormClosing ? 'is-closing' : ''}`}
+            role={formPhase === 'open' ? 'dialog' : undefined}
+            aria-modal={formPhase === 'open' ? 'true' : undefined}
+            aria-labelledby={formPhase === 'open' ? 'config-dialog-title' : undefined}
+            inert={isFormClosing}
+            onKeyDown={handleDialogKeyDown}
+          >
             <div className="config-dialog-header">
               <div>
                 <div className="config-eyebrow">Configuração do provider</div>
                 <h2 id="config-dialog-title">{editingId ? 'Editar provider LLM' : 'Novo provider LLM'}</h2>
               </div>
-              <button type="button" className="config-dialog-close" aria-label="Fechar edição" onClick={() => setShowForm(false)}>
+              <button type="button" className="config-dialog-close" aria-label="Fechar edição" onClick={requestCloseForm}>
                 <XCircle size={20} aria-hidden="true" />
               </button>
             </div>
@@ -1372,7 +1406,7 @@ export function ConfigPage() {
               )}
 
               <div className="config-dialog-actions">
-                <button type="button" className="config-btn config-btn--secondary" onClick={() => setShowForm(false)} disabled={pendingAction === 'save-provider'}>
+                <button type="button" className="config-btn config-btn--secondary" onClick={requestCloseForm} disabled={pendingAction === 'save-provider'}>
                   Cancelar
                 </button>
                 <button type="submit" className="config-btn config-btn--primary" disabled={pendingAction === 'save-provider'}>
