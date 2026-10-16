@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { WorkspacePage } from './WorkspacePage';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 vi.mock('../components/CriteriaPanel', () => ({ CriteriaPanel: () => null }));
 vi.mock('../components/BatchControls', () => ({ BatchControls: () => null }));
-vi.mock('../components/CandidateQueue', () => ({ CandidateQueue: () => null }));
+vi.mock('../components/CandidateQueue', () => ({
+  CandidateQueue: () => <div data-testid="candidate-queue-mock">Fila</div>,
+}));
 vi.mock('../components/ReportModal', () => ({ ReportModal: () => null }));
 vi.mock('@assistant-ui/react', () => ({
   AssistantRuntimeProvider: ({ children }) => <>{children}</>,
@@ -22,6 +24,10 @@ vi.mock('../adapters/MaestroRuntimeAdapter', () => ({
 function openChat() {
   fireEvent.click(screen.getByTestId('resting-chat-pill'));
   return screen.getByTestId('active-chat-window');
+}
+
+function openWorkspaceActions() {
+  fireEvent.click(screen.getByRole('button', { name: 'Mais ações do Workspace' }));
 }
 
 describe('Workspace chat layout preference', () => {
@@ -56,20 +62,23 @@ describe('Workspace chat layout preference', () => {
     fireEvent.click(screen.getByTitle('Desafixar para Janela Central'));
     view.rerender(<WorkspacePage />);
     expect(screen.getByTitle('Fixar no Painel Lateral (Drawer)')).toBeDefined();
-    expect(screen.getByText('Floating Bar').className).not.toContain('secondary');
+    openWorkspaceActions();
+    expect(screen.getByRole('menuitemradio', { name: 'Maestro flutuante' }).getAttribute('aria-checked')).toBe('true');
 
     view.unmount();
     render(<WorkspacePage />);
     openChat();
     expect(screen.getByTitle('Fixar no Painel Lateral (Drawer)')).toBeDefined();
-    fireEvent.click(screen.getByText('Overlay Drawer'));
+    openWorkspaceActions();
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Maestro lateral' }));
     expect(screen.getByTitle('Desafixar para Janela Central')).toBeDefined();
     expect(localStorage.getItem('maestro_default_chat_layout')).toBe('drawer');
   });
 
   it('uses a newly selected Settings default when returning to the Workspace', () => {
     const view = render(<WorkspacePage />);
-    fireEvent.click(screen.getByText('Overlay Drawer'));
+    openWorkspaceActions();
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Maestro lateral' }));
     view.unmount();
     act(() => useWorkspaceStore.getState().setDefaultChatLayout('floating'));
     render(<WorkspacePage />);
@@ -88,7 +97,8 @@ describe('Workspace chat layout preference', () => {
   it('keeps the chosen layout when the active Workspace changes without unmounting', () => {
     render(<WorkspacePage />);
     openChat();
-    fireEvent.click(screen.getByRole('button', { name: 'Overlay Drawer' }));
+    openWorkspaceActions();
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Maestro lateral' }));
     act(() => useWorkspaceStore.setState({ currentWorkspace: { id: 'ws-2' } }));
     expect(screen.getByTitle('Desafixar para Janela Central')).toBeDefined();
   });
@@ -102,5 +112,178 @@ describe('Workspace chat layout preference', () => {
     fireEvent(window, new Event('resize'));
     expect(screen.getByTitle('Desafixar para Janela Central')).toBeDefined();
     expect(screen.getByTestId('active-chat-window').style.width).not.toBe('100%');
+  });
+
+  it('moves real workspace actions into one overflow menu without prototype layout labels', () => {
+    render(<WorkspacePage />);
+
+    expect(screen.queryByRole('button', { name: 'Floating Bar' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Overlay Drawer' })).toBeNull();
+    openWorkspaceActions();
+
+    expect(screen.getByRole('menuitem', { name: 'Mostrar filtros' })).toBeDefined();
+    expect(screen.getByRole('menuitem', { name: 'Atualizar fila' })).toBeDefined();
+    expect(screen.getByRole('menuitem', { name: 'Análise profunda' })).toBeDefined();
+    expect(screen.getByRole('menuitem', { name: 'Relatório Art. 23' })).toBeDefined();
+    expect(screen.getByRole('menuitemradio', { name: 'Maestro flutuante' })).toBeDefined();
+    expect(screen.getByRole('menuitemradio', { name: 'Maestro lateral' })).toBeDefined();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+});
+
+describe('Workspace capability shell', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useWorkspaceStore.setState({
+      currentWorkspace: {
+        id: 'ws-capability',
+        descricao_necessidade: 'Notebooks',
+        total_candidates: 3,
+        modo_operacao: 'pesquisa_precos',
+      },
+      candidates: [{ id: 7, title: 'Edital 7' }],
+      browserView: 'atas',
+      browserQuery: 'notebook',
+      browserOffset: 50,
+      browserScrollPositions: { editais: 100, atas: 220 },
+      selectedCandidateDetail: { candidate: { id: 7 } },
+      isPreviewOpen: true,
+      activeThreadId: 'default',
+      pendingMaestroIntent: null,
+      isSwitchingWorkspaceCapability: false,
+      workspaceCapabilityError: null,
+      defaultChatLayout: 'floating',
+      chatLayoutOverride: null,
+      threads: [],
+      analysisStatus: 'idle',
+      analysisProgress: { atual: 0, total: 0 },
+      checkpointData: null,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('switches capability on the same shell without remounting the candidate queue', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        id: 'ws-capability',
+        descricao_necessidade: 'Notebooks',
+        total_candidates: 3,
+        modo_operacao: 'benchmarking',
+      }),
+    }));
+    render(<WorkspacePage />);
+    const queue = screen.getByTestId('candidate-queue-mock');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Benchmarking' }));
+
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().currentWorkspace.modo_operacao).toBe('benchmarking');
+    });
+    expect(screen.getByTestId('candidate-queue-mock')).toBe(queue);
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      browserView: 'atas',
+      browserQuery: 'notebook',
+      browserOffset: 50,
+      browserScrollPositions: { editais: 100, atas: 220 },
+      isPreviewOpen: true,
+    });
+  });
+
+  it('projects the approved price and benchmarking shell surfaces without inventing domain data', () => {
+    render(<WorkspacePage />);
+
+    expect(screen.getByRole('button', { name: 'Abrir painel Itens e consultas' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Abrir painel Estatísticas' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Abrir leitor de Benchmarking' })).toBeNull();
+
+    act(() => useWorkspaceStore.setState({
+      currentWorkspace: {
+        ...useWorkspaceStore.getState().currentWorkspace,
+        modo_operacao: 'benchmarking',
+      },
+    }));
+
+    expect(screen.getByRole('button', { name: 'Abrir painel Perguntas' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Abrir painel Estatísticas' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Abrir leitor de Benchmarking' })).toBeDefined();
+    expect(screen.queryByTestId('benchmark-reader')).toBeNull();
+  });
+
+  it('keeps independent rail and reader state when moving between capabilities', () => {
+    render(<WorkspacePage />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Itens e consultas' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fixar painel Itens e consultas' }));
+
+    act(() => useWorkspaceStore.setState({
+      currentWorkspace: {
+        ...useWorkspaceStore.getState().currentWorkspace,
+        modo_operacao: 'benchmarking',
+      },
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Perguntas' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir leitor de Benchmarking' }));
+    expect(screen.getByTestId('benchmark-reader')).toBeDefined();
+
+    act(() => useWorkspaceStore.setState({
+      currentWorkspace: {
+        ...useWorkspaceStore.getState().currentWorkspace,
+        modo_operacao: 'pesquisa_precos',
+      },
+    }));
+    expect(screen.getByRole('button', { name: 'Desafixar painel Itens e consultas' }).getAttribute('aria-pressed')).toBe('true');
+
+    act(() => useWorkspaceStore.setState({
+      currentWorkspace: {
+        ...useWorkspaceStore.getState().currentWorkspace,
+        modo_operacao: 'benchmarking',
+      },
+    }));
+    expect(screen.getByTestId('benchmark-reader')).toBeDefined();
+  });
+
+  it('surfaces a capability-switch error without changing the active capability or queue', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ detail: 'Benchmarking não pôde ser ativado.' }),
+    }));
+    render(<WorkspacePage />);
+    const queue = screen.getByTestId('candidate-queue-mock');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Benchmarking' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Benchmarking não pôde ser ativado.');
+    expect(useWorkspaceStore.getState().currentWorkspace.modo_operacao).toBe('pesquisa_precos');
+    expect(screen.getByTestId('candidate-queue-mock')).toBe(queue);
+  });
+
+  it('routes an ad-hoc benchmarking question through the existing Maestro entry path only', () => {
+    const originalStartDeepAnalysis = useWorkspaceStore.getState().startDeepAnalysis;
+    const startDeepAnalysis = vi.fn();
+    useWorkspaceStore.setState({
+      currentWorkspace: {
+        ...useWorkspaceStore.getState().currentWorkspace,
+        modo_operacao: 'benchmarking',
+      },
+      startDeepAnalysis,
+    });
+    vi.spyOn(window, 'prompt').mockReturnValue('Compare as garantias contratuais.');
+
+    render(<WorkspacePage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Perguntas' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Perguntar ao Maestro' }));
+
+    expect(startDeepAnalysis).toHaveBeenCalledWith(null, 'Compare as garantias contratuais.');
+    expect(screen.queryByTestId('benchmark-reader')).toBeNull();
+    useWorkspaceStore.setState({ startDeepAnalysis: originalStartDeepAnalysis });
   });
 });

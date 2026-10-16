@@ -51,8 +51,10 @@ export function CandidateQueue() {
   const [highlightedCandidateId, setHighlightedCandidateId] = useState(null);
   const [recentlyAddedCandidateIds, setRecentlyAddedCandidateIds] = useState([]);
   const [recentlyAddedOnly, setRecentlyAddedOnly] = useState(false);
+  const [isToolbarHidden, setIsToolbarHidden] = useState(false);
   const listContainerRef = useRef(null);
   const highlightTimerRef = useRef(null);
+  const lastScrollTopRef = useRef(browserScrollPositions?.[browserView] || 0);
   const workspaceId = currentWorkspace?.id;
 
   const editalRows = recentlyAddedOnly
@@ -73,6 +75,11 @@ export function CandidateQueue() {
   useEffect(() => {
     setTextSearch(browserQuery || '');
   }, [browserQuery]);
+
+  useEffect(() => {
+    lastScrollTopRef.current = useWorkspaceStore.getState().browserScrollPositions?.[browserView] || 0;
+    setIsToolbarHidden(false);
+  }, [browserView]);
 
   useLayoutEffect(() => {
     if (!listContainerRef.current) return;
@@ -162,6 +169,18 @@ export function CandidateQueue() {
   };
 
   const submitSearch = () => searchBrowser(textSearch);
+  const handleListScroll = (event) => {
+    const scrollTop = event.currentTarget.scrollTop;
+    const delta = scrollTop - lastScrollTopRef.current;
+    setBrowserScrollPosition(browserView, scrollTop);
+
+    if (scrollTop <= 24 || delta < -8) {
+      setIsToolbarHidden(false);
+    } else if (delta > 8) {
+      setIsToolbarHidden(true);
+    }
+    lastScrollTopRef.current = scrollTop;
+  };
 
   return (
     <section
@@ -194,7 +213,10 @@ export function CandidateQueue() {
         </span>
       </div>
 
-      <div className="candidate-queue-toolbar">
+      <div
+        className={`candidate-queue-toolbar workspace-browser-scroll-toolbar ${isToolbarHidden ? 'is-scroll-hidden' : ''}`}
+        data-scroll-hidden={String(isToolbarHidden)}
+      >
         <div className="workspace-browser-toolbar-left">
           <span className="workspace-browser-count" title="Total da projeção atual">
             <Layers size={12} /> Todos ({totalForView})
@@ -292,7 +314,7 @@ export function CandidateQueue() {
         <div
           ref={listContainerRef}
           className="candidate-list workspace-browser-list"
-          onScroll={(event) => setBrowserScrollPosition(browserView, event.currentTarget.scrollTop)}
+          onScroll={handleListScroll}
         >
           {isLoadingBrowser ? (
             <div className="workspace-browser-empty" role="status">

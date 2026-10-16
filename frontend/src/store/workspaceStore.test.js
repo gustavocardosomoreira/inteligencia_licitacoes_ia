@@ -247,6 +247,106 @@ describe('workspace candidate metadata hydration', () => {
   });
 });
 
+describe('workspace capability shell state', () => {
+  it('switches capability in place without disturbing browser, selection, scroll, or Maestro focus state', async () => {
+    const selectedCandidateDetail = { candidate: { id: 7, title: 'Edital 7' } };
+    const pendingMaestroIntent = { id: 'intent-1', message: 'Mantenha o foco atual.' };
+    useWorkspaceStore.setState({
+      currentWorkspace: {
+        id: 'workspace-172',
+        modo_operacao: 'pesquisa_precos',
+        descricao_necessidade: 'Notebooks',
+      },
+      candidates: [{ id: 7, title: 'Edital 7' }],
+      browserView: 'atas',
+      browserRows: [{ kind: 'ata', candidate_id: 7, ata_pncp_id: 'ata-7' }],
+      browserQuery: 'notebook',
+      browserOffset: 50,
+      browserScrollPositions: { editais: 320, atas: 640 },
+      selectedCandidateDetail,
+      isPreviewOpen: true,
+      activeThreadId: 'thread-7',
+      pendingMaestroIntent,
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        id: 'workspace-172',
+        modo_operacao: 'benchmarking',
+        descricao_necessidade: 'Notebooks',
+      }),
+    }));
+
+    const result = await useWorkspaceStore.getState().switchWorkspaceCapability('benchmarking');
+
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/workspace/workspace-172/capability',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ modo_operacao: 'benchmarking' }),
+      }),
+    );
+    expect(result?.modo_operacao).toBe('benchmarking');
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      currentWorkspace: expect.objectContaining({
+        id: 'workspace-172',
+        modo_operacao: 'benchmarking',
+      }),
+      candidates: [{ id: 7, title: 'Edital 7' }],
+      browserView: 'atas',
+      browserQuery: 'notebook',
+      browserOffset: 50,
+      browserScrollPositions: { editais: 320, atas: 640 },
+      selectedCandidateDetail,
+      isPreviewOpen: true,
+      activeThreadId: 'thread-7',
+      pendingMaestroIntent,
+    });
+  });
+
+  it('keeps the current capability and browser state when the capability PATCH fails', async () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: {
+        id: 'workspace-172-error',
+        modo_operacao: 'pesquisa_precos',
+        descricao_necessidade: 'Notebooks',
+      },
+      candidates: [{ id: 11, title: 'Edital 11' }],
+      browserView: 'atas',
+      browserQuery: 'computador',
+      browserOffset: 100,
+      browserScrollPositions: { editais: 44, atas: 880 },
+      selectedCandidateDetail: { candidate: { id: 11 } },
+      isPreviewOpen: true,
+      workspaceCapabilityError: null,
+      isSwitchingWorkspaceCapability: false,
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ detail: 'Capacidade indisponível para este Workspace.' }),
+    }));
+
+    const result = await useWorkspaceStore.getState().switchWorkspaceCapability('benchmarking');
+
+    expect(result).toBeNull();
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      currentWorkspace: expect.objectContaining({
+        id: 'workspace-172-error',
+        modo_operacao: 'pesquisa_precos',
+      }),
+      candidates: [{ id: 11, title: 'Edital 11' }],
+      browserView: 'atas',
+      browserQuery: 'computador',
+      browserOffset: 100,
+      browserScrollPositions: { editais: 44, atas: 880 },
+      isPreviewOpen: true,
+      isSwitchingWorkspaceCapability: false,
+      workspaceCapabilityError: 'Capacidade indisponível para este Workspace.',
+    });
+  });
+});
+
 describe('consolidated Deep Analysis intent', () => {
   it('routes a candidate action into the normal Maestro composer contract without a legacy request', () => {
     const fetchSpy = vi.fn();

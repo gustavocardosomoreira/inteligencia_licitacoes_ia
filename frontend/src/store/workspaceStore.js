@@ -184,6 +184,8 @@ export const useWorkspaceStore = create((set, get) => ({
   conversationsLoadedForWorkspace: null,
 
   isLoadingWorkspace: false,
+  isSwitchingWorkspaceCapability: false,
+  workspaceCapabilityError: null,
   isLoadingCandidates: false,
   isFetchingDetail: false,
   isFetchingFiles: false,
@@ -290,6 +292,47 @@ export const useWorkspaceStore = create((set, get) => ({
       conversationsLoadedForWorkspace: null,
       pendingMaestroIntent: null,
     });
+  },
+
+  switchWorkspaceCapability: async (capability) => {
+    const workspace = get().currentWorkspace;
+    const normalized = String(capability || '').trim().toLowerCase();
+    if (!workspace || !['pesquisa_precos', 'benchmarking'].includes(normalized)) {
+      return null;
+    }
+    if (workspace.modo_operacao === normalized) {
+      set({ workspaceCapabilityError: null });
+      return workspace;
+    }
+
+    set({ isSwitchingWorkspaceCapability: true, workspaceCapabilityError: null });
+    try {
+      const response = await fetch(`${API_BASE}/workspace/${workspace.id}/capability`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modo_operacao: normalized }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        const detail = typeof payload?.detail === 'string'
+          ? payload.detail
+          : `Não foi possível alterar a capacidade (HTTP ${response.status}).`;
+        throw new Error(detail);
+      }
+      const updatedWorkspace = await response.json();
+      set({
+        currentWorkspace: updatedWorkspace,
+        isSwitchingWorkspaceCapability: false,
+        workspaceCapabilityError: null,
+      });
+      return updatedWorkspace;
+    } catch (error) {
+      set({
+        isSwitchingWorkspaceCapability: false,
+        workspaceCapabilityError: error?.message || 'Não foi possível alterar a capacidade.',
+      });
+      return null;
+    }
   },
 
   // Thread Actions
