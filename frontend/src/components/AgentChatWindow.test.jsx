@@ -227,6 +227,140 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     expect(screen.getByTestId('resting-chat-pill')).toBeDefined();
   });
 
+  it('keeps the composer and reading position mounted and restores focus after minimizing', () => {
+    render(<AgentChatWindow isOpen />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const input = screen.getByTestId('chat-composer-input');
+    const feed = screen.getByRole('log');
+    input.focus();
+    fireEvent.change(input, { target: { value: 'Rascunho preservado' } });
+    feed.scrollTop = 83;
+    fireEvent.click(screen.getByTitle('Minimizar para Botão Ícone'));
+    const panel = screen.getByTestId('active-chat-window');
+    expect(panel.hasAttribute('inert')).toBe(true);
+    expect(panel.getAttribute('aria-hidden')).toBe('true');
+    expect(document.activeElement).toBe(screen.getByTestId('resting-chat-pill'));
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    expect(screen.getByTestId('chat-composer-input')).toBe(input);
+    expect(input.value).toBe('Rascunho preservado');
+    expect(feed.scrollTop).toBe(83);
+    expect(document.activeElement).toBe(input);
+    expect(panel.hasAttribute('inert')).toBe(false);
+  });
+
+  it.each([
+    ['idle', false, [], 'Disponível'],
+    ['analisando', false, [{ id: 'running', outcome_status: 'running' }], 'Em atividade'],
+    ['idle', true, [], 'Em atividade'],
+    ['checkpoint', true, [], 'Decisão pendente'],
+    ['erro', false, [], 'Erro'],
+    ['idle', false, [{ id: 'finished', outcome_status: 'completed' }], 'Concluído'],
+    ['parado', false, [], 'Stopped'],
+  ])('announces the real %s runtime state while minimized', (status, running, turns, label) => {
+    useWorkspaceStore.setState({ threads: [], analysisStatus: status });
+    const previousRunning = mockAdapterData.isRunning;
+    const previousTurns = mockAdapterData.turns;
+    Object.assign(mockAdapterData, { isRunning: running, turns });
+    render(<AgentChatWindow isOpen />);
+    expect(screen.getByTestId('resting-chat-pill').textContent).toContain(label);
+    Object.assign(mockAdapterData, { isRunning: previousRunning, turns: previousTurns });
+  });
+
+  it('does not pull the reader away from older messages when streaming updates arrive', () => {
+    const originalMessages = mockAdapterData.messages;
+    const scrollIntoView = vi.fn();
+    const originalScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const { rerender } = render(<AgentChatWindow isOpen />);
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+      const feed = screen.getByRole('log');
+      Object.defineProperties(feed, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+      feed.scrollTop = 100;
+      fireEvent.scroll(feed);
+      scrollIntoView.mockClear();
+      mockAdapterData.messages = [...originalMessages, { id: 'new', role: 'assistant', content: 'Resposta nova' }];
+      rerender(<AgentChatWindow isOpen />);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(feed.scrollTop).toBe(100);
+    } finally {
+      mockAdapterData.messages = originalMessages;
+      Element.prototype.scrollIntoView = originalScroll;
+    }
+  });
+
+  it('uses Escape for the open conversation menu before minimizing the panel', () => {
+    render(<AgentChatWindow isOpen />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const switcher = screen.getByRole('combobox', { name: 'Selecionar ou criar conversa' });
+    fireEvent.click(switcher);
+    fireEvent.keyDown(switcher, { key: 'Escape' });
+    expect(switcher.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('active-chat-window').getAttribute('aria-hidden')).toBe('false');
+    fireEvent.keyDown(switcher, { key: 'Escape' });
+    expect(screen.getByTestId('active-chat-window').getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('keeps keyboard focus inside the mobile sheet until Escape returns to the launcher', () => {
+    window.innerWidth = 500;
+    render(<AgentChatWindow isOpen />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const dialog = screen.getByRole('dialog', { name: 'Conversa com o Maestro' });
+    const handle = screen.getByTestId('mobile-drag-handle');
+    const input = screen.getByTestId('chat-composer-input');
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    input.focus(); // Empty composer: disabled send leaves input last in tab order.
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(document.activeElement).toBe(handle);
+    fireEvent.keyDown(handle, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(document.activeElement).toBe(screen.getByTestId('resting-chat-pill'));
+  });
+
+  it('preserves selected candidate references through minimize and controlled visibility changes', async () => {
+    useWorkspaceStore.setState({ searchBrowserReferences: vi.fn().mockResolvedValue([
+      { candidate_id: 37, reference: '@candidate-37', title: 'Equipamento de teste' },
+    ]) });
+    const { rerender } = render(<AgentChatWindow isOpen />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const input = screen.getByTestId('chat-composer-input');
+    fireEvent.change(input, { target: { value: '@equipa' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Equipamento de teste/ }));
+    fireEvent.change(input, { target: { value: 'Verifique a garantia' } });
+    fireEvent.click(screen.getByTitle('Minimizar para Botão Ícone'));
+    rerender(<AgentChatWindow isOpen={false} />);
+    rerender(<AgentChatWindow isOpen />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    expect(screen.getByLabelText('Remover referência Equipamento de teste')).toBeTruthy();
+    expect(screen.getByTestId('chat-composer-input')).toBe(input);
+    fireEvent.click(screen.getByTestId('chat-send'));
+    expect(mockOnNewMessage).toHaveBeenCalledWith({
+      text: '@candidate-37 Verifique a garantia', candidateIds: [37],
+    });
+  });
+
+  it('uses immediate scrolling for reduced motion when following new output', () => {
+    const originalMessages = mockAdapterData.messages;
+    const originalMatchMedia = window.matchMedia;
+    const originalScroll = Element.prototype.scrollIntoView;
+    const scrollIntoView = vi.fn();
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true });
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const { rerender } = render(<AgentChatWindow isOpen />);
+      fireEvent.click(screen.getByTestId('resting-chat-pill'));
+      scrollIntoView.mockClear();
+      mockAdapterData.messages = [...originalMessages, { id: 'reduced', role: 'assistant', content: 'Atualização' }];
+      rerender(<AgentChatWindow isOpen />);
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'auto' });
+    } finally {
+      mockAdapterData.messages = originalMessages;
+      window.matchMedia = originalMatchMedia;
+      Element.prototype.scrollIntoView = originalScroll;
+    }
+  });
+
   it('toggles between floating window and drawer modes on desktop', () => {
     render(<AgentChatWindow isOpen={true} />);
 

@@ -1,0 +1,114 @@
+.launcher {
+  animation: launcher-enter 180ms ease-out;
+  gap: 8px;
+  padding: 0 14px;
+  max-width: calc(100vw - 32px);
+  box-shadow: 0 0 18px rgba(2, 132, 199, 0.28), 0 8px 24px rgba(15, 23, 42, 0.22);
+}
+
+.launcher[data-state='active'] { padding: 0; }
+.launcher[data-state='needs-input'] { color: #fef08a !important; }
+.launcher[data-state='error'] { color: #fecaca !important; }
+.launcher[data-state='completed'] { color: #bbf7d0 !important; }
+.launcherLabel {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.panel {
+  opacity: 1;
+  visibility: visible;
+  transform-origin: bottom center;
+  transition: opacity 180ms ease, translate 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    scale 220ms cubic-bezier(0.16, 1, 0.3, 1), transform 220ms ease-out, visibility 0s;
+  @starting-style {
+    opacity: 0;
+    translate: 0 16px;
+    scale: 0.98;
+  }
+}
+
+.panel[data-presentation='minimized'] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  translate: 0 16px;
+  scale: 0.98;
+  transition-delay: 0s, 0s, 0s, 0s, 220ms;
+}
+
+.panel:global(.maestro-panel--drawer) {
+  transform-origin: right center;
+  @starting-style { translate: 24px 0; scale: 1; }
+}
+
+.panel:global(.maestro-panel--mobile) {
+  @starting-style { translate: 0 100%; scale: 1; }
+}
+
+.panel:global(.maestro-panel--drawer)[data-presentation='minimized'] {
+  translate: 24px 0;
+  scale: 1;
+}
+
+.panel:global(.maestro-panel--mobile)[data-presentation='minimized'] {
+  translate: 0 100%;
+  scale: 1;
+}
+
+.panel :global(.maestro-message-feed) {
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+
+.content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.panel :global(.maestro-composer) {
+  flex-shrink: 0;
+}
+
+.launcher:focus-visible,
+.panel :where(button, input, [tabindex]):focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+
+.panel :global(.agent-resize-handle):hover,
+.panel :global(.agent-resize-handle):focus-visible,
+.panel :global(.agent-mobile-resize-handle):focus-visible {
+  background-color: rgba(56, 189, 248, 0.2);
+}
+
+@keyframes launcher-enter {
+  from { opacity: 0; scale: 0.9; }
+  to { opacity: 1; scale: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .launcher,
+  .launcher *,
+  .panel,
+  .panel * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

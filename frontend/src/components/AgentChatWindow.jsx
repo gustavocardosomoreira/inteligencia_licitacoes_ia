@@ -19,6 +19,7 @@ import {
   HelpCircle, Pencil, Trash2, Check, Search
 } from 'lucide-react';
 import '../styles/reasoning.css';
+import styles from './AgentChatWindow.module.css';
 
 /**
  * Helper to extract string text from message content structures.
@@ -596,6 +597,31 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     resumeCheckpoint,
   } = adapter;
 
+  const latestRootTurn = Array.isArray(turns)
+    ? [...turns].reverse().find((turn) => turn.trajectory_kind !== 'child')
+    : null;
+  const turnStatus = latestRootTurn?.outcome_status;
+  const hasActiveRun = turnStatus === 'running' || ['analisando', 'iniciando'].includes(analysisStatus);
+  const presentationState = analysisStatus === 'checkpoint' || ['awaiting_input', 'waiting_for_input'].includes(turnStatus)
+    ? 'needs-input'
+    : sendError || analysisStatus === 'erro' || turnStatus === 'failed'
+      ? 'error'
+      : isRunning
+        ? 'streaming'
+        : analysisStatus === 'parado' || ['stopped', 'cancelled'].includes(turnStatus)
+          ? 'stopped'
+          : analysisStatus === 'concluido' || turnStatus === 'completed'
+            ? 'completed'
+            : 'active';
+  const statusLabel = {
+    active: hasActiveRun ? 'Em atividade' : 'Disponível', streaming: 'Em atividade', 'needs-input': 'Decisão pendente',
+    error: 'Erro', completed: 'Concluído', stopped: 'Stopped',
+  }[presentationState];
+  const StatusIcon = presentationState === 'streaming' || (presentationState === 'active' && hasActiveRun) ? Loader2
+    : presentationState === 'needs-input' ? HelpCircle
+      : presentationState === 'error' || presentationState === 'stopped' ? AlertCircle
+        : presentationState === 'completed' ? CheckCircle2 : Sparkles;
+
   const pendingCheckpointActivity = Array.isArray(activity)
     ? [...activity].reverse().find((item) => (
         item?.event_type === 'checkpoint'
@@ -660,6 +686,10 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   };
 
   const [isMinimized, setIsMinimized] = useState(true);
+  const [hasPresented, setHasPresented] = useState(false);
+  const launcherRef = useRef(null);
+  const lastPanelFocusRef = useRef(null);
+  const wasVisibleRef = useRef(false);
   const draftRef = useRef('');
   const [explicitLayoutMode, setExplicitLayoutMode] = useState(displayMode || 'floating');
   const layoutMode = displayMode
@@ -684,6 +714,28 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const touchFrameRef = useRef(null);
   const { bounds: desktopPanelBounds, resizePanel } = useDesktopPanelBounds(layoutMode);
   const closeQuestionModal = useCallback(() => setIsQuestionModalOpen(false), []);
+  const panelVisible = isOpen && !isMinimized && Boolean(currentWorkspace);
+
+  useEffect(() => {
+    const opening = panelVisible && !wasVisibleRef.current;
+    if (opening) {
+      setHasPresented(true);
+      if (!isQuestionModalOpen) {
+        const previous = lastPanelFocusRef.current;
+        const target = previous?.isConnected && panelRef.current?.contains(previous)
+          ? previous
+          : panelRef.current?.querySelector('[data-testid="chat-composer-input"]');
+        target?.focus({ preventScroll: true });
+      }
+    } else if (wasVisibleRef.current && isOpen) {
+      launcherRef.current?.focus({ preventScroll: true });
+    }
+    wasVisibleRef.current = panelVisible;
+  }, [panelVisible, isOpen, isQuestionModalOpen]);
+
+  useEffect(() => () => {
+    if (touchFrameRef.current !== null) window.cancelAnimationFrame(touchFrameRef.current);
+  }, []);
 
   useEffect(() => {
     if (!pendingMaestroIntent?.id || !currentWorkspace?.id) return;
@@ -747,6 +799,8 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   };
 
   const messagesEndRef = useRef(null);
+  const followLatestRef = useRef(true);
+  const readingThreadRef = useRef(activeThreadId);
 
   useEffect(() => {
     const handleResize = () => {
@@ -773,6 +827,9 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   // Keyboard shortcut: Escape to minimize/close
   useEffect(() => {
     const handleKeyDown = (e) => {
+      if (!panelVisible || e.defaultPrevented) return;
+      // Nested menus/composer suggestions consume the first Escape.
+      if (e.target?.closest?.('[aria-expanded="true"]')) return;
       if (e.key === 'Escape') {
         if (artifactInvestigationId) {
           setArtifactInvestigationId(null);
@@ -789,20 +846,25 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [artifactInvestigationId, inspectingSubagent, isInvestigationIndexOpen, isQuestionModalOpen, isMinimized]);
+  }, [artifactInvestigationId, inspectingSubagent, isInvestigationIndexOpen, isQuestionModalOpen, isMinimized, panelVisible]);
 
   const scrollToBottom = () => {
     if (typeof messagesEndRef.current?.scrollIntoView === 'function') {
-      messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
+      const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      messagesEndRef.current.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth' });
     }
   };
 
   useEffect(() => {
-    scrollToBottom();
-  }, [messages, thoughts, analysisStatus]);
+    if (readingThreadRef.current !== activeThreadId) {
+      readingThreadRef.current = activeThreadId;
+      followLatestRef.current = true;
+    }
+    if (panelVisible && followLatestRef.current) scrollToBottom();
+  }, [messages, thoughts, analysisStatus, activeThreadId, panelVisible]);
 
   const isDrawer = layoutMode === 'drawer' && !isMobile;
-  if (!currentWorkspace || !isOpen) return null;
+  if (!currentWorkspace) return null;
 
   const handleSendMessage = async (submittedText) => {
     const userText = typeof submittedText === 'string'
@@ -888,22 +950,25 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
       }
     : inspectingSubagent;
 
-  // ── Resting FAB: Bottom Center Icon Button (No text name, glowing ambient border) ──
-  if (isMinimized) {
-    return (
+  // Keep one conversation/composer tree alive through presentation transitions.
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      {isOpen && isMinimized && (
       <button
+        ref={launcherRef}
         onClick={() => setIsMinimized(false)}
-        className="pulse-border-glow interactive-btn"
+        className={`${styles.launcher} interactive-btn`}
         data-testid="resting-chat-pill"
+        data-state={presentationState}
         style={{
           position: 'fixed',
           bottom: 'max(16px, env(safe-area-inset-bottom, 16px))',
           left: '50%',
           transform: 'translateX(-50%)',
           zIndex: 1000,
-          width: '48px',
+          minWidth: '48px',
           height: '48px',
-          borderRadius: '50%',
+          borderRadius: '999px',
           backgroundColor: 'var(--color-primary)',
           color: '#ffffff',
           border: '1px solid rgba(255, 255, 255, 0.3)',
@@ -913,19 +978,47 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           cursor: 'pointer'
         }}
         title="Abrir Agente Maestro AI"
+        aria-label={`Abrir Agente Maestro AI — ${statusLabel}`}
+        aria-expanded={false}
+        aria-controls="maestro-conversation-panel"
       >
-        <Sparkles size={21} color="#93c5fd" />
+        <StatusIcon size={21} aria-hidden="true" className={presentationState === 'streaming' ? 'animate-spin' : undefined} />
+        <span aria-live="polite" aria-atomic="true" className={presentationState === 'active' && !hasActiveRun ? styles.srOnly : styles.launcherLabel}>
+          Maestro · {statusLabel}
+        </span>
       </button>
-    );
-  }
-
-  // ── Active Chat Window: Mobile Bottom Sheet vs Desktop Floating / Drawer ──
-  return (
-    <AssistantRuntimeProvider runtime={runtime}>
+      )}
+      {(hasPresented || panelVisible) && (
       <div
+        id="maestro-conversation-panel"
+        role={isMobile ? 'dialog' : 'region'}
+        aria-modal={isMobile && panelVisible ? true : undefined}
+        aria-label="Conversa com o Maestro"
+        aria-hidden={!panelVisible}
+        inert={!panelVisible}
+        data-presentation={panelVisible ? 'open' : 'minimized'}
+        data-state={presentationState}
         data-testid="active-chat-window"
         ref={panelRef}
-        className={`maestro-panel ${isMobile ? 'maestro-panel--mobile' : isDrawer ? 'maestro-panel--drawer' : 'maestro-panel--floating'}`}
+        onFocusCapture={(event) => {
+          if (!event.target.closest('.maestro-header-actions')) lastPanelFocusRef.current = event.target;
+        }}
+        onKeyDown={(event) => {
+          if (!isMobile || event.key !== 'Tab' || isQuestionModalOpen) return;
+          const focusable = [...panelRef.current.querySelectorAll('*')]
+            .filter((element) => element.matches('button:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]')
+              && !element.closest('[inert]'));
+          const first = focusable[0];
+          const last = focusable.at(-1);
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last?.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first?.focus();
+          }
+        }}
+        className={`${styles.panel} maestro-panel ${isMobile ? 'maestro-panel--mobile' : isDrawer ? 'maestro-panel--drawer' : 'maestro-panel--floating'}`}
         style={{
           position: 'fixed',
           ...(isMobile
@@ -943,7 +1036,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 display: 'flex',
                 flexDirection: 'column',
                 transform: `translateY(${dragOffsetY}px)`,
-                transition: isDragging ? 'none' : 'transform 0.35s cubic-bezier(0.16, 1, 0.3, 1)',
+                transition: isDragging ? 'none' : undefined,
                 zIndex: 1000,
                 paddingBottom: 'env(safe-area-inset-bottom, 0px)'
               }
@@ -956,7 +1049,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 maxWidth: '90vw',
                 borderRadius: 0,
                 borderLeft: '1px solid rgba(255, 255, 255, 0.15)',
-                animation: 'slideInRight 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
                 zIndex: 1050
               }
             : {
@@ -968,7 +1060,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 maxHeight: 'calc(100vh - 32px)',
                 borderRadius: '16px',
                 border: '1px solid rgba(255, 255, 255, 0.18)',
-                animation: 'spring-pop-center 0.34s cubic-bezier(0.16, 1, 0.3, 1)',
                 zIndex: 1050
               }),
           backgroundColor: 'rgba(15, 23, 42, 0.97)',
@@ -980,6 +1071,13 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           overflow: 'hidden'
         }}
       >
+        <AGYQuestionModal
+          isOpen={isQuestionModalOpen && panelVisible}
+          checkpointData={checkpointData}
+          onClose={closeQuestionModal}
+          onAction={handleHitlAction}
+        />
+        <div className={styles.content} inert={isQuestionModalOpen && panelVisible}>
         {/* Mobile Top Drag Handle Bar with Swipe-down Gesture */}
         {isMobile && (
           <div
@@ -1036,14 +1134,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           />
         )}
 
-        {/* AGY 2.0 Question Modal Dialog */}
-        <AGYQuestionModal
-          isOpen={isQuestionModalOpen}
-          checkpointData={checkpointData}
-          onClose={closeQuestionModal}
-          onAction={handleHitlAction}
-        />
-
         {/* Chat Window Header */}
         <div
           className="maestro-header"
@@ -1072,10 +1162,10 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
             {(isRunning || (analysisStatus && analysisStatus !== 'idle')) && (
               <span style={{ fontSize: '10.5px', color: getStatusColor(), display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '600' }}>
-                {isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando' ? (
+                {analysisStatus === 'checkpoint' ? (
+                  <><HelpCircle size={11} /> Decisão pendente</>
+                ) : isRunning || analysisStatus === 'analisando' || analysisStatus === 'iniciando' ? (
                   <><Loader2 size={11} className="animate-spin" /> Analisando...</>
-                ) : analysisStatus === 'checkpoint' ? (
-                  <><Sparkles size={11} color="#eab308" /> Checkpoint</>
                 ) : analysisStatus === 'concluido' ? (
                   <><CheckCircle2 size={11} color="#22c55e" /> Concluído</>
                 ) : analysisStatus === 'parado' ? (
@@ -1193,6 +1283,10 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
             role="log"
             aria-live="polite"
             className="maestro-message-feed"
+            onScroll={(event) => {
+              const feed = event.currentTarget;
+              followLatestRef.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+            }}
             style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}
           >
           {analysisStatus === 'erro' && analysisMessage && (
@@ -1386,7 +1480,9 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
           isRunning={isRunning}
           draftRef={draftRef}
         />
+        </div>
       </div>
+      )}
     </AssistantRuntimeProvider>
   );
 }

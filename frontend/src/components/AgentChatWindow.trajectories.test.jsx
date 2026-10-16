@@ -125,4 +125,42 @@ describe('chat with durable verified child activity', () => {
     await waitFor(() => expect(screen.getByTestId('chat-composer-input').disabled).toBe(false));
     expect(screen.getByTestId('active-chat-window')).toBeTruthy();
   });
+
+  it('continues the same live stream while minimized and restores the composer draft with the final answer', async () => {
+    let controller;
+    const stream = new ReadableStream({ start(value) { controller = value; } });
+    const encoder = new TextEncoder();
+    const frame = (event, data) => controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      if (String(url).includes('/activity?')) return Response.json({ turns: [], activity: [] });
+      if (String(url).endsWith('/conversations/conversation-test/chat')) return Response.json({ messages: [] });
+      if (String(url).endsWith('/chat/stream') && options.method === 'POST') {
+        return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    render(<AgentChatWindow isOpen />);
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    const input = screen.getByTestId('chat-composer-input');
+    fireEvent.change(input, { target: { value: 'Analise a garantia.' } });
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await act(async () => {
+      frame('message', { turn_id: 'live-turn', activity_id: 1, step_id: 'response', text: 'Analisando a garantia.', delta: false });
+    });
+    await screen.findByText('Analisando a garantia.');
+    fireEvent.change(input, { target: { value: 'Rascunho de orientação' } });
+    fireEvent.click(screen.getByTitle('Minimizar para Botão Ícone'));
+    expect(screen.getByTestId('resting-chat-pill').getAttribute('data-state')).toBe('streaming');
+    await act(async () => {
+      frame('message', { turn_id: 'live-turn', activity_id: 1, step_id: 'response', text: 'Garantia analisada com limitações.', delta: false });
+      frame('pipeline_step', { turn_id: 'live-turn', activity_id: 2, step_id: 'pipeline:agent_run', step: 'agent_run', status: 'completed' });
+      controller.close();
+    });
+    fireEvent.click(screen.getByTestId('resting-chat-pill'));
+    await screen.findByText('Garantia analisada com limitações.');
+    expect(screen.getByTestId('chat-composer-input')).toBe(input);
+    expect(input.value).toBe('Rascunho de orientação');
+    expect(input.disabled).toBe(false);
+    expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/chat/stream'))).toHaveLength(1);
+  });
 });
