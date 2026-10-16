@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ExternalLink, FileText, Loader2, RotateCcw } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { getPncpAtaUrl, getSourceSystemUrl } from '../services/pncpUrl';
+import { CandidateFavoriteButton } from './CandidateFavoriteButton';
+import { CandidateSelectionButton } from './CandidateSelectionButton';
 
 function formatDate(value) {
   if (!value) return 'Não informada';
@@ -35,14 +37,24 @@ export function AtaCard({ ata, appearance = 'clean', detailPlacement = 'below' }
   const pendingNavigation = useWorkspaceStore((state) => state.pendingNavigation);
   const navigateToParent = useWorkspaceStore((state) => state.navigateToParent);
   const retryParentNavigation = useWorkspaceStore((state) => state.retryParentNavigation);
+  const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
+  const toggleCandidateSelection = useWorkspaceStore((state) => state.toggleCandidateSelection);
+  const candidateSelectionByWorkspace = useWorkspaceStore((state) => state.candidateSelectionByWorkspace);
   const [viewportWidth, setViewportWidth] = useState(() => (
     typeof window === 'undefined' ? 1440 : window.innerWidth
   ));
+  const longPressTimerRef = useRef(null);
+  const longPressStartRef = useRef(null);
+  const longPressTriggeredRef = useRef(false);
 
   useEffect(() => {
     const handleResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  useEffect(() => () => {
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
   }, []);
 
   const key = `${ata.candidate_id}:${ata.ata_pncp_id}`;
@@ -53,23 +65,99 @@ export function AtaCard({ ata, appearance = 'clean', detailPlacement = 'below' }
   const pncpUrl = getPncpAtaUrl(ata);
   const sourceUrl = getSourceSystemUrl(ata);
   const detailId = `ata-detail-${ata.ata_pncp_id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+  const canonicalCandidateTitle = ata.parent_summary?.title
+    || ata.numero_controle_pncp
+    || `Contratação ${ata.candidate_id}`;
+  const isMultiSelected = Boolean(
+    currentWorkspace?.id !== null
+    && currentWorkspace?.id !== undefined
+    && (candidateSelectionByWorkspace?.[String(currentWorkspace.id)] || [])
+      .some((entry) => entry.candidateId === String(ata.candidate_id))
+  );
+  const toggleWorkspaceSelection = (event) => {
+    event?.stopPropagation?.();
+    event?.preventDefault?.();
+    toggleCandidateSelection(currentWorkspace?.id, {
+      candidateId: ata.candidate_id,
+      title: canonicalCandidateTitle,
+    });
+  };
+  const clearLongPress = ({ preserveTriggered = false } = {}) => {
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = null;
+    longPressStartRef.current = null;
+    if (!preserveTriggered) longPressTriggeredRef.current = false;
+  };
+  const handleSelectionPointerDown = (event) => {
+    if (event.pointerType !== 'touch') return;
+    if (event.target.closest('button, a, input, select, textarea, [role="button"]')) return;
+    clearLongPress();
+    longPressStartRef.current = { x: event.clientX, y: event.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      if (!longPressStartRef.current) return;
+      longPressTimerRef.current = null;
+      longPressTriggeredRef.current = true;
+      toggleCandidateSelection(currentWorkspace?.id, {
+        candidateId: ata.candidate_id,
+        title: canonicalCandidateTitle,
+      });
+    }, 520);
+  };
+  const handleSelectionPointerMove = (event) => {
+    if (!longPressStartRef.current) return;
+    const dx = event.clientX - longPressStartRef.current.x;
+    const dy = event.clientY - longPressStartRef.current.y;
+    if (Math.hypot(dx, dy) > 10) clearLongPress();
+  };
+  const handleSummaryActivate = (event) => {
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      event.stopPropagation();
+      event.preventDefault();
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey)) return;
+    if (event.target.closest('button, a, input, select, textarea, [role="button"]')) return;
+    toggleWorkspaceSelection(event);
+  };
 
   return (
     <article
-      className={`pncp-row candidate-card ata-card workspace-browser-card appearance-${appearance} ${isExpanded && effectiveDetailPlacement === 'side' ? 'has-detail-side' : ''}`}
+      className={`pncp-row candidate-card ata-card workspace-browser-card appearance-${appearance} ${isMultiSelected ? 'is-multiselected' : ''} ${isExpanded && effectiveDetailPlacement === 'side' ? 'has-detail-side' : ''}`}
       data-testid="ata-card"
       data-detail-placement={effectiveDetailPlacement}
       data-ata-pncp-id={ata.ata_pncp_id}
       data-candidate-id={ata.candidate_id}
+      data-multiselected={isMultiSelected ? 'true' : 'false'}
       style={{ fontFamily: "'Raleway', sans-serif" }}
     >
-      <div className="candidate-card-layout workspace-browser-summary">
+      <div
+        className="candidate-card-layout workspace-browser-summary"
+        onClick={handleSummaryActivate}
+        onPointerDown={handleSelectionPointerDown}
+        onPointerMove={handleSelectionPointerMove}
+        onPointerUp={() => clearLongPress({ preserveTriggered: true })}
+        onPointerCancel={() => clearLongPress()}
+        onPointerLeave={() => clearLongPress()}
+      >
         <div className="candidate-card-copy">
           <div className="candidate-title-row">
             <button
               type="button"
               className="workspace-browser-title-button"
-              onClick={() => setExpandedAta(ata.candidate_id, ata.ata_pncp_id)}
+              onClick={(event) => {
+                if (longPressTriggeredRef.current) {
+                  longPressTriggeredRef.current = false;
+                  event.stopPropagation();
+                  event.preventDefault();
+                  return;
+                }
+                if (event.ctrlKey || event.metaKey) {
+                  toggleWorkspaceSelection(event);
+                  return;
+                }
+                setExpandedAta(ata.candidate_id, ata.ata_pncp_id);
+              }}
               aria-expanded={isExpanded}
               aria-controls={detailId}
             >
@@ -95,6 +183,8 @@ export function AtaCard({ ata, appearance = 'clean', detailPlacement = 'below' }
         </div>
 
         <div className="candidate-card-actions workspace-browser-card-actions">
+          <CandidateSelectionButton candidateId={ata.candidate_id} candidateTitle={canonicalCandidateTitle} />
+          <CandidateFavoriteButton candidateId={ata.candidate_id} />
           <span className={`workspace-resource-state state-${ata.resource_state || 'unknown'}`}>
             {stateLabel(ata.resource_state)}
           </span>

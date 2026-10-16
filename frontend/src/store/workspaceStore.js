@@ -158,6 +158,8 @@ function createThreadStateFromConversation(conversation) {
  */
 export const useWorkspaceStore = create((set, get) => ({
   currentWorkspace: null,
+  candidateFavoriteIdsByWorkspace: {},
+  candidateSelectionByWorkspace: {},
   candidates: [],
   candidatePageOffset: 0,
   candidatePageSize: 50,
@@ -264,6 +266,63 @@ export const useWorkspaceStore = create((set, get) => ({
       }
     }
     applyTab();
+  },
+  toggleCandidateFavorite: (workspaceId, candidateId) => {
+    if (workspaceId === null || workspaceId === undefined || candidateId === null || candidateId === undefined) return;
+    const workspaceKey = String(workspaceId);
+    const candidateKey = String(candidateId);
+    set((state) => {
+      const favorites = state.candidateFavoriteIdsByWorkspace?.[workspaceKey] || [];
+      const isFavorite = favorites.includes(candidateKey);
+      return {
+        candidateFavoriteIdsByWorkspace: {
+          ...state.candidateFavoriteIdsByWorkspace,
+          [workspaceKey]: isFavorite
+            ? favorites.filter((id) => id !== candidateKey)
+            : [...favorites, candidateKey],
+        },
+      };
+    });
+  },
+  toggleCandidateSelection: (workspaceId, candidate) => {
+    const candidateId = candidate?.candidateId;
+    if (workspaceId === null || workspaceId === undefined || candidateId === null || candidateId === undefined) return;
+    const workspaceKey = String(workspaceId);
+    const candidateKey = String(candidateId);
+    set((state) => {
+      const selected = state.candidateSelectionByWorkspace?.[workspaceKey] || [];
+      const isSelected = selected.some((entry) => entry.candidateId === candidateKey);
+      return {
+        candidateSelectionByWorkspace: {
+          ...state.candidateSelectionByWorkspace,
+          [workspaceKey]: isSelected
+            ? selected.filter((entry) => entry.candidateId !== candidateKey)
+            : [...selected, { candidateId: candidateKey, title: candidate?.title || `Contratação ${candidateKey}` }],
+        },
+      };
+    });
+  },
+  removeCandidateSelection: (workspaceId, candidateId) => {
+    if (workspaceId === null || workspaceId === undefined || candidateId === null || candidateId === undefined) return;
+    const workspaceKey = String(workspaceId);
+    const candidateKey = String(candidateId);
+    set((state) => ({
+      candidateSelectionByWorkspace: {
+        ...state.candidateSelectionByWorkspace,
+        [workspaceKey]: (state.candidateSelectionByWorkspace?.[workspaceKey] || [])
+          .filter((entry) => entry.candidateId !== candidateKey),
+      },
+    }));
+  },
+  clearCandidateSelection: (workspaceId) => {
+    if (workspaceId === null || workspaceId === undefined) return;
+    const workspaceKey = String(workspaceId);
+    set((state) => ({
+      candidateSelectionByWorkspace: {
+        ...state.candidateSelectionByWorkspace,
+        [workspaceKey]: [],
+      },
+    }));
   },
   closeWorkspace: () => {
     get().pncpQueueEngine.reset();
@@ -711,12 +770,15 @@ export const useWorkspaceStore = create((set, get) => ({
 
   switchBrowserView: async (view) => {
     if (!['editais', 'atas'].includes(view)) return null;
+    const workspaceId = get().currentWorkspace?.id;
+    if (!workspaceId) return null;
     get().cancelBrowserNavigation();
-    set({ browserView: view, browserRevealLens: null, browserOffset: 0 });
-    return get().loadBrowserPage(get().currentWorkspace?.id, {
+    set({ browserView: view, browserRevealLens: null, browserOffset: 0, isLoadingBrowser: true });
+    return get().loadBrowserPage(workspaceId, {
       view,
       query: get().browserQuery,
       offset: 0,
+      loading: false,
     });
   },
 

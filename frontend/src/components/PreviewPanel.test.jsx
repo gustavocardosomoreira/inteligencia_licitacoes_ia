@@ -5,6 +5,7 @@ import { PreviewPanel } from './PreviewPanel';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 const originalMatchMedia = window.matchMedia;
+const originalAnimateDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
 const initialStoreState = useWorkspaceStore.getState();
 
 function detailFixture(id = 7, title = `Edital ${id}`) {
@@ -43,6 +44,11 @@ afterEach(() => {
     writable: true,
     value: originalMatchMedia,
   });
+  if (originalAnimateDescriptor) {
+    Object.defineProperty(HTMLElement.prototype, 'animate', originalAnimateDescriptor);
+  } else {
+    delete HTMLElement.prototype.animate;
+  }
   useWorkspaceStore.setState({
     ...initialStoreState,
     isPreviewOpen: false,
@@ -199,6 +205,40 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
 
     fireEvent.click(contractsTab);
     expect(screen.getByText('Contrato vinculado 7')).toBeDefined();
+  });
+
+  it('animates the selected tab projection and bypasses motion when requested', () => {
+    const cancel = vi.fn();
+    const animate = vi.fn(() => ({ cancel }));
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+      configurable: true,
+      value: animate,
+    });
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
+    render(<PreviewPanel embedded />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /Documentos/i }));
+
+    expect(animate).toHaveBeenLastCalledWith(
+      [{ opacity: 0.7 }, { opacity: 1 }],
+      { duration: 180, easing: 'ease-out' },
+    );
+    expect(screen.getByText('Documento 7')).toBeDefined();
+    expect(screen.getByRole('tab', { name: /Documentos/i }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('does not animate detail tabs when reduced motion is enabled', () => {
+    const animate = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate });
+    window.matchMedia = vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
+    render(<PreviewPanel embedded />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /Documentos/i }));
+
+    expect(animate).not.toHaveBeenCalled();
+    expect(screen.getByText('Documento 7')).toBeDefined();
   });
 
   it('preserves readable data during replacement and progressive file refresh', () => {

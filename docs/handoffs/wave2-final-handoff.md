@@ -24,7 +24,7 @@ Início e o evento de falha de hidratação da contratação-pai foram integrado
 permanece deliberadamente desabilitado. Pesquisa de Preços e Benchmarking usam um
 Workspace, e os painéis sem backend funcional seguem vazios/identificados.
 
-Verificações desta rodada: **283/283 testes frontend**, `npm run build`, lint
+Verificações desta rodada: **308/308 testes frontend**, `npm run build`, lint
 e `git diff --check` passaram. O lint terminou com avisos preexistentes (incluindo
 dependências de efeito em `ReportModal.jsx`); nenhum novo aviso veio dos testes de motion. O build mantém apenas o aviso existente de
 chunk JS acima de 500 kB. Chromium executou E2E contra uma instância isolada da API
@@ -50,11 +50,15 @@ candidato também aguarda a saída antes de limpar a seleção, restaura o foco 
 espera com movimento reduzido; testes unitários cobrem Escape, botão e preservação do estado,
 e um E2E Chromium isolado confirma as animações CSS de entrada e saída no Workspace. O menu Ações do
 Workspace também fecha com saída animada em Escape/seleção/clique externo, retorna foco ao
-acionador e respeita movimento reduzido; E2E verifica animação CSS e foco. Os painéis
+acionador e respeita movimento reduzido; E2E verifica animação ativa e foco. Os painéis
 laterais mantêm conteúdo durante a saída e fecham imediatamente com `prefers-reduced-motion`;
-três testes unitários e um E2E Chromium isolado cobrem o trilho lateral. Os quatro E2Es
-locais desta rodada cobrem diálogo de custo na Home, detalhe, menu Ações e trilho lateral,
-com API simulada e sem tomar portas/servidores locais do usuário.
+três testes unitários e um E2E Chromium isolado cobrem o trilho lateral. Os 20 E2Es
+Chromium locais cobrem Configurações, Home e Workspace: diálogo de custo, detalhe, menu
+Ações, trilho lateral, aviso global, troca animada Preços ↔ Benchmarking preservando
+fila/detalhe, projeção Ata canônica, responsividade e multisseleção; usam APIs simuladas
+e não tomam portas/servidores locais do usuário. Os 308 testes frontend incluem casos de
+seleção, Ctrl/Cmd, toque longo e cancelamento. Alvos touch da seleção/painel foram medidos
+≥44 px nos viewports 390/320 px.
 
 O E2E também descobriu e corrigiu uma incompatibilidade: o snapshot da API inclui
 `version` dentro do objeto proposal, e a revisão humana reenviava esse metadado como se

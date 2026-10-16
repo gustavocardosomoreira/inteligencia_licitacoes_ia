@@ -3,6 +3,7 @@ import { Archive, Layers, Loader2, Search } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CandidateCard } from './CandidateCard';
 import { AtaCard } from './AtaCard';
+import { CandidateSelectionPanel } from './CandidateSelectionPanel';
 import { PreviewPanel } from './PreviewPanel';
 
 function eventCandidateId(detail) {
@@ -36,6 +37,7 @@ export function CandidateQueue() {
   const workspaceBrowserAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
   const workspaceDetailPlacement = useWorkspaceStore((state) => state.workspaceDetailPlacement);
   const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
+  const candidateSelectionByWorkspace = useWorkspaceStore((state) => state.candidateSelectionByWorkspace);
 
   const loadBrowserPage = useWorkspaceStore((state) => state.loadBrowserPage);
   const switchBrowserView = useWorkspaceStore((state) => state.switchBrowserView);
@@ -52,10 +54,16 @@ export function CandidateQueue() {
   const [recentlyAddedCandidateIds, setRecentlyAddedCandidateIds] = useState([]);
   const [recentlyAddedOnly, setRecentlyAddedOnly] = useState(false);
   const [isToolbarHidden, setIsToolbarHidden] = useState(false);
+  const [isBrowserViewEntering, setIsBrowserViewEntering] = useState(false);
   const listContainerRef = useRef(null);
+  const toolbarRef = useRef(null);
   const highlightTimerRef = useRef(null);
   const lastScrollTopRef = useRef(browserScrollPositions?.[browserView] || 0);
+  const previousBrowserViewRef = useRef(browserView);
   const workspaceId = currentWorkspace?.id;
+  const selectedCandidates = workspaceId === null || workspaceId === undefined
+    ? []
+    : (candidateSelectionByWorkspace?.[String(workspaceId)] || []);
 
   const editalRows = recentlyAddedOnly
     ? candidates.filter((candidate) => (
@@ -75,6 +83,29 @@ export function CandidateQueue() {
   useEffect(() => {
     setTextSearch(browserQuery || '');
   }, [browserQuery]);
+
+  useEffect(() => {
+    if (isLoadingBrowser || previousBrowserViewRef.current === browserView) return undefined;
+    previousBrowserViewRef.current = browserView;
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (reducedMotion?.matches) {
+      setIsBrowserViewEntering(false);
+      return undefined;
+    }
+
+    setIsBrowserViewEntering(true);
+    const timeout = window.setTimeout(() => setIsBrowserViewEntering(false), 160);
+    const handleMotionPreference = () => {
+      if (!reducedMotion?.matches) return;
+      window.clearTimeout(timeout);
+      setIsBrowserViewEntering(false);
+    };
+    reducedMotion?.addEventListener?.('change', handleMotionPreference);
+    return () => {
+      window.clearTimeout(timeout);
+      reducedMotion?.removeEventListener?.('change', handleMotionPreference);
+    };
+  }, [browserView, isLoadingBrowser]);
 
   useEffect(() => {
     lastScrollTopRef.current = useWorkspaceStore.getState().browserScrollPositions?.[browserView] || 0;
@@ -174,7 +205,8 @@ export function CandidateQueue() {
     const delta = scrollTop - lastScrollTopRef.current;
     setBrowserScrollPosition(browserView, scrollTop);
 
-    if (scrollTop <= 24 || delta < -8) {
+    const toolbarHasFocus = toolbarRef.current?.contains(document.activeElement);
+    if (scrollTop <= 24 || delta < -8 || toolbarHasFocus) {
       setIsToolbarHidden(false);
     } else if (delta > 8) {
       setIsToolbarHidden(true);
@@ -214,13 +246,20 @@ export function CandidateQueue() {
       </div>
 
       <div
+        ref={toolbarRef}
         className={`candidate-queue-toolbar workspace-browser-scroll-toolbar ${isToolbarHidden ? 'is-scroll-hidden' : ''}`}
         data-scroll-hidden={String(isToolbarHidden)}
+        onFocusCapture={() => setIsToolbarHidden(false)}
       >
         <div className="workspace-browser-toolbar-left">
           <span className="workspace-browser-count" title="Total da projeção atual">
             <Layers size={12} /> Todos ({totalForView})
           </span>
+          {selectedCandidates.length > 0 && (
+            <span className="workspace-selection-count" role="status" aria-live="polite">
+              {selectedCandidates.length} {selectedCandidates.length === 1 ? 'selecionada' : 'selecionadas'}
+            </span>
+          )}
 
           {filteredTotal > browserPageSize && (
             <div className="workspace-browser-pagination" aria-label="Paginação do Workspace">
@@ -314,6 +353,7 @@ export function CandidateQueue() {
         <div
           ref={listContainerRef}
           className="candidate-list workspace-browser-list"
+          data-view-transition={String(isBrowserViewEntering)}
           onScroll={handleListScroll}
         >
           {isLoadingBrowser ? (
@@ -353,6 +393,7 @@ export function CandidateQueue() {
         </div>
         <PreviewPanel embedded />
       </div>
+      <CandidateSelectionPanel workspaceId={workspaceId} entries={selectedCandidates} />
     </section>
   );
 }

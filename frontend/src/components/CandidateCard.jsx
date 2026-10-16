@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import styles from './CandidateCard.module.css';
+import { CandidateFavoriteButton } from './CandidateFavoriteButton';
+import { CandidateSelectionButton } from './CandidateSelectionButton';
 
 const DEEP_ANALYSIS_ENABLED = import.meta.env.VITE_DEEP_ANALYSIS_ENABLED === 'true';
 import { DeepAnalysisView } from './DeepAnalysisView';
@@ -32,10 +34,19 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
   const toggleCandidateExpansion = useWorkspaceStore((state) => state.toggleCandidateExpansion);
   const startDeepAnalysis = useWorkspaceStore((state) => state.startDeepAnalysis);
   const setCandidateDisposition = useWorkspaceStore((state) => state.setCandidateDisposition);
+  const toggleCandidateSelection = useWorkspaceStore((state) => state.toggleCandidateSelection);
+  const candidateSelectionByWorkspace = useWorkspaceStore((state) => state.candidateSelectionByWorkspace);
   const candidateDecisionStates = useWorkspaceStore((state) => state.candidateDecisionStates || {});
   const decisionState = candidateDecisionStates[candidate.id];
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const [openingRequestId, setOpeningRequestId] = useState(null);
+  const longPressTimerRef = useRef(null);
+  const longPressStartRef = useRef(null);
+  const longPressTriggeredRef = useRef(false);
+
+  useEffect(() => () => {
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+  }, []);
 
   const userDisposition = decisionState?.user_disposition || candidate.user_disposition || 'neutral';
   const semanticTriage = decisionState?.semantic_triage
@@ -142,6 +153,20 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
   const orgao = candidate.orgao_nome || 'Órgão não informado';
   const local = candidate.local || [candidate.municipio, candidate.uf].filter(Boolean).join('/') || 'Não informado';
   const objeto = candidate.description || 'Sem descrição do objeto cadastrada.';
+  const isMultiSelected = Boolean(
+    currentWorkspace?.id !== null
+    && currentWorkspace?.id !== undefined
+    && (candidateSelectionByWorkspace?.[String(currentWorkspace.id)] || [])
+      .some((entry) => entry.candidateId === String(candidate.id))
+  );
+  const toggleWorkspaceSelection = (event) => {
+    event?.stopPropagation?.();
+    event?.preventDefault?.();
+    toggleCandidateSelection(currentWorkspace?.id, {
+      candidateId: candidate.id,
+      title: titleText,
+    });
+  };
 
   const hasBottomLayer = !analiseParsed;
   const isCardExpanded = expandedCandidateId === candidate.id;
@@ -170,6 +195,36 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
     }
   };
 
+  const clearLongPress = ({ preserveTriggered = false } = {}) => {
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = null;
+    longPressStartRef.current = null;
+    if (!preserveTriggered) longPressTriggeredRef.current = false;
+  };
+
+  const handleSelectionPointerDown = (event) => {
+    if (event.pointerType !== 'touch') return;
+    if (event.target.closest('button, a, input, select, textarea, [role="button"]')) return;
+    clearLongPress();
+    longPressStartRef.current = { x: event.clientX, y: event.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      if (!longPressStartRef.current) return;
+      longPressTimerRef.current = null;
+      longPressTriggeredRef.current = true;
+      toggleCandidateSelection(currentWorkspace?.id, {
+        candidateId: candidate.id,
+        title: titleText,
+      });
+    }, 520);
+  };
+
+  const handleSelectionPointerMove = (event) => {
+    if (!longPressStartRef.current) return;
+    const dx = event.clientX - longPressStartRef.current.x;
+    const dy = event.clientY - longPressStartRef.current.y;
+    if (Math.hypot(dx, dy) > 10) clearLongPress();
+  };
+
   const toggleCandidateDetail = async (event) => {
     event?.stopPropagation?.();
     event?.preventDefault?.();
@@ -191,7 +246,17 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
   };
 
   const handleCardActivate = (event) => {
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      event.stopPropagation();
+      event.preventDefault();
+      return;
+    }
     if (event.target.closest('button, a, input, select, textarea, [role="button"]')) return;
+    if (event.ctrlKey || event.metaKey) {
+      toggleWorkspaceSelection(event);
+      return;
+    }
     toggleCandidateDetail(event);
   };
 
@@ -203,8 +268,9 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
       data-appearance={appearance}
       data-detail-state={detailState}
       data-highlighted={isHighlighted ? 'true' : 'false'}
+      data-multiselected={isMultiSelected ? 'true' : 'false'}
       aria-busy={detailState === 'opening' ? 'true' : undefined}
-      className={`pncp-row candidate-card workspace-browser-card appearance-${appearance} ${styles.card} ${styles[appearance]} ${isHighlighted ? 'ring-2 ring-emerald-400' : ''}`}
+      className={`pncp-row candidate-card workspace-browser-card appearance-${appearance} ${isMultiSelected ? 'is-multiselected' : ''} ${styles.card} ${styles[appearance]} ${isHighlighted ? 'ring-2 ring-emerald-400' : ''}`}
       style={{
         position: 'relative',
         marginBottom: appearance === 'normal' ? '20px' : '0',
@@ -219,6 +285,11 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
       {/* MAIN CONTENT: Authentic PNCP 5-Line Schema & Side Toolbar */}
       <div
         onClick={handleCardActivate}
+        onPointerDown={handleSelectionPointerDown}
+        onPointerMove={handleSelectionPointerMove}
+        onPointerUp={() => clearLongPress({ preserveTriggered: true })}
+        onPointerCancel={() => clearLongPress()}
+        onPointerLeave={() => clearLongPress()}
         className="candidate-card-layout"
         style={{
           padding: '16px 20px',
@@ -235,7 +306,19 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
             <button
               type="button"
               data-candidate-title-control="true"
-              onClick={toggleCandidateDetail}
+              onClick={(event) => {
+                if (longPressTriggeredRef.current) {
+                  longPressTriggeredRef.current = false;
+                  event.stopPropagation();
+                  event.preventDefault();
+                  return;
+                }
+                if (event.ctrlKey || event.metaKey) {
+                  toggleWorkspaceSelection(event);
+                  return;
+                }
+                toggleCandidateDetail(event);
+              }}
               className={styles.titleButton}
               aria-expanded={isDetailSelected || isOpeningDetail}
               aria-controls="candidate-preview-panel"
@@ -313,7 +396,11 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
             gap: '8px',
             justify: 'center'
           }}
-        >
+          >
+          <div className="candidate-card-favorite-row">
+            <CandidateSelectionButton candidateId={candidate.id} candidateTitle={titleText} />
+            <CandidateFavoriteButton candidateId={candidate.id} />
+          </div>
           <div
             style={{
               padding: '6px 8px',

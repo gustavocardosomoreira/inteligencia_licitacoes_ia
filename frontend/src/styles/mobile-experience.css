@@ -224,6 +224,7 @@
   font-family: 'Raleway', sans-serif;
   font-weight: 700;
   cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
 }
 
 .workspace-browser-tabs [role='tab'].is-active {
@@ -436,6 +437,11 @@
 .candidate-card-copy,
 .candidate-card-actions {
   min-width: 0;
+}
+
+.candidate-card-favorite-row {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .candidate-card-copy a,
@@ -921,6 +927,10 @@
 
   .candidate-card-actions > div:first-child,
   .candidate-card-decision-grid {
+    grid-column: 1 / -1;
+  }
+
+  .candidate-card-favorite-row {
     grid-column: 1 / -1;
   }
 

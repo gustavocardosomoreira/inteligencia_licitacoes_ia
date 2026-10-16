@@ -230,6 +230,36 @@ describe('Workspace capability shell', () => {
     });
   });
 
+  it('switches capability without motion when reduced motion is enabled', async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn(() => ({ matches: true }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        id: 'ws-capability',
+        descricao_necessidade: 'Notebooks',
+        total_candidates: 3,
+        modo_operacao: 'benchmarking',
+      }),
+    }));
+    try {
+      render(<WorkspacePage />);
+      fireEvent.click(screen.getByRole('button', { name: 'Benchmarking' }));
+
+      await waitFor(() => {
+        expect(useWorkspaceStore.getState().currentWorkspace.modo_operacao).toBe('benchmarking');
+      });
+      expect(document.querySelector('.workspace-main').dataset.capabilityTransition).toBe('false');
+      expect(screen.getByTestId('candidate-queue-mock')).toBeDefined();
+      expect(useWorkspaceStore.getState()).toMatchObject({
+        isPreviewOpen: true,
+        selectedCandidateDetail: { candidate: { id: 7 } },
+      });
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
   it('projects the approved price and benchmarking shell surfaces without inventing domain data', () => {
     render(<WorkspacePage />);
 

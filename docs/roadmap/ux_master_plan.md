@@ -1,6 +1,6 @@
 # Planejamento mestre de UX
 
-`status`: superfícies Início, Configurações, Workspace e motion integradas localmente na branch codex/ux-integration-172; 283 testes frontend, build, lint e 4 E2Es locais determinísticos passaram; cobertura transversal e aceite visual ainda pendentes
+`status`: superfícies Início, Configurações, Workspace e motion integradas localmente na branch codex/ux-integration-172; 308 testes frontend, build, lint e 20 E2Es determinísticos passaram; revisões cumulativas Spec/Standards e aceite visual ainda pendentes
 
 `atualizado_em`: 2026-10-16
 
@@ -41,7 +41,7 @@ O usuário autorizou execução completa e criou-se o goal de integração. A br
 reconciliada com `origin/main`/PR #176 (#174) no merge `a3dbbc4`, preservando a base
 local. As fatias de Configurações, navegação, Workspace, Maestro, detalhes de candidatos,
 Início e a notificação de falha de hidratação foram incorporadas em commits locais. A
-suíte frontend completa passou 283/283; build e lint passaram com avisos preexistentes. O E2E
+  suíte frontend completa passou 308/308; build passou e lint terminou com avisos preexistentes. Os E2Es
 Chromium exercitou os dois modos da Início contra as APIs #174 reais locais, SQLite
 descartável e agente/waker determinísticos, criando e abrindo Workspace sem provider ou
 PNCP real; browser smoke cobriu responsividade e efeitos isolados. Ainda não é validação
@@ -57,8 +57,12 @@ Chromium isolado confirmou ambas as animações CSS no Workspace.
 O menu Ações do Workspace também sai com animação em Escape/seleção/clique externo,
 retorna foco ao acionador e respeita movimento reduzido; há E2E de CSS e foco.
 O trilho lateral também preserva o conteúdo durante a saída e fecha imediatamente com
-movimento reduzido; três testes unitários e um E2E verificam o comportamento. Quatro E2Es
-locais de motion passaram no total. O build mantém o aviso de chunk acima de 500 kB.
+  movimento reduzido; três testes unitários e um E2E verificam o comportamento. O aviso global
+  também tem E2E da entrada/saída, com estado de falha comunicado e remoção animada. A suíte
+  inclui troca Preços ↔ Benchmarking sem remontar a fila nem perder o detalhe selecionado,
+  multisseleção separada do detalhe e projeção da Ata no pai canônico. Controles de seleção/
+  remoção foram medidos com alvos ≥44 px em 390 e 320 px; o aceite visual permanece pendente.
+O build mantém o aviso de chunk acima de 500 kB.
 
 Implementação foi dividida em fatias de ownership: Configurações, shell de Workspace,
 cartões/detalhes, Maestro, avisos globais e Home estão commitados nesta branch. Os

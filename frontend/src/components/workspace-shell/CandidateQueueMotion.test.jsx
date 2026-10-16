@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CandidateQueue } from '../CandidateQueue';
 import { useWorkspaceStore } from '../../store/workspaceStore';
@@ -43,7 +43,11 @@ describe('CandidateQueue toolbar motion', () => {
     });
   });
 
-  afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
   it('hides the candidate toolbar while scrolling down and reveals it when scrolling up or reaching the top', () => {
     const { container } = render(<CandidateQueue />);
@@ -62,5 +66,37 @@ describe('CandidateQueue toolbar motion', () => {
     expect(toolbar.dataset.scrollHidden).toBe('true');
     fireEvent.scroll(list, { target: { scrollTop: 0 } });
     expect(toolbar.dataset.scrollHidden).toBe('false');
+  });
+
+  it('keeps the toolbar visible while a keyboard user is focused inside it', () => {
+    const { container } = render(<CandidateQueue />);
+    const toolbar = container.querySelector('.candidate-queue-toolbar');
+    const list = container.querySelector('.workspace-browser-list');
+    const search = container.querySelector('[aria-label="Buscar no Workspace"]');
+
+    search.focus();
+    fireEvent.scroll(list, { target: { scrollTop: 120 } });
+
+    expect(toolbar.dataset.scrollHidden).toBe('false');
+  });
+
+  it('reveals a loaded Editais/Atas projection with motion and skips it for reduced motion', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+    const { container, rerender } = render(<CandidateQueue />);
+    const list = container.querySelector('.workspace-browser-list');
+
+    act(() => useWorkspaceStore.setState({ browserView: 'atas', isLoadingBrowser: true }));
+    expect(list.dataset.viewTransition).toBe('false');
+    act(() => useWorkspaceStore.setState({ browserRows: [{ ata_pncp_id: 'ata-1' }], isLoadingBrowser: false }));
+    expect(list.dataset.viewTransition).toBe('true');
+    act(() => vi.advanceTimersByTime(160));
+    expect(list.dataset.viewTransition).toBe('false');
+
+    window.matchMedia = vi.fn(() => ({ matches: true }));
+    act(() => useWorkspaceStore.setState({ browserView: 'editais', isLoadingBrowser: true }));
+    act(() => useWorkspaceStore.setState({ isLoadingBrowser: false }));
+    expect(list.dataset.viewTransition).toBe('false');
+    rerender(<CandidateQueue />);
   });
 });

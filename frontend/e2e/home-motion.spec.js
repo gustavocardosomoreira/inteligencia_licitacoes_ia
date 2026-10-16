@@ -54,16 +54,37 @@ test('official-cost confirmation dialog closes with an exit animation and never 
   const dialog = page.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   await expect(dialog).toBeVisible();
   const closingAnimation = dialog.evaluate(node => new Promise(resolve => {
+    const timeout = window.setTimeout(() => {
+      observer.disconnect();
+      resolve('');
+    }, 1000);
     const observer = new MutationObserver(() => {
       if (node.dataset.phase !== 'exiting') return;
       observer.disconnect();
-      resolve(getComputedStyle(node).animationName);
+      requestAnimationFrame(() => {
+        window.clearTimeout(timeout);
+        resolve(getComputedStyle(node).animationName);
+      });
     });
     observer.observe(node, { attributes: true, attributeFilter: ['data-phase'] });
   }));
   await dialog.getByRole('button', { name: 'Manter fora da cesta' }).click();
-  await expect(dialog).toHaveAttribute('data-phase', 'exiting');
   expect(await closingAnimation).toBe('home-confirmation-dialog-out');
   await expect(dialog).toBeHidden();
   await expect(row.getByText('Fora da pesquisa')).toBeVisible();
+});
+
+test('Home entry remains within narrow and desktop viewport widths', async ({ page }) => {
+  await page.route('**/api/**', route => route.fulfill({ status: 200, json: [] }));
+  await page.goto('/');
+  const entry = page.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' });
+  await expect(entry).toBeVisible();
+
+  for (const width of [320, 390, 540, 760, 1080, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    const bounds = await entry.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width + 1);
+  }
 });

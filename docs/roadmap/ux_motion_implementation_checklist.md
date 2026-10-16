@@ -8,7 +8,7 @@ harness isolado. Seguir a sequência atual do [plano mestre](ux_master_plan.md) 
 do [parecer de prontidão](ux_integration_readiness_audit_2026-10-15.md). Distinguir
 implementação, teste de browser e aceite visual do usuário.
 
-`status`: superfícies Início, Configurações e Workspace integradas localmente; fluxo Home → revisão → Workspace verificado por E2E determinístico; aceite visual ainda não concedido, portanto nenhum item está concluído
+`status`: superfícies Início, Configurações e Workspace integradas localmente; 308 testes frontend e 20 E2Es determinísticos passaram; aceite visual ainda não concedido, portanto nenhum item está concluído
 `atualizado_em`: 2026-10-16
 `tracker`: #172; IDs e escopo do [inventário de motion](ux_motion_inventory.md)
 `fonte_de_status`: checkpoints atuais do [plano mestre](ux_master_plan.md) e instrução atual do usuário
@@ -50,9 +50,10 @@ ser demonstrado ao usuário para aprovação antes de ser considerado concluído
   teste de regressão. O servidor existente em `127.0.0.1:8000` foi preservado, sem rota
   #174; não houve uso de Postgres, AGY real, PNCP real ou upload.
 - **Workspace:** shell compartilhada Preços/Benchmarking, seletores Editais/Atas,
-  painéis, detalhes de candidatos e Maestro real estão integrados localmente. A suíte
-  frontend completa passou **283/283**; quatro E2Es Chromium locais e isolados cobrem o
-  diálogo de custo da Home, saída do detalhe, menu Ações e saída do painel lateral.
+  painéis, detalhes, favoritos, multisseleção e Maestro real estão integrados localmente.
+  A suíte frontend completa passou **308/308**. E2Es Chromium cobrem detalhe, menu Ações,
+  trilho, aviso global, troca de capacidade, Ata-pai, responsividade, teclado e multisseleção.
+  Controles móveis da seleção foram medidos em viewports 390/320 px.
   Conteúdo de Benchmarking continua intencionalmente vazio onde depende da #100.
   Smoke abrangente no app/backend real, variações de largura e aceite visual continuam
   pendentes.
@@ -80,7 +81,7 @@ animação perceptível.
 | [~] | T07 | Abrir recente → carregando → retomada | Início, Recentes → Workspace | Início e Workspace integrados; restauração real | Lista/ação de abrir recente integradas e navegação ligada ao store; exercício E2E e continuidade visual pendentes. |
 | [~] | T08 | Início ↔ Configurações ↔ Workspace; Configurações ↔ roteamento | Shell, cabeçalho e retorno | Rotas/superfícies integradas | View Transition API com fallback e reduced-motion; Configurações/Workspace/Home estão ligadas. Smoke do Maestro real em Workspace e aceite visual continuam pendentes. |
 | [~] | T09 | Editais ↔ Atas | Workspace, seletor de projeção e navegador | Shell/navegador #172 integrados | Seletor/projeção integrados na shell compartilhada; falta validação visual completa de contexto/contagens/preferências. |
-| [~] | T10 | Pesquisa de Preços ↔ Benchmarking | Workspace, seletor de capacidade | Workspace integrado; confirmação da primeira base conforme contrato | Home criou Workspaces distintos nos dois modos; ambos abriram na shell compartilhada e o leitor/painel sem backend #100 permaneceu identificado/vazio. Continuidade de troca de modo no mesmo Workspace segue para revisão visual/funcional. |
+| [~] | T10 | Pesquisa de Preços ↔ Benchmarking | Workspace, seletor de capacidade | Workspace integrado; confirmação da primeira base conforme contrato | E2E confirma transição animada na shell compartilhada sem remontar a fila e preservando o detalhe selecionado; estado permanece no mesmo Workspace. Conteúdo sem backend #100 continua identificado/vazio. Aceite visual/funcional final pendente. |
 | [~] | T11 | Ata → preparando contratação-pai → Editais | Workspace, card de Ata e destino | Workspace visual integrado; comportamento #162 existente | Navegação preserva Atas até preparação do pai; estado integrado, mas falta verificar motion no app real. |
 | [~] | T12 | Preparando contratação-pai → falha → retry | Workspace, Atas e aviso geral | Falha/retry #162; A03 | Evento da falha emite aviso global temporário; motivo e retry persistem na visão Atas. Falta validação visual E2E. |
 | [~] | T13 | Card fechado ↔ detalhe aberto; trocar card | Workspace, navegador/detalhe abaixo ou lateral | Workspace integrado; layouts responsivos reais | E2E Chromium confirma animação CSS de entrada (`detailReveal`) e saída no Workspace. Fechamento preserva conteúdo/foco durante 180 ms (imediato com movimento reduzido), coberto por testes unitários. Aceite desktop/mobile final pendente. |
@@ -98,10 +99,10 @@ animação perceptível.
 |---|---|---|---|---|---|
 | [~] | A01 | Atividade sem medida: interpretar/criar/carregar/executar | Início, status/botões; Workspace, unidades em atividade; Configurações, ações assíncronas existentes | Operação real e respectiva superfície integrada | Home ligou spinner/status à API #174 local com agente determinístico; criação e abertura passaram nos dois modos. Outras operações e aceite visual pendem. |
 | [—] | A02 | Arquivos carregando → pronto/falhou; remover/retry | Início, anexos do composer | Frontend Início; processamento real #174 | Proposta/execução pendentes; spinner apenas durante processamento, X ao pronto, falha corrigível; preservar alturas. |
-| [~] | A03 | Status geral breve de falha/recuperação/conclusão | Aviso flutuante do app; em especial falha Ata → contratação-pai | Aviso integrado às superfícies e estados reais; T12 | Toast descendente global implementado e browser smoke verificou entrada e reduced-motion; retry/motivo persistem. Duração/saída e aceite visual pendentes. |
+| [~] | A03 | Status geral breve de falha/recuperação/conclusão | Aviso flutuante do app; em especial falha Ata → contratação-pai | Aviso integrado às superfícies e estados reais; T12 | E2E confirma entrada, saída ao dispensar e remoção; testes unitários cobrem expiração/pausa e `prefers-reduced-motion`. Motivo/retry continuam na origem. Duração/saída visual e aceite pendentes. |
 | [~] | A04 | Ativar economicidade de ata ↔ pesquisa ampla | Início, revisão final de Pesquisa de Preços | Frontend Início; opção ligada à ação real | Pasta/folhas/difusão da referência prototipada foram integradas; smoke determinístico observou as animações. Aceite e validação com backend real pendentes. |
-| [~] | A05 | Hover/foco/pressionado/selecionado/desabilitado | Configurações, seletores; botões/toggles/opções de Início e Workspace | Superfícies integradas | Configurações recebeu feedback de seleção/press; estados de Home/Workspace foram integrados em suas telas. Não creditar estilos preexistentes; aceite visual e auditoria de teclado/toque pendentes. |
-| [~] | A06 | Favorito, seleção individual/múltipla e contador | Workspace, cards/lista e painel coletivo | Workspace integrado; seleção/favorito reais | Seleção de candidatos/detalhe e feedback de seleção estão ligados ao estado; cobertura de favoritos/multisseleção e aceite visual ainda pendentes. |
+| [~] | A05 | Hover/foco/pressionado/selecionado/desabilitado | Configurações, seletores; botões/toggles/opções de Início e Workspace | Superfícies integradas | Configurações recebeu feedback de seleção/press; estados de Home/Workspace integrados. E2E cobre foco por teclado em ações principais; auditoria transversal de teclado/toque e aceite visual pendentes. |
+| [~] | A06 | Favorito, seleção individual/múltipla e contador | Workspace, cards/lista e painel coletivo | Workspace integrado; seleção/favorito reais | Estado por Workspace, Ctrl/Cmd e toque longo, sem abrir detalhe nem enviar ao Maestro; painel com contador, remoção/limpeza e ações futuras explicitamente desabilitadas. Testes unitários/E2E cobrem projeção Ata canônica, troca de capacidade e alvos móveis ≥44 px em 390/320; aceite visual pendente. |
 | [~] | A07 | Adicionar/editar/salvar/remover; item fora da pesquisa | Início, tabela de revisão; Workspace, tabelas existentes | Home integrada; estados de revisão | Início integra adicionar/editar/remover item e confirmação oficial; tabela real do Workspace permanece dependente dos dados/contrato disponíveis. |
 | [~] | A08 | Hidratação/atualização e entrada de candidatos | Workspace, unidade afetada e cards | Workspace integrado; dados reais #162/#174 | Transições de seleção/detalhe preservam contexto; hidratação/pai usa status recuperável e aviso. Validar com dados/backend real e conferir ausência/inexistência. |
 | [~] | A09 | Envio, atividade segura, resposta progressiva, pausa/cancelamento/decisão | Maestro real, conversa/composer/atividade | Shell integrada; runtime expor cada estado | Janela real integrada preservando runtime, draft, referências e scroll; não simula estados inexistentes. Cobertura/preview de todos os estados da stream pendentes. |
@@ -114,7 +115,7 @@ animação perceptível.
 | Estado | Critério | Telas abrangidas | Evidência / pendência |
 |---|---|---|---|
 | [~] | Movimento reduzido e estado estático | Todas; primeiro Configurações | Regra global de `prefers-reduced-motion` em `index.css`, complementada por estilos locais; teste de navegação confirma que View Transitions não rodam sob redução, e browser cobre Configurações a 320 px. Aviso e diálogos têm caminhos imediatos. Falta exercitar estados estáticos/progresso de todas as superfícies Workspace e validar visualmente os efeitos. |
-| [ ] | Teclado, toque e leitores de tela | Todas, incluindo menus, tooltip, modais/drawers e avisos | Operar sem hover; foco visível, ordem/retorno coerentes; anúncio de status sem capturar foco; texto/ícone além da cor. |
+| [~] | Teclado, toque e leitores de tela | Todas, incluindo menus, tooltip, modais/drawers e avisos | Seleção por teclado e toque longo com cancelamento; controles do painel têm alvos ≥44 px em 390/320. Falta auditoria completa de foco/ordem, leitores de tela, menus/tooltips e demais superfícies. |
 | [ ] | Progresso real e sem atraso artificial | Todas as operações assíncronas | Percentual só com numerador/denominador confiáveis; senão atividade indeterminada + texto específico. Movimento contínuo só durante atividade; não inventar fases da LLM. |
 | [ ] | Foco, scroll, leitura e estado preservados | Navegação, revisão, listas/detalhes, Configurações e Maestro | Exercitar retorno, retry, salvar/cancelar e troca de capacidade; conservar rascunhos, fontes, preferências, seleção e leitura antiga sem saltos. |
 | [ ] | Falha, cancelamento e respostas atrasadas | Operações/estados realmente expostos | Falha isolada e recuperação acessível; navegação nova/cancelamento impedem resposta antiga de puxar usuário de volta; estado recuperável sobrevive ao aviso temporário. |

@@ -62,6 +62,36 @@ export function WorkspacePage() {
   const chatLayoutOverride = useWorkspaceStore((state) => state.chatLayoutOverride);
   const setChatLayoutOverride = useWorkspaceStore((state) => state.setChatLayoutOverride);
   const activeChatLayout = (chatLayoutOverride || defaultChatLayout) === 'drawer' ? 'drawer' : 'floating';
+  const capability = currentWorkspace?.modo_operacao === 'benchmarking'
+    ? 'benchmarking'
+    : 'pesquisa_precos';
+  const [isCapabilityTransitioning, setIsCapabilityTransitioning] = useState(false);
+  const previousCapabilityRef = useRef(capability);
+
+  useEffect(() => {
+    if (previousCapabilityRef.current === capability) return undefined;
+    previousCapabilityRef.current = capability;
+
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (reducedMotion?.matches) {
+      setIsCapabilityTransitioning(false);
+      return undefined;
+    }
+
+    setIsCapabilityTransitioning(true);
+    const finish = () => setIsCapabilityTransitioning(false);
+    const timeout = window.setTimeout(finish, 180);
+    const handleMotionPreference = () => {
+      if (!reducedMotion?.matches) return;
+      window.clearTimeout(timeout);
+      finish();
+    };
+    reducedMotion?.addEventListener?.('change', handleMotionPreference);
+    return () => {
+      window.clearTimeout(timeout);
+      reducedMotion?.removeEventListener?.('change', handleMotionPreference);
+    };
+  }, [capability]);
 
   useEffect(() => {
     if (!isActionsClosing) return undefined;
@@ -98,9 +128,6 @@ export function WorkspacePage() {
     );
   }
 
-  const capability = currentWorkspace.modo_operacao === 'benchmarking'
-    ? 'benchmarking'
-    : 'pesquisa_precos';
   const activeCapabilityUi = capabilityUi[capability];
   const updateCapabilityUi = (patch) => {
     setCapabilityUi((current) => ({
@@ -255,7 +282,11 @@ export function WorkspacePage() {
       </div>
 
       {/* Main Content Layout (Criteria Sidebar + Workspace Queue) */}
-      <div className={`workspace-main workspace-capability-${capability}`}>
+      <div
+        className={`workspace-main workspace-capability-${capability}`}
+        data-capability={capability}
+        data-capability-transition={isCapabilityTransitioning ? 'true' : 'false'}
+      >
         <WorkspaceRail
           side="left"
           title={capability === 'benchmarking' ? 'Perguntas' : 'Itens e consultas'}
