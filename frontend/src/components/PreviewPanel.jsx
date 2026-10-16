@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { getPncpEditalUrl, getSourceSystemUrl } from '../services/pncpUrl';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
-import { X, ExternalLink, FileText, Download, MessageSquare, CheckCircle2, AlertTriangle, XCircle, Clock, Archive, Loader2 } from 'lucide-react';
+import styles from './CandidateCard.module.css';
+import { X, ExternalLink, FileText, Download, Archive, Loader2 } from 'lucide-react';
 
 export function PreviewPanel({ embedded = false }) {
   const isPreviewOpen = useWorkspaceStore((state) => state.isPreviewOpen);
@@ -14,11 +15,37 @@ export function PreviewPanel({ embedded = false }) {
   const downloadingCandidateZipIds = useWorkspaceStore((state) => state.downloadingCandidateZipIds || []);
   const workspaceDetailPlacement = useWorkspaceStore((state) => state.workspaceDetailPlacement);
   const revealCandidate = useWorkspaceStore((state) => state.revealCandidate);
-  const handleClose = useCallback(() => closeCandidateDetail(), [closeCandidateDetail]);
+  const handleClose = useCallback(() => {
+    if (embedded && document.getElementById('candidate-preview-panel')?.contains(document.activeElement)) {
+      const id = useWorkspaceStore.getState().selectedCandidateDetail?.candidate?.id;
+      document.getElementById(`candidate-card-${id}`)
+        ?.querySelector('[data-candidate-title-control]')?.focus({ preventScroll: true });
+    }
+    closeCandidateDetail();
+  }, [closeCandidateDetail, embedded]);
   const dialogRef = useDialogFocusTrap(isPreviewOpen && !embedded, handleClose);
   const [viewportWidth, setViewportWidth] = useState(() => (
     typeof window === 'undefined' ? 1440 : window.innerWidth
   ));
+  const [activeTab, setActiveTab] = useState('items');
+  const detailCandidateId = selectedCandidateDetail?.candidate?.id;
+
+  useEffect(() => {
+    if (!isPreviewOpen) return undefined;
+    const panel = dialogRef.current?.querySelector('[role="tabpanel"]:not([hidden])');
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!panel?.animate || reducedMotion?.matches) return undefined;
+    // Animate the changed projection without remounting its controls or scroll region.
+    const animation = panel.animate([{ opacity: 0.7 }, { opacity: 1 }], {
+      duration: 180, easing: 'ease-out',
+    });
+    const handleMotionPreference = () => { if (reducedMotion.matches) animation.cancel(); };
+    reducedMotion?.addEventListener?.('change', handleMotionPreference);
+    return () => {
+      animation.cancel();
+      reducedMotion?.removeEventListener?.('change', handleMotionPreference);
+    };
+  }, [activeTab, detailCandidateId, isPreviewOpen, dialogRef]);
 
   useEffect(() => {
     if (!embedded) return undefined;
@@ -30,7 +57,11 @@ export function PreviewPanel({ embedded = false }) {
   useEffect(() => {
     if (!embedded || !isPreviewOpen) return undefined;
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape') handleClose();
+      if (event.key === 'Escape' && !event.defaultPrevented && document.getElementById('candidate-preview-panel')?.contains(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        handleClose();
+      }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
@@ -41,6 +72,28 @@ export function PreviewPanel({ embedded = false }) {
   const candidate = selectedCandidateDetail?.candidate;
   const metadata = selectedCandidateDetail?.metadata;
   const arquivos = selectedCandidateDetail?.arquivos || [];
+  const items = Array.isArray(selectedCandidateDetail?.items)
+    ? selectedCandidateDetail.items
+    : (Array.isArray(metadata?.itens) ? metadata.itens : []);
+  const atas = selectedCandidateDetail?.atas || [];
+  const contratos = selectedCandidateDetail?.contratos || [];
+  const tabs = [
+    { id: 'items', label: 'Itens', rows: items },
+    { id: 'files', label: 'Documentos', rows: arquivos },
+    { id: 'atas', label: 'Atas', rows: atas },
+    { id: 'contratos', label: 'Contratos', rows: contratos },
+  ];
+  const handleTabKeyDown = (event, index) => {
+    let next;
+    if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+    else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = tabs.length - 1;
+    else return;
+    event.preventDefault();
+    setActiveTab(tabs[next].id);
+    event.currentTarget.parentElement.querySelectorAll('[role="tab"]')[next].focus();
+  };
   const isDownloadingZip = candidate ? downloadingCandidateZipIds.includes(candidate.id) : false;
   const sourceSystemUrl = getSourceSystemUrl(candidate);
   const effectiveDetailPlacement = (
@@ -93,9 +146,11 @@ export function PreviewPanel({ embedded = false }) {
       )}
 
       <div
+        id="candidate-preview-panel"
+        data-testid="candidate-preview-panel"
         ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
-        className={`candidate-preview-panel ${embedded ? 'candidate-preview-embedded' : ''} placement-${effectiveDetailPlacement}`}
+        className={`candidate-preview-panel ${styles.preview} ${embedded ? 'candidate-preview-embedded' : ''} placement-${effectiveDetailPlacement}`}
         data-detail-placement={effectiveDetailPlacement}
         role="dialog"
         aria-modal={embedded ? undefined : 'true'}
@@ -105,7 +160,7 @@ export function PreviewPanel({ embedded = false }) {
           position: embedded ? 'relative' : 'fixed',
           top: embedded ? undefined : 0,
           right: embedded ? undefined : 0,
-          width: embedded ? '100%' : '500px',
+          width: embedded ? '100%' : 'min(500px, 100vw)',
           height: embedded ? 'auto' : '100vh',
           backgroundColor: 'var(--color-surface)',
           border: embedded ? '1px solid var(--color-border)' : undefined,
@@ -138,16 +193,14 @@ export function PreviewPanel({ embedded = false }) {
       </div>
 
       {/* Content */}
-      <div className="candidate-preview-content" style={{ flex: 1, overflowY: 'auto', padding: '20px' }}>
-        {isFetchingDetail ? (
-          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            Carregando metadados e arquivos do PNCP...
-          </div>
-        ) : !candidate ? (
+      <div data-testid="candidate-detail-scroll" className="candidate-preview-content" style={{ flex: 1, overflowY: 'auto', padding: '20px' }}>
+        {isFetchingDetail && <p role="status">{candidate ? 'Trocando detalhes…' : 'Carregando metadados e arquivos do PNCP...'}</p>}
+        {isFetchingFiles && <p role="status">Carregando anexos do PNCP...</p>}
+        {!candidate && !isFetchingDetail ? (
           <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
             Sem detalhes disponíveis.
           </div>
-        ) : (
+        ) : candidate ? (
           <>
             {/* Title & Control Number */}
             <div style={{ marginBottom: '16px' }}>
@@ -203,29 +256,58 @@ export function PreviewPanel({ embedded = false }) {
 
 
 
-            {/* Items Table */}
-            {metadata && metadata.itens && metadata.itens.length > 0 && (
-              <div style={{ marginBottom: '16px' }}>
+            <div role="tablist" aria-label="Detalhes da contratação" className={styles.tabs}>
+              {tabs.map((tab, index) => (
+                <button key={tab.id} type="button" role="tab"
+                  id={`candidate-detail-tab-${tab.id}`}
+                  aria-controls={`candidate-detail-panel-${tab.id}`}
+                  aria-selected={activeTab === tab.id}
+                  tabIndex={activeTab === tab.id ? 0 : -1}
+                  onClick={() => setActiveTab(tab.id)}
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
+                >{tab.label} ({selectedCandidateDetail?.sections?.[tab.id]?.total_count ?? tab.rows.length})</button>
+              ))}
+            </div>
+            {tabs.map((tab) => {
+              const section = selectedCandidateDetail?.sections?.[tab.id];
+              const status = {
+                partial: 'Dados parciais', failed: 'Falha ao carregar', stale: 'Dados desatualizados',
+                deferred: 'Carregamento pendente', not_available: 'Dados indisponíveis',
+              }[section?.state];
+              return (
+                <div key={tab.id} hidden={activeTab !== tab.id} role="tabpanel"
+                  id={`candidate-detail-panel-${tab.id}`} aria-labelledby={`candidate-detail-tab-${tab.id}`}
+                  tabIndex={0} className={styles.tabPanel}>
+                  {status && <p role="status">{status}{section.errors?.length ? `: ${section.errors.join('; ')}` : '.'}</p>}
+                  {section?.warnings?.length > 0 && <p role="status">{section.warnings.join('; ')}</p>}
+                  {section?.omitted_count > 0 && <p>Exibindo {tab.rows.length} de {section.total_count} registros; {section.omitted_count} omitidos nesta projeção.</p>}
+                  {tab.rows.length === 0 && <p>{status || (tab.id === 'files' && isFetchingFiles) ? 'Ainda sem dados disponíveis nesta seção.' : 'Nenhum registro informado nesta seção.'}</p>}
+                  {(tab.id === 'atas' || tab.id === 'contratos') && tab.rows.map((row, index) => (
+                    <div key={row.numeroControlePNCP || row.id || index} className={styles.relatedRow}>
+                      <strong>{row.objeto || row.objetoContratacao || row.numero_ata || row.numeroContratoEmpenho || 'Registro vinculado'}</strong>
+                      <div>{row.numeroControlePNCP || row.ata_pncp_id || row.numero_controle_pncp}</div>
+                    </div>
+                  ))}
+                  {tab.id === 'items' && items.length > 0 && <div style={{ marginBottom: '16px' }}>
                 <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '8px', fontFamily: "'Raleway', sans-serif" }}>
-                  Itens da Contratação ({metadata.itens.length})
+                  Itens da Contratação ({items.length})
                 </h4>
                 <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', overflow: 'hidden', fontSize: '12px' }}>
-                  {metadata.itens.slice(0, 10).map((item, idx) => (
+                  {items.map((item, idx) => (
                     <div key={idx} style={{ padding: '8px 12px', borderBottom: '1px solid var(--color-border)', backgroundColor: idx % 2 === 0 ? 'var(--color-surface)' : 'var(--color-surface-subtle)' }}>
                       <div style={{ fontWeight: '600', color: 'var(--color-text)' }}>{item.descricao || `Item ${idx+1}`}</div>
                       <div className="candidate-preview-item-meta" style={{ display: 'flex', gap: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', marginTop: '2px' }}>
-                        <span>Qtd: {item.quantidade || '-'}</span>
+                        <span>Qtd: {item.quantidade ?? '-'}</span>
                         <span>Unitário: {formatCurrency(item.valorUnitarioEstimado)}</span>
                         <span>Total: {formatCurrency(item.valorTotal)}</span>
                       </div>
                     </div>
                   ))}
                 </div>
-              </div>
-            )}
+              </div>}
 
             {/* Attached Files List */}
-            <div style={{ marginBottom: '16px' }}>
+            {tab.id === 'files' && <div style={{ marginBottom: '16px' }}>
               <div className="candidate-preview-files-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
                 <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)' }}>
                   📎 Anexos e Documentos ({arquivos.length})
@@ -243,13 +325,7 @@ export function PreviewPanel({ embedded = false }) {
                   </button>
                 )}
               </div>
-              {isFetchingFiles ? (
-                <p style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>
-                  Carregando anexos do PNCP...
-                </p>
-              ) : arquivos.length === 0 ? (
-                <p style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>Nenhum anexo listado no PNCP.</p>
-              ) : (
+              {arquivos.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   {arquivos.map((file) => (
                     <div key={file.id} className="candidate-preview-file-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', fontSize: '12px' }}>
@@ -265,9 +341,12 @@ export function PreviewPanel({ embedded = false }) {
                   ))}
                 </div>
               )}
-            </div>
+            </div>}
+                </div>
+              );
+            })}
           </>
-        )}
+        ) : null}
       </div>
     </div>
   </>

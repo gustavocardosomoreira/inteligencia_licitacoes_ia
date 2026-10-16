@@ -1,12 +1,50 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { PreviewPanel } from './PreviewPanel';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
+const originalMatchMedia = window.matchMedia;
+const initialStoreState = useWorkspaceStore.getState();
+
+function detailFixture(id = 7, title = `Edital ${id}`) {
+  return {
+    candidate: {
+      id,
+      numero_controle_pncp: `00394411000109-1-0000${id}/2026`,
+      title,
+      description: `Objeto ${id}`,
+      orgao_nome: 'Município de Maricá',
+      uf: 'RJ',
+      valor_estimado: 1000,
+      valor_homologado: null,
+    },
+    metadata: {
+      itens: [{ numeroItem: 1, descricao: `Item ${id}`, quantidade: 2, valorUnitarioEstimado: 50, valorTotal: 100 }],
+    },
+    items: [{ numeroItem: 1, descricao: `Item ${id}`, quantidade: 2, valorUnitarioEstimado: 50, valorTotal: 100 }],
+    arquivos: [{ id: `doc-${id}`, titulo: `Documento ${id}`, url: `https://files.example/${id}.pdf` }],
+    atas: [{ numeroControlePNCP: `00394411000109-1-0000${id}/2026-000001`, objeto: `Ata vinculada ${id}` }],
+    contratos: [{ numeroControlePNCP: `00394411000109-2-0000${id}/2026`, objeto: `Contrato vinculado ${id}` }],
+    sections: {
+      items: { state: 'fresh', total_count: 1 },
+      files: { state: 'fresh', total_count: 1 },
+      atas: { state: 'fresh', total_count: 1 },
+      contratos: { state: 'fresh', total_count: 1 },
+    },
+  };
+}
+
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: originalMatchMedia,
+  });
   useWorkspaceStore.setState({
+    ...initialStoreState,
     isPreviewOpen: false,
     isFetchingDetail: false,
     isFetchingFiles: false,
@@ -129,5 +167,178 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
       .toBe('https://pncp.gov.br/app/editais/00394411000109/2026/42');
     expect(screen.getByRole('link', { name: /Sistema de origem/i }).getAttribute('href'))
       .toBe('https://origem.example/editais/7');
+  });
+
+  it('exposes the four real detail projections as accessible tabs', () => {
+    useWorkspaceStore.setState({
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+      selectedCandidateDetail: detailFixture(),
+    });
+
+    render(<PreviewPanel embedded />);
+
+    const itemsTab = screen.getByRole('tab', { name: /Itens \(1\)/i });
+    const documentsTab = screen.getByRole('tab', { name: /Documentos \(1\)/i });
+    const atasTab = screen.getByRole('tab', { name: /Atas \(1\)/i });
+    const contractsTab = screen.getByRole('tab', { name: /Contratos \(1\)/i });
+    expect(itemsTab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText('Item 7')).toBeDefined();
+
+    fireEvent.click(documentsTab);
+    expect(documentsTab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText('Documento 7')).toBeDefined();
+
+    fireEvent.click(atasTab);
+    expect(screen.getByText('Ata vinculada 7')).toBeDefined();
+
+    fireEvent.click(contractsTab);
+    expect(screen.getByText('Contrato vinculado 7')).toBeDefined();
+  });
+
+  it('preserves readable data during replacement and progressive file refresh', () => {
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
+    render(<PreviewPanel embedded />);
+    const scroll = screen.getByTestId('candidate-detail-scroll');
+    fireEvent.click(screen.getByRole('tab', { name: /Documentos/i }));
+    act(() => useWorkspaceStore.setState({ isFetchingDetail: true }));
+    expect(screen.getByText('Trocando detalhes…')).toBeDefined();
+    expect(screen.getByText('Documento 7')).toBeDefined();
+    act(() => useWorkspaceStore.setState({ isFetchingDetail: false, isFetchingFiles: true, selectedCandidateDetail: detailFixture(8) }));
+    expect(screen.getByText('Carregando anexos do PNCP...')).toBeDefined();
+    expect(screen.getByText('Documento 8')).toBeDefined();
+    expect(screen.queryByText('Documento 7')).toBeNull();
+    expect(screen.getByTestId('candidate-detail-scroll')).toBe(scroll);
+  });
+
+  it('uses roving tab focus, wrapping arrows, Home and End with connected panels', () => {
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
+    render(<PreviewPanel embedded />);
+    const tabs = screen.getAllByRole('tab');
+    tabs[0].focus();
+    fireEvent.keyDown(tabs[0], { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(tabs[3]);
+    expect(tabs[3].tabIndex).toBe(0);
+    expect(tabs[0].tabIndex).toBe(-1);
+    expect(screen.getByRole('tabpanel').id).toBe(tabs[3].getAttribute('aria-controls'));
+    fireEvent.keyDown(tabs[3], { key: 'Home' });
+    expect(document.activeElement).toBe(tabs[0]);
+    fireEvent.keyDown(tabs[0], { key: 'End' });
+    expect(document.activeElement).toBe(tabs[3]);
+  });
+
+  it('restores focus to the explored card after closing an embedded detail with Escape', () => {
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
+    render(<><article id="candidate-card-7"><button data-candidate-title-control="true">Explorar edital 7</button></article><PreviewPanel embedded /></>);
+    screen.getByRole('tab', { name: /Itens/i }).focus();
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Explorar edital 7' }));
+  });
+
+  it('keeps an embedded detail open when Escape belongs to another workspace control', () => {
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
+    render(<><input aria-label="Mensagem ao Maestro" /><PreviewPanel embedded /></>);
+    const composer = screen.getByRole('textbox', { name: 'Mensagem ao Maestro' });
+    composer.focus();
+    fireEvent.keyDown(composer, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBeDefined();
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it('supports keyboard tab navigation and preserves the chosen tab and scroll while replacing the card', () => {
+    useWorkspaceStore.setState({
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+      selectedCandidateDetail: detailFixture(7),
+    });
+
+    render(<PreviewPanel embedded />);
+    const itemsTab = screen.getByRole('tab', { name: /Itens \(1\)/i });
+    fireEvent.keyDown(itemsTab, { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: /Documentos \(1\)/i }).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Atas \(1\)/i }));
+    const scrollRegion = screen.getByTestId('candidate-detail-scroll');
+    scrollRegion.scrollTop = 87;
+
+    act(() => {
+      useWorkspaceStore.setState({ selectedCandidateDetail: detailFixture(8) });
+    });
+
+    expect(screen.getByRole('tab', { name: /Atas \(1\)/i }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText('Ata vinculada 8')).toBeDefined();
+    expect(scrollRegion.scrollTop).toBe(87);
+  });
+
+  it('keeps useful partial data visible with the real section failure reason', () => {
+    const detail = detailFixture();
+    detail.sections.atas = {
+      state: 'partial',
+      total_count: 1,
+      errors: ['ata discovery refresh failed'],
+    };
+    useWorkspaceStore.setState({
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+      selectedCandidateDetail: detail,
+    });
+
+    render(<PreviewPanel embedded />);
+    fireEvent.click(screen.getByRole('tab', { name: /Atas \(1\)/i }));
+
+    expect(screen.getByText('Ata vinculada 7')).toBeDefined();
+    expect(screen.getByText(/Dados parciais.*ata discovery refresh failed/i)).toBeDefined();
+  });
+
+  it('distinguishes unavailable sections from confirmed empty and discloses bounded item results', () => {
+    const detail = detailFixture();
+    detail.items = Array.from({ length: 11 }, (_, index) => ({ descricao: `Item projetado ${index + 1}`, quantidade: 0 }));
+    detail.sections.items = { state: 'partial', total_count: 15, omitted_count: 4 };
+    detail.atas = [];
+    detail.sections.atas = { state: 'deferred', total_count: 0, errors: ['pncp_pending'] };
+    detail.contratos = [];
+    detail.sections.contratos = { state: 'empty', total_count: 0 };
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detail });
+    render(<PreviewPanel embedded />);
+    expect(screen.getByRole('tab', { name: 'Itens (15)' })).toBeDefined();
+    expect(screen.getByText('Item projetado 11')).toBeDefined();
+    expect(screen.getByText(/4 omitidos nesta projeção/i)).toBeDefined();
+    expect(screen.getAllByText('Qtd: 0')).toHaveLength(11);
+    fireEvent.click(screen.getByRole('tab', { name: /Atas/i }));
+    expect(screen.getByRole('tabpanel').textContent).toContain('Carregamento pendente: pncp_pending');
+    expect(screen.getByRole('tabpanel').textContent).not.toContain('Nenhum registro informado');
+    fireEvent.click(screen.getByRole('tab', { name: /Contratos/i }));
+    expect(screen.getByRole('tabpanel').textContent).toContain('Nenhum registro informado');
+  });
+
+  it('removes the closing detail immediately when reduced motion is requested', () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation(() => ({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    useWorkspaceStore.setState({
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+      selectedCandidateDetail: detailFixture(),
+    });
+
+    render(<PreviewPanel embedded />);
+    expect(screen.getByTestId('candidate-preview-panel')).toBeDefined();
+
+    act(() => {
+      useWorkspaceStore.setState({ isPreviewOpen: false, selectedCandidateDetail: null });
+    });
+
+    expect(screen.queryByTestId('candidate-preview-panel')).toBeNull();
   });
 });

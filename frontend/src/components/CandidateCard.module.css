@@ -1,0 +1,184 @@
+.card {
+  background: #fff;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 180ms ease;
+}
+
+.normal {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+}
+
+.clean {
+  border: 0;
+  border-bottom: 1px solid #e2e8f0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.card[data-highlighted='true'][data-detail-state='idle'] {
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.card[data-detail-state='opening'],
+.card[data-detail-state='replacing'],
+.card[data-detail-state='open'] {
+  background: linear-gradient(100deg, #dceafb 0%, #edf4ff 100%);
+}
+
+.normal[data-detail-state='opening'],
+.normal[data-detail-state='replacing'],
+.normal[data-detail-state='open'] {
+  border-color: #0056b3;
+  box-shadow:
+    0 0 0 2px rgba(0, 86, 179, 0.2),
+    0 4px 14px rgba(0, 0, 0, 0.06);
+}
+
+.clean[data-detail-state='opening'],
+.clean[data-detail-state='replacing'],
+.clean[data-detail-state='open'] {
+  box-shadow: inset 4px 0 0 #0056b3;
+}
+
+.card[data-detail-state='opening'] {
+  animation: detailSelectionIn 180ms ease-out;
+}
+
+.titleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.titleButton {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #0056b3;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.titleButton:hover {
+  text-decoration: underline;
+}
+
+.titleButton:focus-visible {
+  outline: 2px solid #0056b3;
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.card button:focus-visible,
+.preview button:focus-visible,
+.preview a:focus-visible,
+.tabPanel:focus-visible {
+  outline: 2px solid #0056b3;
+  outline-offset: 3px;
+}
+
+.preview {
+  min-width: 0;
+  min-height: 0;
+  animation: detailReveal 180ms ease-out;
+}
+
+.tabs {
+  display: flex;
+  overflow-x: auto;
+  background: #f8fafc;
+  border-bottom: 1px solid #cbd5e1;
+  gap: 4px;
+}
+
+.tabs button {
+  flex: 0 0 auto;
+  min-height: 37px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: #40566c;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 180ms ease-out, color 180ms ease-out;
+}
+
+.tabs button[aria-selected='true'] {
+  border-bottom-color: #0056b3;
+  background: #fff;
+  color: #0056b3;
+  font-weight: 700;
+}
+
+.tabPanel:not([hidden]) {
+  padding-top: 12px;
+}
+
+.relatedRow {
+  padding: 9px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+
+@keyframes detailReveal {
+  from { opacity: 0.7; }
+  to { opacity: 1; }
+}
+
+@media (pointer: coarse) {
+  .titleButton,
+  .card button,
+  .preview button,
+  .preview a {
+    min-height: 44px;
+  }
+}
+
+.detailState {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(0, 86, 179, 0.1);
+  color: #004785;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+@keyframes detailSelectionIn {
+  from {
+    transform: translateY(1px);
+    box-shadow: none;
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .preview,
+  .preview *,
+  .preview *::before,
+  .preview *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

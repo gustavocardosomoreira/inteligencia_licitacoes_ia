@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import styles from './CandidateCard.module.css';
 
 const DEEP_ANALYSIS_ENABLED = import.meta.env.VITE_DEEP_ANALYSIS_ENABLED === 'true';
 import { DeepAnalysisView } from './DeepAnalysisView';
@@ -22,6 +23,11 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
   const [isUpdatingDisposition, setIsUpdatingDisposition] = useState(false);
 
   const openCandidateDetail = useWorkspaceStore((state) => state.openCandidateDetail);
+  const closeCandidateDetail = useWorkspaceStore((state) => state.closeCandidateDetail);
+  const isPreviewOpen = useWorkspaceStore((state) => state.isPreviewOpen);
+  const isFetchingDetail = useWorkspaceStore((state) => state.isFetchingDetail);
+  const detailRequestId = useWorkspaceStore((state) => state.detailRequestId);
+  const selectedCandidateDetail = useWorkspaceStore((state) => state.selectedCandidateDetail);
   const expandedCandidateId = useWorkspaceStore((state) => state.expandedCandidateId);
   const toggleCandidateExpansion = useWorkspaceStore((state) => state.toggleCandidateExpansion);
   const startDeepAnalysis = useWorkspaceStore((state) => state.startDeepAnalysis);
@@ -29,6 +35,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
   const candidateDecisionStates = useWorkspaceStore((state) => state.candidateDecisionStates || {});
   const decisionState = candidateDecisionStates[candidate.id];
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
+  const [openingRequestId, setOpeningRequestId] = useState(null);
 
   const userDisposition = decisionState?.user_disposition || candidate.user_disposition || 'neutral';
   const semanticTriage = decisionState?.semantic_triage
@@ -138,6 +145,24 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
 
   const hasBottomLayer = !analiseParsed;
   const isCardExpanded = expandedCandidateId === candidate.id;
+  const selectedDetailCandidateId = selectedCandidateDetail?.candidate?.id;
+  const isDetailSelected = Boolean(
+    isPreviewOpen
+    && selectedDetailCandidateId !== null
+    && selectedDetailCandidateId !== undefined
+    && String(selectedDetailCandidateId) === String(candidate.id)
+  );
+  const isOpeningDetail = isPreviewOpen && openingRequestId !== null && openingRequestId === detailRequestId;
+  const detailState = isDetailSelected
+    ? (isFetchingDetail ? 'replacing' : 'open')
+    : (isOpeningDetail ? 'opening' : 'idle');
+  const detailStatusLabel = detailState === 'open'
+    ? 'Detalhes abertos'
+    : detailState === 'opening'
+      ? 'Abrindo detalhes…'
+      : detailState === 'replacing'
+        ? 'Trocando detalhes…'
+        : null;
   const toggleCardExpansion = () => {
     toggleCandidateExpansion(candidate.id);
     if (!candidate.metadata_json) {
@@ -145,32 +170,55 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
     }
   };
 
+  const toggleCandidateDetail = async (event) => {
+    event?.stopPropagation?.();
+    event?.preventDefault?.();
+
+    if ((isDetailSelected && !isFetchingDetail) || isOpeningDetail) {
+      setOpeningRequestId(null);
+      closeCandidateDetail();
+      return;
+    }
+
+    const opening = openCandidateDetail(candidate.id);
+    const requestId = useWorkspaceStore.getState().detailRequestId;
+    setOpeningRequestId(requestId);
+    try {
+      await opening;
+    } finally {
+      setOpeningRequestId((current) => current === requestId ? null : current);
+    }
+  };
+
+  const handleCardActivate = (event) => {
+    if (event.target.closest('button, a, input, select, textarea, [role="button"]')) return;
+    toggleCandidateDetail(event);
+  };
+
   return (
-    <div
+    <article
       id={`candidate-card-${candidate.id}`}
       data-candidate-id={candidate.id}
       data-testid="single-card-container"
-      onClick={toggleCardExpansion}
-      className={`pncp-row candidate-card workspace-browser-card appearance-${appearance} ${isHighlighted ? 'ring-2 ring-emerald-400' : ''}`}
+      data-appearance={appearance}
+      data-detail-state={detailState}
+      data-highlighted={isHighlighted ? 'true' : 'false'}
+      aria-busy={detailState === 'opening' ? 'true' : undefined}
+      className={`pncp-row candidate-card workspace-browser-card appearance-${appearance} ${styles.card} ${styles[appearance]} ${isHighlighted ? 'ring-2 ring-emerald-400' : ''}`}
       style={{
         position: 'relative',
         marginBottom: appearance === 'normal' ? '20px' : '0',
-        backgroundColor: isHighlighted ? 'rgba(16, 185, 129, 0.08)' : '#ffffff',
-        boxShadow: appearance === 'normal' ? '0 4px 14px rgba(0, 0, 0, 0.06)' : 'none',
-        transition: 'all 0.2s ease',
-        border: appearance === 'normal' ? '1px solid #cbd5e1' : 'none',
-        borderBottom: appearance === 'normal' ? undefined : '1px solid #e2e8f0',
-        borderRadius: appearance === 'normal' ? '6px' : '0',
         fontFamily: "'Raleway', sans-serif",
         fontSize: '14px',
         color: '#0f172a',
         cursor: 'pointer',
         overflow: 'hidden'
       }}
-      title="Clique em qualquer lugar do card para expandir/recolher o objeto e a tabela de itens"
+      title="Clique no resumo para abrir ou fechar os detalhes da contratação"
     >
       {/* MAIN CONTENT: Authentic PNCP 5-Line Schema & Side Toolbar */}
       <div
+        onClick={handleCardActivate}
         className="candidate-card-layout"
         style={{
           padding: '16px 20px',
@@ -183,18 +231,22 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
         {/* Left Column: Authentic PNCP 5-Line Schema */}
         <div className="candidate-card-copy" style={{ minWidth: 0 }}>
           {/* Line 1 (L1): Title / Edital Number */}
-          <div style={{ marginBottom: '4px' }}>
-            <a
-              href="#"
-              onClick={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                openCandidateDetail(candidate.id);
-              }}
-              style={{ color: '#0056b3', fontWeight: '700', fontSize: '16px', textDecoration: 'none', lineHeight: '1.4' }}
+          <div className={styles.titleRow} style={{ marginBottom: '4px' }}>
+            <button
+              type="button"
+              data-candidate-title-control="true"
+              onClick={toggleCandidateDetail}
+              className={styles.titleButton}
+              aria-expanded={isDetailSelected || isOpeningDetail}
+              aria-controls="candidate-preview-panel"
             >
               {titleText}
-            </a>
+            </button>
+            {detailStatusLabel && (
+              <span className={styles.detailState} role={detailState === 'opening' || detailState === 'replacing' ? 'status' : undefined}>
+                {detailStatusLabel}
+              </span>
+            )}
           </div>
 
           {/* Line 2 (L2): Id contratação PNCP + Valor Estimado + Valor Homologado */}
@@ -415,10 +467,9 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
           </button>
 
           <button
-            onClick={(e) => {
-              e.stopPropagation();
-              openCandidateDetail(candidate.id);
-            }}
+            onClick={toggleCandidateDetail}
+            aria-expanded={isDetailSelected || isOpeningDetail}
+            aria-controls="candidate-preview-panel"
             style={{
               padding: '6px 12px',
               fontSize: '12px',
@@ -506,6 +557,6 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
           )}
         </div>
       )}
-    </div>
+    </article>
   );
 }

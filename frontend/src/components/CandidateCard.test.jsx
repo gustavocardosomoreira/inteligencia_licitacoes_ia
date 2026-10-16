@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { cleanup, render, screen, fireEvent } from '@testing-library/react';
+import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
 import { CandidateCard } from './CandidateCard';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { PreviewPanel } from './PreviewPanel';
+
+const initialStoreState = useWorkspaceStore.getState();
 
 const dummyCandidateA = {
   id: 1,
@@ -48,16 +51,66 @@ const dummyCandidateC = {
 describe('CandidateCard Component - Scope Isolation TDD', () => {
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
+    useWorkspaceStore.setState(initialStoreState, true);
   });
 
   beforeEach(() => {
-    useWorkspaceStore.setState({ expandedCandidateId: null });
+    useWorkspaceStore.setState({
+      ...initialStoreState,
+      expandedCandidateId: null,
+      isPreviewOpen: false,
+      isFetchingDetail: false,
+      selectedCandidateDetail: null,
+    });
   });
 
-  it('should render Candidate A items when card is clicked', () => {
+  it('can cancel an opening detail without sending another request or reviving it on late completion', async () => {
+    let resolveDetail;
+    const fetchDetail = vi.fn(() => new Promise((resolve) => { resolveDetail = resolve; }));
+    vi.stubGlobal('fetch', fetchDetail);
+    useWorkspaceStore.setState({ currentWorkspace: { id: 'workspace-test' } });
+    render(<><CandidateCard candidate={dummyCandidateA} /><PreviewPanel embedded /></>);
+
+    const control = screen.getByRole('button', { name: /Detalhes & Arquivos/i });
+    fireEvent.click(control);
+    expect(screen.getByText('Abrindo detalhes…')).toBeDefined();
+    fireEvent.click(control);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(control.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => {
+      resolveDetail({ ok: true, json: async () => ({ candidate: dummyCandidateA }) });
+    });
+    expect(fetchDetail).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('Detalhes abertos')).toBeNull();
+  });
+
+  it('explores and closes candidates with the real store while preserving Maestro intent, expansion and disposition', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url) => ({
+      ok: true,
+      json: async () => ({ candidate: url.includes('/candidate/2') ? dummyCandidateB : dummyCandidateA, arquivos: [], items: [] }),
+    })));
+    const intent = { kind: 'deep_analysis', candidate_ids: [1] };
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-test' }, pendingMaestroIntent: intent,
+      highlightedCandidateId: 1, expandedCandidateId: 1,
+      candidateDecisionStates: { 1: { user_disposition: 'prioritized' } },
+    });
+    render(<><CandidateCard candidate={dummyCandidateA} /><CandidateCard candidate={dummyCandidateB} /><PreviewPanel embedded /></>);
+    fireEvent.click(screen.getByRole('button', { name: dummyCandidateB.title }));
+    expect(await screen.findByRole('heading', { name: dummyCandidateB.title })).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      pendingMaestroIntent: intent, highlightedCandidateId: 1, expandedCandidateId: 1,
+      candidateDecisionStates: { 1: { user_disposition: 'prioritized' } },
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('renders Candidate A items from the explicit item disclosure', () => {
     const { unmount } = render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
-    const cardContainer = screen.getByTestId('single-card-container');
-    fireEvent.click(cardContainer);
+    fireEvent.click(screen.getByRole('button', { name: 'Ver itens' }));
 
     expect(screen.getByText(/Camiseta Algodão/i)).toBeDefined();
     expect(screen.queryByText(/Notebook High-End/i)).toBeNull();
@@ -75,20 +128,27 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     expect(screen.getByRole('button', { name: 'Recolher itens' }).getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('should render Candidate B unique items when card is clicked', () => {
+  it('keeps item reading and explicit controls independent from detail activation', () => {
+    const openCandidateDetail = vi.fn();
+    useWorkspaceStore.setState({ openCandidateDetail });
+    render(<CandidateCard candidate={dummyCandidateA} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ver itens' }));
+    fireEvent.click(screen.getByText('Camiseta Algodão'));
+    expect(openCandidateDetail).not.toHaveBeenCalled();
+  });
+
+  it('renders Candidate B unique items from the explicit item disclosure', () => {
     const { unmount } = render(<CandidateCard candidate={dummyCandidateB} isHighlighted={false} variant="B" />);
-    const cardContainer = screen.getByTestId('single-card-container');
-    fireEvent.click(cardContainer);
+    fireEvent.click(screen.getByRole('button', { name: 'Ver itens' }));
 
     expect(screen.getByText(/Notebook High-End 16GB RAM/i)).toBeDefined();
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
     unmount();
   });
 
-  it('should NOT repeat Candidate A items for Candidate C with null metadata when clicked', () => {
+  it('does not repeat Candidate A items for Candidate C with null metadata', () => {
     const { unmount } = render(<CandidateCard candidate={dummyCandidateC} isHighlighted={false} variant="B" />);
-    const cardContainer = screen.getByTestId('single-card-container');
-    fireEvent.click(cardContainer);
+    fireEvent.click(screen.getByRole('button', { name: 'Ver itens' }));
 
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
     expect(screen.getByText(/Nenhum item cadastrado ou em processo de carregamento/i)).toBeDefined();
@@ -115,13 +175,89 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
       </>
     );
 
-    const [cardA, cardB] = screen.getAllByTestId('single-card-container');
-    fireEvent.click(cardA);
+    const expandButtons = screen.getAllByRole('button', { name: 'Ver itens' });
+    fireEvent.click(expandButtons[0]);
     expect(screen.getByText(/Camiseta Algodão/i)).toBeDefined();
 
-    fireEvent.click(cardB);
+    fireEvent.click(expandButtons[1]);
     expect(screen.getByText(/Notebook High-End 16GB RAM/i)).toBeDefined();
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
+  });
+
+  it.each(['normal', 'clean'])('shows an explicit explored state when details are open in %s appearance', async (appearance) => {
+    const startDeepAnalysis = vi.fn();
+    const openCandidateDetail = vi.fn(async (candidateId) => {
+      useWorkspaceStore.setState({
+        isPreviewOpen: true,
+        isFetchingDetail: false,
+        selectedCandidateDetail: { candidate: { id: candidateId, title: dummyCandidateA.title } },
+      });
+    });
+    useWorkspaceStore.setState({ openCandidateDetail, startDeepAnalysis });
+
+    render(<CandidateCard candidate={dummyCandidateA} appearance={appearance} />);
+    fireEvent.click(screen.getByRole('button', { name: /Detalhes & Arquivos/i }));
+
+    expect(await screen.findByText('Detalhes abertos')).toBeDefined();
+    expect(screen.getByTestId('single-card-container').dataset.detailState).toBe('open');
+    expect(screen.getByRole('button', { name: /Detalhes & Arquivos/i }).getAttribute('aria-expanded')).toBe('true');
+    expect(openCandidateDetail).toHaveBeenCalledWith(1);
+    expect(startDeepAnalysis).not.toHaveBeenCalled();
+  });
+
+  it('closes the explored detail when its source card is activated again', async () => {
+    const closeCandidateDetail = vi.fn(() => {
+      useWorkspaceStore.setState({ isPreviewOpen: false, selectedCandidateDetail: null });
+    });
+    useWorkspaceStore.setState({
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      selectedCandidateDetail: { candidate: { id: 1, title: dummyCandidateA.title } },
+      closeCandidateDetail,
+    });
+
+    render(<CandidateCard candidate={dummyCandidateA} appearance="clean" />);
+    expect(screen.getByText('Detalhes abertos')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: /Detalhes & Arquivos/i }));
+
+    expect(closeCandidateDetail).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Detalhes abertos')).toBeNull();
+    expect(screen.getByTestId('single-card-container').dataset.detailState).toBe('idle');
+  });
+
+  it('moves the explored state to a newly opened card without changing Maestro context', async () => {
+    const startDeepAnalysis = vi.fn();
+    const openCandidateDetail = vi.fn(async (candidateId) => {
+      useWorkspaceStore.setState({
+        isPreviewOpen: true,
+        isFetchingDetail: false,
+        selectedCandidateDetail: { candidate: { id: candidateId } },
+      });
+    });
+    useWorkspaceStore.setState({
+      openCandidateDetail,
+      startDeepAnalysis,
+      pendingMaestroIntent: { kind: 'existing-intent' },
+    });
+
+    render(
+      <>
+        <CandidateCard candidate={dummyCandidateA} appearance="normal" />
+        <CandidateCard candidate={dummyCandidateB} appearance="normal" />
+      </>
+    );
+
+    const detailButtons = screen.getAllByRole('button', { name: /Detalhes & Arquivos/i });
+    fireEvent.click(detailButtons[0]);
+    expect((await screen.findAllByTestId('single-card-container'))[0].dataset.detailState).toBe('open');
+
+    fireEvent.click(detailButtons[1]);
+    const cards = screen.getAllByTestId('single-card-container');
+    expect(cards[0].dataset.detailState).toBe('idle');
+    expect(cards[1].dataset.detailState).toBe('open');
+    expect(useWorkspaceStore.getState().pendingMaestroIntent).toEqual({ kind: 'existing-intent' });
+    expect(startDeepAnalysis).not.toHaveBeenCalled();
   });
 
   it('shows only canonical candidate assessment state', () => {
