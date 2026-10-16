@@ -8,6 +8,7 @@ const WORKSPACE_BROWSER_APPEARANCE_KEY = 'workspace_browser_appearance';
 const WORKSPACE_DETAIL_PLACEMENT_KEY = 'workspace_detail_placement';
 
 let browserNavigationController = null;
+let workspaceCapabilityRequestSequence = 0;
 
 function publishStatusNotice(tone, message, duration = 6000) {
   if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
@@ -369,6 +370,12 @@ export const useWorkspaceStore = create((set, get) => ({
       return workspace;
     }
 
+    const requestId = ++workspaceCapabilityRequestSequence;
+    const requestWorkspaceId = workspace.id;
+    const isCurrentRequest = () => (
+      requestId === workspaceCapabilityRequestSequence
+      && String(get().currentWorkspace?.id) === String(requestWorkspaceId)
+    );
     set({ isSwitchingWorkspaceCapability: true, workspaceCapabilityError: null });
     try {
       const response = await fetch(`${API_BASE}/workspace/${workspace.id}/capability`, {
@@ -384,6 +391,7 @@ export const useWorkspaceStore = create((set, get) => ({
         throw new Error(detail);
       }
       const updatedWorkspace = await response.json();
+      if (!isCurrentRequest()) return updatedWorkspace;
       set({
         currentWorkspace: updatedWorkspace,
         isSwitchingWorkspaceCapability: false,
@@ -391,6 +399,7 @@ export const useWorkspaceStore = create((set, get) => ({
       });
       return updatedWorkspace;
     } catch (error) {
+      if (!isCurrentRequest()) return null;
       set({
         isSwitchingWorkspaceCapability: false,
         workspaceCapabilityError: error?.message || 'Não foi possível alterar a capacidade.',

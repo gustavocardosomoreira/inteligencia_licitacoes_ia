@@ -248,6 +248,47 @@ describe('workspace candidate metadata hydration', () => {
 });
 
 describe('workspace capability shell state', () => {
+  it('ignores a late capability response after a different Workspace becomes active', async () => {
+    let resolveResponse;
+    const pendingResponse = new Promise(resolve => { resolveResponse = resolve; });
+    useWorkspaceStore.setState({
+      currentWorkspace: {
+        id: 'workspace-a',
+        modo_operacao: 'pesquisa_precos',
+      },
+      candidates: [{ id: 1, title: 'Candidato A' }],
+      activeThreadId: 'thread-a',
+      workspaceCapabilityError: null,
+      isSwitchingWorkspaceCapability: false,
+    });
+    vi.stubGlobal('fetch', vi.fn(() => pendingResponse));
+
+    const switchPromise = useWorkspaceStore.getState().switchWorkspaceCapability('benchmarking');
+    useWorkspaceStore.setState({
+      currentWorkspace: {
+        id: 'workspace-b',
+        modo_operacao: 'pesquisa_precos',
+      },
+      candidates: [{ id: 2, title: 'Candidato B' }],
+      activeThreadId: 'thread-b',
+      isSwitchingWorkspaceCapability: false,
+    });
+
+    resolveResponse({
+      ok: true,
+      json: async () => ({ id: 'workspace-a', modo_operacao: 'benchmarking' }),
+    });
+    await switchPromise;
+
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      currentWorkspace: { id: 'workspace-b', modo_operacao: 'pesquisa_precos' },
+      candidates: [{ id: 2, title: 'Candidato B' }],
+      activeThreadId: 'thread-b',
+      workspaceCapabilityError: null,
+      isSwitchingWorkspaceCapability: false,
+    });
+  });
+
   it('switches capability in place without disturbing browser, selection, scroll, or Maestro focus state', async () => {
     const selectedCandidateDetail = { candidate: { id: 7, title: 'Edital 7' } };
     const pendingMaestroIntent = { id: 'intent-1', message: 'Mantenha o foco atual.' };
