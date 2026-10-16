@@ -94,7 +94,9 @@ function SearchTerms({ terms, onChange, onAdd, onRemove, termsReviewed, onReview
 
 function PriceReview({ state, preparation, setObjectEditing }) {
   const [newItem, setNewItem] = useState(null);
+  const [newItemQuantityError, setNewItemQuantityError] = useState(null);
   const [editingItem, setEditingItem] = useState(null);
+  const [editingItemQuantityError, setEditingItemQuantityError] = useState(null);
   const [pendingOfficialItem, setPendingOfficialItem] = useState(null);
   const [isOfficialDialogClosing, setIsOfficialDialogClosing] = useState(false);
   const officialTriggerRef = useRef(null);
@@ -105,12 +107,25 @@ function PriceReview({ state, preparation, setObjectEditing }) {
     return next;
   });
   const beginItemEdit = item => {
+    setEditingItemQuantityError(null);
     setEditingItem({
       itemKey: item.item_key,
       descricao: item.descricao || '',
       unidade: item.unidade || '',
       quantidade: item.quantidade == null ? '' : String(item.quantidade),
     });
+  };
+  const parseQuantity = rawValue => {
+    const quantityText = rawValue.trim();
+    if (!quantityText) return { value: null, error: null };
+    if (!/^\d+(?:[,.]\d+)?$/.test(quantityText)) {
+      return { value: null, error: 'Informe uma quantidade válida maior que zero.' };
+    }
+    const value = Number(quantityText.replace(',', '.'));
+    if (!Number.isFinite(value) || value <= 0) {
+      return { value: null, error: 'Informe uma quantidade válida maior que zero.' };
+    }
+    return { value, error: null };
   };
   const saveItemEdit = () => {
     if (!editingItem) return;
@@ -119,14 +134,17 @@ function PriceReview({ state, preparation, setObjectEditing }) {
       setEditingItem(null);
       return;
     }
-    const quantityText = editingItem.quantidade.trim();
-    const quantity = quantityText ? Number(quantityText.replace(',', '.')) : null;
-    if (quantity !== null && (!Number.isFinite(quantity) || quantity <= 0)) return;
+    const quantityResult = parseQuantity(editingItem.quantidade);
+    if (quantityResult.error) {
+      setEditingItemQuantityError(quantityResult.error);
+      return;
+    }
     updateItem(itemIndex, {
       descricao: editingItem.descricao,
       unidade: editingItem.unidade,
-      quantidade: quantity,
+      quantidade: quantityResult.value,
     });
+    setEditingItemQuantityError(null);
     setEditingItem(null);
   };
   useEffect(() => {
@@ -136,15 +154,18 @@ function PriceReview({ state, preparation, setObjectEditing }) {
     event.preventDefault();
     const description = newItem.descricao.trim();
     if (!description || !newItem.unidade.trim()) return;
-    const quantity = newItem.quantidade.trim() ? Number(newItem.quantidade) : null;
-    if (quantity !== null && (!Number.isFinite(quantity) || quantity <= 0)) return;
+    const quantityResult = parseQuantity(newItem.quantidade);
+    if (quantityResult.error) {
+      setNewItemQuantityError(quantityResult.error);
+      return;
+    }
     preparation.updateDraft(next => {
       next.itens.push({
         item_key: `manual-${crypto.randomUUID()}`,
         numero: Math.max(0, ...next.itens.map(item => Number(item.numero) || 0)) + 1,
         descricao: description,
         unidade: newItem.unidade.trim(),
-        quantidade: quantity,
+        quantidade: quantityResult.value,
         especificacao: null,
         source_refs: [],
         base_oficial: null,
@@ -153,6 +174,7 @@ function PriceReview({ state, preparation, setObjectEditing }) {
       });
       return next;
     });
+    setNewItemQuantityError(null);
     setNewItem(null);
   };
   useEffect(() => {
@@ -229,10 +251,10 @@ function PriceReview({ state, preparation, setObjectEditing }) {
                   {official && <small className="home-official-code">{official.sistema} {official.codigo}</small>}
                 </td>
                 <td>{isEditing ? <><label className="home-visually-hidden" htmlFor={`home-item-unit-${item.item_key}`}>Unidade do item {item.numero}</label><input id={`home-item-unit-${item.item_key}`} className="home-table-input" value={editingItem.unidade} onChange={event => setEditingItem({ ...editingItem, unidade: event.target.value })} placeholder="Unidade" /></> : (item.unidade || '—')}</td>
-                <td>{isEditing ? <><label className="home-visually-hidden" htmlFor={`home-item-quantity-${item.item_key}`}>Quantidade do item {item.numero}</label><input id={`home-item-quantity-${item.item_key}`} className="home-table-input home-quantity-input" inputMode="decimal" value={editingItem.quantidade} onChange={event => setEditingItem({ ...editingItem, quantidade: event.target.value })} placeholder="Não informada" /></> : (item.quantidade ?? 'Não informada')}</td>
+                <td>{isEditing ? <><label className="home-visually-hidden" htmlFor={`home-item-quantity-${item.item_key}`}>Quantidade do item {item.numero}</label><input id={`home-item-quantity-${item.item_key}`} className="home-table-input home-quantity-input" inputMode="decimal" value={editingItem.quantidade} aria-invalid={editingItemQuantityError ? 'true' : undefined} aria-describedby={editingItemQuantityError ? `home-item-quantity-error-${item.item_key}` : undefined} onChange={event => { setEditingItem({ ...editingItem, quantidade: event.target.value }); setEditingItemQuantityError(null); }} placeholder="Não informada" />{editingItemQuantityError && <span id={`home-item-quantity-error-${item.item_key}`} role="alert" className="home-field-error">{editingItemQuantityError}</span>}</> : (item.quantidade ?? 'Não informada')}</td>
                 <td className="home-item-treatment">
                   {isEditing ? <div>
-                    <button type="button" className="home-text-action" aria-label={`Cancelar edição do item ${item.numero}`} onClick={() => setEditingItem(null)}>Cancelar</button>
+                    <button type="button" className="home-text-action" aria-label={`Cancelar edição do item ${item.numero}`} onClick={() => { setEditingItemQuantityError(null); setEditingItem(null); }}>Cancelar</button>
                     <button type="button" className="home-text-action" aria-label={`Salvar alterações do item ${item.numero}`} onClick={saveItemEdit}>Salvar item</button>
                   </div> : excluded ? <div className="home-excluded-treatment"><span>Fora da pesquisa</span><button type="button" className="home-text-action" aria-label={`Editar item ${item.numero}`} onClick={() => beginItemEdit(item)}>Editar</button>{official && <button type="button" onClick={() => requestOfficialInclusion(item)}>Incluir na cesta</button>}</div>
                     : <div className="home-included-treatment"><span>{item.confirmacao_excepcional ? 'Incluído excepcionalmente' : 'Pesquisar no PNCP'}</span><button type="button" className="home-text-action" aria-label={`Editar item ${item.numero}`} onClick={() => beginItemEdit(item)}>Editar</button><button type="button" className="home-icon-action" aria-label={`Remover item ${item.numero}`} onClick={() => preparation.updateDraft(next => { next.itens.splice(index, 1); return next; })}><Trash2 size={15} /></button></div>}
@@ -247,9 +269,10 @@ function PriceReview({ state, preparation, setObjectEditing }) {
         {newItem ? <form className="home-add-item-form" onSubmit={addItem}>
           <label>Descrição<input autoFocus value={newItem.descricao} onChange={event => setNewItem({ ...newItem, descricao: event.target.value })} required /></label>
           <label>Unidade<input value={newItem.unidade} onChange={event => setNewItem({ ...newItem, unidade: event.target.value })} required /></label>
-          <label>Quantidade (opcional)<input inputMode="decimal" value={newItem.quantidade} onChange={event => setNewItem({ ...newItem, quantidade: event.target.value })} /></label>
-          <div className="home-add-item-actions"><button className="home-secondary-button" type="button" onClick={() => setNewItem(null)}>Cancelar</button><button className="home-primary-button" type="submit" disabled={!newItem.descricao.trim() || !newItem.unidade.trim()}>Adicionar à tabela</button></div>
-        </form> : <button type="button" className="home-text-action home-add-item-trigger" onClick={() => setNewItem({ ...emptyItem })}><Plus size={14} /> Adicionar item</button>}
+          <label>Quantidade (opcional)<input inputMode="decimal" value={newItem.quantidade} aria-invalid={newItemQuantityError ? 'true' : undefined} aria-describedby={newItemQuantityError ? 'home-new-item-quantity-error' : undefined} onChange={event => { setNewItem({ ...newItem, quantidade: event.target.value }); setNewItemQuantityError(null); }} /></label>
+          {newItemQuantityError && <p id="home-new-item-quantity-error" role="alert" className="home-field-error">{newItemQuantityError}</p>}
+          <div className="home-add-item-actions"><button className="home-secondary-button" type="button" onClick={() => { setNewItemQuantityError(null); setNewItem(null); }}>Cancelar</button><button className="home-primary-button" type="submit" disabled={!newItem.descricao.trim() || !newItem.unidade.trim()}>Adicionar à tabela</button></div>
+        </form> : <button type="button" className="home-text-action home-add-item-trigger" onClick={() => { setNewItemQuantityError(null); setNewItem({ ...emptyItem }); }}><Plus size={14} /> Adicionar item</button>}
       </div>
     </section>
 

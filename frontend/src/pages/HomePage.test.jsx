@@ -91,6 +91,49 @@ it('edits a Price item through an explicit local editor with save and cancel', a
   expect(screen.getByText('Notebook corporativo salvo')).toBeTruthy();
 });
 
+it('adds a Price item with a Brazilian decimal-comma quantity', async () => {
+  preparationTransport();
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Adicionar item' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição' }), {
+    target: { value: 'Licença complementar' },
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Unidade' }), {
+    target: { value: 'UN' },
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quantidade (opcional)' }), {
+    target: { value: '1,5' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Adicionar à tabela' }));
+
+  expect(screen.getByText('Licença complementar')).toBeTruthy();
+  expect(screen.getByText('1.5')).toBeTruthy();
+});
+
+it('shows quantity validation instead of silently ignoring an invalid Price item', async () => {
+  preparationTransport();
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Adicionar item' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição' }), {
+    target: { value: 'Licença inválida' },
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Unidade' }), {
+    target: { value: 'UN' },
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quantidade (opcional)' }), {
+    target: { value: '0' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Adicionar à tabela' }));
+
+  expect(screen.getByRole('alert').textContent).toMatch(/quantidade/i);
+  expect(screen.getByRole('textbox', { name: 'Quantidade (opcional)' }).value).toBe('0');
+  expect(screen.queryByText('Licença inválida')).toBeNull();
+});
+
 it('does not submit an unsaved Price item edit during final confirmation', async () => {
   const requests = preparationTransport();
   const loadWorkspace = vi.fn(async id => useWorkspaceStore.setState({ currentWorkspace: { id } }));
