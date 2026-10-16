@@ -1,6 +1,6 @@
 # Planejamento mestre de UX
 
-`status`: superfícies Início, Configurações, Workspace e motion integradas localmente na branch codex/ux-integration-172; 308 testes frontend, build, lint e 20 E2Es determinísticos passaram; revisões cumulativas Spec/Standards e aceite visual ainda pendentes
+`status`: superfícies Início, Configurações, Workspace e motion integradas localmente na branch codex/ux-integration-172; 315 testes frontend, 1.130 backend seriais (11 skipped), build, lint e 20 E2Es passaram; revisões cumulativas Spec/Standards e aceite visual ainda pendentes
 
 `atualizado_em`: 2026-10-16
 
@@ -41,7 +41,7 @@ O usuário autorizou execução completa e criou-se o goal de integração. A br
 reconciliada com `origin/main`/PR #176 (#174) no merge `a3dbbc4`, preservando a base
 local. As fatias de Configurações, navegação, Workspace, Maestro, detalhes de candidatos,
 Início e a notificação de falha de hidratação foram incorporadas em commits locais. A
-  suíte frontend completa passou 308/308; build passou e lint terminou com avisos preexistentes. Os E2Es
+suíte frontend completa passou 315/315; build passou e lint terminou com avisos preexistentes. Os E2Es
 Chromium exercitou os dois modos da Início contra as APIs #174 reais locais, SQLite
 descartável e agente/waker determinísticos, criando e abrindo Workspace sem provider ou
 PNCP real; browser smoke cobriu responsividade e efeitos isolados. Ainda não é validação
@@ -1086,8 +1086,17 @@ usuário antes de atualização normativa.
   Configurações, Início e Workspace foram integradas localmente na #172. O fluxo Home
   → revisão/iteração → confirmação → Workspace foi exercitado contra API real local,
   SQLite descartável e agente determinístico; perguntas/conteúdo de Benchmarking seguem
-  dependentes da #100. Restam smoke do Maestro com sessão real, cobertura de interações
-  ainda não percorridas e revisão/aceite visual do usuário.
+  dependentes da #100. O checkpoint local de 2026-10-16 inclui correções encontradas nas
+  revisões funcionais: reset de Home após abertura bem-sucedida, rascunho explícito para
+  edição de pergunta Benchmarking, descrição multiline, acessibilidade do WorkspaceRail,
+  provenance de descoberta, preservação de prioridade/admission, orçamento por posição
+  bruta e serialização das mutações da preparação. HEAD `2c9458d`; validação frontend
+  315/315, backend serial 1.130 passados/11 skipped, 20 E2Es Chromium, build, lint,
+  compileall e Alembic head passaram. A suíte backend sob xdist teve falhas intermitentes
+  de timeout/fechamento WebSocket sob contenção; os testes passaram isolados e a suíte
+  serial completa passou. Restam revisão cumulativa final Spec/Standards, smoke do Maestro
+  com sessão real, interações não percorridas e revisão/aceite visual do usuário; não houve
+  PostgreSQL, provider ou PNCP reais.
 - A #162 especifica a falha da hidratação da contratação-pai como permanência na visão
   Atas com motivo compreensível e retry. A #172 complementa a apresentação visual no
   app com um toast/tarja temporária descendente; o estado recuperável não desaparece

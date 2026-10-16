@@ -8,7 +8,7 @@ harness isolado. Seguir a sequência atual do [plano mestre](ux_master_plan.md) 
 do [parecer de prontidão](ux_integration_readiness_audit_2026-10-15.md). Distinguir
 implementação, teste de browser e aceite visual do usuário.
 
-`status`: superfícies Início, Configurações e Workspace integradas localmente; 308 testes frontend e 20 E2Es determinísticos passaram; aceite visual ainda não concedido, portanto nenhum item está concluído
+`status`: superfícies Início, Configurações e Workspace integradas localmente; 315 testes frontend, 20 E2Es determinísticos e 1.130 testes backend seriais passaram (11 skipped); aceite visual ainda não concedido, portanto nenhum item está concluído
 `atualizado_em`: 2026-10-16
 `tracker`: #172; IDs e escopo do [inventário de motion](ux_motion_inventory.md)
 `fonte_de_status`: checkpoints atuais do [plano mestre](ux_master_plan.md) e instrução atual do usuário
@@ -51,12 +51,19 @@ ser demonstrado ao usuário para aprovação antes de ser considerado concluído
   #174; não houve uso de Postgres, AGY real, PNCP real ou upload.
 - **Workspace:** shell compartilhada Preços/Benchmarking, seletores Editais/Atas,
   painéis, detalhes, favoritos, multisseleção e Maestro real estão integrados localmente.
-  A suíte frontend completa passou **308/308**. E2Es Chromium cobrem detalhe, menu Ações,
+  A suíte frontend completa passou **315/315**. E2Es Chromium cobrem detalhe, menu Ações,
   trilho, aviso global, troca de capacidade, Ata-pai, responsividade, teclado e multisseleção.
   Controles móveis da seleção foram medidos em viewports 390/320 px.
   Conteúdo de Benchmarking continua intencionalmente vazio onde depende da #100.
   Smoke abrangente no app/backend real, variações de largura e aceite visual continuam
   pendentes.
+- **Verificação cumulativa pré-revisão final (2026-10-16):** suíte backend serial completa
+  passou (**1.130 passed, 11 skipped**); 207 testes focados também passaram com 8 workers.
+  A suíte inteira em xdist teve falhas intermitentes em testes existentes de timeout do
+  Router e encerramento concorrente de WebSocket AGY sob contenção; ambos passaram quando
+  executados isoladamente e a suíte serial passou integralmente. `compileall`, diff-check,
+  build, lint (avisos preexistentes) e Alembic head passaram. Não houve PostgreSQL,
+  provider/PNCP reais ou smoke do Maestro com sessão real.
 - Spinners, hover/foco/seleção anteriores à #172 não contam como implementação nova.
   Tempos, easing/curvas, intensidade e saída continuam pendentes de aprovação visual;
   os 700 ms do demo de economicidade não são espera obrigatória de backend.
