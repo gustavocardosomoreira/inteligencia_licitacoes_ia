@@ -55,8 +55,8 @@ it('interprets with #174 and confirms actual nullable quantities before opening 
   useWorkspaceStore.setState({ loadWorkspace });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
-  expect(screen.getByRole('textbox', { name: 'Descrição do item 1' }).value).toBe('Notebook corporativo');
-  expect(screen.getByRole('textbox', { name: 'Quantidade do item 1' }).placeholder).toBe('Não informada');
+  expect(screen.getByText('Notebook corporativo')).toBeTruthy();
+  expect(screen.getByText('Não informada')).toBeTruthy();
   expect(requests.find(r => r.url.endsWith('/entry-preparations')).body).toEqual({ texto: 'Notebooks para a equipe', modo_operacao: 'pesquisa_precos' });
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
   await waitFor(() => expect(loadWorkspace).toHaveBeenCalledWith(81));
@@ -66,15 +66,78 @@ it('interprets with #174 and confirms actual nullable quantities before opening 
   expect(confirmation.headers['Idempotency-Key']).toBeTruthy();
 });
 
-it('uses a multiline expandable control for Price item descriptions without losing the current value', async () => {
+it('edits a Price item through an explicit local editor with save and cancel', async () => {
   preparationTransport();
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
+  expect(screen.getByText('Notebook corporativo')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
   const description = screen.getByRole('textbox', { name: 'Descrição do item 1' });
   expect(description.tagName).toBe('TEXTAREA');
   expect(description.value).toBe('Notebook corporativo');
   expect(description.rows).toBeGreaterThanOrEqual(2);
+
+  fireEvent.change(description, { target: { value: 'Rascunho descartado' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição do item 1' }));
+  expect(screen.getByText('Notebook corporativo')).toBeTruthy();
+  expect(screen.queryByText('Rascunho descartado')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), {
+    target: { value: 'Notebook corporativo salvo' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Salvar alterações do item 1' }));
+  expect(screen.getByText('Notebook corporativo salvo')).toBeTruthy();
+});
+
+it('does not submit an unsaved Price item edit during final confirmation', async () => {
+  const requests = preparationTransport();
+  const loadWorkspace = vi.fn(async id => useWorkspaceStore.setState({ currentWorkspace: { id } }));
+  useWorkspaceStore.setState({ loadWorkspace });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), {
+    target: { value: 'Rascunho que não deve ser confirmado' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
+
+  await waitFor(() => expect(loadWorkspace).toHaveBeenCalledWith(81));
+  expect(requests.some(request => request.url.endsWith('/proposal'))).toBe(false);
+  expect(requests.find(request => request.url.endsWith('/confirm')).body).toEqual({
+    expected_version: 2,
+    escopo_pesquisa: 'ampla',
+  });
+});
+
+it('does not submit an unsaved Price item edit when asking the preparation for an adjustment', async () => {
+  const revised = {
+    ...proposal,
+    itens: [{ ...proposal.itens[0], descricao: 'Notebook reinterpretado pelo agente' }],
+  };
+  const requests = preparationTransport({ turnResults: [
+    { proposal, version: 2 },
+    { proposal: revised, version: 3 },
+  ] });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), {
+    target: { value: 'Rascunho que não deve ir ao agente' },
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Pedir um ajuste à preparação (opcional)' }), {
+    target: { value: 'Ajuste apenas a especificação' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste' }));
+
+  await waitFor(() => expect(screen.getByText('Notebook reinterpretado pelo agente')).toBeTruthy());
+  expect(requests.some(request => request.url.endsWith('/proposal'))).toBe(false);
+  const turns = requests.filter(request => request.url.endsWith('/turns'));
+  expect(turns).toHaveLength(2);
+  expect(turns[1].body).toEqual({ expected_version: 2, mensagem: 'Ajuste apenas a especificação' });
 });
 
 it('keeps retry available after an open failure and resets Home only after the Workspace opens', async () => {
@@ -132,7 +195,7 @@ it('replaces the proposal only after a successful AGY iteration', async () => {
   await enter();
   fireEvent.change(screen.getByRole('textbox', { name: 'Pedir um ajuste à preparação (opcional)' }), { target: { value: 'Inclua a memória maior' } });
   fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste' }));
-  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Descrição do item 1' }).value).toBe('Notebook corporativo revisado'));
+  await waitFor(() => expect(screen.getByText('Notebook corporativo revisado')).toBeTruthy());
   const turns = requests.filter(request => request.url.endsWith('/turns'));
   expect(turns).toHaveLength(2);
   expect(turns[1].body).toEqual({ expected_version: 2, mensagem: 'Inclua a memória maior' });

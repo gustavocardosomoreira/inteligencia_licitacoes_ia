@@ -94,6 +94,7 @@ function SearchTerms({ terms, onChange, onAdd, onRemove, termsReviewed, onReview
 
 function PriceReview({ state, preparation, setObjectEditing }) {
   const [newItem, setNewItem] = useState(null);
+  const [editingItem, setEditingItem] = useState(null);
   const [pendingOfficialItem, setPendingOfficialItem] = useState(null);
   const [isOfficialDialogClosing, setIsOfficialDialogClosing] = useState(false);
   const officialTriggerRef = useRef(null);
@@ -103,6 +104,34 @@ function PriceReview({ state, preparation, setObjectEditing }) {
     next.itens[index] = { ...next.itens[index], ...patch };
     return next;
   });
+  const beginItemEdit = item => {
+    setEditingItem({
+      itemKey: item.item_key,
+      descricao: item.descricao || '',
+      unidade: item.unidade || '',
+      quantidade: item.quantidade == null ? '' : String(item.quantidade),
+    });
+  };
+  const saveItemEdit = () => {
+    if (!editingItem) return;
+    const itemIndex = items.findIndex(item => item.item_key === editingItem.itemKey);
+    if (itemIndex < 0) {
+      setEditingItem(null);
+      return;
+    }
+    const quantityText = editingItem.quantidade.trim();
+    const quantity = quantityText ? Number(quantityText.replace(',', '.')) : null;
+    if (quantity !== null && (!Number.isFinite(quantity) || quantity <= 0)) return;
+    updateItem(itemIndex, {
+      descricao: editingItem.descricao,
+      unidade: editingItem.unidade,
+      quantidade: quantity,
+    });
+    setEditingItem(null);
+  };
+  useEffect(() => {
+    setEditingItem(null);
+  }, [state.session?.version]);
   const addItem = event => {
     event.preventDefault();
     const description = newItem.descricao.trim();
@@ -188,19 +217,25 @@ function PriceReview({ state, preparation, setObjectEditing }) {
             {items.map((item, index) => {
               const excluded = !item.incluir_na_pesquisa;
               const official = item.base_oficial;
+              const isEditing = editingItem?.itemKey === item.item_key;
               return <tr key={item.item_key} className={excluded ? 'is-excluded' : ''}>
                 <td className="home-item-number">{String(item.numero).padStart(2, '0')}</td>
                 <td>
-                  <label className="home-visually-hidden" htmlFor={`home-item-description-${item.item_key}`}>Descrição do item {item.numero}</label>
-                  <textarea id={`home-item-description-${item.item_key}`} className="home-table-input home-item-description" rows={2} value={item.descricao} onChange={event => updateItem(index, { descricao: event.target.value })} />
+                  {isEditing ? <>
+                    <label className="home-visually-hidden" htmlFor={`home-item-description-${item.item_key}`}>Descrição do item {item.numero}</label>
+                    <textarea id={`home-item-description-${item.item_key}`} className="home-table-input home-item-description" rows={2} value={editingItem.descricao} onChange={event => setEditingItem({ ...editingItem, descricao: event.target.value })} />
+                  </> : <span>{item.descricao}</span>}
                   {item.especificacao && <small className="home-item-specification">{item.especificacao}</small>}
                   {official && <small className="home-official-code">{official.sistema} {official.codigo}</small>}
                 </td>
-                <td><label className="home-visually-hidden" htmlFor={`home-item-unit-${item.item_key}`}>Unidade do item {item.numero}</label><input id={`home-item-unit-${item.item_key}`} className="home-table-input" value={item.unidade || ''} onChange={event => updateItem(index, { unidade: event.target.value })} placeholder="Unidade" /></td>
-                <td><label className="home-visually-hidden" htmlFor={`home-item-quantity-${item.item_key}`}>Quantidade do item {item.numero}</label><input id={`home-item-quantity-${item.item_key}`} className="home-table-input home-quantity-input" inputMode="decimal" value={item.quantidade ?? ''} onChange={event => updateItem(index, { quantidade: event.target.value === '' ? null : Number(event.target.value.replace(',', '.')) })} placeholder="Não informada" /></td>
+                <td>{isEditing ? <><label className="home-visually-hidden" htmlFor={`home-item-unit-${item.item_key}`}>Unidade do item {item.numero}</label><input id={`home-item-unit-${item.item_key}`} className="home-table-input" value={editingItem.unidade} onChange={event => setEditingItem({ ...editingItem, unidade: event.target.value })} placeholder="Unidade" /></> : (item.unidade || '—')}</td>
+                <td>{isEditing ? <><label className="home-visually-hidden" htmlFor={`home-item-quantity-${item.item_key}`}>Quantidade do item {item.numero}</label><input id={`home-item-quantity-${item.item_key}`} className="home-table-input home-quantity-input" inputMode="decimal" value={editingItem.quantidade} onChange={event => setEditingItem({ ...editingItem, quantidade: event.target.value })} placeholder="Não informada" /></> : (item.quantidade ?? 'Não informada')}</td>
                 <td className="home-item-treatment">
-                  {excluded ? <div className="home-excluded-treatment"><span>Fora da pesquisa</span>{official && <button type="button" onClick={() => requestOfficialInclusion(item)}>Incluir na cesta</button>}</div>
-                    : <div className="home-included-treatment"><span>{item.confirmacao_excepcional ? 'Incluído excepcionalmente' : 'Pesquisar no PNCP'}</span><button type="button" className="home-icon-action" aria-label={`Remover item ${item.numero}`} onClick={() => preparation.updateDraft(next => { next.itens.splice(index, 1); return next; })}><Trash2 size={15} /></button></div>}
+                  {isEditing ? <div>
+                    <button type="button" className="home-text-action" aria-label={`Cancelar edição do item ${item.numero}`} onClick={() => setEditingItem(null)}>Cancelar</button>
+                    <button type="button" className="home-text-action" aria-label={`Salvar alterações do item ${item.numero}`} onClick={saveItemEdit}>Salvar item</button>
+                  </div> : excluded ? <div className="home-excluded-treatment"><span>Fora da pesquisa</span><button type="button" className="home-text-action" aria-label={`Editar item ${item.numero}`} onClick={() => beginItemEdit(item)}>Editar</button>{official && <button type="button" onClick={() => requestOfficialInclusion(item)}>Incluir na cesta</button>}</div>
+                    : <div className="home-included-treatment"><span>{item.confirmacao_excepcional ? 'Incluído excepcionalmente' : 'Pesquisar no PNCP'}</span><button type="button" className="home-text-action" aria-label={`Editar item ${item.numero}`} onClick={() => beginItemEdit(item)}>Editar</button><button type="button" className="home-icon-action" aria-label={`Remover item ${item.numero}`} onClick={() => preparation.updateDraft(next => { next.itens.splice(index, 1); return next; })}><Trash2 size={15} /></button></div>}
                 </td>
               </tr>;
             })}
