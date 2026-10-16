@@ -77,6 +77,32 @@ describe('Workspace chat layout preference', () => {
     }
   });
 
+  it('supports expected keyboard focus and arrow navigation in the Workspace actions menu', () => {
+    render(<WorkspacePage />);
+    const trigger = screen.getByRole('button', { name: 'Mais ações do Workspace' });
+    trigger.focus();
+    openWorkspaceActions();
+
+    const first = screen.getByRole('menuitem', { name: 'Mostrar filtros' });
+    const second = screen.getByRole('menuitem', { name: 'Atualizar fila' });
+    const last = screen.getByRole('menuitemradio', { name: 'Maestro lateral' });
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(second, { key: 'End' });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: 'Home' });
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.keyDown(first, { key: 'Escape' });
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it.each([
     ['drawer', 'Desafixar para Janela Central'],
     ['floating', 'Fixar no Painel Lateral (Drawer)'],

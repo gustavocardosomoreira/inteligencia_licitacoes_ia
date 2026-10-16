@@ -31,6 +31,11 @@ export function WorkspacePage() {
   const [isActionsClosing, setIsActionsClosing] = useState(false);
   const actionsRef = useRef(null);
   const actionsTriggerRef = useRef(null);
+  const getActionsMenuItems = useCallback(() => Array.from(
+    actionsRef.current?.querySelectorAll(
+      '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)',
+    ) || [],
+  ), []);
   const closeActionsMenu = useCallback(({ restoreFocus = false } = {}) => {
     if (!isActionsOpen || isActionsClosing) return;
     if (restoreFocus && actionsRef.current?.contains(document.activeElement)) {
@@ -120,6 +125,25 @@ export function WorkspacePage() {
     };
   }, [closeActionsMenu, isActionsOpen]);
 
+  useEffect(() => {
+    if (!isActionsOpen || isActionsClosing) return;
+    getActionsMenuItems()[0]?.focus({ preventScroll: true });
+  }, [getActionsMenuItems, isActionsClosing, isActionsOpen]);
+
+  const handleActionsMenuKeyDown = (event) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = getActionsMenuItems();
+    if (items.length === 0) return;
+    const currentIndex = Math.max(0, items.indexOf(document.activeElement));
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowDown') nextIndex = (currentIndex + 1) % items.length;
+    if (event.key === 'ArrowUp') nextIndex = (currentIndex - 1 + items.length) % items.length;
+    if (event.key === 'Home') nextIndex = 0;
+    if (event.key === 'End') nextIndex = items.length - 1;
+    event.preventDefault();
+    items[nextIndex]?.focus({ preventScroll: true });
+  };
+
   if (!currentWorkspace) {
     return (
       <div style={{ padding: '60px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
@@ -205,6 +229,7 @@ export function WorkspacePage() {
               aria-hidden={isActionsClosing ? 'true' : undefined}
               role="menu"
               aria-label="Ações do Workspace"
+              onKeyDown={handleActionsMenuKeyDown}
             >
               <button
                 type="button"
