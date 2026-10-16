@@ -322,6 +322,7 @@ export function WorkspacePage() {
         >
           {capability === 'benchmarking' ? (
             <div className="workspace-rail-stack">
+              {/* IMPLEMENTATION HANDOFF: pending Benchmarking questions/queries ledger and published answer surface. Reference: docs/architecture/benchmarking_question_mvp.md, Workspace page (left Questions rail + Research Artifact), and docs/roadmap/ux_master_plan.md Benchmarking workspace prototype page. Remove this comment when the Benchmarking backend question/query integration is connected. */}
               <p className="workspace-rail-empty">
                 Nenhuma pergunta de Benchmarking está disponível nesta versão.
               </p>
