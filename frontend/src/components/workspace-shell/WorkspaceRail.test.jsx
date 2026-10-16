@@ -43,6 +43,42 @@ describe('WorkspaceRail', () => {
     expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
   });
 
+  it('dismisses a focus peek with the close control without committing the rail open', () => {
+    vi.useFakeTimers();
+    render(<RailHarness />);
+    const spine = screen.getByRole('button', { name: 'Abrir painel Itens e consultas' });
+    fireEvent.focus(spine);
+    const panel = document.querySelector('.workspace-rail-panel');
+    const closeButton = within(panel).getByRole('button', { name: 'Fechar painel Itens e consultas' });
+
+    fireEvent.click(closeButton);
+
+    expect(document.activeElement).toBe(spine);
+    expect(spine.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('.workspace-rail-panel')?.dataset.phase).toBe('exiting');
+    act(() => vi.advanceTimersByTime(140));
+    expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
+  });
+
+  it('keeps focus peek content available while focus stays inside and dismisses it with Escape', () => {
+    vi.useFakeTimers();
+    render(<RailHarness />);
+    const spine = screen.getByRole('button', { name: 'Abrir painel Itens e consultas' });
+    fireEvent.focus(spine);
+    const action = screen.getByRole('button', { name: 'Ação do trilho' });
+    fireEvent.blur(spine, { relatedTarget: action });
+    fireEvent.focus(action);
+
+    expect(screen.getByText('Conteúdo real do trilho')).toBeDefined();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    expect(document.activeElement).toBe(spine);
+    expect(spine.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('.workspace-rail-panel')?.dataset.phase).toBe('exiting');
+    act(() => vi.advanceTimersByTime(140));
+    expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
+  });
+
   it('keeps a pinned rail open on outside click and closes it after unpinning', () => {
     render(<RailHarness />);
     fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Itens e consultas' }));

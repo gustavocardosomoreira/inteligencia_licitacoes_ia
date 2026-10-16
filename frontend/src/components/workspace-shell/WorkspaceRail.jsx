@@ -28,7 +28,7 @@ export function WorkspaceRail({
   }, []);
 
   const closeRail = useCallback(({ restoreFocus = false } = {}) => {
-    if (!open) return;
+    if (!open && !peeking) return;
     if (restoreFocus) spineRef.current?.focus({ preventScroll: true });
     setPeeking(false);
     clearExitTimeout();
@@ -41,8 +41,8 @@ export function WorkspaceRail({
         setIsExiting(false);
       }, 140);
     }
-    onOpenChange(false);
-  }, [clearExitTimeout, onOpenChange, open]);
+    if (open) onOpenChange(false);
+  }, [clearExitTimeout, onOpenChange, open, peeking]);
 
   const beginExit = () => {
     if (!expanded) return;
@@ -130,7 +130,7 @@ export function WorkspaceRail({
   useEffect(() => () => clearExitTimeout(), [clearExitTimeout]);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!expanded) return undefined;
     const handleKeyDown = event => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
@@ -138,7 +138,7 @@ export function WorkspaceRail({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [closeRail, open]);
+  }, [closeRail, expanded]);
 
   return (
     <>
