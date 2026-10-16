@@ -417,8 +417,16 @@ async def delete_entry_preparation(
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
 ):
     preparation = _get_preparation(preparation_id, preparation_token, store)
-    active_task = preparation.active_task
-    was_running = store.abandon(preparation)
+    with preparation.mutation_lock:
+        preparation = _get_preparation(preparation_id, preparation_token, store)
+        if preparation.state == "confirming":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "preparation_busy", "message": "Confirmação em execução.",
+                        "retryable": True},
+            )
+        active_task = preparation.active_task
+        was_running = store.abandon(preparation)
     if was_running and active_task is not None and active_task is not asyncio.current_task():
         active_task.cancel()
     elif was_running:
