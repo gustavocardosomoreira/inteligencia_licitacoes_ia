@@ -536,7 +536,14 @@
 }
 
 .home-table-input:hover { border-color: #d4e0eb; background: #fbfdff; }
-.home-item-description { font-weight: 600; }
+.home-item-description {
+  min-height: 42px;
+  max-height: 140px;
+  resize: vertical;
+  overflow-y: auto;
+  field-sizing: content;
+  font-weight: 600;
+}
 .home-quantity-input { text-align: left; }
 .home-item-specification,
 .home-official-code { display: block; color: #657789; font-size: 11px; line-height: 1.35; }
@@ -716,6 +723,7 @@
 .home-benchmark-question > h2 { color: #334b61; font-size: 14px; font-weight: 700; }
 .home-optional-intent,
 .home-benchmark-intent { display: grid; gap: 8px; }
+.home-intent-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .home-optional-intent > p,
 .home-question-help { color: var(--color-text-secondary); font-size: 13px; line-height: 1.45; }
 .home-add-question { width: 100%; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid #d5e0ea; border-radius: 4px; background: #fafcfe; color: var(--color-text); text-align: left; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }

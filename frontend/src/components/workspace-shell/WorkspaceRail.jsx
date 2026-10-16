@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Pin, PinOff, X } from 'lucide-react';
 
 export function WorkspaceRail({
@@ -13,16 +13,36 @@ export function WorkspaceRail({
   const [peeking, setPeeking] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const exitTimeoutRef = useRef(null);
+  const spineRef = useRef(null);
+  const swipeRef = useRef(null);
+  const suppressClickRef = useRef(false);
   const expanded = open || peeking;
   const visuallyExpanded = expanded || isExiting;
   const isLeft = side === 'left';
 
-  const clearExitTimeout = () => {
+  const clearExitTimeout = useCallback(() => {
     if (exitTimeoutRef.current !== null) {
       window.clearTimeout(exitTimeoutRef.current);
       exitTimeoutRef.current = null;
     }
-  };
+  }, []);
+
+  const closeRail = useCallback(({ restoreFocus = false } = {}) => {
+    if (!open) return;
+    if (restoreFocus) spineRef.current?.focus({ preventScroll: true });
+    setPeeking(false);
+    clearExitTimeout();
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setIsExiting(false);
+    } else {
+      setIsExiting(true);
+      exitTimeoutRef.current = window.setTimeout(() => {
+        exitTimeoutRef.current = null;
+        setIsExiting(false);
+      }, 140);
+    }
+    onOpenChange(false);
+  }, [clearExitTimeout, onOpenChange, open]);
 
   const beginExit = () => {
     if (!expanded) return;
@@ -67,7 +87,58 @@ export function WorkspaceRail({
     onPinnedChange(nextPinned);
   };
 
-  useEffect(() => () => clearExitTimeout(), []);
+  const handlePointerDown = event => {
+    suppressClickRef.current = false;
+    if (!open || !['touch', 'pen'].includes(event.pointerType)) return;
+    if (event.target?.closest?.('button, a, input, textarea, select, summary, [role="button"], [role="link"], [contenteditable="true"]')) return;
+    swipeRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+    };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+
+  const clearPointerGesture = event => {
+    if (!swipeRef.current || swipeRef.current.pointerId !== event.pointerId) return null;
+    const gesture = swipeRef.current;
+    swipeRef.current = null;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    return gesture;
+  };
+
+  const handlePointerUp = event => {
+    const gesture = clearPointerGesture(event);
+    if (!gesture) return;
+    const deltaX = event.clientX - gesture.startX;
+    const deltaY = event.clientY - gesture.startY;
+    const outwardDistance = isLeft ? -deltaX : deltaX;
+    if (outwardDistance < 56 || Math.abs(deltaX) <= Math.abs(deltaY) * 1.25) return;
+    suppressClickRef.current = true;
+    event.preventDefault();
+    event.stopPropagation();
+    closeRail();
+  };
+
+  const handleClickCapture = event => {
+    if (!suppressClickRef.current) return;
+    suppressClickRef.current = false;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  useEffect(() => () => clearExitTimeout(), [clearExitTimeout]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const handleKeyDown = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      closeRail({ restoreFocus: true });
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [closeRail, open]);
 
   return (
     <>
@@ -91,8 +162,13 @@ export function WorkspaceRail({
         }}
         onFocus={() => !open && beginPeek()}
         onBlur={closePeek}
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={clearPointerGesture}
+        onClickCapture={handleClickCapture}
       >
         <button
+          ref={spineRef}
           type="button"
           className="workspace-rail-spine"
           aria-label={`${open ? 'Fechar' : 'Abrir'} painel ${title}`}
@@ -106,6 +182,7 @@ export function WorkspaceRail({
         {visuallyExpanded && (
           <div className={`workspace-rail-panel${isExiting ? ' is-closing' : ''}`} data-phase={isExiting ? 'exiting' : 'open'}>
             <div className="workspace-rail-header">
+              <span className="workspace-rail-swipe-handle" aria-hidden="true" />
               <strong>{title}</strong>
               <div className="workspace-rail-header-actions">
                 <button
@@ -121,7 +198,7 @@ export function WorkspaceRail({
                   type="button"
                   className="workspace-icon-button"
                   aria-label={`Fechar painel ${title}`}
-                  onClick={() => setRailOpen(false)}
+                  onClick={() => closeRail({ restoreFocus: true })}
                 >
                   <X size={14} aria-hidden="true" />
                 </button>

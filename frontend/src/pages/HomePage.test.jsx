@@ -66,6 +66,49 @@ it('interprets with #174 and confirms actual nullable quantities before opening 
   expect(confirmation.headers['Idempotency-Key']).toBeTruthy();
 });
 
+it('uses a multiline expandable control for Price item descriptions without losing the current value', async () => {
+  preparationTransport();
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+
+  const description = screen.getByRole('textbox', { name: 'Descrição do item 1' });
+  expect(description.tagName).toBe('TEXTAREA');
+  expect(description.value).toBe('Notebook corporativo');
+  expect(description.rows).toBeGreaterThanOrEqual(2);
+});
+
+it('keeps retry available after an open failure and resets Home only after the Workspace opens', async () => {
+  preparationTransport();
+  const recentWorkspace = {
+    id: 81,
+    display_title: 'Workspace recente preservado',
+    total_candidates: 4,
+    modo_operacao: 'pesquisa_precos',
+    created_at: '2026-10-16T12:00:00-03:00',
+  };
+  const loadWorkspace = vi.fn()
+    .mockRejectedValueOnce(new Error('Falha ao abrir Workspace'))
+    .mockImplementationOnce(async id => {
+      useWorkspaceStore.setState({ currentWorkspace: { id } });
+    });
+  useWorkspaceStore.setState({
+    loadWorkspace,
+    workspacesHistory: [recentWorkspace],
+    fetchWorkspacesHistory: vi.fn(),
+  });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
+  expect(await screen.findByText('Falha ao abrir Workspace')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Workspace criado' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Abrir Workspace' }));
+
+  await waitFor(() => expect(loadWorkspace).toHaveBeenCalledTimes(2));
+  expect(await screen.findByRole('heading', { name: 'Comece uma nova pesquisa' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Abrir Workspace: Workspace recente preservado' })).toBeTruthy();
+});
+
 it('requires text and an explicit task, with an honest text-only first-use state', async () => {
   render(<HomePage preparation={createHomePreparation()} />);
   expect(screen.getByRole('heading', { name: 'Comece uma nova pesquisa' })).toBeTruthy();
@@ -126,6 +169,56 @@ it('allows Benchmarking confirmation with an optional question left empty', asyn
   expect(requests.find(request => request.url.endsWith('/confirm')).body).toEqual({ expected_version: 2, escopo_pesquisa: 'ampla' });
 });
 
+it('keeps a new Benchmarking question local until save and discards it on cancel', async () => {
+  const benchmark = { ...proposal, modo_operacao: 'benchmarking', itens: [], intencao_inicial: null, objeto: 'Serviços continuados de limpeza predial' };
+  const requests = preparationTransport({ prepared: benchmark });
+  const loadWorkspace = vi.fn(async id => useWorkspaceStore.setState({ currentWorkspace: { id } }));
+  useWorkspaceStore.setState({ loadWorkspace });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter('Benchmarking');
+
+  fireEvent.click(screen.getByRole('button', { name: /Adicionar pergunta ou objetivo/ }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'O que você quer descobrir?' }), {
+    target: { value: 'Como os órgãos definem a disponibilidade da frota?' },
+  });
+  expect(screen.getByRole('button', { name: 'Salvar pergunta ou objetivo' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+
+  expect(screen.getByText(/Nenhuma pergunta específica foi identificada/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar e abrir Workspace' }));
+  await waitFor(() => expect(loadWorkspace).toHaveBeenCalledWith(81));
+  expect(requests.some(request => request.url.endsWith('/proposal'))).toBe(false);
+});
+
+it('saves, cancels, and removes an existing Benchmarking question explicitly', async () => {
+  const benchmark = {
+    ...proposal,
+    modo_operacao: 'benchmarking',
+    itens: [],
+    intencao_inicial: 'Pergunta original',
+    objeto: 'Serviços continuados de limpeza predial',
+  };
+  preparationTransport({ prepared: benchmark });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter('Benchmarking');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Editar pergunta ou objetivo' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Pergunta ou objetivo' }), { target: { value: 'Rascunho descartado' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+  expect(screen.getByText('Pergunta original')).toBeTruthy();
+  expect(screen.queryByText('Rascunho descartado')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Editar pergunta ou objetivo' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Pergunta ou objetivo' }), { target: { value: 'Pergunta salva' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Salvar pergunta ou objetivo' }));
+  expect(screen.getByText('Pergunta salva')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Editar pergunta ou objetivo' }));
+  expect(screen.getByRole('button', { name: 'Remover pergunta ou objetivo' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Remover pergunta ou objetivo' }));
+  expect(screen.getByText(/Nenhuma pergunta específica foi identificada/)).toBeTruthy();
+});
+
 it('omits transport version from a manually edited Benchmarking proposal before confirmation', async () => {
   const benchmark = { ...proposal, modo_operacao: 'benchmarking', itens: [], intencao_inicial: null, objeto: 'Serviços continuados de limpeza predial' };
   const requests = preparationTransport({ prepared: benchmark });
@@ -136,6 +229,7 @@ it('omits transport version from a manually edited Benchmarking proposal before 
 
   fireEvent.click(screen.getByRole('button', { name: /Adicionar pergunta ou objetivo/ }));
   fireEvent.change(screen.getByRole('textbox', { name: 'O que você quer descobrir?' }), { target: { value: 'Como os órgãos definem a disponibilidade da frota?' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Salvar pergunta ou objetivo' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar e abrir Workspace' }));
 
   await waitFor(() => expect(loadWorkspace).toHaveBeenCalledWith(81));

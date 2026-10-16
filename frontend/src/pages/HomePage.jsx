@@ -192,7 +192,7 @@ function PriceReview({ state, preparation, setObjectEditing }) {
                 <td className="home-item-number">{String(item.numero).padStart(2, '0')}</td>
                 <td>
                   <label className="home-visually-hidden" htmlFor={`home-item-description-${item.item_key}`}>Descrição do item {item.numero}</label>
-                  <input id={`home-item-description-${item.item_key}`} className="home-table-input home-item-description" value={item.descricao} onChange={event => updateItem(index, { descricao: event.target.value })} />
+                  <textarea id={`home-item-description-${item.item_key}`} className="home-table-input home-item-description" rows={2} value={item.descricao} onChange={event => updateItem(index, { descricao: event.target.value })} />
                   {item.especificacao && <small className="home-item-specification">{item.especificacao}</small>}
                   {official && <small className="home-official-code">{official.sistema} {official.codigo}</small>}
                 </td>
@@ -290,7 +290,31 @@ function PriceReview({ state, preparation, setObjectEditing }) {
 function BenchmarkReview({ state, preparation, setObjectEditing }) {
   const draft = state.draft;
   const [focusEditor, setFocusEditor] = useState(false);
+  const [intentDraft, setIntentDraft] = useState('');
   const intent = draft.intencao_inicial || '';
+  const beginIntentEdit = () => {
+    setIntentDraft(intent);
+    setFocusEditor(true);
+  };
+  const cancelIntentEdit = () => {
+    setIntentDraft(intent);
+    setFocusEditor(false);
+  };
+  const saveIntentEdit = () => {
+    preparation.updateDraft(next => {
+      next.intencao_inicial = intentDraft || null;
+      return next;
+    });
+    setFocusEditor(false);
+  };
+  const removeIntent = () => {
+    preparation.updateDraft(next => {
+      next.intencao_inicial = null;
+      return next;
+    });
+    setIntentDraft('');
+    setFocusEditor(false);
+  };
   return <>
     <ReviewIntro
       object={draft.objeto}
@@ -300,23 +324,23 @@ function BenchmarkReview({ state, preparation, setObjectEditing }) {
     />
     <section className="home-benchmark-question" aria-labelledby="home-benchmark-question-title">
       <h2 id="home-benchmark-question-title">O que você quer descobrir?</h2>
-      {intent ? <div className="home-benchmark-intent">
-        {focusEditor ? <>
-          <label className="home-visually-hidden" htmlFor="home-intent-input">Pergunta ou objetivo</label>
-          <textarea id="home-intent-input" autoFocus rows={3} value={intent} onChange={event => preparation.updateDraft(next => { next.intencao_inicial = event.target.value || null; return next; })} />
-          <button type="button" className="home-text-action" onClick={() => { preparation.updateDraft(next => { next.intencao_inicial = null; return next; }); setFocusEditor(false); }}>Remover pergunta ou objetivo</button>
-        </> : <>
+      {focusEditor ? <div className={intent ? 'home-benchmark-intent' : 'home-optional-intent'}>
+        <label className="home-visually-hidden" htmlFor="home-intent-input">{intent ? 'Pergunta ou objetivo' : 'O que você quer descobrir?'}</label>
+        <textarea id="home-intent-input" autoFocus rows={3} placeholder="O que você quer descobrir? (opcional)" value={intentDraft} onChange={event => setIntentDraft(event.target.value)} />
+        <div className="home-intent-editor-actions">
+          <button type="button" className="home-text-action" onClick={saveIntentEdit}>Salvar pergunta ou objetivo</button>
+          <button type="button" className="home-text-action" onClick={cancelIntentEdit}>Cancelar</button>
+          {intent && <button type="button" className="home-text-action" onClick={removeIntent}>Remover pergunta ou objetivo</button>}
+        </div>
+      </div> : intent ? <div className="home-benchmark-intent">
+        <>
           <p>{intent}</p>
-          <button type="button" className="home-text-action" onClick={() => setFocusEditor(true)}>Editar pergunta ou objetivo</button>
-          <button type="button" className="home-text-action" onClick={() => preparation.updateDraft(next => { next.intencao_inicial = null; return next; })}>Remover</button>
-        </>}
+          <button type="button" className="home-text-action" onClick={beginIntentEdit}>Editar pergunta ou objetivo</button>
+          <button type="button" className="home-text-action" onClick={removeIntent}>Remover</button>
+        </>
       </div> : <div className="home-optional-intent">
         <p>Nenhuma pergunta específica foi identificada. Você pode começar com uma visão geral do objeto e conversar com o Maestro depois.</p>
-        {focusEditor ? <>
-          <label className="home-visually-hidden" htmlFor="home-intent-input">O que você quer descobrir?</label>
-          <textarea id="home-intent-input" autoFocus rows={3} placeholder="O que você quer descobrir? (opcional)" value={intent} onChange={event => preparation.updateDraft(next => { next.intencao_inicial = event.target.value || null; return next; })} />
-          <button type="button" className="home-text-action" onClick={() => setFocusEditor(false)}>Cancelar</button>
-        </> : <button type="button" className="home-add-question" aria-expanded="false" onClick={() => setFocusEditor(true)}><span className="home-add-question-icon"><Plus size={18} /></span><span><strong>Adicionar pergunta ou objetivo (opcional)</strong><small>Se já souber o que quer investigar, escreva aqui. Você também pode começar apenas pelo objeto e conversar com o Maestro depois.</small></span></button>}
+        <button type="button" className="home-add-question" aria-expanded="false" onClick={beginIntentEdit}><span className="home-add-question-icon"><Plus size={18} /></span><span><strong>Adicionar pergunta ou objetivo (opcional)</strong><small>Se já souber o que quer investigar, escreva aqui. Você também pode começar apenas pelo objeto e conversar com o Maestro depois.</small></span></button>
       </div>}
       <p className="home-question-help">A pergunta orientará a busca no PNCP e a comparação posterior.</p>
     </section>
@@ -365,6 +389,7 @@ export function HomePage({ preparation = homePreparation }) {
       if (String(loaded?.id) !== String(id)) {
         throw new Error('O Workspace foi criado, mas não foi possível abri-lo agora. Você pode tentar novamente.');
       }
+      preparation.reset();
     } catch (error) {
       preparation.setError(error.message);
     } finally {
