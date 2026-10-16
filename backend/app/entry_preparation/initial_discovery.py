@@ -419,10 +419,12 @@ class InitialDiscoveryWaker:
         self._service_factory = service_factory
         self._lock = threading.Lock()
         self._active: set[str] = set()
+        self._pending: set[str] = set()
 
     def wake(self, workspace_id: str) -> bool:
         with self._lock:
             if workspace_id in self._active:
+                self._pending.add(workspace_id)
                 return False
             self._active.add(workspace_id)
         try:
@@ -437,18 +439,31 @@ class InitialDiscoveryWaker:
         except Exception:
             with self._lock:
                 self._active.discard(workspace_id)
+                self._pending.discard(workspace_id)
             raise
 
     def _drain(self, workspace_id: str) -> None:
-        db = self._session_factory()
-        try:
-            self._service_factory().drain_workspace(db, workspace_id)
-        except Exception:
-            logger.exception("Initial discovery worker crashed for workspace %s", workspace_id)
-        finally:
-            db.close()
+        while True:
+            db = None
+            try:
+                db = self._session_factory()
+                self._service_factory().drain_workspace(db, workspace_id)
+            except Exception:
+                logger.exception("Initial discovery worker crashed for workspace %s", workspace_id)
+            finally:
+                if db is not None:
+                    try:
+                        db.close()
+                    except Exception:
+                        logger.exception("Initial discovery session cleanup failed")
+            # Consume a wake or release ownership atomically. A retry arriving
+            # during drain/close must get a fresh session and claim attempt.
             with self._lock:
+                if workspace_id in self._pending:
+                    self._pending.remove(workspace_id)
+                    continue
                 self._active.discard(workspace_id)
+                return
 
     def wake_pending(self) -> int:
         db = self._session_factory()

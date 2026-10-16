@@ -15,6 +15,7 @@ from app.db.workspace_models import (
 )
 from app.entry_preparation.initial_discovery import (
     InitialDiscoveryService,
+    InitialDiscoveryWaker,
     ProcurementInitialDiscoveryGateway,
     notify_existing_hydration,
 )
@@ -23,6 +24,39 @@ from app.procurement import ProcurementAcquisition, ResourceKind
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
 from app.workspace_core.service import WorkspaceCoreService
+
+
+def test_retry_wake_during_worker_teardown_drains_without_another_external_wake():
+    closing, release, retried = threading.Event(), threading.Event(), threading.Event()
+    drains = []
+    sessions = []
+
+    class Session:
+        def __init__(self):
+            self.first = not sessions
+            sessions.append(self)
+
+        def close(self):
+            if self.first:
+                closing.set()
+                assert release.wait(5)
+
+    class Service:
+        def drain_workspace(self, db, workspace_id):
+            drains.append(workspace_id)
+            if len(drains) == 2:
+                retried.set()
+
+    waker = InitialDiscoveryWaker(session_factory=Session, service_factory=Service)
+    try:
+        assert waker.wake("retry-workspace")
+        assert closing.wait(5)
+        assert not waker.wake("retry-workspace")
+        release.set()
+        assert retried.wait(5), "Retry wake was lost while the previous worker closed"
+        assert drains == ["retry-workspace", "retry-workspace"]
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize("source", ["editais", "atas"])
