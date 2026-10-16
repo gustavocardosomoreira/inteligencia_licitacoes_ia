@@ -187,6 +187,21 @@ def _normalized_review_text(value: object) -> str:
 
 
 @contextmanager
+def _async_mutation(preparation):
+    """Try on the event-loop thread; never wait there for upload extraction."""
+    if not preparation.mutation_lock.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "preparation_busy", "message": "Preparação em edição.",
+                    "retryable": True},
+        )
+    try:
+        yield
+    finally:
+        preparation.mutation_lock.release()
+
+
+@contextmanager
 def _editable_preparation(preparation_id, token, store, *, expected_version=None):
     preparation = _get_preparation(preparation_id, token, store)
     with preparation.mutation_lock:
@@ -417,7 +432,7 @@ async def delete_entry_preparation(
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
 ):
     preparation = _get_preparation(preparation_id, preparation_token, store)
-    with preparation.mutation_lock:
+    with _async_mutation(preparation):
         preparation = _get_preparation(preparation_id, preparation_token, store)
         if preparation.state == "confirming":
             raise HTTPException(
@@ -450,7 +465,7 @@ async def run_entry_preparation_turn(
     agent: EntryPreparationAgent = Depends(get_entry_preparation_agent),
 ):
     preparation = _get_preparation(preparation_id, preparation_token, store)
-    with preparation.mutation_lock:
+    with _async_mutation(preparation):
         preparation = _get_preparation(preparation_id, preparation_token, store)
         if request.expected_version != preparation.version:
             raise HTTPException(

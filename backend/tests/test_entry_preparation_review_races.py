@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from fastapi import HTTPException
 
 from app.api.entry_preparation_endpoints import (
     EntryPreparationTurnRequest,
@@ -75,6 +76,42 @@ def test_abandon_and_confirmation_have_one_winner(tmp_path, winner):
                            get_initial_discovery_waker):
             app.dependency_overrides.pop(dependency, None)
         store.close()
+
+
     assert not worker.is_alive()
     assert responses[0].status_code == (201 if winner == "confirmation" else 410)
     assert calls == (["confirm"] if winner == "confirmation" else [])
+
+
+@pytest.mark.asyncio
+async def test_turn_lock_contention_returns_busy_without_blocking_event_loop(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "preparations")
+    preparation, token = store.create(mode="pesquisa_precos", text="Água mineral")
+    held, release, heartbeat = Event(), Event(), Event()
+
+    def extracting_upload():
+        with preparation.mutation_lock:
+            held.set()
+            # Release even on the broken implementation so the test cannot hang.
+            heartbeat.wait(2)
+            release.wait(2)
+
+    worker = Thread(target=extracting_upload)
+    worker.start()
+    assert held.wait(5)
+    asyncio.get_running_loop().call_soon(heartbeat.set)
+    try:
+        with pytest.raises(HTTPException) as conflict:
+            await run_entry_preparation_turn(
+                preparation.preparation_id, EntryPreparationTurnRequest(expected_version=1),
+                preparation_token=token, store=store, agent=_PublishingAgent(_price_proposal()))
+        assert conflict.value.status_code == 409
+        assert conflict.value.detail["code"] == "preparation_busy"
+        await asyncio.sleep(0)
+        assert heartbeat.is_set()
+        assert not release.is_set()
+        assert preparation.state == "ready"
+    finally:
+        release.set()
+        worker.join(5)
+        store.close()
