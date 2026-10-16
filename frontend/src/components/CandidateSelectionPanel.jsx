@@ -3,9 +3,31 @@ import { X } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import './CandidateSelection.css';
 
+function focusCandidateSelectionControl(candidateId) {
+  if (candidateId === null || candidateId === undefined) return;
+  const candidateKey = String(candidateId);
+  const container = Array.from(document.querySelectorAll('[data-candidate-id]'))
+    .find((element) => (
+      element.getAttribute('data-candidate-id') === candidateKey
+      && element.querySelector('.candidate-selection-button')
+    ));
+  container?.querySelector('.candidate-selection-button')?.focus({ preventScroll: true });
+}
+
 export function CandidateSelectionPanel({ workspaceId, entries }) {
   const removeCandidateSelection = useWorkspaceStore((state) => state.removeCandidateSelection);
   const clearCandidateSelection = useWorkspaceStore((state) => state.clearCandidateSelection);
+
+  const removeEntry = (entry) => {
+    const focusEntry = entries.find((candidate) => candidate.candidateId !== entry.candidateId);
+    focusCandidateSelectionControl(focusEntry?.candidateId);
+    removeCandidateSelection(workspaceId, entry.candidateId);
+  };
+
+  const clearEntries = () => {
+    focusCandidateSelectionControl(entries[0]?.candidateId);
+    clearCandidateSelection(workspaceId);
+  };
 
   if (!workspaceId || entries.length < 2) return null;
 
@@ -24,7 +46,7 @@ export function CandidateSelectionPanel({ workspaceId, entries }) {
           type="button"
           className="workspace-selection-clear"
           aria-label="Limpar seleção"
-          onClick={() => clearCandidateSelection(workspaceId)}
+          onClick={clearEntries}
         >
           Limpar
         </button>
@@ -41,7 +63,7 @@ export function CandidateSelectionPanel({ workspaceId, entries }) {
             <button
               type="button"
               aria-label={`Remover ${entry.title} da seleção`}
-              onClick={() => removeCandidateSelection(workspaceId, entry.candidateId)}
+              onClick={() => removeEntry(entry)}
             >
               <X size={13} aria-hidden="true" />
             </button>
@@ -49,6 +71,7 @@ export function CandidateSelectionPanel({ workspaceId, entries }) {
         ))}
       </ul>
 
+      {/* IMPLEMENTATION HANDOFF: pending bulk-selection actions (send selected candidates to Maestro and download selected documents). Reference: docs/roadmap/ux_master_plan.md, Workspace prototype page benchmark-workspace-final-prototype.html / "multisseleção e ações coletivas". Remove this comment when the backend-supported bulk actions are integrated. */}
       <div className="workspace-selection-actions" aria-describedby="workspace-selection-unavailable">
         <button type="button" disabled>Usar seleção no Maestro</button>
         <button type="button" disabled>Baixar documentos selecionados</button>

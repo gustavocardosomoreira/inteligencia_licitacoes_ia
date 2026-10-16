@@ -308,10 +308,15 @@ describe('candidate multi-selection interactions', () => {
     expect(screen.getByRole('button', { name: 'Baixar documentos selecionados' }).disabled).toBe(true);
     expect(screen.getByText(/não é enviada ao Maestro automaticamente/i)).toBeDefined();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remover Pregão 7/2026 da seleção' }));
+    const removeFromPanel = screen.getByRole('button', { name: 'Remover Pregão 7/2026 da seleção' });
+    removeFromPanel.focus();
+    fireEvent.click(removeFromPanel);
 
     expect(screen.queryByRole('region', { name: 'Candidatos selecionados' })).toBeNull();
     expect(screen.getByText('1 selecionada')).toBeDefined();
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Remover contratação Pregão 9/2026 da seleção' }),
+    );
     expect(useWorkspaceStore.getState().candidateSelectionByWorkspace['workspace-selection']).toEqual([
       { candidateId: '9', title: 'Pregão 9/2026' },
     ]);
@@ -343,10 +348,15 @@ describe('candidate multi-selection interactions', () => {
     });
     render(<CandidateQueue />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Limpar seleção' }));
+    const clearSelection = screen.getByRole('button', { name: 'Limpar seleção' });
+    clearSelection.focus();
+    fireEvent.click(clearSelection);
 
     expect(screen.queryByRole('region', { name: 'Candidatos selecionados' })).toBeNull();
     expect(screen.queryByText(/selecionadas?$/)).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Selecionar contratação Pregão 7/2026' }),
+    );
     expect(useWorkspaceStore.getState().candidateSelectionByWorkspace['workspace-selection']).toEqual([]);
   });
 });
