@@ -21,6 +21,35 @@ function RailHarness({ onAction = () => {} } = {}) {
   );
 }
 
+function TwoRailHarness() {
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
+  return (
+    <>
+      <WorkspaceRail
+        side="left"
+        title="Itens"
+        open={leftOpen}
+        pinned={false}
+        onOpenChange={setLeftOpen}
+        onPinnedChange={() => {}}
+      >
+        <button type="button">Ação esquerda</button>
+      </WorkspaceRail>
+      <WorkspaceRail
+        side="right"
+        title="Maestro"
+        open={rightOpen}
+        pinned={false}
+        onOpenChange={setRightOpen}
+        onPinnedChange={() => {}}
+      >
+        <button type="button">Ação direita</button>
+      </WorkspaceRail>
+    </>
+  );
+}
+
 describe('WorkspaceRail', () => {
   afterEach(() => {
     cleanup();
@@ -34,13 +63,28 @@ describe('WorkspaceRail', () => {
 
     fireEvent.focus(spine);
     expect(screen.getByText('Conteúdo real do trilho')).toBeDefined();
-    expect(spine.getAttribute('aria-expanded')).toBe('false');
+    expect(spine.getAttribute('aria-expanded')).toBe('true');
 
     fireEvent.blur(spine, { relatedTarget: document.body });
     const panel = document.querySelector('.workspace-rail-panel');
     expect(panel?.dataset.phase).toBe('exiting');
     act(() => vi.advanceTimersByTime(140));
     expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
+  });
+
+  it('scopes Escape to the rail that contains focus when both rails are open', () => {
+    vi.useFakeTimers();
+    render(<TwoRailHarness />);
+    const leftSpine = document.querySelector('.workspace-rail-left .workspace-rail-spine');
+    const rightSpine = document.querySelector('.workspace-rail-right .workspace-rail-spine');
+    const rightAction = screen.getByRole('button', { name: 'Ação direita' });
+    rightAction.focus();
+
+    fireEvent.keyDown(rightAction, { key: 'Escape' });
+
+    expect(leftSpine.getAttribute('aria-expanded')).toBe('true');
+    expect(rightSpine.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(rightSpine);
   });
 
   it('dismisses a focus peek with the close control without committing the rail open', () => {
@@ -67,7 +111,7 @@ describe('WorkspaceRail', () => {
     fireEvent.focus(spine);
     const action = screen.getByRole('button', { name: 'Ação do trilho' });
     fireEvent.blur(spine, { relatedTarget: action });
-    fireEvent.focus(action);
+    action.focus();
 
     expect(screen.getByText('Conteúdo real do trilho')).toBeDefined();
     fireEvent.keyDown(window, { key: 'Escape' });

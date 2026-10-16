@@ -13,6 +13,7 @@ export function WorkspaceRail({
   const [peeking, setPeeking] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const exitTimeoutRef = useRef(null);
+  const railRef = useRef(null);
   const spineRef = useRef(null);
   const swipeRef = useRef(null);
   const suppressClickRef = useRef(false);
@@ -133,6 +134,10 @@ export function WorkspaceRail({
     if (!expanded) return undefined;
     const handleKeyDown = event => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const focusedTarget = event.target instanceof Node && event.target !== window
+        ? event.target
+        : document.activeElement;
+      if (!railRef.current?.contains(focusedTarget)) return;
       event.preventDefault();
       closeRail({ restoreFocus: true });
     };
@@ -153,6 +158,7 @@ export function WorkspaceRail({
         />
       )}
       <aside
+        ref={railRef}
         className={`workspace-rail workspace-rail-${side} ${visuallyExpanded ? 'is-expanded' : 'is-collapsed'} ${pinned ? 'is-pinned' : ''}`}
         data-side={side}
         onMouseEnter={() => !open && beginPeek()}
@@ -172,7 +178,7 @@ export function WorkspaceRail({
           type="button"
           className="workspace-rail-spine"
           aria-label={`${open ? 'Fechar' : 'Abrir'} painel ${title}`}
-          aria-expanded={open}
+          aria-expanded={expanded}
           onClick={() => setRailOpen(!open)}
         >
           {isLeft ? <ChevronRight size={15} aria-hidden="true" /> : <ChevronLeft size={15} aria-hidden="true" />}
