@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Search, SlidersHorizontal } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CandidateCard } from './CandidateCard';
@@ -19,7 +19,12 @@ function eventCandidateId(detail) {
   return value === null || value === undefined ? '' : String(value);
 }
 
-export function CandidateQueue({ toolbarActions, filtersOpen = false, onToggleFilters } = {}) {
+export function CandidateQueue({
+  toolbarActions,
+  filtersOpen = false,
+  onToggleFilters,
+  onVisibleCandidateIdsChange,
+} = {}) {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const candidates = useWorkspaceStore((state) => state.candidates);
   const browserView = useWorkspaceStore((state) => state.browserView);
@@ -64,11 +69,13 @@ export function CandidateQueue({ toolbarActions, filtersOpen = false, onToggleFi
     ? []
     : (candidateSelectionByWorkspace?.[String(workspaceId)] || []);
 
-  const editalRows = recentlyAddedOnly
-    ? candidates.filter((candidate) => (
-      recentlyAddedCandidateIds.some((id) => String(id) === String(candidate.id))
-    ))
-    : candidates;
+  const editalRows = useMemo(() => (
+    recentlyAddedOnly
+      ? candidates.filter((candidate) => (
+        recentlyAddedCandidateIds.some((id) => String(id) === String(candidate.id))
+      ))
+      : candidates
+  ), [candidates, recentlyAddedCandidateIds, recentlyAddedOnly]);
   const rows = browserView === 'atas' ? (browserRows || []) : editalRows;
   const totalForView = browserView === 'atas'
     ? Number(browserTotals?.atas || 0)
@@ -81,6 +88,16 @@ export function CandidateQueue({ toolbarActions, filtersOpen = false, onToggleFi
   const detailIndex = browserView === 'editais'
     ? rows.findIndex((candidate) => String(candidate.id) === String(selectedCandidateDetail?.candidate?.id))
     : -1;
+
+  useEffect(() => {
+    if (browserView !== 'editais' || !onVisibleCandidateIdsChange) return;
+    const visibleIds = editalRows.map((candidate) => String(candidate.id));
+    onVisibleCandidateIdsChange(visibleIds);
+  }, [
+    browserView,
+    editalRows,
+    onVisibleCandidateIdsChange,
+  ]);
 
   useEffect(() => {
     setTextSearch(browserQuery || '');

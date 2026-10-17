@@ -792,6 +792,7 @@ class WorkspaceBrowserCases(_ScopedCases):
                         if metadata_valor_homologado is not None
                         else candidate.valor_homologado
                     ),
+                    "sigiloso": bool(metadata.get("sigiloso") or candidate.sigiloso),
                     "data_atualizacao": self._text(
                         self._first(metadata, "dataAtualizacao", "data_atualizacao")
                     )

@@ -7,6 +7,7 @@ import { CandidateQueue } from '../components/CandidateQueue';
 import { ReportModal } from '../components/ReportModal';
 import { Archive, FileText, MoreHorizontal, RefreshCw, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { WorkspaceRail } from '../components/workspace-shell/WorkspaceRail';
+import { WorkspaceStatisticsPanel } from '../components/workspace-shell/WorkspaceStatisticsPanel';
 import './WorkspaceShell.css';
 
 
@@ -22,6 +23,8 @@ export function WorkspacePage() {
   const workspaceCapabilityError = useWorkspaceStore((state) => state.workspaceCapabilityError);
   const browserQuery = useWorkspaceStore((state) => state.browserQuery);
   const browserView = useWorkspaceStore((state) => state.browserView);
+  const browserRows = useWorkspaceStore((state) => state.browserRows);
+  const isLoadingBrowser = useWorkspaceStore((state) => state.isLoadingBrowser);
   const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
   const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
 
@@ -32,6 +35,7 @@ export function WorkspacePage() {
   const [isPanelsCollapsed, setIsPanelsCollapsed] = useState(true);
   const [isActionsOpen, setIsActionsOpen] = useState(false);
   const [isActionsClosing, setIsActionsClosing] = useState(false);
+  const [visibleEditalIds, setVisibleEditalIds] = useState(null);
   const actionsRef = useRef(null);
   const actionsTriggerRef = useRef(null);
   const filtersRef = useRef(null);
@@ -76,6 +80,24 @@ export function WorkspacePage() {
     : 'pesquisa_precos';
   const [isCapabilityTransitioning, setIsCapabilityTransitioning] = useState(false);
   const previousCapabilityRef = useRef(capability);
+
+  const handleVisibleCandidateIdsChange = useCallback((ids) => {
+    const nextIds = Array.isArray(ids) ? ids.map((id) => String(id)) : [];
+    setVisibleEditalIds((currentIds) => {
+      if (
+        Array.isArray(currentIds)
+        && currentIds.length === nextIds.length
+        && currentIds.every((id, index) => id === nextIds[index])
+      ) {
+        return currentIds;
+      }
+      return nextIds;
+    });
+  }, []);
+
+  useEffect(() => {
+    setVisibleEditalIds(null);
+  }, [currentWorkspace?.id]);
 
   useEffect(() => {
     if (previousCapabilityRef.current === capability) return undefined;
@@ -174,6 +196,9 @@ export function WorkspacePage() {
   }
 
   const activeCapabilityUi = capabilityUi[capability];
+  const statisticsRows = browserView === 'editais' && visibleEditalIds !== null
+    ? (browserRows || []).filter((row) => visibleEditalIds.includes(String(row?.candidate_id)))
+    : browserRows;
   const updateCapabilityUi = (patch) => {
     setCapabilityUi((current) => ({
       ...current,
@@ -391,6 +416,7 @@ export function WorkspacePage() {
             toolbarActions={toolbarActions}
             filtersOpen={!isPanelsCollapsed}
             onToggleFilters={() => setIsPanelsCollapsed((collapsed) => !collapsed)}
+            onVisibleCandidateIdsChange={handleVisibleCandidateIdsChange}
           />
         </div>
 
@@ -403,9 +429,11 @@ export function WorkspacePage() {
             onOpenChange={(rightOpen) => updateCapabilityUi({ rightOpen })}
             onPinnedChange={(rightPinned) => updateCapabilityUi({ rightPinned })}
           >
-            <p className="workspace-rail-empty">
-              Estatísticas ainda não estão implementadas. Nenhum número é exibido sem dados reais.
-            </p>
+            <WorkspaceStatisticsPanel
+              view={browserView}
+              rows={statisticsRows}
+              loading={isLoadingBrowser}
+            />
           </WorkspaceRail>
         )}
 

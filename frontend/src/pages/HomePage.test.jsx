@@ -20,17 +20,51 @@ const proposal = {
 };
 const snapshot = { preparation_id: 'prep-1', version: 1, state: 'ready', sources: [], proposal: null };
 function json(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } }); }
-function preparationTransport({ confirm, prepared = proposal, turnResults = [] } = {}) {
+function preparationTransport({ confirm, prepared = proposal, turnResults = [], uploadedSources = [], retrySource, uploadFailures = {} } = {}) {
   const requests = [];
   let turnIndex = 0;
+  let sessionVersion = 1;
+  let uploadIndex = 0;
+  const uploadAttempts = new Map();
   vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
-    const body = options.body && JSON.parse(options.body);
+    const body = options.body instanceof FormData ? options.body : options.body && JSON.parse(options.body);
     requests.push({ url: String(url), ...options, body });
     if (String(url).endsWith('/workspaces')) return json([]);
     if (String(url).endsWith('/entry-preparations')) return json({ ...snapshot, token: 'private-token' }, 201);
+    if (String(url).endsWith('/retry') && options.method === 'POST') {
+      sessionVersion += 1;
+      const source = typeof retrySource === 'function' ? retrySource() : retrySource;
+      return json({ preparation_id: 'prep-1', version: sessionVersion, source });
+    }
+    if (String(url).includes('/files/') && options.method === 'DELETE') {
+      sessionVersion += 1;
+      return json({ ...snapshot, version: sessionVersion, proposal: prepared, sources: [] });
+    }
+    if (String(url).endsWith('/files') && options.method === 'POST') {
+      const file = body.get('files');
+      const attempt = (uploadAttempts.get(file.name) || 0) + 1;
+      uploadAttempts.set(file.name, attempt);
+      const failure = uploadFailures[file.name];
+      if (failure && attempt <= (failure.attempts || 1)) {
+        return json({ detail: { message: failure.message, retryable: failure.retryable !== false } }, failure.status || 503);
+      }
+      const source = uploadedSources[uploadIndex++] || {
+        source_id: `source-${uploadIndex}`,
+        name: file.name,
+        type: 'pdf',
+        state: 'ready',
+        size_bytes: file.size,
+        coverage: { completa: true, paginas_total: 1, paginas_processadas: 1, limite_paginas: 100 },
+        warning: null,
+        error: null,
+      };
+      sessionVersion += 1;
+      return json({ preparation_id: 'prep-1', version: sessionVersion, sources: [source] }, 201);
+    }
     if (String(url).endsWith('/turns')) {
-      const result = turnResults[turnIndex++] || { proposal: prepared, version: turnIndex + 1 };
+      const result = turnResults[turnIndex++] || { proposal: prepared, version: sessionVersion + 1 };
       if (result.error) return json({ detail: result.error }, 503);
+      sessionVersion = result.version;
       return new Response(
         `event: proposal\r\ndata: ${JSON.stringify({ preparation_id: 'prep-1', version: result.version, proposal: { ...result.proposal, version: result.version } })}\r\n\r\nevent: terminal\r\ndata: ${JSON.stringify({ status: 'completed', version: result.version })}\r\n\r\n`,
         { headers: { 'Content-Type': 'text/event-stream' } });
@@ -215,12 +249,13 @@ it('keeps retry available after an open failure and resets Home only after the W
   expect(screen.getByRole('button', { name: 'Abrir Workspace: Workspace recente preservado' })).toBeTruthy();
 });
 
-it('requires text and an explicit task, with an honest text-only first-use state', async () => {
+it('requires text or documents plus an explicit task on first use', async () => {
   render(<HomePage preparation={createHomePreparation()} />);
   expect(screen.getByRole('heading', { name: 'Comece uma nova pesquisa' })).toBeTruthy();
   expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe('');
   expect(screen.getByRole('button', { name: 'Criar Workspace' }).disabled).toBe(true);
-  expect(screen.getByText(/entrada aceita somente texto/)).toBeTruthy();
+  expect(screen.getByLabelText('Adicionar arquivos').multiple).toBe(true);
+  expect(screen.getByText(/até 20 arquivos, 25 MiB por arquivo e 100 MiB no total/)).toBeTruthy();
   fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
   expect(screen.getByRole('button', { name: 'Criar Workspace' }).disabled).toBe(true);
   fireEvent.change(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }), { target: { value: 'Notebooks para a equipe' } });
@@ -429,8 +464,189 @@ it('closes the official-cost confirmation immediately when reduced motion is req
   expect(within(officialRow).getByText('Fora da pesquisa')).toBeTruthy();
 });
 
-it('does not enable file upload in the text-only Home flow', () => {
+it('explains how to start sending an attached file instead of suggesting a running upload', async () => {
+  const requests = preparationTransport();
   render(<HomePage preparation={createHomePreparation()} />);
-  expect(document.querySelector('input[type="file"]')).toBeNull();
-  expect(screen.getByText(/entrada aceita somente texto/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Adicionar arquivos'), { target: { files: [
+    new File(['pdf'], 'termo.pdf', { type: 'application/pdf' }),
+  ] } });
+
+  expect(screen.getByText('Anexado · envio ainda não iniciado')).toBeTruthy();
+  expect(screen.getByText(/Escolha o tipo de pesquisa e clique em “Criar Workspace”/)).toBeTruthy();
+  expect(requests.some(request => request.url.endsWith('/files'))).toBe(false);
+  fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
+  expect(screen.getByText('Clique em “Criar Workspace” para enviar e interpretar os arquivos.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(screen.queryByText(/envio ainda não iniciado/)).toBeNull();
+  expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
+});
+
+it('accepts multiple files as the only entry and uploads them before the AGY turn', async () => {
+  const requests = preparationTransport();
+  render(<HomePage preparation={createHomePreparation()} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
+  const fileInput = screen.getByLabelText('Adicionar arquivos');
+  const termo = new File(['pdf-a'], 'termo.pdf', { type: 'application/pdf' });
+  const anexo = new File(['pdf-b'], 'anexo.pdf', { type: 'application/pdf' });
+
+  fireEvent.change(fileInput, { target: { files: [termo, anexo] } });
+  expect(screen.getByText('termo.pdf')).toBeTruthy();
+  expect(screen.getByText('anexo.pdf')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Criar Workspace' }).disabled).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(requests.find(request => request.url.endsWith('/entry-preparations')).body).toEqual({
+    texto: '',
+    modo_operacao: 'pesquisa_precos',
+  });
+  const uploads = requests.filter(request => request.url.endsWith('/files'));
+  expect(uploads).toHaveLength(2);
+  expect(uploads.map(request => request.body.get('files').name)).toEqual(['termo.pdf', 'anexo.pdf']);
+  expect(requests.find(request => request.url.endsWith('/turns')).body.expected_version).toBe(3);
+});
+
+it('accepts files by drag-and-drop through the same real preparation path', async () => {
+  const requests = preparationTransport();
+  render(<HomePage preparation={createHomePreparation()} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
+  const dropTarget = screen.getByRole('region', { name: 'Documentos da entrada' });
+  const termo = new File(['pdf-drop'], 'termo-arrastado.pdf', { type: 'application/pdf' });
+
+  fireEvent.dragEnter(dropTarget, { dataTransfer: { files: [termo] } });
+  expect(dropTarget.classList.contains('is-drop-active')).toBe(true);
+  fireEvent.drop(dropTarget, { dataTransfer: { files: [termo] } });
+
+  expect(dropTarget.classList.contains('is-drop-active')).toBe(false);
+  expect(screen.getByText('termo-arrastado.pdf')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(requests.filter(request => request.url.endsWith('/files')).map(request => request.body.get('files').name)).toEqual(['termo-arrastado.pdf']);
+});
+
+it('removes a queued file without uploading it', async () => {
+  const requests = preparationTransport();
+  render(<HomePage preparation={createHomePreparation()} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
+  const fileInput = screen.getByLabelText('Adicionar arquivos');
+  fireEvent.change(fileInput, { target: { files: [
+    new File(['a'], 'manter.pdf', { type: 'application/pdf' }),
+    new File(['b'], 'remover.pdf', { type: 'application/pdf' }),
+  ] } });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remover remover.pdf' }));
+  expect(screen.queryByText('remover.pdf')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(requests.filter(request => request.url.endsWith('/files')).map(request => request.body.get('files').name)).toEqual(['manter.pdf']);
+});
+
+it('shows truthful partial coverage and failed sources, and retries a failed server source', async () => {
+  const partial = {
+    source_id: 'source-partial', name: 'longo.pdf', type: 'pdf', state: 'ready', size_bytes: 123,
+    coverage: { completa: false, paginas_total: 140, paginas_processadas: 100, limite_paginas: 100 },
+    warning: '100 de 140 páginas processadas; a cobertura é parcial.', error: null,
+  };
+  const failed = {
+    source_id: 'source-failed', name: 'vazio.pdf', type: 'pdf', state: 'failed', size_bytes: 42,
+    coverage: { completa: false }, warning: null, error: 'Nenhum texto útil pôde ser extraído desta fonte.',
+  };
+  const retried = { ...failed, state: 'ready', error: null, coverage: { completa: true }, warning: null };
+  const requests = preparationTransport({ uploadedSources: [partial, failed], retrySource: retried });
+  render(<HomePage preparation={createHomePreparation()} />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }), { target: { value: 'Notebooks' } });
+  fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
+  fireEvent.change(screen.getByLabelText('Adicionar arquivos'), { target: { files: [
+    new File(['a'], 'longo.pdf', { type: 'application/pdf' }),
+    new File(['b'], 'vazio.pdf', { type: 'application/pdf' }),
+  ] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(screen.getByText(/100 de 140 páginas processadas/)).toBeTruthy();
+  expect(screen.getByText(/Nenhum texto útil pôde ser extraído/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente vazio.pdf' }));
+
+  await waitFor(() => expect(screen.queryByText(/Nenhum texto útil pôde ser extraído/)).toBeNull());
+  expect(requests.some(request => request.url.endsWith('/files/source-failed/retry'))).toBe(true);
+  expect(screen.getByRole('heading', { name: 'Comece uma nova pesquisa' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(false);
+});
+
+it('invalidates the visible proposal when a document is added for a new interpretation', async () => {
+  const requests = preparationTransport({ turnResults: [
+    { proposal, version: 2 },
+    { proposal: { ...proposal, objeto: 'Notebooks com anexo complementar' }, version: 4 },
+  ] });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+  fireEvent.click(screen.getByRole('button', { name: 'Editar entrada' }));
+  fireEvent.change(screen.getByLabelText('Adicionar arquivos'), { target: { files: [
+    new File(['novo'], 'complemento.pdf', { type: 'application/pdf' }),
+  ] } });
+
+  expect(screen.queryByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeNull();
+  const reinterpret = screen.getByRole('button', { name: 'Tentar interpretar novamente' });
+  fireEvent.click(reinterpret);
+
+  await screen.findByText('Notebooks com anexo complementar');
+  expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
+  expect(requests.filter(request => request.url.endsWith('/turns'))).toHaveLength(2);
+  expect(requests.filter(request => request.url.endsWith('/turns'))[1].body.expected_version).toBe(3);
+});
+
+it('removes a failed server source and keeps the other prepared input available', async () => {
+  const failed = {
+    source_id: 'source-failed-remove', name: 'falhou.pdf', type: 'pdf', state: 'failed', size_bytes: 42,
+    coverage: { completa: false }, warning: null, error: 'Não foi possível extrair texto desta fonte.',
+  };
+  const requests = preparationTransport({ uploadedSources: [failed] });
+  render(<HomePage preparation={createHomePreparation()} />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }), { target: { value: 'Notebooks' } });
+  fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
+  fireEvent.change(screen.getByLabelText('Adicionar arquivos'), { target: { files: [
+    new File(['x'], 'falhou.pdf', { type: 'application/pdf' }),
+  ] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+  await screen.findByRole('heading', { name: /Confirme/ });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remover falhou.pdf' }));
+  await waitFor(() => expect(screen.queryByText('falhou.pdf')).toBeNull());
+  expect(requests.some(request => request.url.endsWith('/files/source-failed-remove') && request.method === 'DELETE')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(false);
+});
+
+it('preserves successful uploads when another upload fails and retries the transient file independently', async () => {
+  const requests = preparationTransport({
+    uploadFailures: { 'instavel.pdf': { message: 'Falha temporária no envio', status: 503, retryable: true } },
+  });
+  render(<HomePage preparation={createHomePreparation()} />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }), { target: { value: 'Notebooks' } });
+  fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
+  fireEvent.change(screen.getByLabelText('Adicionar arquivos'), { target: { files: [
+    new File(['a'], 'instavel.pdf', { type: 'application/pdf' }),
+    new File(['b'], 'valido.pdf', { type: 'application/pdf' }),
+  ] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(screen.getByText('Falha temporária no envio')).toBeTruthy();
+  expect(screen.getByText('valido.pdf')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente instavel.pdf' }));
+  expect(await screen.findByRole('heading', { name: 'Comece uma nova pesquisa' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
+
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(screen.queryByText('Falha temporária no envio')).toBeNull();
+  expect(requests.filter(request => request.url.endsWith('/files')).map(request => request.body.get('files').name)).toEqual([
+    'instavel.pdf', 'valido.pdf', 'instavel.pdf',
+  ]);
+  expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(false);
 });

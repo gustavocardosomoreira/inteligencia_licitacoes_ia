@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CandidateQueue } from './CandidateQueue';
@@ -57,5 +57,25 @@ describe('Candidate Browser recently-added lens (#150)', () => {
     expect(screen.getByTestId('candidate-1501')).toBeDefined();
     expect(screen.getByTestId('candidate-1502')).toBeDefined();
     expect(useWorkspaceStore.getState().candidates).toHaveLength(2);
+  });
+
+  it('reports the exact Editais that remain visible when the recently-added lens is active', async () => {
+    const onVisibleCandidateIdsChange = vi.fn();
+    render(<CandidateQueue onVisibleCandidateIdsChange={onVisibleCandidateIdsChange} />);
+
+    await waitFor(() => {
+      expect(onVisibleCandidateIdsChange).toHaveBeenLastCalledWith(['1501', '1502']);
+    });
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('maestro:recently_added_candidates', {
+        detail: { candidate_ids: [1502] },
+      }));
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Recém-adicionados \(1\)/i }));
+
+    await waitFor(() => {
+      expect(onVisibleCandidateIdsChange).toHaveBeenLastCalledWith(['1502']);
+    });
   });
 });

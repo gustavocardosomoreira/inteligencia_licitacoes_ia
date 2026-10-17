@@ -437,10 +437,55 @@ def test_price_proposal_requires_at_least_one_item_for_human_review(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("catalog", ["CATMAT", "CATSER", "CATMAT 04", "catmat"])
+def test_catalog_code_is_rejected_as_official_cost_basis(tmp_path, catalog):
+    store = EntryPreparationStore(root_dir=tmp_path / "catalog-basis")
+    preparation, _token = store.create(mode="pesquisa_precos", text="")
+    source = store.add_file(
+        preparation,
+        filename="banco.pdf",
+        fileobj=BytesIO(_pdf_bytes("Banco estofado. CATMAT 616604. Unidade UN. Quantidade 1.")),
+    )
+    proposal = _price_proposal(source_ids=(source.source_id,))
+    item = proposal["itens"][0]
+    item.update({
+        "descricao": "Banco estofado de 95 cm",
+        "unidade": "UN",
+        "quantidade": 1,
+        "incluir_na_pesquisa": False,
+        "base_oficial": {
+            "sistema": catalog,
+            "codigo": "616604",
+            "source_ref": source.source_id,
+        },
+    })
+
+    with pytest.raises(EntryProposalValidationError) as exc_info:
+        validate_entry_proposal(preparation, proposal)
+
+    assert any(
+        error["field"] == "itens.0.base_oficial.sistema"
+        and "catálogos de classificação" in error["message"]
+        for error in exc_info.value.field_errors
+    )
+
+    # A catalog reference is retained separately from the physical description;
+    # it does not require an exceptional confirmation to research the item.
+    item.update({
+        "base_oficial": None,
+        "especificacao": "CATMAT 616604",
+        "incluir_na_pesquisa": True,
+    })
+    result = validate_entry_proposal(preparation, proposal)
+    assert result["itens"][0]["base_oficial"] is None
+    assert result["itens"][0]["incluir_na_pesquisa"] is True
+    assert result["itens"][0]["quantidade"] == 1
+
+
 def _official_basis_proposal(source_id: str, *, include: bool, confirmed: bool):
     proposal = _price_proposal(source_ids=(source_id,))
     proposal["itens"][0]["base_oficial"] = {
-        "sistema": "CATMAT",
+        "sistema": "SINAPI",
         "codigo": "123456",
         "source_ref": source_id,
     }
@@ -1016,12 +1061,12 @@ def test_initial_agent_cannot_self_authorize_official_basis_exception(client):
     uploaded = client.post(
         f"/api/entry-preparations/{created['preparation_id']}/files",
         headers={"X-Preparation-Token": created["token"]},
-        files={"files": ("fonte.pdf", _pdf_bytes("CATMAT 123"), "application/pdf")},
+        files={"files": ("fonte.pdf", _pdf_bytes("SINAPI 123"), "application/pdf")},
     ).json()
     source_id = uploaded["sources"][0]["source_id"]
     proposal = _price_proposal(source_ids=(source_id,))
     proposal["itens"][0]["base_oficial"] = {
-        "sistema": "CATMAT",
+        "sistema": "SINAPI",
         "codigo": "123",
         "source_ref": source_id,
     }
@@ -1124,6 +1169,74 @@ class _RepairingRecordingAgyAgent(_RecordingAgyAgent):
         self.publication_results.append(tools["publicar_proposta"](proposta=invalid))
         self.publication_results.append(tools["publicar_proposta"](proposta=_price_proposal()))
         return SimpleNamespace(chunks=_EmptyChunks())
+
+
+class _RepairingCatalogAgyAgent(_RecordingAgyAgent):
+    publication_results = []
+
+    async def chat(self, _prompt):
+        tools = {tool.__name__: tool for tool in self.config.tools}
+        source_id = tools["listar_fontes"]()["sources"][0]["source_id"]
+        assert "616604" in tools["ler_fonte"](source_id=source_id)["conteudo"]
+        proposal = _price_proposal(source_ids=(source_id,))
+        item = proposal["itens"][0]
+        item.update({
+            "descricao": "Banco estofado de 95 cm",
+            "unidade": "UN",
+            "quantidade": 1,
+            "incluir_na_pesquisa": False,
+            "base_oficial": {
+                "sistema": "CATMAT", "codigo": "616604", "source_ref": source_id,
+            },
+        })
+        self.publication_results.append(tools["publicar_proposta"](proposta=proposal))
+        item.update({
+            "base_oficial": None,
+            "especificacao": "CATMAT 616604",
+            "incluir_na_pesquisa": True,
+        })
+        self.publication_results.append(tools["publicar_proposta"](proposta=proposal))
+        return SimpleNamespace(chunks=_EmptyChunks())
+
+
+def test_agy_repairs_catalog_cost_confusion_in_the_same_turn(client):
+    created = _create(client, text="")
+    headers = {"X-Preparation-Token": created["token"]}
+    uploaded = client.post(
+        f"/api/entry-preparations/{created['preparation_id']}/files",
+        headers=headers,
+        files={"files": ("banco.pdf", _pdf_bytes(
+            "ITEM ESPECIFICACAO CATMAT UF QTD",
+            "01 Banco estofado de 95 cm 616604 UN 1",
+        ), "application/pdf")},
+    ).json()
+    _RepairingCatalogAgyAgent.publication_results = []
+    agent = AgyEntryPreparationAgent(
+        bridge_factory=_RecordingBridge, agent_factory=_RepairingCatalogAgyAgent,
+    )
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    try:
+        response = client.post(
+            f"/api/entry-preparations/{created['preparation_id']}/turns",
+            headers=headers,
+            json={"expected_version": uploaded["version"]},
+        )
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+    rejected, repaired = _RepairingCatalogAgyAgent.publication_results
+    assert rejected["status"] == "erro"
+    assert rejected["code"] == "invalid_proposal"
+    assert repaired["status"] == "ok"
+    events = _sse_events(response)
+    assert events[-1][1]["status"] == "completed"
+    published = next(payload["proposal"] for event, payload in events if event == "proposal")
+    item = published["itens"][0]
+    assert item["incluir_na_pesquisa"] is True
+    assert item["confirmacao_excepcional"] is False
+    assert item["base_oficial"] is None
+    assert item["quantidade"] == 1
+    assert item["especificacao"] == "CATMAT 616604"
 
 
 class _ResumingRecordingAgyAgent(_RecordingAgyAgent):

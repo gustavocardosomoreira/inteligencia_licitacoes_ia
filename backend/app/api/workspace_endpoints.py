@@ -109,6 +109,7 @@ class WorkspaceBrowserEditalRow(BaseModel):
     modalidade: Optional[str] = None
     valor_estimado: Optional[float] = None
     valor_homologado: Optional[float] = None
+    sigiloso: bool = False
     data_atualizacao: Optional[str] = None
     position: int
     pncp_url: Optional[str] = None

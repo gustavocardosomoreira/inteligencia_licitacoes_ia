@@ -8,7 +8,18 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 vi.mock('../components/CriteriaPanel', () => ({ CriteriaPanel: () => null }));
 vi.mock('../components/BatchControls', () => ({ BatchControls: () => null }));
 vi.mock('../components/CandidateQueue', () => ({
-  CandidateQueue: ({ toolbarActions }) => <div data-testid="candidate-queue-mock">{toolbarActions}Fila</div>,
+  CandidateQueue: ({ toolbarActions, onVisibleCandidateIdsChange }) => (
+    <div data-testid="candidate-queue-mock">
+      {toolbarActions}Fila
+      <button
+        type="button"
+        data-testid="candidate-queue-visible-two"
+        onClick={() => onVisibleCandidateIdsChange?.(['2'])}
+      >
+        Projetar candidato 2
+      </button>
+    </div>
+  ),
 }));
 vi.mock('../components/ReportModal', () => ({ ReportModal: () => null }));
 vi.mock('@assistant-ui/react', () => ({
@@ -36,6 +47,7 @@ describe('Workspace chat layout preference', () => {
     localStorage.clear();
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-1', descricao_necessidade: 'Pesquisa', total_candidates: 0 },
+      browserView: 'editais', browserRows: [], isLoadingBrowser: false,
       defaultChatLayout: 'floating', chatLayoutOverride: null,
       threads: [], activeThreadId: 'default', analysisStatus: 'idle',
       analysisProgress: { atual: 0, total: 0 }, checkpointData: null,
@@ -317,6 +329,67 @@ describe('Workspace capability shell', () => {
     openWorkspaceActions();
     expect(screen.getByRole('menuitem', { name: 'Abrir leitor de Benchmarking' })).toBeDefined();
     expect(screen.queryByTestId('benchmark-reader')).toBeNull();
+  });
+
+  it('renders real statistics for the currently visible Editais page', () => {
+    useWorkspaceStore.setState({
+      browserView: 'editais',
+      browserRows: [
+        { candidate_id: 1, valor_homologado: 100, valor_estimado: 120, sigiloso: false },
+        { candidate_id: 2, valor_homologado: null, valor_estimado: 300, sigiloso: false },
+        { candidate_id: 3, valor_homologado: 500, valor_estimado: 490, sigiloso: true },
+        { candidate_id: 4, valor_homologado: null, valor_estimado: null, sigiloso: false },
+      ],
+    });
+    render(<WorkspacePage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Estatísticas' }));
+
+    const panel = screen.getByRole('region', { name: 'Estatísticas da lista visível' });
+    expect(panel.textContent).toContain('LISTA VISÍVEL');
+    expect(panel.textContent).toContain('Amostra n = 2');
+    expect(panel.textContent).toContain('1 valor homologado · 1 valor estimado');
+    expect(panel.textContent).toContain('1 linha sigilosa excluída');
+    expect(panel.textContent).toContain('1 linha sem valor');
+    expect(panel.textContent).toMatch(/MédiaR\$\s*200,00/);
+    expect(panel.textContent).toMatch(/MedianaR\$\s*200,00/);
+    expect(panel.textContent).toMatch(/MenorR\$\s*100,00/);
+    expect(panel.textContent).toMatch(/MaiorR\$\s*300,00/);
+  });
+
+  it('keeps statistics scoped to the Editais that CandidateQueue actually renders', () => {
+    useWorkspaceStore.setState({
+      browserView: 'editais',
+      browserRows: [
+        { candidate_id: 1, valor_homologado: 100, valor_estimado: 120, sigiloso: false },
+        { candidate_id: 2, valor_homologado: 300, valor_estimado: 320, sigiloso: false },
+      ],
+    });
+    render(<WorkspacePage />);
+    fireEvent.click(screen.getByTestId('candidate-queue-visible-two'));
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Estatísticas' }));
+
+    const panel = screen.getByRole('region', { name: 'Estatísticas da lista visível' });
+    expect(panel.textContent).toContain('Amostra n = 1');
+    expect(panel.textContent).toMatch(/MédiaR\$\s*300,00/);
+    expect(panel.textContent).not.toMatch(/R\$\s*100,00/);
+  });
+
+  it('keeps Atas statistics empty instead of borrowing the linked procurement value', () => {
+    useWorkspaceStore.setState({
+      browserView: 'atas',
+      browserRows: [{
+        ata_pncp_id: 'ata-1',
+        parent_summary: { valor_homologado: 900000, valor_estimado: 950000 },
+      }],
+    });
+    render(<WorkspacePage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Estatísticas' }));
+
+    const panel = screen.getByRole('region', { name: 'Estatísticas da lista visível' });
+    expect(panel.textContent).toContain('Sem estatística de valor para Atas.');
+    expect(panel.textContent).toContain('O valor da contratação vinculada não é misturado aqui.');
+    expect(panel.textContent).not.toContain('900.000');
+    expect(panel.textContent).not.toContain('950.000');
   });
 
   it('keeps independent rail and reader state when moving between capabilities', () => {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from math import isfinite
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -18,7 +19,10 @@ class EntryProposalValidationError(ValueError):
 class OfficialBasis(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    sistema: str
+    sistema: str = Field(description=(
+        "Sistema oficial de custos ou preços de referência, como SINAPI, SICRO ou EMOP. "
+        "CATMAT/CATSER são catálogos de classificação e não pertencem a base_oficial."
+    ))
     codigo: str
     source_ref: str
 
@@ -29,6 +33,17 @@ class OfficialBasis(BaseModel):
         if not normalized:
             raise ValueError("campo obrigatório")
         return normalized
+
+    @field_validator("sistema")
+    @classmethod
+    def cost_system_not_catalog(cls, value: str) -> str:
+        if re.search(r"\b(?:CATMAT|CATSER)\b", value, re.IGNORECASE):
+            raise ValueError(
+                "CATMAT/CATSER são catálogos de classificação, não sistemas oficiais "
+                "de custos. Use base_oficial=null, mantenha o item na pesquisa e "
+                "registre o código em especificacao."
+            )
+        return value
 
 
 class EntryProposalItem(BaseModel):

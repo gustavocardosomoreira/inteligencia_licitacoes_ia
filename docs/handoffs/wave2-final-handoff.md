@@ -2,6 +2,37 @@
 
 `updated`: 2026-10-17
 
+## Correção de classificação CATMAT na preparação — 2026-10-17
+
+O PDF de reprodução 42/2025 contém nove páginas e uma linha de banco estofado,
+UN, quantidade 1, CATMAT 616604. A extração e o binding existentes entregam as nove
+páginas ao agente, sem corte (28.475 caracteres de contexto). O defeito era semântico:
+o prompt e a spec falavam genericamente em código oficial, e o schema aceitava
+CATMAT/CATSER como sistema de custos. Até fixtures antigas reproduziam essa confusão.
+Conforme ADR-013, a preparação agora rejeita catálogos em base_oficial com orientação
+de reparo ao agente, preserva o código em especificacao e mantém o item pesquisável.
+O prompt esclarece a reconstrução de colunas de tabelas. Fixtures de exceção usam
+SINAPI; regressões cobrem rejeição de catálogos e reparo pelo protocolo AGY no mesmo turno.
+O primeiro smoke no DEV, sem texto adicional, concluiu em 147 s e devolveu o item
+incluído, UN, quantidade 1 e CATMAT separado, mas omitiu a medida de 95 cm e a cor preta.
+O prompt passou a exigir conferência das especificações explícitas antes da publicação.
+O leitor compartilhado e o Maestro não foram alterados.
+
+## Direção atual de integração e envio de anexos — 2026-10-17
+
+Após aceite do usuário, integrar `codex/home-intake-docs-statistics` em
+`codex/ux-integration-172`, e depois em `main`. A branch filha foi rebaseada sobre
+`ebdb99e` da #172; ao integrar, consolidar os registros deste handoff preservando
+as entregas de ambos os recortes e suas evidências. As notas de isolamento abaixo
+descrevem a separação original do trabalho.
+
+Anexar seleciona os arquivos localmente; o envio começa ao escolher o modo e clicar
+em **Criar Workspace** (ou **Tentar interpretar novamente** em uma preparação existente).
+O relato de espera foi confirmado pelo usuário como anterior a esse clique.
+O estado agora diz **Anexado · envio ainda não iniciado**, com orientação junto à ação.
+Os 25 testes da Home passaram, incluindo anexar antes da escolha do modo e enviar
+o arquivo até a revisão pelo botão correto. A interpretação continua explícita.
+
 ## Início e Configurações — correção do tema em 2026-10-17
 
 O usuário encontrou diferenças ainda presentes fora do Workspace: cabeçalho antigo,
@@ -25,6 +56,32 @@ Não misturar os dois recortes. As verificações usam fixtures/API interceptada
 alterar Workspaces reais. Há screenshots e harness local .scratch/home-config-parity.mjs
 comparando Início/Configurações com os protótipos entre 320 e 1440px; o harness anterior
 do Workspace também passou. Build e regressões focadas passaram; aceite visual pendente.
+
+## Continuação funcional da Início + estatísticas — 2026-10-17
+
+Branch: `codex/home-intake-docs-statistics` no worktree
+`C:\Users\gusta\.codex\worktrees\home-intake-docs-statistics\inteligencia_licitacoes_ia`.
+Os commits `97166aa` e `f1b3949` entregam, respectivamente, estatísticas visíveis de
+Pesquisa de Preços e a entrada real por documentos na Home. A continuação local adiciona
+drag-and-drop ao mesmo caminho de upload usado pelo botão **Anexar**, sem segundo pipeline.
+
+A Home aceita múltiplos arquivos, mostra estado individual, cobertura parcial e falha
+parcial sem apagar as demais fontes, permite retry/remoção e invalida/reinterpreta a
+proposta quando as fontes mudam. A confirmação permanece bloqueada enquanto houver fonte
+não pronta. Em Preços, o painel estatístico resume somente a lista visível de Editais:
+amostra, média, mediana, mínimo e máximo; prefere homologado, usa estimado quando necessário
+e exclui sigilosos/sem valor. É uma heurística operacional da lista visível, não uma
+declaração de comparabilidade. Atas não reutilizam o valor da contratação-pai para fabricar
+estatística. Benchmarking continua sem conteúdo inventado onde o backend ainda não existe.
+As seções históricas abaixo que registram upload desabilitado ou estatísticas em placeholder
+descrevem checkpoints anteriores e não o estado desta branch.
+
+Fechamento local do recorte: controles de arquivo em mobile usam alvos de pelo menos 44 px;
+o painel estatístico ganhou o mini-mapa simples de distribuição; e a amostra passa a seguir
+os Editais realmente renderizados quando **Recém-adicionados** é ligado ou desligado, sem
+duplicar estado de domínio. Validação: 364/364 testes frontend, build e diff-check passaram;
+lint terminou apenas com avisos preexistentes. Nenhum push/deploy foi feito e o aceite visual
+do usuário continua pendente.
 
 ## Correção de fidelidade visual do Workspace — 2026-10-17
 

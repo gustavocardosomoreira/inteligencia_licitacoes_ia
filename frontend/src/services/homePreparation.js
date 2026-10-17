@@ -8,11 +8,12 @@ export function homeNotice(tone, message) {
 
 async function request(path, { session, method = 'GET', body, key } = {}) {
   const headers = {};
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const multipart = typeof FormData !== 'undefined' && body instanceof FormData;
+  if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json';
   if (session) headers['X-Preparation-Token'] = session.token;
   if (key) headers['Idempotency-Key'] = key;
   const response = await fetch(`${API_BASE}/entry-preparations${path}`, {
-    method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    method, headers, ...(body === undefined ? {} : { body: multipart ? body : JSON.stringify(body) }),
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
@@ -85,11 +86,12 @@ export function createHomePreparation() {
   let state = {
     text: '', mode: '', phase: 'entry', session: null, draft: null, error: null,
     fieldErrors: [], scope: 'ampla', confirmed: null, dirty: false,
-    inputDirty: false, termsReviewed: false, iterationMessage: '',
+    inputDirty: false, termsReviewed: false, iterationMessage: '', files: [], fileBusy: false,
   };
   const listeners = new Set();
   let busy = false;
   let idempotencyKey = null;
+  let fileSequence = 0;
 
   const set = patch => {
     state = { ...state, ...patch };
@@ -102,6 +104,50 @@ export function createHomePreparation() {
       body: { expected_version: session.version, mensagem: message },
     });
     return readTurn(response);
+  };
+  const uploadQueuedFiles = async initialSession => {
+    let session = initialSession;
+    const queuedIds = state.files.filter(item => item.state === 'queued').map(item => item.client_id);
+    for (const clientId of queuedIds) {
+      const queued = state.files.find(item => item.client_id === clientId);
+      if (!queued) continue;
+      set({ files: state.files.map(item => item.client_id === clientId ? { ...item, state: 'uploading', error: null } : item) });
+      try {
+        const form = new FormData();
+        form.append('files', queued.file, queued.name);
+        const response = await request(`/${session.preparation_id}/files`, {
+          session,
+          method: 'POST',
+          body: form,
+        });
+        const payload = await response.json();
+        const source = payload.sources?.[0];
+        session = { ...session, version: payload.version };
+        set({
+          session,
+          files: state.files.map(item => item.client_id === clientId ? {
+            ...item,
+            ...source,
+            source_id: source?.source_id || null,
+            state: source?.state || 'failed',
+            error: source?.error || null,
+          } : item),
+          draft: null,
+          dirty: false,
+          termsReviewed: false,
+        });
+      } catch (error) {
+        set({
+          files: state.files.map(item => item.client_id === clientId ? {
+            ...item,
+            state: 'failed',
+            error: error.message,
+            retryable: error.retryable,
+          } : item),
+        });
+      }
+    }
+    return session;
   };
 
   const persistDraft = async () => {
@@ -150,6 +196,119 @@ export function createHomePreparation() {
       idempotencyKey = null;
       set({ draft: next, dirty: true, termsReviewed, error: null, fieldErrors: [] });
     },
+    addFiles(files) {
+      if (busy) return;
+      const additions = Array.from(files || []).map(file => ({
+        client_id: `local-${++fileSequence}`,
+        file,
+        name: file.name || 'arquivo',
+        size_bytes: file.size || 0,
+        state: 'queued',
+        source_id: null,
+        coverage: null,
+        warning: null,
+        error: null,
+      }));
+      if (!additions.length) return;
+      idempotencyKey = null;
+      set({
+        files: [...state.files, ...additions],
+        phase: 'entry',
+        ...(state.session ? { draft: null, dirty: false, termsReviewed: false } : {}),
+        error: null,
+        fieldErrors: [],
+      });
+    },
+    async removeFile(clientId) {
+      if (busy) return false;
+      const file = state.files.find(item => item.client_id === clientId);
+      if (!file) return false;
+      if (!file.source_id) {
+        set({ files: state.files.filter(item => item.client_id !== clientId), error: null, fieldErrors: [] });
+        return true;
+      }
+      if (!state.session) return false;
+      busy = true;
+      set({ fileBusy: true, error: null, fieldErrors: [] });
+      try {
+        const response = await request(`/${state.session.preparation_id}/files/${file.source_id}`, {
+          session: state.session,
+          method: 'DELETE',
+        });
+        const snapshot = await response.json();
+        const serverSources = new Map((snapshot.sources || []).map(source => [source.source_id, source]));
+        const files = state.files
+          .filter(item => item.client_id !== clientId)
+          .filter(item => !item.source_id || serverSources.has(item.source_id))
+          .map(item => item.source_id ? { ...item, ...serverSources.get(item.source_id) } : item);
+        const proposalInvalidated = state.draft && !snapshot.proposal;
+        set({
+          files,
+          session: { ...state.session, version: snapshot.version },
+          draft: proposalInvalidated ? null : (snapshot.proposal || state.draft),
+          dirty: proposalInvalidated ? false : state.dirty,
+          termsReviewed: proposalInvalidated ? false : state.termsReviewed,
+          phase: proposalInvalidated ? 'entry' : state.phase,
+          error: null,
+          fieldErrors: [],
+        });
+        idempotencyKey = null;
+        return true;
+      } catch (error) {
+        set({ error: error.message, fieldErrors: error.fields || [] });
+        homeNotice('error', error.message);
+        return false;
+      } finally {
+        busy = false;
+        set({ fileBusy: false });
+      }
+    },
+    async retryFile(clientId) {
+      if (busy) return false;
+      const file = state.files.find(item => item.client_id === clientId);
+      if (!file || file.state !== 'failed') return false;
+      if (!file.source_id) {
+        if (file.retryable === false) return false;
+        set({
+          files: state.files.map(item => item.client_id === clientId ? { ...item, state: 'queued', error: null } : item),
+          ...(state.session ? { phase: 'entry', draft: null, dirty: false, termsReviewed: false } : {}),
+          error: null,
+          fieldErrors: [],
+        });
+        return true;
+      }
+      if (!state.session) return false;
+      busy = true;
+      set({ fileBusy: true, error: null, fieldErrors: [] });
+      try {
+        const response = await request(`/${state.session.preparation_id}/files/${file.source_id}/retry`, {
+          session: state.session,
+          method: 'POST',
+        });
+        const payload = await response.json();
+        const source = payload.source;
+        const becameReady = source?.state === 'ready';
+        set({
+          files: state.files.map(item => item.client_id === clientId ? { ...item, ...source } : item),
+          session: { ...state.session, version: payload.version },
+          draft: becameReady ? null : state.draft,
+          dirty: becameReady ? false : state.dirty,
+          termsReviewed: becameReady ? false : state.termsReviewed,
+          phase: becameReady ? 'entry' : state.phase,
+          error: null,
+          fieldErrors: [],
+        });
+        idempotencyKey = null;
+        return true;
+      } catch (error) {
+        set({ error: error.message, fieldErrors: error.fields || [] });
+        homeNotice('error', error.message);
+        return false;
+      } finally {
+        busy = false;
+        set({ fileBusy: false });
+      }
+    },
     setTermsReviewed(value) { set({ termsReviewed: Boolean(value) }); },
     setScope(scope) {
       if (!['ampla', 'economicidade_atas'].includes(scope)) return;
@@ -157,7 +316,7 @@ export function createHomePreparation() {
       set({ scope, error: null });
     },
     async interpret() {
-      if (busy || !state.text.trim() || !state.mode) return;
+      if (busy || (!state.text.trim() && !state.files.some(item => item.state !== 'failed')) || !state.mode) return;
       busy = true;
       set({ phase: 'interpreting', error: null, fieldErrors: [] });
       try {
@@ -177,6 +336,11 @@ export function createHomePreparation() {
           });
           session = { ...session, ...(await response.json()) };
           set({ session, draft: null, dirty: false, inputDirty: false });
+        }
+        session = await uploadQueuedFiles(session);
+        const usableFile = state.files.some(item => item.state === 'ready');
+        if (!state.text.trim() && !usableFile) {
+          throw new Error('Nenhum documento pôde ser usado na interpretação. Remova o arquivo com falha ou tente novamente.');
         }
         const result = await publishTurn(session, state.iterationMessage);
         const nextSession = { ...session, version: result.version };
@@ -223,7 +387,7 @@ export function createHomePreparation() {
       } finally { busy = false; }
     },
     async confirm() {
-      if (busy || !state.session || !state.draft) return null;
+      if (busy || !state.session || !state.draft || state.files.some(file => file.state !== 'ready')) return null;
       busy = true;
       set({ phase: 'creating', error: null, fieldErrors: [] });
       try {
@@ -251,7 +415,7 @@ export function createHomePreparation() {
       idempotencyKey = null;
       set({ text: '', mode: '', phase: 'entry', session: null, draft: null, error: null,
         fieldErrors: [], scope: 'ampla', confirmed: null, dirty: false, inputDirty: false,
-        termsReviewed: false, iterationMessage: '' });
+        termsReviewed: false, iterationMessage: '', files: [], fileBusy: false });
     },
   };
 }

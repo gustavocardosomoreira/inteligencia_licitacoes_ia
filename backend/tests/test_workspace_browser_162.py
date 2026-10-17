@@ -695,6 +695,7 @@ def test_browser_partial_metadata_keeps_values_from_contracting_source():
             description="Compra de notebooks",
             valor_estimado=250000.0,
             valor_homologado=240000.0,
+            sigiloso=True,
             orgao_nome="Órgão da contratação",
             uf="RJ",
             es_rank=1,
@@ -739,6 +740,7 @@ def test_browser_partial_metadata_keeps_values_from_contracting_source():
         assert page["rows"][0]["objeto"] == "Compra de notebooks atualizada"
         assert page["rows"][0]["valor_estimado"] == 250000.0
         assert page["rows"][0]["valor_homologado"] == 240000.0
+        assert page["rows"][0]["sigiloso"] is True
         assert transport.calls == []
 
 
