@@ -16,6 +16,21 @@ afterEach(() => {
 });
 
 describe('App status notice integration', () => {
+  it('keeps the prototype brand and current-page navigation when moving between Home and Configuration', () => {
+    render(<App />);
+    expect(screen.getByText('LICITA.IA')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Início' }).getAttribute('aria-current')).toBe('page');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Configurações' }));
+    expect(screen.getByRole('button', { name: 'Configurações' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('button', { name: 'Início' }).getAttribute('aria-current')).toBeNull();
+    expect(screen.getByText('LICITA.IA')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ir para o início' }));
+    expect(screen.getByText('Home mock')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Início' }).getAttribute('aria-current')).toBe('page');
+  });
+
   it('shows the active Workspace identity in the shared header and removes it when leaving', () => {
     useWorkspaceStore.setState({
       activeTab: 'workspace',

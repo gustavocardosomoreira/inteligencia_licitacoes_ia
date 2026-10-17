@@ -13,6 +13,12 @@ implementação, teste de browser e aceite visual do usuário.
 `tracker`: #172; IDs e escopo do [inventário de motion](ux_motion_inventory.md)
 `fonte_de_status`: checkpoints atuais do [plano mestre](ux_master_plan.md) e instrução atual do usuário
 
+**Tema compartilhado — 2026-10-17:** corrigidos cabeçalho Início/Configurações e
+fundo/grade da Home conforme protótipos. A navegação mantém as transições existentes,
+foco e a indicação acessível da tela atual. O harness Chromium isolado confere as
+telas em seis larguras e o Workspace continua sem overflow nos modos/projeções
+verificados. Esta correção de fidelidade não significa aceite visual de motion.
+
 **Revalidação após correção visual do Workspace — 2026-10-17:** passaram 350 testes
 frontend e os 13 E2Es de `workspace-detail-motion.spec.js`, com todas as APIs
 interceptadas. Entrada/saída do detalhe, menu, painel, aviso geral, troca de

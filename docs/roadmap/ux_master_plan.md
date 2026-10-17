@@ -4,6 +4,16 @@
 
 `atualizado_em`: 2026-10-17
 
+**Correção do tema de Início/Configurações — 2026-10-17:** o cabeçalho antigo dessas
+duas telas foi substituído pela marca LICITA.IA e navegação plana compartilhada com
+o Workspace. A Home recupera o fundo #eef2f5, largura/margens e grade de três
+Workspaces recentes do protótipo (uma coluna até 760px). O fundo de Configurações
+já correspondia ao seu protótipo e foi preservado. Verificação Chromium com APIs
+interceptadas compara 320/390/540/760/1080/1440px; inclui navegação com Workspace
+aberto e conferência de regressão do Workspace. Aceite visual segue pendente.
+O novo trabalho de uploads/estatísticas fica isolado no fork e branch
+codex/home-intake-docs-statistics; não integra esta publicação da #172.
+
 **Correção de fidelidade do Workspace — 2026-10-17:** a primeira integração React
 preservou funções, mas divergiu da composição aprovada. A correção substitui barras
 redundantes por uma barra contextual compacta, coloca o título no cabeçalho, aplica

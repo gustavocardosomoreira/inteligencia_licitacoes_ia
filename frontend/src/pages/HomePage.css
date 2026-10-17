@@ -1,11 +1,21 @@
 .home-page {
-  width: min(100%, 1180px);
+  width: 100%;
+  height: 100%;
   min-height: 100%;
-  margin: 0 auto;
-  padding: 26px 20px 38px;
+  margin: 0;
+  padding: 12px clamp(28px, 5vw, 96px) 94px;
+  background: #eef2f5;
   color: var(--color-text);
   font-family: var(--font-sans);
   font-size: 13px;
+}
+
+.home-entry-screen,
+.home-review-screen,
+.home-recent,
+.home-page > .home-inline-error {
+  width: min(1180px, 100%);
+  margin-inline: auto;
 }
 
 .home-page button,
@@ -29,6 +39,8 @@
   margin: 0 0 12px;
   padding: 0 2px;
 }
+
+.home-entry-intro { display: block; padding-top: 4px; }
 
 .home-entry-intro h1,
 .home-review-intro h1,
@@ -312,8 +324,8 @@
 
 .home-recent-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
-  gap: 11px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .home-recent-card {
@@ -774,7 +786,8 @@
 @keyframes home-sheet-two { 45% { transform: translate(5px, -5px) rotate(13deg); } to { transform: translate(3px, 1px) rotate(4deg); } }
 
 @media (max-width: 760px) {
-  .home-page { padding: 17px 14px 28px; }
+  .home-page { padding: 10px 12px 116px; }
+  .home-recent-grid { grid-template-columns: 1fr; }
   .home-entry-intro, .home-review-intro { flex-direction: column; gap: 4px; }
   .home-entry-intro h1, .home-review-intro h1 { font-size: 19px; }
   .home-entry-panel, .home-review-body { padding: 12px; }
@@ -794,7 +807,6 @@
 }
 
 @media (max-width: 480px) {
-  .home-page { padding: 14px 10px 24px; }
   .home-entry-intro p, .home-review-intro p { font-size: 12px; }
   .home-mode-fieldset { width: 100%; }
   .home-mode-fieldset label { flex: 1; }
@@ -820,6 +832,10 @@
   .home-confirmation-dialog p { font-size: 13px; }
   .home-confirmation-actions { gap: 7px; }
   .home-confirmation-actions button { min-height: 38px; padding-inline: 9px; font-size: 12px; }
+}
+
+@media (max-width: 360px) {
+  .home-page { padding-inline: 8px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

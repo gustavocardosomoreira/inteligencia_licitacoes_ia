@@ -2,6 +2,24 @@
 
 `updated`: 2026-10-17
 
+## Início e Configurações — correção do tema em 2026-10-17
+
+O usuário encontrou diferenças ainda presentes fora do Workspace: cabeçalho antigo,
+fundo da Home mais claro e quatro Workspaces recentes por linha. O cabeçalho de 44px,
+marca LICITA.IA e navegação plana do protótipo agora são compartilhados nas telas.
+Home usa o fundo #eef2f5 e a mesma largura/margens do protótipo, três cards por linha
+no desktop e uma coluna até 760px. Configurações mantém seu fundo #f8fafc original.
+No mobile, os controles de navegação permanecem visíveis com alvos de 44px; a rota
+atual também é indicada por aria-current. As preferências e seus accents azuis continuam.
+
+A branch codex/ux-integration-172 já foi publicada no GitHub. Esta correção permanece
+na mesma branch; uploads e estatísticas novos pertencem à branch filha
+codex/home-intake-docs-statistics e ao fork 01a149f2-ad7e-7fc2-b35c-4fe3a8e65325.
+Não misturar os dois recortes. As verificações usam fixtures/API interceptada, sem
+alterar Workspaces reais. Há screenshots e harness local .scratch/home-config-parity.mjs
+comparando Início/Configurações com os protótipos entre 320 e 1440px; o harness anterior
+do Workspace também passou. Build e regressões focadas passaram; aceite visual pendente.
+
 ## Correção de fidelidade visual do Workspace — 2026-10-17
 
 A avaliação do usuário encontrou divergência significativa entre o Workspace React

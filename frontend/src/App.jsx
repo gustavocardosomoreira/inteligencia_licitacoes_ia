@@ -56,7 +56,7 @@ export default function App() {
   const workspaceTitle = currentWorkspace?.nome || currentWorkspace?.descricao_necessidade || 'Workspace';
 
   return (
-    <div className={`app-container ${isWorkspace ? `workspace-app view-${workspaceAppearance === 'normal' ? 'normal' : 'clean'}` : ''}`}>
+    <div data-page={activeTab} className={`app-container ${isWorkspace ? `workspace-app view-${workspaceAppearance === 'normal' ? 'normal' : 'clean'}` : ''}`}>
       <a className="skip-to-content" href="#main-content">Ir para o conteúdo principal</a>
 
       {/* Header */}
@@ -67,11 +67,8 @@ export default function App() {
           onClick={() => setActiveTab('home')}
           aria-label="Ir para o início"
         >
-          <Sparkles size={16} color="var(--color-primary)" />
-          <span style={{ fontWeight: '700', fontSize: '14px', fontFamily: 'var(--font-display)', letterSpacing: '-0.3px' }}>{isWorkspace ? 'LICITA.IA' : 'LICITAÇÕES IA'}</span>
-          {!isWorkspace && <span style={{ fontSize: '9px', padding: '1px 5px', backgroundColor: 'var(--color-primary-subtle)', color: 'var(--color-primary)', border: '1px solid #bfdbfe', borderRadius: '4px', fontFamily: 'var(--font-mono)', fontWeight: '600' }}>
-            PNCP
-          </span>}
+          <Sparkles size={16} aria-hidden="true" />
+          <span className="codex-brand-name">LICITA.IA</span>
         </button>
 
         <LLMStatusBar />
@@ -86,8 +83,8 @@ export default function App() {
           <button
             onClick={() => setActiveTab('home')}
             className={`codex-pill-btn ${activeTab === 'home' ? 'codex-pill-btn-selected' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '4px 10px', fontSize: '12px' }}
             aria-label="Início"
+            aria-current={activeTab === 'home' ? 'page' : undefined}
           >
             <LayoutGrid size={13} /> <span className="codex-nav-label">Início</span>
           </button>
@@ -96,8 +93,8 @@ export default function App() {
             <button
               onClick={() => setActiveTab('workspace')}
               className={`codex-pill-btn ${activeTab === 'workspace' ? 'codex-pill-btn-selected' : 'codex-pill-btn-secondary'}`}
-              style={{ padding: '4px 10px', fontSize: '12px' }}
               aria-label="Workspace Ativo"
+              aria-current={activeTab === 'workspace' ? 'page' : undefined}
             >
               <FolderGit2 size={13} /> <span className="codex-nav-label">Workspace Ativo</span>
             </button>
@@ -106,8 +103,8 @@ export default function App() {
           <button
             onClick={() => setActiveTab('config')}
             className={`codex-pill-btn ${activeTab === 'config' ? 'codex-pill-btn-selected' : 'codex-pill-btn-secondary'}`}
-            style={{ padding: '4px 10px', fontSize: '12px' }}
             aria-label="Configurações"
+            aria-current={activeTab === 'config' ? 'page' : undefined}
           >
             <Settings size={13} /> <span className="codex-nav-label">Configurações</span>
           </button>
