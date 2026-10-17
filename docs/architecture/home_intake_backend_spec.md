@@ -178,8 +178,12 @@ base_oficial opcional {sistema,codigo,source_ref}. Nunca gerar código de catál
 ou base oficial por suposição. Valores textuais em português são aceitos; não impor
 um catálogo novo de unidades. Chaves estáveis não são números de linha.
 
-Itens possuem incluir_na_pesquisa e confirmacao_excepcional. Código oficial encontrado
-exclui por padrão; reinclusão exige confirmação explícita do usuário no comando de
+Itens possuem incluir_na_pesquisa e confirmacao_excepcional. Referência explícita em
+sistema oficial de custos/preços, como SINAPI, SICRO ou EMOP, exclui por padrão;
+CATMAT/CATSER são classificações e nunca acionam essa exclusão (ADR-013). Seus códigos
+podem ser preservados em especificacao, separados da descrição; base_oficial permanece
+null quando houver apenas referência de catálogo. Reinclusão de item com base de custos
+exige confirmação explícita do usuário no comando de
 edição/confirmação. Agente não autoriza exceção em nome do usuário. Essa confirmação
 não revalida a lei nem certifica o preço da base oficial.
 

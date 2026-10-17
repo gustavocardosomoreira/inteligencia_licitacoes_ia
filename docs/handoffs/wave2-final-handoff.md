@@ -2,6 +2,19 @@
 
 `updated`: 2026-10-17
 
+## Correção de classificação CATMAT na preparação — 2026-10-17
+
+O PDF de reprodução 42/2025 contém nove páginas e uma linha de banco estofado,
+UN, quantidade 1, CATMAT 616604. A extração e o binding existentes entregam as nove
+páginas ao agente, sem corte (28.475 caracteres de contexto). O defeito era semântico:
+o prompt e a spec falavam genericamente em código oficial, e o schema aceitava
+CATMAT/CATSER como sistema de custos. Até fixtures antigas reproduziam essa confusão.
+Conforme ADR-013, a preparação agora rejeita catálogos em base_oficial com orientação
+de reparo ao agente, preserva o código em especificacao e mantém o item pesquisável.
+O prompt esclarece a reconstrução de colunas de tabelas. Fixtures de exceção usam
+SINAPI; regressões cobrem rejeição de catálogos e reparo pelo protocolo AGY no mesmo turno.
+O leitor compartilhado e o Maestro não foram alterados.
+
 ## Direção atual de integração e envio de anexos — 2026-10-17
 
 Após aceite do usuário, integrar `codex/home-intake-docs-statistics` em

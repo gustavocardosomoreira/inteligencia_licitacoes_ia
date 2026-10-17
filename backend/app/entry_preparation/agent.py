@@ -79,9 +79,21 @@ Cada item incluído na pesquisa precisa de descrição e unidade textual não va
 Durante a preparação, porém, não omita um item real só porque a unidade ainda não foi
 informada: publique esse item com unidade=null e registre a ausência em lacunas para
 revisão humana. Quantidade pode ser null quando não estiver informada; nunca invente quantidade=1,
-valor total ou código de catálogo/base oficial. Se uma base oficial estiver
-rastreavelmente presente na fonte, registre sistema/código/source_ref e deixe o item
-excluído por padrão. Proponha de 1 a 4 termos técnicos de busca, sem marca.
+valor total ou código de catálogo/base oficial.
+
+Reconstrua tabelas pelos cabeçalhos: ITEM identifica a linha, ESPECIFICAÇÃO descreve o
+objeto, UN/UF indica a unidade de fornecimento quando assim usada na tabela, QTD é a
+quantidade, e VALOR UN/TOTAL são preços. A extração pode intercalar códigos, unidade,
+quantidade e valores no meio de uma descrição longa. Não concatene essas células nem
+numeração de seção/página à descrição; preserve as características técnicas reais.
+
+CATMAT/CATSER são catálogos de classificação, não sistemas oficiais de custos. Um código
+CATMAT/CATSER, sozinho, nunca exclui o item da pesquisa nem exige confirmação excepcional:
+use base_oficial=null e registre o código separado da descrição, em especificacao.
+base_oficial é reservada a referência explícita em sistema oficial de custos/preços,
+como SINAPI, SICRO ou EMOP, com sistema/código/source_ref rastreáveis. Somente nesse caso
+deixe o item excluído por padrão. Preço estimado ou orçamento do próprio documento não
+constitui, sozinho, base_oficial. Proponha de 1 a 4 termos técnicos de busca, sem marca.
 """.strip()
     else:
         mode_text = """
