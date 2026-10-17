@@ -24,7 +24,7 @@ Início e o evento de falha de hidratação da contratação-pai foram integrado
 permanece deliberadamente desabilitado. Pesquisa de Preços e Benchmarking usam um
 Workspace, e os painéis sem backend funcional seguem vazios/identificados.
 
-Verificações desta rodada: **315/315 testes frontend**, `npm run build`, lint
+Verificações desta rodada: **326/326 testes frontend**, `npm run build`, lint
 e `git diff --check` passaram. O lint terminou com avisos preexistentes (incluindo
 dependências de efeito em `ReportModal.jsx`); nenhum novo aviso veio dos testes de motion. O build mantém apenas o aviso existente de
 chunk JS acima de 500 kB. Chromium executou E2E contra uma instância isolada da API
@@ -56,7 +56,7 @@ três testes unitários e um E2E Chromium isolado cobrem o trilho lateral. Os 20
 Chromium locais cobrem Configurações, Home e Workspace: diálogo de custo, detalhe, menu
 Ações, trilho lateral, aviso global, troca animada Preços ↔ Benchmarking preservando
 fila/detalhe, projeção Ata canônica, responsividade e multisseleção; usam APIs simuladas
-e não tomam portas/servidores locais do usuário. Os 315 testes frontend incluem casos de
+e não tomam portas/servidores locais do usuário. Os 326 testes frontend incluem casos de
 seleção, Ctrl/Cmd, toque longo e cancelamento. Alvos touch da seleção/painel foram medidos
 ≥44 px nos viewports 390/320 px.
 
@@ -75,16 +75,27 @@ Maestro com sessão real, browser abrangente de menus/teclado/toque/estados ass�
 revisão visual e correções que ela solicitar. Todos os protótipos e artefatos `.scratch`
 foram preservados.
 
-**Revisão final cumulativa pendente:** findings funcionais aceitos em revisões anteriores
-foram corrigidos em `f0f4b54` (Home/WorkspaceRail) e `2c9458d` (discovery/admission e
-mutações atômicas). Validação ampliada: suíte backend serial **1.130 passed, 11 skipped**;
-207 testes focados backend passaram com 8 workers; 315 testes frontend e 20 E2Es Chromium
-passaram, além de build, lint, compileall, Alembic head e diff-check. A suíte completa
-backend sob xdist teve falhas de timeout do Router/fechamento WebSocket AGY sob contenção;
-ambos passaram isolados e toda a suíte serial passou. PostgreSQL real, provider/PNCP reais
-e Maestro com sessão real não foram exercitados. Próximo passo técnico antes da avaliação
-visual: revisões cumulativas Spec e Standards sequenciais desde `91d74ae` até o HEAD; corrigir
-findings concretos, preservando os protótipos. O aceite visual do usuário segue pendente.
+**Revisão cumulativa concluída:** os findings de Spec e Standards considerados concretos
+foram corrigidos. As últimas correções estão em `f26f776` (casos de aplicação de Entry
+Preparation e autorização) e `e6b6049` (lifecycle/autorização da descoberta inicial,
+status do Workspace atrás do Workspace Core e proteção contra lease stale). Nesta retomada,
+18 regressões focadas passaram: 13 de autorização/seams da preparação e descoberta, 4 de
+corridas da Entry Preparation e 1 da fronteira de reasoning do AGY. `compileall`, Alembic
+head único `f175b2c3d4e5`, `git diff --check`, build e lint também passaram.
+
+A suíte completa backend executou todos os demais casos com **1.154 passed, 10 skipped**.
+Há uma flake preexistente em `test_router_retry_policy.py`: a rodada xdist teve 1 falha
+por timeout em `test_invoke_one_router_attempt_makes_one_provider_request`, e a rodada
+serial teve 1 falha de socket/timeout em
+`test_no_fallback_respects_configured_retry_bound`. Nem `RouterLLM` nem esse arquivo de
+teste foram alterados pela #172. O segundo caso foi repetido 10 vezes isoladamente e
+alternou entre 6 passes e 4 falhas idênticas, confirmando instabilidade do harness
+LiteLLM/HTTP local no Windows em vez de regressão desta integração.
+
+O estado técnico da #172 está pronto para a **validação visual do usuário**. PostgreSQL,
+provider/PNCP reais e Maestro com sessão real não foram reexercitados nesta rodada local;
+os protótipos e artefatos `.scratch` continuam preservados. O aceite visual segue
+explicitamente pendente e é o próximo gate.
 
 ## Registro histórico — #161/#162 (#173)
 

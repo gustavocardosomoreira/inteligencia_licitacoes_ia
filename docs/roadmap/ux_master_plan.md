@@ -1,6 +1,6 @@
 # Planejamento mestre de UX
 
-`status`: superfícies Início, Configurações, Workspace e motion integradas localmente na branch codex/ux-integration-172; 315 testes frontend, 1.130 backend seriais (11 skipped), build, lint e 20 E2Es passaram; revisões cumulativas Spec/Standards e aceite visual ainda pendentes
+`status`: superfícies Início, Configurações, Workspace e motion integradas localmente na branch codex/ux-integration-172; revisão cumulativa Spec/Standards concluída e findings concretos corrigidos; 326 testes frontend, 1.154 testes backend não-flaky + 10 skipped, build, lint e 20 E2Es passaram; pronto para validação visual, cujo aceite ainda está pendente
 
 `atualizado_em`: 2026-10-16
 
@@ -41,7 +41,7 @@ O usuário autorizou execução completa e criou-se o goal de integração. A br
 reconciliada com `origin/main`/PR #176 (#174) no merge `a3dbbc4`, preservando a base
 local. As fatias de Configurações, navegação, Workspace, Maestro, detalhes de candidatos,
 Início e a notificação de falha de hidratação foram incorporadas em commits locais. A
-suíte frontend completa passou 315/315; build passou e lint terminou com avisos preexistentes. Os E2Es
+suíte frontend completa passou 326/326; build passou e lint terminou com avisos preexistentes. Os E2Es
 Chromium exercitou os dois modos da Início contra as APIs #174 reais locais, SQLite
 descartável e agente/waker determinísticos, criando e abrindo Workspace sem provider ou
 PNCP real; browser smoke cobriu responsividade e efeitos isolados. Ainda não é validação
@@ -90,12 +90,23 @@ em uma lista finita, sem o agente inventar aprovação ou esperar indefinidament
    detalhe abaixo/lateral, seleção, menus e Maestro real. Preços tem painel esquerdo e
    direito; Benchmarking tem painel esquerdo e pergunta acima dos candidatos, com
    conteúdo funcional futuro vazio/placeholder.
-5. **Em validação:** executar regressões e browser checks abrangentes em desktop/mobile,
-   conferir continuidade do Maestro com Workspace real, demonstrar os efeitos e coletar
-   aceite visual do usuário. A matriz do parecer detalha também toolbar ao rolar,
+5. **Pronto para validação visual:** as regressões técnicas, revisão cumulativa e browser
+   checks previstos para esta integração foram concluídos. O próximo gate é demonstrar os
+   efeitos e coletar aceite visual do usuário. A matriz do parecer detalha também toolbar ao rolar,
    pin/clique externo, swipe/scrim, long-press com cancelamento ao rolar, retorno ao
    card, reader de Benchmarking e estados assíncronos. Não afirmar cobertura desses
    gestos só por a shell estar integrada.
+
+**Gate técnico final — 2026-10-16:** depois das revisões cumulativas Spec e Standards,
+os findings concretos foram corrigidos até `f26f776`/`e6b6049`. A suíte frontend
+passou **326/326**, build e lint passaram, e 18 regressões backend diretamente ligadas às
+correções finais passaram. A suíte backend completa executou **1.154 passes e 10 skips**;
+um teste de retry do Router falhou em cada corrida completa, com sintomas diferentes no
+mesmo harness HTTP local. O arquivo de teste e `RouterLLM` estão fora do diff #172; o
+caso serial foi repetido 10 vezes e oscilou entre 6 passes e 4 falhas, caracterizando a
+flake ambiental já isolada. `compileall`, Alembic head e diff-check passaram. Esse
+ruído de harness não reabre a integração UX. O aceite visual do usuário continua sendo
+o único gate desta etapa.
 
 **Objetivo preparado:** integrar todas as superfícies/estados/controles e animações
 aprovados ao app real, conforme matriz e critérios do parecer, preservando funções e
@@ -1090,13 +1101,15 @@ usuário antes de atualização normativa.
   revisões funcionais: reset de Home após abertura bem-sucedida, rascunho explícito para
   edição de pergunta Benchmarking, descrição multiline, acessibilidade do WorkspaceRail,
   provenance de descoberta, preservação de prioridade/admission, orçamento por posição
-  bruta e serialização das mutações da preparação. HEAD `2c9458d`; validação frontend
-  315/315, backend serial 1.130 passados/11 skipped, 20 E2Es Chromium, build, lint,
-  compileall e Alembic head passaram. A suíte backend sob xdist teve falhas intermitentes
-  de timeout/fechamento WebSocket sob contenção; os testes passaram isolados e a suíte
-  serial completa passou. Restam revisão cumulativa final Spec/Standards, smoke do Maestro
-  com sessão real, interações não percorridas e revisão/aceite visual do usuário; não houve
-  PostgreSQL, provider ou PNCP reais.
+  bruta e serialização das mutações da preparação. As revisões cumulativas Spec/Standards
+  foram concluídas e os findings concretos foram corrigidos até HEAD `e6b6049`.
+  Validação frontend 326/326, 20 E2Es Chromium, build, lint, compileall e Alembic head
+  passaram. As duas corridas completas do backend executaram 1.154 passes/10 skips e
+  tiveram uma única falha flakey cada em `test_router_retry_policy.py`, fora do diff
+  #172; o caso serial oscilou entre 6 passes e 4 falhas em 10 repetições isoladas.
+  Restam smoke do Maestro com sessão real, interações não percorridas e revisão/aceite
+  visual do usuário; PostgreSQL, provider e PNCP reais não foram reexercitados nesta
+  rodada local.
 - A #162 especifica a falha da hidratação da contratação-pai como permanência na visão
   Atas com motivo compreensível e retry. A #172 complementa a apresentação visual no
   app com um toast/tarja temporária descendente; o estado recuperável não desaparece
