@@ -4,6 +4,27 @@
 
 ## Status atual da integração UX #172
 
+### Correção local do Início durante validação visual — 2026-10-17
+
+O caso real texto `Notebook` → Pesquisa de Preços → interpretar reproduziu falha do
+agente preparatório. O schema da ferramenta `publicar_proposta` era exposto pelo SDK
+como objeto genérico; agora usa o JSON Schema de `EntryProposal`. As ferramentas de
+fontes também têm schemas explícitos e toleram metadados de apresentação do harness.
+Itens reais sem unidade permanecem na proposta com `unidade=null` para revisão humana;
+uma proposta de Preços sem nenhum item é rejeitada com instrução de correção ao agente.
+Timeout de streaming antes de qualquer saída agora respeita o retry configurado. Após
+saída, mantém-se a falha sem repetir silenciosamente o conteúdo.
+
+Validação: **72 testes de preparação + 11 de retry passaram**, além de compileall e
+diff-check. Após a última correção, três preparações reais consecutivas de `Notebook`
+chegaram a `proposal`/`completed`, com item e unidade ausente explícita; as duas últimas
+levaram 65,8 e 45,4 segundos. A API local usou configuração/credencial e PostgreSQL do
+DEV por túnel, sem criar Workspace nem disparar descoberta PNCP. O sucesso de três
+tentativas não garante disponibilidade do provider: timeout após início de saída ainda
+pode falhar. O carregamento lento da lista de LLMs não foi corrigido nesta rodada.
+O processo local está com `E2E_TEST_MODE=1`, portanto não comprova scheduler/discovery
+real. Nenhum push/deploy; aceite visual e validação completa de criação continuam pendentes.
+
 A auditoria de prontidão e o inventário de fontes continuam sendo a base de produto:
 [parecer](../roadmap/ux_integration_readiness_audit_2026-10-15.md) e
 [fontes](../roadmap/ux_prototype_source_manifest_2026-10-15.md). A direção consolidada

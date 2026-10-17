@@ -249,6 +249,20 @@ def validate_entry_proposal(
             ],
         )
 
+    if proposal.modo_operacao == "pesquisa_precos" and not proposal.itens:
+        raise EntryProposalValidationError(
+            "Pesquisa de Preços precisa propor ao menos um item para revisão humana.",
+            field_errors=[
+                {
+                    "field": "itens",
+                    "message": (
+                        "extraia ao menos um item real da entrada; se a unidade não "
+                        "estiver informada, use unidade=null e registre a lacuna"
+                    ),
+                }
+            ],
+        )
+
     item_errors: list[dict[str, Any]] = []
     if proposal.modo_operacao == "pesquisa_precos":
         for index, item in enumerate(proposal.itens):

@@ -799,6 +799,7 @@ class RouterLLM(BaseChatModel):
         retryable_exceptions = (
             litellm.exceptions.RateLimitError,
             litellm.exceptions.ServiceUnavailableError,
+            TimeoutError,
         )
 
         active_configs = self._get_active_configs()
@@ -909,9 +910,17 @@ class RouterLLM(BaseChatModel):
                         finally:
                             if stream_lock and stream_lock.locked():
                                 stream_lock.release()
-                    except retryable_exceptions:
+                    except retryable_exceptions as exc:
                         if emitted_output or retry == max_retries:
                             raise
+                        logger.warning(
+                            "Streaming model %s hit transient %s before semantic output; "
+                            "retrying %s/%s",
+                            provider_model,
+                            type(exc).__name__,
+                            retry + 1,
+                            max_retries,
+                        )
                         delay = base_backoff * (2 ** retry) + random.uniform(0.0, 0.5)
                         await asyncio.sleep(delay)
 
@@ -921,6 +930,12 @@ class RouterLLM(BaseChatModel):
             except fallback_exceptions as exc:
                 last_exception = exc
                 circuit_breaker.record_failure(provider_model)
+                logger.warning(
+                    "Streaming model %s failed with %s (emitted_output=%s)",
+                    provider_model,
+                    type(exc).__name__,
+                    emitted_output,
+                )
                 self._update_log_entry(log_id, status="failed", error=f"{type(exc).__name__}: {exc}", latency=time.time() - started_at)
                 if emitted_output or self.no_fallback or self.forced_model:
                     raise

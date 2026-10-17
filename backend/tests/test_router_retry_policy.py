@@ -301,6 +301,49 @@ async def test_astream_raw_enforces_timeout_while_provider_stream_is_stalled(mon
 
 
 @pytest.mark.asyncio
+async def test_astream_raw_retries_hard_timeout_before_any_output(monkeypatch):
+    attempts = 0
+
+    async def stalled_stream():
+        await asyncio.sleep(0.08)
+        if False:
+            yield None
+
+    async def successful_stream():
+        yield {
+            "choices": [{
+                "delta": {"content": "OK"},
+                "finish_reason": "stop",
+            }]
+        }
+
+    async def fake_acompletion(**_kwargs):
+        nonlocal attempts
+        attempts += 1
+        return stalled_stream() if attempts == 1 else successful_stream()
+
+    monkeypatch.setattr("litellm.acompletion", fake_acompletion)
+    monkeypatch.setattr("app.llm.router.random.uniform", lambda *_args: 0.0)
+    router = RouterLLM(
+        models_config=[{
+            "model": "openai/router-stream-timeout-retry-probe",
+            "api_key": "test-key",
+            "max_retries": 1,
+            "base_backoff_seconds": 0,
+            "timeout": 0.03,
+        }],
+        no_fallback=True,
+    )
+
+    chunks = []
+    async for chunk in router.astream_raw([HumanMessage(content="retry timeout probe")]):
+        chunks.append(chunk)
+
+    assert attempts == 2
+    assert chunks[0]["choices"][0]["delta"]["content"] == "OK"
+
+
+@pytest.mark.asyncio
 async def test_astream_raw_honors_rate_limit_cooldown_before_provider_call(monkeypatch):
     sleeps = []
     provider_calls = 0

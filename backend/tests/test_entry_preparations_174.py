@@ -31,6 +31,10 @@ from app.entry_preparation.confirmation import (
     EntryReferenceService,
 )
 from app.entry_preparation.agent import AgyEntryPreparationAgent
+from app.entry_preparation.proposal import (
+    EntryProposalValidationError,
+    validate_entry_proposal,
+)
 from app.db.models import Base
 from app.db.session import get_db
 from app.db.workspace_models import (
@@ -407,6 +411,30 @@ def _benchmark_proposal():
         "termos_busca": ["gestão de frota administrativa"],
         "lacunas": [],
     }
+
+
+def test_price_proposal_requires_at_least_one_item_for_human_review(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "price-item-required")
+    preparation, _token = store.create(
+        mode="pesquisa_precos",
+        text="Notebook",
+    )
+    proposal = _price_proposal()
+    proposal["objeto"] = "Notebook"
+    proposal["itens"] = []
+
+    with pytest.raises(EntryProposalValidationError) as exc_info:
+        validate_entry_proposal(preparation, proposal)
+
+    assert exc_info.value.field_errors == [
+        {
+            "field": "itens",
+            "message": (
+                "extraia ao menos um item real da entrada; se a unidade não "
+                "estiver informada, use unidade=null e registre a lacuna"
+            ),
+        }
+    ]
 
 
 def _official_basis_proposal(source_id: str, *, include: bool, confirmed: bool):
@@ -1079,8 +1107,8 @@ class _RecordingAgyAgent:
     async def chat(self, _prompt):
         tools = {tool.__name__: tool for tool in self.config.tools}
         self.tool_results.append(tools["listar_fontes"]())
-        self.tool_results.append(tools["ler_fonte"]("missing-source"))
-        self.tool_results.append(tools["publicar_proposta"](_price_proposal()))
+        self.tool_results.append(tools["ler_fonte"](source_id="missing-source"))
+        self.tool_results.append(tools["publicar_proposta"](proposta=_price_proposal()))
         return SimpleNamespace(chunks=_EmptyChunks())
 
 
@@ -1093,8 +1121,8 @@ class _RepairingRecordingAgyAgent(_RecordingAgyAgent):
         duplicate = json.loads(json.dumps(invalid["itens"][0]))
         duplicate["numero"] = 2
         invalid["itens"].append(duplicate)
-        self.publication_results.append(tools["publicar_proposta"](invalid))
-        self.publication_results.append(tools["publicar_proposta"](_price_proposal()))
+        self.publication_results.append(tools["publicar_proposta"](proposta=invalid))
+        self.publication_results.append(tools["publicar_proposta"](proposta=_price_proposal()))
         return SimpleNamespace(chunks=_EmptyChunks())
 
 
@@ -1111,7 +1139,7 @@ class _ResumingRecordingAgyAgent(_RecordingAgyAgent):
         proposal = _price_proposal()
         if len(self.prompts) == 2:
             proposal["objeto"] = "Aquisição de água mineral sem gás em galões de 20 litros."
-        assert tools["publicar_proposta"](proposal)["status"] == "ok"
+        assert tools["publicar_proposta"](proposta=proposal)["status"] == "ok"
         return SimpleNamespace(chunks=_EmptyChunks())
 
 
@@ -1133,12 +1161,12 @@ class _RepairingResumeAgyAgent(_ResumingRecordingAgyAgent):
             duplicate = json.loads(json.dumps(invalid["itens"][0]))
             duplicate["numero"] = 2
             invalid["itens"].append(duplicate)
-            self.publication_results.append(tools["publicar_proposta"](invalid))
+            self.publication_results.append(tools["publicar_proposta"](proposta=invalid))
             repaired = _price_proposal()
             repaired["objeto"] = "Aquisição revisada de água mineral em galões de 20 litros."
-            self.publication_results.append(tools["publicar_proposta"](repaired))
+            self.publication_results.append(tools["publicar_proposta"](proposta=repaired))
         else:
-            assert tools["publicar_proposta"](_price_proposal())["status"] == "ok"
+            assert tools["publicar_proposta"](proposta=_price_proposal())["status"] == "ok"
         return SimpleNamespace(chunks=_EmptyChunks())
 
 
@@ -1179,12 +1207,42 @@ async def test_agy_entry_agent_is_create_only_and_separate_from_maestro(tmp_path
         "ler_fonte",
         "publicar_proposta",
     }
+    proposal_tool = next(tool for tool in config.tools if tool.__name__ == "publicar_proposta")
+    list_sources_tool = next(tool for tool in config.tools if tool.__name__ == "listar_fontes")
+    read_source_tool = next(tool for tool in config.tools if tool.__name__ == "ler_fonte")
+    assert list_sources_tool.input_schema == {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": False,
+    }
+    assert read_source_tool.input_schema == {
+        "type": "object",
+        "properties": {"source_id": {"type": "string", "minLength": 1}},
+        "required": ["source_id"],
+        "additionalProperties": False,
+    }
+    assert list_sources_tool(toolAction="List sources", toolSummary="Source listing") == {
+        "sources": []
+    }
+    proposal_schema = proposal_tool.input_schema["properties"]["proposta"]
+    assert set(proposal_schema["required"]) >= {
+        "schema_version",
+        "modo_operacao",
+        "titulo_workspace",
+        "objeto",
+        "termos_busca",
+    }
+    assert "termos_de_busca" not in proposal_schema["properties"]
+    item_schema = proposal_tool.input_schema["$defs"]["EntryProposalItem"]
+    assert set(item_schema["required"]) >= {"item_key", "numero", "descricao"}
     assert config.subagents == []
     assert config.skills_paths == []
     assert config.capabilities.enable_subagents is False
     assert config.capabilities.enabled_tools == []
     instructions = str(config._get_system_instructions())
     assert "quantidade=1" in instructions
+    assert "unidade=null" in instructions
+    assert "não omita um item real" in instructions
     assert "Workspace" in instructions
     assert _RecordingAgyAgent.tool_results[1]["code"] == "source_not_found"
 
