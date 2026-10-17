@@ -23,6 +23,9 @@ describe('workspace navigation concurrency', () => {
       candidates: [],
       browserRows: [],
       candidateDecisionStates: {},
+      isPreviewOpen: true,
+      selectedCandidateDetail: { candidate: { id: 91 } },
+      expandedAtaPncpId: 'previous-ata',
     });
 
     vi.stubGlobal('fetch', vi.fn((url) => {
@@ -52,6 +55,12 @@ describe('workspace navigation concurrency', () => {
 
     const oldLoad = useWorkspaceStore.getState().loadWorkspace('old');
     const freshLoad = useWorkspaceStore.getState().loadWorkspace('fresh');
+
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      isPreviewOpen: false,
+      selectedCandidateDetail: null,
+      expandedAtaPncpId: null,
+    });
 
     resolveOld({ ok: true, json: async () => ({ id: 'old' }) });
     await oldLoad;

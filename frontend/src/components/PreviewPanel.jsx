@@ -241,6 +241,26 @@ export function PreviewPanel({ embedded = false }) {
   const showSideContext = embedded && effectiveDetailPlacement === 'side' && candidate;
   const appearance = workspaceBrowserAppearance === 'clean' ? 'clean' : 'normal';
 
+  const handleDetailWheel = (event) => {
+    if (!embedded || effectiveDetailPlacement !== 'side' || event.defaultPrevented || event.ctrlKey
+      || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+    const content = event.currentTarget;
+    const canScroll = event.deltaY < 0
+      ? content.scrollTop > 0
+      : content.scrollTop + content.clientHeight < content.scrollHeight - 1;
+    if (canScroll) return;
+    const host = content.closest('.workspace-inline-preview');
+    // A fixed host chains to the viewport, skipping its candidate-list ancestor.
+    // Bridge that boundary without cancelling native wheel or horizontal panning.
+    if (!host || getComputedStyle(host).position !== 'fixed') return;
+    const list = host.closest('.workspace-browser-list');
+    if (!list) return;
+    const unit = event.deltaMode === 1
+      ? (Number.parseFloat(getComputedStyle(content).lineHeight) || 16)
+      : event.deltaMode === 2 ? content.clientHeight : 1;
+    list.scrollBy({ top: event.deltaY * unit });
+  };
+
   const renderTabs = () => (
     <div role="tablist" aria-label="Detalhes da contratação" className="candidate-preview-tabs">
       {tabs.map((tab, index) => {
@@ -354,7 +374,7 @@ export function PreviewPanel({ embedded = false }) {
           </header>
         )}
 
-        <div data-testid="candidate-detail-scroll" className="candidate-preview-content">
+        <div data-testid="candidate-detail-scroll" className="candidate-preview-content" onWheel={handleDetailWheel}>
           {embedded && !candidate && (
             <div className="candidate-preview-detail-nav">{renderEmbeddedUtilities()}</div>
           )}

@@ -70,20 +70,16 @@ describe('WorkspaceRail', () => {
     expect(screen.getByText('Conteúdo real do trilho')).toBeDefined();
   });
 
-  it('peeks on keyboard focus without committing the open state', () => {
+  it('keeps the panel closed on focus until keyboard activation', () => {
     vi.useFakeTimers();
     render(<RailHarness />);
     const spine = screen.getByRole('button', { name: 'Abrir painel Itens e consultas' });
 
     fireEvent.focus(spine);
-    expect(screen.getByText('Conteúdo real do trilho')).toBeDefined();
-    expect(spine.getAttribute('aria-expanded')).toBe('true');
-
-    fireEvent.blur(spine, { relatedTarget: document.body });
-    const panel = document.querySelector('.workspace-rail-panel');
-    expect(panel?.dataset.phase).toBe('exiting');
-    act(() => vi.advanceTimersByTime(140));
     expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
+    expect(spine.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(spine);
+    expect(spine.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('waits for activation on mobile so focus cannot hide the drawer trigger before its click', () => {
@@ -118,11 +114,12 @@ describe('WorkspaceRail', () => {
     expect(document.activeElement).toBe(rightSpine);
   });
 
-  it('dismisses a focus peek with the close control without committing the rail open', () => {
+  it('dismisses an activated panel with the close control', () => {
     vi.useFakeTimers();
     render(<RailHarness />);
     const spine = screen.getByRole('button', { name: 'Abrir painel Itens e consultas' });
     fireEvent.focus(spine);
+    fireEvent.click(spine);
     const panel = document.querySelector('.workspace-rail-panel');
     const closeButton = within(panel).getByRole('button', { name: 'Fechar painel Itens e consultas' });
 
@@ -131,15 +128,16 @@ describe('WorkspaceRail', () => {
     expect(document.activeElement).toBe(spine);
     expect(spine.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('.workspace-rail-panel')?.dataset.phase).toBe('exiting');
-    act(() => vi.advanceTimersByTime(140));
+    act(() => vi.advanceTimersByTime(360));
     expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
   });
 
-  it('keeps focus peek content available while focus stays inside and dismisses it with Escape', () => {
+  it('keeps activated content available while focus stays inside and dismisses it with Escape', () => {
     vi.useFakeTimers();
     render(<RailHarness />);
     const spine = screen.getByRole('button', { name: 'Abrir painel Itens e consultas' });
     fireEvent.focus(spine);
+    fireEvent.click(spine);
     const action = screen.getByRole('button', { name: 'Ação do trilho' });
     fireEvent.blur(spine, { relatedTarget: action });
     action.focus();
@@ -150,7 +148,7 @@ describe('WorkspaceRail', () => {
     expect(document.activeElement).toBe(spine);
     expect(spine.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('.workspace-rail-panel')?.dataset.phase).toBe('exiting');
-    act(() => vi.advanceTimersByTime(140));
+    act(() => vi.advanceTimersByTime(360));
     expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
   });
 
@@ -183,7 +181,7 @@ describe('WorkspaceRail', () => {
     expect(document.activeElement).toBe(spine);
     expect(spine.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('.workspace-rail-panel')?.dataset.phase).toBe('exiting');
-    act(() => vi.advanceTimersByTime(140));
+    act(() => vi.advanceTimersByTime(360));
     expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
   });
 
@@ -201,7 +199,7 @@ describe('WorkspaceRail', () => {
     expect(document.activeElement).toBe(spine);
     expect(spine.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('.workspace-rail-panel')?.dataset.phase).toBe('exiting');
-    act(() => vi.advanceTimersByTime(140));
+    act(() => vi.advanceTimersByTime(360));
     expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
   });
 

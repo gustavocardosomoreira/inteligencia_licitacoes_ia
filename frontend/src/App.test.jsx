@@ -16,6 +16,16 @@ afterEach(() => {
 });
 
 describe('App status notice integration', () => {
+  it('unmounts the previous workspace and its panels throughout the next load', () => {
+    useWorkspaceStore.setState({ activeTab: 'workspace', currentWorkspace: { id: 1 }, isLoadingWorkspace: false });
+    render(<App />);
+    expect(screen.getByText('Workspace mock')).toBeDefined();
+    act(() => useWorkspaceStore.setState({ isLoadingWorkspace: true }));
+    expect(screen.queryByText('Workspace mock')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Carregando Workspace…');
+    act(() => useWorkspaceStore.setState({ currentWorkspace: { id: 2 }, isLoadingWorkspace: false }));
+    expect(screen.getByText('Workspace mock')).toBeDefined();
+  });
   it('keeps the prototype brand and current-page navigation when moving between Home and Configuration', () => {
     render(<App />);
     expect(screen.getByText('LICITA.IA')).toBeDefined();

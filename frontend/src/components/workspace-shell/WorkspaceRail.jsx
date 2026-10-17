@@ -10,14 +10,13 @@ export function WorkspaceRail({
   onPinnedChange,
   children,
 }) {
-  const [peeking, setPeeking] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const exitTimeoutRef = useRef(null);
   const railRef = useRef(null);
   const spineRef = useRef(null);
   const swipeRef = useRef(null);
   const suppressClickRef = useRef(false);
-  const expanded = open || peeking;
+  const expanded = open;
   const visuallyExpanded = expanded || isExiting;
   const isLeft = side === 'left';
 
@@ -29,9 +28,8 @@ export function WorkspaceRail({
   }, []);
 
   const closeRail = useCallback(({ restoreFocus = false } = {}) => {
-    if (!open && !peeking) return;
+    if (!open) return;
     if (restoreFocus) spineRef.current?.focus({ preventScroll: true });
-    setPeeking(false);
     clearExitTimeout();
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       setIsExiting(false);
@@ -40,10 +38,10 @@ export function WorkspaceRail({
       exitTimeoutRef.current = window.setTimeout(() => {
         exitTimeoutRef.current = null;
         setIsExiting(false);
-      }, 140);
+      }, 360);
     }
     if (open) onOpenChange(false);
-  }, [clearExitTimeout, onOpenChange, open, peeking]);
+  }, [clearExitTimeout, onOpenChange, open]);
 
   const beginExit = () => {
     if (!expanded) return;
@@ -56,24 +54,11 @@ export function WorkspaceRail({
     exitTimeoutRef.current = window.setTimeout(() => {
       exitTimeoutRef.current = null;
       setIsExiting(false);
-    }, 140);
-  };
-
-  const beginPeek = () => {
-    clearExitTimeout();
-    setIsExiting(false);
-    setPeeking(true);
-  };
-
-  const closePeek = (event) => {
-    if (event?.currentTarget?.contains?.(event.relatedTarget)) return;
-    setPeeking(false);
-    if (!open) beginExit();
+    }, 360);
   };
 
   const setRailOpen = (nextOpen) => {
     if (!nextOpen) {
-      setPeeking(false);
       beginExit();
     } else {
       clearExitTimeout();
@@ -161,12 +146,6 @@ export function WorkspaceRail({
         ref={railRef}
         className={`workspace-rail workspace-rail-${side} ${visuallyExpanded ? 'is-expanded' : 'is-collapsed'} ${pinned ? 'is-pinned' : ''}`}
         data-side={side}
-        onMouseLeave={() => {
-          setPeeking(false);
-          if (!open) beginExit();
-        }}
-        onFocus={() => window.innerWidth > 560 && !open && beginPeek()}
-        onBlur={closePeek}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         onPointerCancel={clearPointerGesture}

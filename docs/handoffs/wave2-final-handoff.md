@@ -2,6 +2,39 @@
 
 `updated`: 2026-10-17
 
+## Integração da branch filha e bugs da validação — 2026-10-17
+
+Por autorização explícita, `codex/home-intake-docs-statistics` foi integrada em
+`codex/ux-integration-172`, com os sete commits até 0770257 e preservando as correções
+locais antes não commitadas. Esta decisão supersede os avisos de isolamento abaixo.
+Não integrar em main antes do aceite do usuário.
+
+O problema de interpretação do PDF é acompanhado na #177: CATMAT confundido com
+base oficial de custos e omissão de características explícitas. A correção de prompt
+e validação já está no merge; o resultado do segundo smoke real não foi recuperado,
+portanto não representa validação integral do caso.
+
+Correções da rodada: desmontar Workspace/painéis antigos durante carga; invalidar
+detalhe anterior ao trocar identidade; painéis somente por ativação, 360 ms; barra
+mobile com 48 px, busca expansível por foco e filtros no menu; recolhimento libera
+48 px completos; fundo Normal uniforme #eef2f5. Harness
+`.scratch/workspace-reported-bugs.mjs` reproduziu a barra de 92 px e a cor divergente
+antes das mudanças e passou após a correção em 1440/390/320 px. O harness de paridade
+também passou nos dois estilos e projeções, sem overflow. Suíte frontend inicial:
+Validação final: 370 testes frontend, 29 E2Es de detalhes/rolagem/motion com APIs
+interceptadas e 34 testes backend focados (PNCP/acquisition) passaram; build/lint
+passaram com os avisos preexistentes. As quatro abas cabem desde 320 px, em linhas
+fixas de 36 px no desktop e 44 px com toque. No mobile, utilitários ocupam uma linha
+própria, sem comprimir os nomes; a tabela mantém rolagem horizontal. O detalhe abaixo
+deixa wheel/gesto vertical alcançar a lista. O lateral fixo encaminha wheel no limite
+do conteúdo. Movimento reduzido e animações existentes continuam verificados.
+
+O 204 persistente foi reproduzido com o transporte anterior e erros de acquisition
+armazenados. Com a implementação corrigida, reabrir detalhes substitui o erro por
+`empty`, inclusive após recriar a acquisition. Testes preservam falhas reais
+403/500/timeout/payload inválido. Nenhuma migração ou limpeza de dados foi necessária.
+O processo local anterior não tinha reload e ainda executava a versão antiga.
+
 ## Correção de classificação CATMAT na preparação — 2026-10-17
 
 O PDF de reprodução 42/2025 contém nove páginas e uma linha de banco estofado,
@@ -49,10 +82,9 @@ currentWorkspace existe; somente a abertura sem Workspace omite esse destino.
 Conferido com APIs interceptadas nas três telas em sete larguras (320–1440px),
 sem botões cortados; os quatro testes de navegação do App também passaram.
 
-A branch codex/ux-integration-172 já foi publicada no GitHub. Esta correção permanece
-na mesma branch; uploads e estatísticas novos pertencem à branch filha
-codex/home-intake-docs-statistics e ao fork 01a149f2-ad7e-7fc2-b35c-4fe3a8e65325.
-Não misturar os dois recortes. As verificações usam fixtures/API interceptada, sem
+A branch codex/ux-integration-172 já foi publicada no GitHub. Uploads e estatísticas
+foram inicialmente separados na branch filha e fork 01a149f2-ad7e-7fc2-b35c-4fe3a8e65325;
+agora estão reunidos conforme o registro atual acima. As verificações usam fixtures/API interceptada, sem
 alterar Workspaces reais. Há screenshots e harness local .scratch/home-config-parity.mjs
 comparando Início/Configurações com os protótipos entre 320 e 1440px; o harness anterior
 do Workspace também passou. Build e regressões focadas passaram; aceite visual pendente.

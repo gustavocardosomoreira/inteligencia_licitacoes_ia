@@ -4,7 +4,8 @@
 .workspace-app .app-main { background: #fff; }
 .workspace-app.view-normal,
 .workspace-app.view-normal .app-main,
-.workspace-app.view-normal .workspace-shell { background: #f8fafc; }
+.workspace-app.view-normal .workspace-shell { background: #eef2f5; }
+.workspace-loading { padding: 32px; text-align: center; color: #526579; }
 .app-container > .codex-header {
   height: 44px;
   min-height: 44px;

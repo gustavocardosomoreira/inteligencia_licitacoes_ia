@@ -51,6 +51,7 @@ export default function App() {
   const activeTab = useWorkspaceStore((state) => state.activeTab);
   const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
+  const isLoadingWorkspace = useWorkspaceStore((state) => state.isLoadingWorkspace);
   const workspaceAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
   const isWorkspace = activeTab === 'workspace';
   const workspaceTitle = currentWorkspace?.nome || currentWorkspace?.descricao_necessidade || 'Workspace';
@@ -117,7 +118,9 @@ export default function App() {
       <main id="main-content" className="app-main" tabIndex={-1}>
         <ErrorBoundary key={activeTab}>
           {activeTab === 'home' && <HomePage />}
-          {activeTab === 'workspace' && <WorkspacePage />}
+          {activeTab === 'workspace' && (isLoadingWorkspace
+            ? <div className="workspace-loading" role="status">Carregando Workspace…</div>
+            : <WorkspacePage key={currentWorkspace?.id} />)}
           {activeTab === 'config' && <ConfigPage />}
         </ErrorBoundary>
       </main>

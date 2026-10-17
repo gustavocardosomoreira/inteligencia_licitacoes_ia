@@ -360,6 +360,37 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
     expect(document.activeElement).toBe(tabs[3]);
   });
 
+  it('bridges only vertical wheel boundaries of a fixed side detail without cancelling the event', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    useWorkspaceStore.setState({ workspaceDetailPlacement: 'side', isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
+    const { container } = render(
+      <div className="workspace-browser-list">
+        <div className="workspace-inline-preview" style={{ position: 'fixed' }}><PreviewPanel embedded /></div>
+      </div>,
+    );
+    const list = container.querySelector('.workspace-browser-list');
+    list.scrollBy = vi.fn();
+    const content = screen.getByTestId('candidate-detail-scroll');
+    Object.defineProperties(content, { clientHeight: { value: 100 }, scrollHeight: { value: 300 } });
+    content.scrollTop = 50;
+    fireEvent.wheel(content, { deltaY: 40 });
+    expect(list.scrollBy).not.toHaveBeenCalled();
+    content.scrollTop = 200;
+    expect(fireEvent.wheel(content, { deltaY: 40 })).toBe(true);
+    expect(list.scrollBy).toHaveBeenLastCalledWith({ top: 40 });
+    list.scrollBy.mockClear();
+    fireEvent.wheel(content, { deltaX: 100, deltaY: 2 });
+    fireEvent.wheel(content, { deltaY: 40, ctrlKey: true });
+    expect(list.scrollBy).not.toHaveBeenCalled();
+    content.scrollTop = 0;
+    expect(fireEvent.wheel(content, { deltaY: -40 })).toBe(true);
+    expect(list.scrollBy).toHaveBeenLastCalledWith({ top: -40 });
+    list.scrollBy.mockClear();
+    container.querySelector('.workspace-inline-preview').style.position = 'relative';
+    fireEvent.wheel(content, { deltaY: -40 });
+    expect(list.scrollBy).not.toHaveBeenCalled();
+  });
+
   it('restores focus to the explored card after closing an embedded detail with Escape', () => {
     vi.useFakeTimers();
     useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });

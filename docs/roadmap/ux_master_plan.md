@@ -1,6 +1,6 @@
 # Planejamento mestre de UX
 
-`status`: integração UX base na branch codex/ux-integration-172; continuação funcional da Início + estatísticas na branch codex/home-intake-docs-statistics; aceite visual continua pendente
+`status`: Início com arquivos, estatísticas e correções do Workspace reunidos em codex/ux-integration-172; aceite visual continua pendente
 
 `atualizado_em`: 2026-10-17
 
@@ -11,8 +11,24 @@ Workspaces recentes do protótipo (uma coluna até 760px). O fundo de Configura�
 já correspondia ao seu protótipo e foi preservado. Verificação Chromium com APIs
 interceptadas compara 320/390/540/760/1080/1440px; inclui navegação com Workspace
 aberto e conferência de regressão do Workspace. Aceite visual segue pendente.
-O novo trabalho de uploads/estatísticas fica isolado no fork e branch
-codex/home-intake-docs-statistics; não integra esta publicação da #172.
+O isolamento inicial de uploads/estatísticas foi encerrado por autorização do usuário
+em 2026-10-17: os sete commits da branch filha foram integrados à #172, preservando
+também as correções locais de Workspace/PNCP que ainda não haviam sido publicadas.
+
+**Nova rodada após validação do usuário — 2026-10-17:** abertura dos painéis exige
+ativação por clique/teclado e a transição passa de 180 para 360 ms. Durante carregamento
+de outro Workspace, a superfície anterior e seus painéis são desmontados; detalhes e
+requisições antigas são invalidados. A barra de navegação mobile ocupa uma linha de
+48 px; a busca expande ao receber foco e os filtros continuam no menu de ações.
+O recolhimento libera toda a altura, inclusive a borda. O fundo Normal, nas margens
+e entre cards, usa #eef2f5 como a Home. O problema de fidelidade do agente ao PDF
+foi separado na [#177](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/177).
+Validação final da rodada: 370 testes frontend, 29 E2Es interceptados e 34 testes
+backend focados passaram. As quatro abas de detalhes permanecem legíveis desde
+320 px; os utilitários têm linha própria no mobile. Tabela conserva deslocamento
+horizontal e deixa passar o gesto vertical; o detalhe lateral encaminha wheel nos
+limites para a lista. Resposta PNCP 204 é coleção vazia e uma nova abertura atualiza
+falhas anteriores, preservando alertas de falhas reais. Aceite visual segue pendente.
 
 **Continuação funcional da Início + estatísticas — 2026-10-17:** a branch
 `codex/home-intake-docs-statistics` habilita o percurso real de documentos na Home sobre

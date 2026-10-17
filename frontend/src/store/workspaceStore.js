@@ -646,6 +646,10 @@ export const useWorkspaceStore = create((set, get) => ({
     const requestId = ++workspaceLoadRequestSequence;
     const isCurrentRequest = () => requestId === workspaceLoadRequestSequence;
     get().cancelBrowserNavigation();
+    if (String(get().currentWorkspace?.id) !== String(workspaceId)) {
+      get().closeCandidateDetail();
+      set({ expandedAtaPncpId: null, browserScrollPositions: { editais: 0, atas: 0 } });
+    }
     set({ isLoadingWorkspace: true, error: null });
     try {
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}`);
@@ -1250,6 +1254,7 @@ export const useWorkspaceStore = create((set, get) => ({
       if (get().detailRequestId !== requestId) return;
       set({ selectedCandidateDetail: withFiles, isFetchingFiles: false });
     } catch (err) {
+      if (get().detailRequestId !== requestId) return;
       console.error("Error fetching candidate detail:", err);
       set({ isFetchingDetail: false, isFetchingFiles: false });
     }
@@ -1259,6 +1264,7 @@ export const useWorkspaceStore = create((set, get) => ({
     detailRequestId: state.detailRequestId + 1,
     isPreviewOpen: false,
     selectedCandidateDetail: null,
+    isFetchingDetail: false,
     isFetchingFiles: false,
   })),
 

@@ -2,9 +2,9 @@
 
 **Escopo de execução supersedido em 2026-10-15:** todas as superfícies e estados
 visuais aprovados entram agora, com painéis vazios/placeholder onde faltar backend.
-Dependências de domínio abaixo não bloqueiam geometria/controles/motion. Anexos da
-Início ficam desabilitados no percurso real; seus estados visuais serão verificados em
-harness isolado. Seguir a sequência atual do [plano mestre](ux_master_plan.md) e a matriz
+Dependências de domínio abaixo não bloqueiam geometria/controles/motion. O limite
+inicial de anexos desabilitados foi supersedido pela integração funcional da branch
+filha em 2026-10-17. Seguir a sequência atual do [plano mestre](ux_master_plan.md) e a matriz
 do [parecer de prontidão](ux_integration_readiness_audit_2026-10-15.md). Distinguir
 implementação, teste de browser e aceite visual do usuário.
 
@@ -12,6 +12,14 @@ implementação, teste de browser e aceite visual do usuário.
 `atualizado_em`: 2026-10-17
 `tracker`: #172; IDs e escopo do [inventário de motion](ux_motion_inventory.md)
 `fonte_de_status`: checkpoints atuais do [plano mestre](ux_master_plan.md) e instrução atual do usuário
+
+**Correções após teste do usuário — 2026-10-17:** painéis só abrem por ativação;
+duração de abertura/fechamento dobrada para 360 ms, respeitando movimento reduzido.
+A troca de Workspace desmonta os painéis anteriores durante a espera. A barra mobile
+usa uma linha de 48 px e libera sua altura inteira ao recolher. Testes de browser
+confirmam hover/foco sem abertura, clique com abertura e retirada imediata do painel
+durante a carga seguinte. Os 13 E2Es existentes de motion e 16 novos E2Es de
+geometria/rolagem passaram em conjunto; 370 testes frontend também passaram.
 
 **Tema compartilhado — 2026-10-17:** corrigidos cabeçalho Início/Configurações e
 fundo/grade da Home conforme protótipos. A navegação mantém as transições existentes,
