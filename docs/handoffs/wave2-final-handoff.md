@@ -45,6 +45,13 @@ estatística. Benchmarking continua sem conteúdo inventado onde o backend ainda
 As seções históricas abaixo que registram upload desabilitado ou estatísticas em placeholder
 descrevem checkpoints anteriores e não o estado desta branch.
 
+Fechamento local do recorte: controles de arquivo em mobile usam alvos de pelo menos 44 px;
+o painel estatístico ganhou o mini-mapa simples de distribuição; e a amostra passa a seguir
+os Editais realmente renderizados quando **Recém-adicionados** é ligado ou desligado, sem
+duplicar estado de domínio. Validação: 364/364 testes frontend, build e diff-check passaram;
+lint terminou apenas com avisos preexistentes. Nenhum push/deploy foi feito e o aceite visual
+do usuário continua pendente.
+
 ## Correção de fidelidade visual do Workspace — 2026-10-17
 
 A avaliação do usuário encontrou divergência significativa entre o Workspace React

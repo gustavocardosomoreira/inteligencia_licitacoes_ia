@@ -8,7 +8,18 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 vi.mock('../components/CriteriaPanel', () => ({ CriteriaPanel: () => null }));
 vi.mock('../components/BatchControls', () => ({ BatchControls: () => null }));
 vi.mock('../components/CandidateQueue', () => ({
-  CandidateQueue: ({ toolbarActions }) => <div data-testid="candidate-queue-mock">{toolbarActions}Fila</div>,
+  CandidateQueue: ({ toolbarActions, onVisibleCandidateIdsChange }) => (
+    <div data-testid="candidate-queue-mock">
+      {toolbarActions}Fila
+      <button
+        type="button"
+        data-testid="candidate-queue-visible-two"
+        onClick={() => onVisibleCandidateIdsChange?.(['2'])}
+      >
+        Projetar candidato 2
+      </button>
+    </div>
+  ),
 }));
 vi.mock('../components/ReportModal', () => ({ ReportModal: () => null }));
 vi.mock('@assistant-ui/react', () => ({
@@ -343,6 +354,24 @@ describe('Workspace capability shell', () => {
     expect(panel.textContent).toMatch(/MedianaR\$\s*200,00/);
     expect(panel.textContent).toMatch(/MenorR\$\s*100,00/);
     expect(panel.textContent).toMatch(/MaiorR\$\s*300,00/);
+  });
+
+  it('keeps statistics scoped to the Editais that CandidateQueue actually renders', () => {
+    useWorkspaceStore.setState({
+      browserView: 'editais',
+      browserRows: [
+        { candidate_id: 1, valor_homologado: 100, valor_estimado: 120, sigiloso: false },
+        { candidate_id: 2, valor_homologado: 300, valor_estimado: 320, sigiloso: false },
+      ],
+    });
+    render(<WorkspacePage />);
+    fireEvent.click(screen.getByTestId('candidate-queue-visible-two'));
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Estatísticas' }));
+
+    const panel = screen.getByRole('region', { name: 'Estatísticas da lista visível' });
+    expect(panel.textContent).toContain('Amostra n = 1');
+    expect(panel.textContent).toMatch(/MédiaR\$\s*300,00/);
+    expect(panel.textContent).not.toMatch(/R\$\s*100,00/);
   });
 
   it('keeps Atas statistics empty instead of borrowing the linked procurement value', () => {

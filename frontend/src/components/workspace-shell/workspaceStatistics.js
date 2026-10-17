@@ -1,4 +1,4 @@
-export function computeVisibleEditalStatistics(rows = []) {
+function collectVisibleEditalStatistics(rows = []) {
   const values = [];
   let homologatedCount = 0;
   let estimatedCount = 0;
@@ -29,7 +29,28 @@ export function computeVisibleEditalStatistics(rows = []) {
     }
   }
 
-  const sorted = [...values].sort((a, b) => a - b);
+  return {
+    values: values.sort((a, b) => a - b),
+    homologatedCount,
+    estimatedCount,
+    secretCount,
+    missingCount,
+  };
+}
+
+export function visibleEditalValues(rows = []) {
+  return collectVisibleEditalStatistics(rows).values;
+}
+
+export function computeVisibleEditalStatistics(rows = []) {
+  const {
+    values: sorted,
+    homologatedCount,
+    estimatedCount,
+    secretCount,
+    missingCount,
+  } = collectVisibleEditalStatistics(rows);
+
   const n = sorted.length;
   if (n === 0) {
     return {

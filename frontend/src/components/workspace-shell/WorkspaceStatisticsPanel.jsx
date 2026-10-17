@@ -1,5 +1,5 @@
 import React from 'react';
-import { computeVisibleEditalStatistics } from './workspaceStatistics';
+import { computeVisibleEditalStatistics, visibleEditalValues } from './workspaceStatistics';
 
 const currencyFormatter = new Intl.NumberFormat('pt-BR', {
   style: 'currency',
@@ -14,6 +14,11 @@ function formatCurrency(value) {
 
 function countLabel(count, singular, plural) {
   return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function valuePosition(value, min, max) {
+  if (min === max) return 50;
+  return ((value - min) / (max - min)) * 100;
 }
 
 export function WorkspaceStatisticsPanel({ view, rows, loading = false }) {
@@ -46,6 +51,7 @@ export function WorkspaceStatisticsPanel({ view, rows, loading = false }) {
   }
 
   const stats = computeVisibleEditalStatistics(rows);
+  const values = visibleEditalValues(rows);
   const excluded = [
     stats.secretCount > 0
       ? countLabel(stats.secretCount, 'linha sigilosa excluída', 'linhas sigilosas excluídas')
@@ -85,6 +91,28 @@ export function WorkspaceStatisticsPanel({ view, rows, loading = false }) {
             <div><dt>Menor</dt><dd>{formatCurrency(stats.min)}</dd></div>
             <div><dt>Maior</dt><dd>{formatCurrency(stats.max)}</dd></div>
           </dl>
+          <div
+            className="workspace-stats-distribution"
+            role="img"
+            aria-label="Distribuição dos valores da lista visível"
+          >
+            <div className="workspace-stats-axis" aria-hidden="true" />
+            {values.map((value, index) => (
+              <span
+                key={`${value}-${index}`}
+                className="workspace-stats-point"
+                style={{ left: `${valuePosition(value, stats.min, stats.max)}%` }}
+                aria-label={`Valor da amostra: ${formatCurrency(value)}`}
+              />
+            ))}
+            <span
+              className="workspace-stats-median"
+              style={{ left: `${valuePosition(stats.median, stats.min, stats.max)}%` }}
+              aria-label={`Mediana da amostra: ${formatCurrency(stats.median)}`}
+            />
+            <span className="workspace-stats-min" aria-hidden="true">{formatCurrency(stats.min)}</span>
+            <span className="workspace-stats-max" aria-hidden="true">{formatCurrency(stats.max)}</span>
+          </div>
           <div className="workspace-stats-note">
             <strong>Resumo da lista, não similaridade.</strong>
             <span>Cada Edital contribui com o valor homologado quando disponível; na ausência dele, usa-se o estimado.</span>

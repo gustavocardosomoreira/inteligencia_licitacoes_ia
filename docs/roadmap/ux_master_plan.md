@@ -27,6 +27,10 @@ explicitamente heurística da lista visível, não comprovação de comparabilid
 herdam valor da contratação vinculada para fabricar estatística. Benchmarking continua sem
 inventar conteúdo de backend ainda inexistente. Os checkpoints abaixo que dizem que upload
 estava desabilitado ou estatísticas estavam vazias são históricos do estado anterior.
+O fechamento deste recorte adiciona alvos móveis de pelo menos 44 px para anexar/retry/remover,
+o mini-mapa simples de distribuição aprovado e faz a estatística seguir exatamente os Editais
+renderizados quando a lente **Recém-adicionados** é ativada. A suíte frontend passou 364/364,
+build passou e lint terminou apenas com avisos preexistentes; aceite visual segue pendente.
 
 **Correção de fidelidade do Workspace — 2026-10-17:** a primeira integração React
 preservou funções, mas divergiu da composição aprovada. A correção substitui barras
