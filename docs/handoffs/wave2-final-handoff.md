@@ -21,9 +21,23 @@ chegaram a `proposal`/`completed`, com item e unidade ausente explícita; as dua
 levaram 65,8 e 45,4 segundos. A API local usou configuração/credencial e PostgreSQL do
 DEV por túnel, sem criar Workspace nem disparar descoberta PNCP. O sucesso de três
 tentativas não garante disponibilidade do provider: timeout após início de saída ainda
-pode falhar. O carregamento lento da lista de LLMs não foi corrigido nesta rodada.
+pode falhar. O carregamento lento da lista de LLMs foi corrigido na rodada abaixo.
 O processo local está com `E2E_TEST_MODE=1`, portanto não comprova scheduler/discovery
 real. Nenhum push/deploy; aceite visual e validação completa de criação continuam pendentes.
+
+### Lista de LLMs — correção local de latência
+
+A tela aguardava `Promise.all` de configuração e telemetria antes de mostrar os
+provedores. A configuração agora aparece assim que chega; erro/demora de telemetria
+não bloqueia a lista. Uso, limites e última chamada são lidos em três consultas
+agrupadas para todos os modelos, preservando contagens/intervalos e o circuito existente.
+O teste regressivo de telemetria pendente falhou antes da correção e passou depois.
+Passaram 12 testes de Configurações, 4 backend de status/agrupamento, build,
+compileall e diff-check. Medição na API local com PostgreSQL DEV via túnel:
+antes configuração 1.128 ms/status 7.149 ms; depois configuração 887 ms,
+status inicial 4.327 ms e seguinte 1.236 ms. A primeira leitura ainda inicializa
+o circuito; a lista já não aguarda essa operação. Backend local reiniciado com a
+correção; sem deploy, alterações de credenciais ou configuração de recursos.
 
 A auditoria de prontidão e o inventário de fontes continuam sendo a base de produto:
 [parecer](../roadmap/ux_integration_readiness_audit_2026-10-15.md) e

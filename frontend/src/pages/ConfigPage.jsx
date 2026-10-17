@@ -299,30 +299,39 @@ export function ConfigPage() {
     setError(null);
     setTelemetryError(null);
 
-    try {
-      const [provRes, statusRes] = await Promise.all([
-        fetch(`${API_BASE}/config/llm`),
-        fetch(`${API_BASE}/llm/status`),
-      ]);
+    const loadProviders = async () => {
+      try {
+        const provRes = await fetch(`${API_BASE}/config/llm`);
+        if (!provRes.ok) {
+          throw new Error(await responseErrorMessage(provRes, 'Falha ao carregar provedores de LLM'));
+        }
 
-      if (!provRes.ok) {
-        throw new Error(await responseErrorMessage(provRes, 'Falha ao carregar provedores de LLM'));
+        const data = await readJson(provRes, 'Lista de provedores');
+        setProviders(data);
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        setLoading(false);
       }
-
-      const data = await readJson(provRes, 'Lista de provedores');
-      setProviders(data);
-
-      if (statusRes.ok) {
-        const statusPayload = await readJson(statusRes, 'Status dos provedores');
-        setStatusData(statusPayload.providers || []);
-      } else {
+    };
+    const loadTelemetry = async () => {
+      try {
+        const statusRes = await fetch(`${API_BASE}/llm/status`);
+        if (statusRes.ok) {
+          const statusPayload = await readJson(statusRes, 'Status dos provedores');
+          setStatusData(statusPayload.providers || []);
+        } else {
+          setStatusData([]);
+          setTelemetryError(await responseErrorMessage(statusRes, 'Telemetria temporariamente indisponível'));
+        }
+      } catch (err) {
         setStatusData([]);
-        setTelemetryError(await responseErrorMessage(statusRes, 'Telemetria temporariamente indisponível'));
+        setTelemetryError(err.message);
       }
-    } catch (err) {
-      setError(err.message);
+    };
+    try {
+      await Promise.all([loadProviders(), loadTelemetry()]);
     } finally {
-      setLoading(false);
       setRefreshing(false);
     }
   };

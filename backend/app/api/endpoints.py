@@ -6,12 +6,10 @@ import logging
 import uuid
 import asyncio
 
-from datetime import datetime, timedelta
-from sqlalchemy import func
+from datetime import datetime
 from app.db.session import get_db
 from app.db.models import (
     LLMProvider,
-    LLMCallLog,
 )
 from app.domain.models import (
     AGYProviderProbeRequest,
@@ -22,7 +20,7 @@ from app.domain.models import (
 )
 from app.llm.factory import obter_llm
 from app.llm.circuit_breaker import circuit_breaker
-from app.llm.router import check_model_rate_limit
+from app.llm.telemetry import load_provider_telemetry
 from app.services.backup import BackupService
 from app.services.agy_provider_probe import (
     AGYProviderProbeService,
@@ -245,9 +243,7 @@ def obter_status_llm(db: Session = Depends(get_db)):
     """
     providers = db.query(LLMProvider).order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
     now = datetime.utcnow()
-    start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    seven_days_ago = now - timedelta(days=7)
-    thirty_days_ago = now - timedelta(days=30)
+    telemetry = load_provider_telemetry(db, {p.model for p in providers}, now)
 
     result_providers = []
 
@@ -256,52 +252,9 @@ def obter_status_llm(db: Session = Depends(get_db)):
         cb_allowed, cb_state, cb_cooldown = circuit_breaker.should_allow_request(p.model)
         
         # 2. Rate limit check
-        is_limited, rl_reason, rl_remaining = check_model_rate_limit(p.model)
-
-        # 3. Aggregated token usage & cost helper
-        def get_usage(since_date):
-            logs = db.query(
-                func.coalesce(func.sum(LLMCallLog.prompt_tokens), 0),
-                func.coalesce(func.sum(LLMCallLog.completion_tokens), 0),
-                func.coalesce(func.sum(LLMCallLog.estimated_cost), 0.0),
-                func.count(LLMCallLog.id)
-            ).filter(
-                LLMCallLog.model == p.model,
-                LLMCallLog.status == "success",
-                LLMCallLog.timestamp >= since_date
-            ).first()
-
-            p_tok = int(logs[0]) if logs else 0
-            c_tok = int(logs[1]) if logs else 0
-            cost = float(logs[2]) if logs else 0.0
-            count = int(logs[3]) if logs else 0
-            return {
-                "prompt_tokens": p_tok,
-                "completion_tokens": c_tok,
-                "total_tokens": p_tok + c_tok,
-                "estimated_cost": round(cost, 6),
-                "call_count": count
-            }
-
-        usage_data = {
-            "today": get_usage(start_of_day),
-            "week": get_usage(seven_days_ago),
-            "month": get_usage(thirty_days_ago)
-        }
-
-        # 4. Last call details
-        last_log = db.query(LLMCallLog).filter(
-            LLMCallLog.model == p.model
-        ).order_by(LLMCallLog.timestamp.desc()).first()
-
-        last_call_data = None
-        if last_log:
-            last_call_data = {
-                "status": last_log.status,
-                "latency": round(last_log.latency, 2) if last_log.latency is not None else None,
-                "timestamp": last_log.timestamp.isoformat() if last_log.timestamp else None,
-                "error": last_log.error
-            }
+        is_limited, rl_reason, rl_remaining = telemetry[p.model]["rate"]
+        usage_data = telemetry[p.model]["usage"]
+        last_call_data = telemetry[p.model]["last_call"]
 
         # 5. External dashboard URL resolution
         model_lower = p.model.lower()

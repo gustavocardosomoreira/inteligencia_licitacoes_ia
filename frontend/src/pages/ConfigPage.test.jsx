@@ -176,6 +176,16 @@ function installFetchMock({
 }
 
 describe('ConfigPage visual refresh', () => {
+  it('shows provider configuration while telemetry is still pending', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).endsWith('/config/llm')) return jsonResponse(providers);
+      return new Promise(() => {});
+    });
+    render(<ConfigPage />);
+    expect(await screen.findByText('OpenAI principal')).toBeDefined();
+    expect(screen.queryByText(/Não foi possível carregar o RouterLLM/)).toBeNull();
+  });
+
   beforeEach(() => {
     useWorkspaceStore.setState({
       showThinking: false,
