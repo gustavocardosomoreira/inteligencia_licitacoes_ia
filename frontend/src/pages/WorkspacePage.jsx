@@ -7,6 +7,7 @@ import { CandidateQueue } from '../components/CandidateQueue';
 import { ReportModal } from '../components/ReportModal';
 import { Archive, FileText, MoreHorizontal, RefreshCw, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { WorkspaceRail } from '../components/workspace-shell/WorkspaceRail';
+import { WorkspaceStatisticsPanel } from '../components/workspace-shell/WorkspaceStatisticsPanel';
 import './WorkspaceShell.css';
 
 
@@ -22,6 +23,8 @@ export function WorkspacePage() {
   const workspaceCapabilityError = useWorkspaceStore((state) => state.workspaceCapabilityError);
   const browserQuery = useWorkspaceStore((state) => state.browserQuery);
   const browserView = useWorkspaceStore((state) => state.browserView);
+  const browserRows = useWorkspaceStore((state) => state.browserRows);
+  const isLoadingBrowser = useWorkspaceStore((state) => state.isLoadingBrowser);
   const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
   const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
 
@@ -403,9 +406,11 @@ export function WorkspacePage() {
             onOpenChange={(rightOpen) => updateCapabilityUi({ rightOpen })}
             onPinnedChange={(rightPinned) => updateCapabilityUi({ rightPinned })}
           >
-            <p className="workspace-rail-empty">
-              Estatísticas ainda não estão implementadas. Nenhum número é exibido sem dados reais.
-            </p>
+            <WorkspaceStatisticsPanel
+              view={browserView}
+              rows={browserRows}
+              loading={isLoadingBrowser}
+            />
           </WorkspaceRail>
         )}
 
