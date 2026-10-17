@@ -8,9 +8,15 @@ O usuário encontrou diferenças ainda presentes fora do Workspace: cabeçalho a
 fundo da Home mais claro e quatro Workspaces recentes por linha. O cabeçalho de 44px,
 marca LICITA.IA e navegação plana do protótipo agora são compartilhados nas telas.
 Home usa o fundo #eef2f5 e a mesma largura/margens do protótipo, três cards por linha
-no desktop e uma coluna até 760px. Configurações mantém seu fundo #f8fafc original.
+no desktop e uma coluna até 760px. Configurações usa o mesmo fundo #eef2f5 da Home.
 No mobile, os controles de navegação permanecem visíveis com alvos de 44px; a rota
 atual também é indicada por aria-current. As preferências e seus accents azuis continuam.
+
+O menu superior é compartilhado também no Workspace, incluindo altura, marca e
+ícones responsivos. “Workspace Ativo” permanece visível nas três telas sempre que
+currentWorkspace existe; somente a abertura sem Workspace omite esse destino.
+Conferido com APIs interceptadas nas três telas em sete larguras (320–1440px),
+sem botões cortados; os quatro testes de navegação do App também passaram.
 
 A branch codex/ux-integration-172 já foi publicada no GitHub. Esta correção permanece
 na mesma branch; uploads e estatísticas novos pertencem à branch filha

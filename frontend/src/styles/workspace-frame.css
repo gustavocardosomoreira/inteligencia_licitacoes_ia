@@ -42,9 +42,8 @@
   white-space: nowrap;
 }
 .app-container > .codex-header .codex-nav { margin-left: auto; flex: 0 0 auto; gap: 2px; }
-.workspace-app .codex-nav button[aria-label='Workspace Ativo'] { display: none; }
 .app-container > .codex-header { border-bottom-color: #e5e7eb; }
-.workspace-app .codex-header { box-shadow: none; }
+.app-container > .codex-header { box-shadow: none; }
 .app-container > .codex-header .codex-nav .codex-pill-btn {
   height: 43px;
   min-height: 0;
@@ -56,43 +55,34 @@
 }
 .app-container > .codex-header .codex-nav .codex-pill-btn:hover { background: #f3f4f6; }
 .app-container > .codex-header .codex-nav [aria-current='page'] { font-weight: 700; }
-.app-container:not(.workspace-app) > .codex-header .codex-nav svg { display: none; }
+.app-container > .codex-header .codex-nav svg { display: none; }
 .app-container[data-page='home'],
 .app-container[data-page='home'] .app-main,
 .app-container[data-page='config'],
 .app-container[data-page='config'] .app-main { background: #eef2f5; }
 @media (max-width: 760px) {
-  .app-container:not(.workspace-app) > .codex-header {
+  .app-container > .codex-header {
     height: 52px;
     min-height: 52px;
     max-height: none;
     padding: 0 8px;
   }
-  .app-container:not(.workspace-app) > .codex-header .codex-brand-name { display: inline; font-size: 15px !important; }
-  .app-container:not(.workspace-app) > .codex-header .codex-nav .codex-pill-btn { min-height: 44px; }
+  .app-container > .codex-header .codex-brand-name { display: inline; font-size: 15px !important; }
+  .app-container > .codex-header .codex-nav .codex-pill-btn { min-height: 44px; }
 }
 @media (max-width: 560px) {
-  .app-container:not(.workspace-app) > .codex-header .codex-nav { gap: 3px; }
-  .app-container:not(.workspace-app) > .codex-header .codex-nav .codex-pill-btn { width: 44px; min-width: 44px; height: 44px; padding: 0 !important; justify-content: center; }
-  .app-container:not(.workspace-app) > .codex-header .codex-nav svg { display: block; width: 16px; height: 16px; }
-  .app-container:not(.workspace-app) > .codex-header .codex-nav-label { display: none; }
+  .app-container > .codex-header .codex-nav { gap: 3px; }
+  .app-container > .codex-header .codex-nav .codex-pill-btn { width: 44px; min-width: 44px; height: 44px; padding: 0 !important; justify-content: center; }
+  .app-container > .codex-header .codex-nav svg { display: block; width: 16px; height: 16px; }
+  .app-container > .codex-header .codex-nav-label { display: none; }
 }
 @media (max-width: 360px) {
-  .app-container:not(.workspace-app) > .codex-header .codex-brand-name { font-size: 13px !important; }
+  .app-container > .codex-header .codex-brand-name { font-size: 13px !important; }
 }
 @media (max-width: 900px) {
   .workspace-app .header-workspace-context { flex: 1 1 auto; max-width: none; margin-left: 14px; }
 }
 @media (max-width: 560px) {
-  .workspace-app .codex-header {
-    height: 48px;
-    min-height: 48px;
-    max-height: none;
-    padding-inline: 8px;
-  }
   .workspace-app .header-workspace-context { margin-left: 8px; }
   .workspace-app .header-workspace-title { font-size: 13px; }
-  .workspace-app .codex-brand > span { display: none; }
-  .workspace-app .codex-nav-label { display: none; }
-  .workspace-app > .codex-header .codex-nav .codex-pill-btn { height: 44px; min-height: 44px; padding-inline: 8px !important; }
 }
