@@ -33,6 +33,40 @@ function Activity({ label }) {
   </span>;
 }
 
+function sourceStatus(file) {
+  if (file.state === 'queued') return 'Aguardando envio';
+  if (file.state === 'uploading') return 'Lendo arquivo…';
+  if (file.state === 'failed') return file.error || 'Não foi possível ler este arquivo.';
+  if (file.warning) return file.warning;
+  return 'Pronto para interpretação';
+}
+
+function PreparationFiles({ state, preparation, isBusy, allowAdd = false }) {
+  const failed = state.files.filter(file => file.state === 'failed');
+  if (!allowAdd && state.files.length === 0) return null;
+  return <section className={`home-attachments ${allowAdd ? '' : 'home-review-files'}`} aria-label={allowAdd ? 'Documentos da entrada' : 'Arquivos considerados'}>
+    {!allowAdd && <div className="home-files-heading"><strong>Arquivos considerados</strong><span>{state.files.length}</span></div>}
+    {state.files.length > 0 && <div className="home-file-list" aria-label="Arquivos adicionados">
+      {state.files.map(file => <div className={`home-file-row is-${file.state} ${file.warning ? 'has-warning' : ''}`} key={file.client_id}>
+        <FileText size={15} aria-hidden="true" />
+        <span className="home-file-copy"><strong>{file.name}</strong><small>{sourceStatus(file)}</small></span>
+        {file.state === 'uploading' && <LoaderCircle className="home-file-spinner" size={15} aria-label="Lendo arquivo" />}
+        {file.state === 'ready' && !file.warning && <Check size={15} aria-label="Arquivo carregado" />}
+        {file.state === 'failed' && (file.source_id || file.retryable !== false) && <button type="button" className="home-file-retry" disabled={isBusy} aria-label={`Tentar novamente ${file.name}`} onClick={() => preparation.retryFile(file.client_id)}>Tentar novamente</button>}
+        {file.state !== 'uploading' && <button type="button" className="home-file-remove" disabled={isBusy} aria-label={`Remover ${file.name}`} onClick={() => preparation.removeFile(file.client_id)}><Trash2 size={14} aria-hidden="true" /></button>}
+      </div>)}
+    </div>}
+    {failed.length > 0 && <div className="home-file-warning" role="status"><strong>Falha parcial.</strong><span>{failed.length === 1 ? 'Um arquivo não pôde ser lido; as outras entradas foram preservadas.' : `${failed.length} arquivos não puderam ser lidos; as outras entradas foram preservadas.`}</span></div>}
+    {allowAdd && <>
+      <label className={`home-attach-action ${isBusy ? 'is-disabled' : ''}`}>
+        <input type="file" multiple aria-label="Adicionar arquivos" accept=".pdf,.zip,.rar,.7z,application/pdf,application/zip" disabled={isBusy} onChange={event => { preparation.addFiles(event.target.files); event.target.value = ''; }} />
+        <Plus size={15} aria-hidden="true" /> Anexar
+      </label>
+      <span className="home-attachment-limits">PDF ou container ZIP/RAR/7z com PDFs · até 20 arquivos, 25 MiB por arquivo e 100 MiB no total</span>
+    </>}
+  </section>;
+}
+
 function EconomicityControl({ selected, onChange }) {
   return <div className={`home-economicity ${selected ? 'is-selected' : ''}`}>
     <div className="home-economicity-folder" aria-hidden="true">
@@ -289,7 +323,7 @@ function PriceReview({ state, preparation, setObjectEditing }) {
       <EconomicityControl selected={state.scope === 'economicidade_atas'} onChange={() => preparation.setScope(state.scope === 'economicidade_atas' ? 'ampla' : 'economicidade_atas')} />
       <div className="home-confirm-block">
         <span>{state.scope === 'economicidade_atas' ? 'A busca inicial considerará somente atas similares.' : 'A busca ampla considera Editais e Atas.'}</span>
-        <button className="home-primary-button" type="button" disabled={state.phase === 'creating' || state.phase === 'saving' || items.filter(item => item.incluir_na_pesquisa).length === 0} onClick={() => preparation.confirm()}>
+        <button className="home-primary-button" type="button" disabled={state.phase === 'creating' || state.phase === 'saving' || state.fileBusy || state.files.some(file => file.state !== 'ready') || items.filter(item => item.incluir_na_pesquisa).length === 0} onClick={() => preparation.confirm()}>
           {state.phase === 'creating' || state.phase === 'saving' ? <><LoaderCircle size={16} /> Confirmando…</> : state.scope === 'economicidade_atas' ? 'Confirmar e avaliar ata' : 'Confirmar pesquisa ampla'}
         </button>
       </div>
@@ -413,7 +447,7 @@ function BenchmarkReview({ state, preparation, setObjectEditing }) {
     <div className="home-review-footer benchmark-footer">
       <button type="button" className="home-secondary-button" onClick={() => preparation.update({ phase: 'entry' })}>Editar entrada</button>
       <div className="home-confirm-block"><span>A confirmação inicia a descoberta PNCP, não uma análise profunda.</span>
-        <button className="home-primary-button" type="button" disabled={state.phase === 'creating' || state.phase === 'saving'} onClick={() => preparation.confirm()}>{state.phase === 'creating' || state.phase === 'saving' ? <><LoaderCircle size={16} /> Confirmando…</> : 'Confirmar e abrir Workspace'}</button>
+        <button className="home-primary-button" type="button" disabled={state.phase === 'creating' || state.phase === 'saving' || state.fileBusy || state.files.some(file => file.state !== 'ready')} onClick={() => preparation.confirm()}>{state.phase === 'creating' || state.phase === 'saving' ? <><LoaderCircle size={16} /> Confirmando…</> : 'Confirmar e abrir Workspace'}</button>
       </div>
     </div>
   </>;
@@ -461,8 +495,9 @@ export function HomePage({ preparation = homePreparation }) {
     openConfirmedWorkspace();
   }, [state.confirmed, currentWorkspace?.id, openConfirmedWorkspace]);
 
-  const isBusy = ['interpreting', 'iterating', 'saving', 'creating'].includes(state.phase);
+  const isBusy = state.fileBusy || ['interpreting', 'iterating', 'saving', 'creating'].includes(state.phase);
   const isReview = state.phase === 'review' || state.phase === 'iterating' || state.phase === 'saving' || state.phase === 'creating';
+  const hasEntryInput = Boolean(state.text.trim()) || state.files.some(file => file.state !== 'failed');
 
   return <div className="home-page">
     {state.phase === 'confirmed' ? <section className="home-confirmed-state" aria-labelledby="home-confirmed-title">
@@ -485,6 +520,7 @@ export function HomePage({ preparation = homePreparation }) {
         </header>
         <div className="home-review-panel">
           <div className="home-review-body">
+            <PreparationFiles state={state} preparation={preparation} isBusy={isBusy} />
             {state.mode === benchmarkMode
               ? <BenchmarkReview state={{ ...state, objectEditing }} preparation={preparation} setObjectEditing={setObjectEditing} />
               : <PriceReview state={{ ...state, objectEditing }} preparation={preparation} setObjectEditing={setObjectEditing} />}
@@ -503,19 +539,19 @@ export function HomePage({ preparation = homePreparation }) {
       </section> : <section className="home-entry-screen" aria-labelledby="home-entry-title">
         <header className="home-entry-intro">
           <h1 id="home-entry-title">Comece uma nova pesquisa</h1>
-          <p>Descreva sua necessidade para preparar a pesquisa com o Maestro.</p>
+          <p>Descreva sua necessidade ou adicione documentos para começar.</p>
         </header>
         <div className="home-entry-panel">
           <label htmlFor="home-text">Objeto ou necessidade da contratação</label>
           <textarea id="home-text" rows={5} value={state.text} onChange={event => preparation.update({ text: event.target.value })} placeholder="Descreva o que precisa pesquisar ou cole aqui o conteúdo relevante…" disabled={isBusy} />
-          <p className="home-text-only-note"><FileText size={14} aria-hidden="true" /> Nesta etapa, a entrada aceita somente texto. O envio de arquivos ainda não está disponível.</p>
+          <PreparationFiles state={state} preparation={preparation} isBusy={isBusy} allowAdd />
           <div className="home-entry-actions">
             <fieldset className="home-mode-fieldset" disabled={isBusy}>
               <legend>O que você quer fazer?</legend>
               <label><input type="radio" name="home-mode" value={priceMode} checked={state.mode === priceMode} onChange={() => preparation.update({ mode: priceMode })} /><span>Pesquisa de Preços</span></label>
               <label><input type="radio" name="home-mode" value={benchmarkMode} checked={state.mode === benchmarkMode} onChange={() => preparation.update({ mode: benchmarkMode })} /><span>Benchmarking</span></label>
             </fieldset>
-            <button className="home-primary-button" type="button" disabled={!state.text.trim() || !state.mode || isBusy} onClick={() => state.session && state.draft && !state.inputDirty ? preparation.update({ phase: 'review' }) : preparation.interpret()}>
+            <button className="home-primary-button" type="button" disabled={!hasEntryInput || !state.mode || isBusy} onClick={() => state.session && state.draft && !state.inputDirty ? preparation.update({ phase: 'review' }) : preparation.interpret()}>
               {state.phase === 'interpreting' ? <><LoaderCircle size={16} /> Interpretando…</> : state.session ? state.draft && !state.inputDirty ? 'Voltar à revisão' : state.draft ? 'Reinterpretar entrada' : 'Tentar interpretar novamente' : <>Criar Workspace <ArrowRight size={16} /></>}
             </button>
           </div>
