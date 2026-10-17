@@ -4,6 +4,27 @@
 
 ## Status atual da integração UX #172
 
+### Reincidência da preparação — diagnóstico de streaming em 2026-10-17
+
+A tentativa real mais recente falhou no Router com `TimeoutError` em 31,05 s,
+e a trajetória AGY terminou com erro de saída vazia. O retry pré-saída anterior
+não cobria respostas já iniciadas. Um teste determinístico reproduziu corte de
+uma resposta que continuava enviando reasoning antes de vencer cada intervalo.
+O prazo de `astream_raw` agora mede inatividade desde o último delta útil
+(texto, reasoning visível ou tool call), em vez de limitar a duração total.
+Chunks vazios não renovam o prazo; silêncio real continua expirando e, após
+saída parcial, não há retry/fallback que repita conteúdo silenciosamente.
+É correção do transporte compartilhado, sem alterar persona/tools do Maestro
+ou parâmetros/credenciais dos provedores. Testes cobrem progresso prolongado,
+silêncio após saída e keepalives vazios. Passaram 72 testes de preparação e
+23 de retry/bridge (95 totais), compileall e diff-check. Três preparações reais
+consecutivas de `Notebook` terminaram com um item e `completed`, em 96,3 s,
+100,5 s e 130,5 s. Uma chamada individual do provedor concluiu em 40,72 s,
+confirmando progresso além do antigo corte. A latência continua alta e este smoke
+não comprova criação de Workspace/descoberta PNCP nem garante disponibilidade
+futura do provider. API, Vite e túnel DEV foram reiniciados; proxy do frontend
+respondeu 200. Nenhum push/deploy ou mudança no banco/credenciais de configuração.
+
 ### Correção local do Início durante validação visual — 2026-10-17
 
 O caso real texto `Notebook` → Pesquisa de Preços → interpretar reproduziu falha do

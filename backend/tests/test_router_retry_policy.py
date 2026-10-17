@@ -301,6 +301,69 @@ async def test_astream_raw_enforces_timeout_while_provider_stream_is_stalled(mon
 
 
 @pytest.mark.asyncio
+async def test_astream_raw_allows_progressing_response_longer_than_timeout(monkeypatch):
+    async def progressing_stream():
+        for _ in range(6):
+            await asyncio.sleep(0.02)
+            yield {"choices": [{"delta": {"reasoning_content": "progress"}}]}
+        yield {"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}
+
+    async def fake_acompletion(**_kwargs):
+        return progressing_stream()
+
+    monkeypatch.setattr("litellm.acompletion", fake_acompletion)
+    router = RouterLLM(models_config=[{
+        "model": "openai/progress-timeout-probe", "api_key": "test-key",
+        "timeout": 0.07, "max_retries": 0,
+    }], no_fallback=True)
+    chunks = [chunk async for chunk in router.astream_raw([HumanMessage(content="probe")])]
+    assert chunks[-1]["choices"][0]["delta"]["content"] == "OK"
+
+
+@pytest.mark.asyncio
+async def test_astream_raw_times_out_stall_after_output_without_retry(monkeypatch):
+    calls = []
+
+    async def stalled_stream():
+        yield {"choices": [{"delta": {"content": "partial"}}]}
+        await asyncio.sleep(0.2)
+
+    async def fake_acompletion(**_kwargs):
+        calls.append(1)
+        return stalled_stream()
+
+    monkeypatch.setattr("litellm.acompletion", fake_acompletion)
+    router = RouterLLM(models_config=[{
+        "model": "openai/partial-timeout-probe", "api_key": "test-key",
+        "timeout": 0.03, "max_retries": 3,
+    }], no_fallback=True)
+    with pytest.raises(TimeoutError):
+        async for _ in router.astream_raw([HumanMessage(content="probe")]):
+            pass
+    assert calls == [1]
+
+
+@pytest.mark.asyncio
+async def test_astream_raw_empty_keepalives_do_not_extend_timeout(monkeypatch):
+    async def empty_stream():
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+            yield {"choices": [{"delta": {}}]}
+
+    async def fake_acompletion(**_kwargs):
+        return empty_stream()
+
+    monkeypatch.setattr("litellm.acompletion", fake_acompletion)
+    router = RouterLLM(models_config=[{
+        "model": "openai/empty-timeout-probe", "api_key": "test-key",
+        "timeout": 0.04, "max_retries": 0,
+    }], no_fallback=True)
+    with pytest.raises(TimeoutError):
+        async for _ in router.astream_raw([HumanMessage(content="probe")]):
+            pass
+
+
+@pytest.mark.asyncio
 async def test_astream_raw_retries_hard_timeout_before_any_output(monkeypatch):
     attempts = 0
 

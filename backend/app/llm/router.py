@@ -876,8 +876,9 @@ class RouterLLM(BaseChatModel):
                                     timeout_seconds = float(timeout)
                                 except (TypeError, ValueError):
                                     timeout_seconds = 0.0
+                                stream_deadline = None
                                 if timeout_seconds > 0:
-                                    await timeout_stack.enter_async_context(
+                                    stream_deadline = await timeout_stack.enter_async_context(
                                         asyncio.timeout(timeout_seconds)
                                     )
                                 stream = await litellm.acompletion(
@@ -888,6 +889,7 @@ class RouterLLM(BaseChatModel):
                                     **model_params,
                                 )
                                 async for chunk in stream:
+                                    made_progress = False
                                     choices = getattr(chunk, "choices", None)
                                     if choices is None and isinstance(chunk, dict):
                                         choices = chunk.get("choices", [])
@@ -897,14 +899,23 @@ class RouterLLM(BaseChatModel):
                                         if delta is None and isinstance(choice, dict):
                                             delta = choice.get("delta", {})
                                         if extract_reasoning_deltas(delta):
-                                            emitted_output = True
+                                            made_progress = True
                                         content = getattr(delta, "content", None)
                                         if content is None and isinstance(delta, dict):
                                             content = delta.get("content")
                                         if content:
-                                            emitted_output = True
+                                            made_progress = True
                                         if getattr(delta, "tool_calls", None) or (isinstance(delta, dict) and delta.get("tool_calls")):
-                                            emitted_output = True
+                                            made_progress = True
+                                    if made_progress:
+                                        emitted_output = True
+                                        if stream_deadline is not None:
+                                            # Bound inactivity, not the total duration of a
+                                            # healthy reasoning/tool stream. Empty keepalives
+                                            # do not extend the deadline.
+                                            stream_deadline.reschedule(
+                                                asyncio.get_running_loop().time() + timeout_seconds
+                                            )
                                     yield chunk
                             break
                         finally:
