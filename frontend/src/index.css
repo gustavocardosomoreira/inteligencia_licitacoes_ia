@@ -38,6 +38,11 @@
   --color-info-bg: #f0f9ff;
   --color-info-border: #bae6fd;
 
+  /* Canonical selected-control accent (Home Pesquisa de Preços / Benchmarking). */
+  --control-selected-bg: #e6f1fb;
+  --control-selected-border: #9cc4e9;
+  --control-selected-text: #003f77;
+
   --font-display: 'Raleway', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-sans: 'Raleway', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'Inconsolata', monospace;
@@ -373,6 +378,14 @@ body {
   background-color: var(--color-surface-hover);
   color: var(--color-text);
   border-color: var(--color-border-hover);
+}
+
+.codex-pill-btn-selected,
+.codex-pill-btn[aria-pressed='true'],
+.codex-pill-btn-selected:hover:not(:disabled) {
+  background-color: var(--control-selected-bg);
+  color: var(--control-selected-text);
+  border-color: var(--control-selected-border);
 }
 
 @media (max-width: 760px) {

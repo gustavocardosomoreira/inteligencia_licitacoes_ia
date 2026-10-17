@@ -1,9 +1,93 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { getPncpEditalUrl, getSourceSystemUrl } from '../services/pncpUrl';
+import { getPncpAtaUrl, getPncpEditalUrl, getSourceSystemUrl } from '../services/pncpUrl';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
-import styles from './CandidateCard.module.css';
-import { X, ExternalLink, FileText, Download, Archive, Loader2 } from 'lucide-react';
+import { X, ExternalLink, FileText, Archive, Loader2 } from 'lucide-react';
+import './PreviewPanel.css';
+
+const currencyFormatter = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+
+function formatCurrency(value) {
+  if (value === null || value === undefined || value === '') return 'Não capturado';
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? currencyFormatter.format(numeric) : 'Não capturado';
+}
+
+function formatEstimatedValue(value, isSecret) {
+  if (isSecret || value === -1) return 'Sigiloso';
+  if (value === null || value === undefined || value === 0) return 'Não capturado';
+  return formatCurrency(value);
+}
+
+function formatHomologatedValue(value) {
+  if (value === null || value === undefined) return 'Não capturado';
+  return formatCurrency(value);
+}
+
+function formatFileSize(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes < 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} KB`;
+  return `${(bytes / (1024 * 1024)).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} MB`;
+}
+
+function fileExtensionLabel(file) {
+  for (const source of [file?.titulo, file?.nome, file?.url]) {
+    const match = String(source || '').match(/\.([a-z0-9]{2,5})(?:$|[?#])/i);
+    if (match) return match[1].toUpperCase();
+  }
+  return 'ARQ';
+}
+
+function fileMetadata(file) {
+  const parts = [];
+  const type = file?.tipo_documento_nome || file?.tipoDocumentoNome;
+  const pages = file?.paginas ?? file?.numero_paginas ?? file?.page_count;
+  const size = file?.size_bytes ?? file?.file_size_bytes ?? file?.tamanho_bytes;
+  if (type) parts.push(type);
+  if (pages !== null && pages !== undefined) parts.push(`${pages} página${Number(pages) === 1 ? '' : 's'}`);
+  const formattedSize = formatFileSize(size);
+  if (formattedSize) parts.push(formattedSize);
+  return parts.join(' · ');
+}
+
+function itemField(item, ...keys) {
+  for (const key of keys) {
+    if (item?.[key] !== null && item?.[key] !== undefined && item?.[key] !== '') return item[key];
+  }
+  return null;
+}
+
+function relatedTitle(row, type) {
+  if (type === 'atas') {
+    return row?.numero_ata || row?.numeroAta || row?.objeto || row?.objetoContratacao || 'Ata vinculada';
+  }
+  return row?.numeroContratoEmpenho || row?.numero_contrato || row?.numeroContrato
+    || row?.objeto || row?.objetoContratacao || 'Contrato vinculado';
+}
+
+function relatedMetadata(row, title) {
+  const parts = [];
+  const object = row?.objeto || row?.objetoContratacao;
+  const control = row?.numeroControlePNCP || row?.ata_pncp_id || row?.numero_controle_pncp;
+  const validity = row?.vigencia || row?.data_fim_vigencia || row?.dataFimVigencia;
+  if (object && object !== title) parts.push(object);
+  if (validity) parts.push(`Vigência: ${validity}`);
+  if (control) parts.push(control);
+  return parts.join(' · ');
+}
+
+function relatedUrl(row, type) {
+  if (type === 'atas') return getPncpAtaUrl({
+    ...row,
+    ata_pncp_id: row?.ata_pncp_id || row?.numero_controle_pncp_ata || row?.numeroControlePNCP,
+  }) || getSourceSystemUrl(row);
+  const sourceUrl = getSourceSystemUrl(row);
+  if (sourceUrl) return sourceUrl;
+  return typeof row?.pncp_url === 'string' && row.pncp_url.startsWith('http') ? row.pncp_url : null;
+}
 
 export function PreviewPanel({ embedded = false }) {
   const isPreviewOpen = useWorkspaceStore((state) => state.isPreviewOpen);
@@ -15,9 +99,11 @@ export function PreviewPanel({ embedded = false }) {
   const downloadingCandidateZipIds = useWorkspaceStore((state) => state.downloadingCandidateZipIds || []);
   const workspaceDetailPlacement = useWorkspaceStore((state) => state.workspaceDetailPlacement);
   const revealCandidate = useWorkspaceStore((state) => state.revealCandidate);
+  const workspaceBrowserAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
   const [isClosing, setIsClosing] = useState(false);
   const isClosingRef = useRef(false);
   const closingDetailRef = useRef(null);
+
   const finishClose = useCallback(() => {
     const closingDetail = closingDetailRef.current;
     const currentState = useWorkspaceStore.getState();
@@ -40,6 +126,7 @@ export function PreviewPanel({ embedded = false }) {
     closeCandidateDetail();
     setIsClosing(false);
   }, [closeCandidateDetail, embedded]);
+
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
     const state = useWorkspaceStore.getState();
@@ -54,6 +141,7 @@ export function PreviewPanel({ embedded = false }) {
     isClosingRef.current = true;
     setIsClosing(true);
   }, [finishClose]);
+
   const dialogRef = useDialogFocusTrap(isPreviewOpen && !embedded, handleClose);
   const [viewportWidth, setViewportWidth] = useState(() => (
     typeof window === 'undefined' ? 1440 : window.innerWidth
@@ -82,7 +170,6 @@ export function PreviewPanel({ embedded = false }) {
     const panel = dialogRef.current?.querySelector('[role="tabpanel"]:not([hidden])');
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     if (!panel?.animate || reducedMotion?.matches) return undefined;
-    // Animate the changed projection without remounting its controls or scroll region.
     const animation = panel.animate([{ opacity: 0.7 }, { opacity: 1 }], {
       duration: 180, easing: 'ease-out',
     });
@@ -130,6 +217,7 @@ export function PreviewPanel({ embedded = false }) {
     { id: 'atas', label: 'Atas', rows: atas },
     { id: 'contratos', label: 'Contratos', rows: contratos },
   ];
+
   const handleTabKeyDown = (event, index) => {
     let next;
     if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
@@ -141,6 +229,7 @@ export function PreviewPanel({ embedded = false }) {
     setActiveTab(tabs[next].id);
     event.currentTarget.parentElement.querySelectorAll('[role="tab"]')[next].focus();
   };
+
   const isDownloadingZip = candidate ? downloadingCandidateZipIds.includes(candidate.id) : false;
   const sourceSystemUrl = getSourceSystemUrl(candidate);
   const effectiveDetailPlacement = (
@@ -148,256 +237,333 @@ export function PreviewPanel({ embedded = false }) {
       ? 'side'
       : 'below'
   );
+  const local = candidate?.local || [candidate?.municipio, candidate?.uf].filter(Boolean).join('/');
+  const showSideContext = embedded && effectiveDetailPlacement === 'side' && candidate;
+  const appearance = workspaceBrowserAppearance === 'clean' ? 'clean' : 'normal';
 
-  const formatValorEstimado = (val, isSigiloso) => {
-    if (isSigiloso || val === -1) {
-      return <span style={{ color: '#d97706', fontWeight: '700' }}>Sigiloso</span>;
-    }
-    if (val === null || val === undefined || val === 0) {
-      return <span style={{ color: '#64748b', fontStyle: 'italic' }}>Não capturado</span>;
-    }
-    return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
-  };
+  const renderTabs = () => (
+    <div role="tablist" aria-label="Detalhes da contratação" className="candidate-preview-tabs">
+      {tabs.map((tab, index) => {
+        const count = selectedCandidateDetail?.sections?.[tab.id]?.total_count ?? tab.rows.length;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            id={`candidate-detail-tab-${tab.id}`}
+            aria-controls={`candidate-detail-panel-${tab.id}`}
+            aria-selected={activeTab === tab.id}
+            aria-label={`${tab.label} (${count})`}
+            tabIndex={activeTab === tab.id ? 0 : -1}
+            className={activeTab === tab.id ? 'is-active' : undefined}
+            onClick={() => setActiveTab(tab.id)}
+            onKeyDown={(event) => handleTabKeyDown(event, index)}
+          >
+            {tab.label} <span aria-hidden="true">{count}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
 
-  const formatValorHomologado = (val) => {
-    if (val === null || val === undefined) {
-      return <span style={{ color: '#64748b', fontStyle: 'italic' }}>Não capturado</span>;
-    }
-    if (val === 0 || val === 0.0) {
-      return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(0);
-    }
-    return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
-  };
-
-  const formatCurrency = (val) => {
-    if (val === null || val === undefined) return 'Não capturado';
-    return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
+  const renderEmbeddedUtilities = () => {
+    if (!embedded) return null;
+    return (
+      <div className="candidate-preview-utilities" aria-label="Ações dos detalhes">
+        {candidate && effectiveDetailPlacement !== 'side' && (
+          <button
+            type="button"
+            className="candidate-preview-utility"
+            aria-label="Voltar ao card"
+            title="Voltar ao card"
+            onClick={() => revealCandidate(candidate.id)}
+          >
+            <span aria-hidden="true">↑</span>
+          </button>
+        )}
+        {candidate?.numero_controle_pncp && (
+          <a
+            className="candidate-preview-utility"
+            href={getPncpEditalUrl(candidate)}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Ver Edital no PNCP"
+            title="Ver Edital no PNCP"
+          >
+            <ExternalLink size={13} aria-hidden="true" />
+          </a>
+        )}
+        {sourceSystemUrl && (
+          <a
+            className="candidate-preview-utility"
+            href={sourceSystemUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Sistema de origem"
+            title="Sistema de origem"
+          >
+            <ExternalLink size={13} aria-hidden="true" />
+          </a>
+        )}
+        <button
+          type="button"
+          className="candidate-preview-utility"
+          aria-label="Fechar"
+          title="Fechar"
+          onClick={handleClose}
+        >
+          <X size={13} aria-hidden="true" />
+        </button>
+      </div>
+    );
   };
 
   return (
     <>
-      {/* Backdrop overlay (clicking outside closes the drawer) */}
       {!embedded && (
         <div
           onClick={handleClose}
           data-testid="preview-backdrop"
           className="candidate-preview-backdrop"
           data-phase={isClosing ? 'exiting' : 'open'}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.35)',
-            backdropFilter: 'blur(2px)',
-            zIndex: 999
-          }}
         />
       )}
 
       <div
         id="candidate-preview-panel"
         data-testid="candidate-preview-panel"
+        data-candidate-id={candidate?.id}
         ref={dialogRef}
-        onClick={(e) => e.stopPropagation()}
-        className={`candidate-preview-panel ${styles.preview} ${embedded ? 'candidate-preview-embedded' : ''} placement-${effectiveDetailPlacement}${isClosing ? ' is-closing' : ''}`}
+        onClick={(event) => event.stopPropagation()}
+        className={`candidate-preview-panel ${embedded ? 'candidate-preview-embedded' : 'candidate-preview-drawer'} placement-${effectiveDetailPlacement}${isClosing ? ' is-closing' : ''}`}
         data-phase={isClosing ? 'exiting' : 'open'}
         data-detail-placement={effectiveDetailPlacement}
+        data-card-appearance={appearance}
         role="dialog"
         aria-modal={embedded ? undefined : 'true'}
-        aria-labelledby="candidate-preview-title"
+        aria-label={embedded ? 'Detalhes do Edital' : undefined}
+        aria-labelledby={embedded ? undefined : 'candidate-preview-title'}
         tabIndex={-1}
-        style={{
-          position: embedded ? 'relative' : 'fixed',
-          top: embedded ? undefined : 0,
-          right: embedded ? undefined : 0,
-          width: embedded ? '100%' : 'min(500px, 100vw)',
-          height: embedded ? 'auto' : '100vh',
-          backgroundColor: 'var(--color-surface)',
-          border: embedded ? '1px solid var(--color-border)' : undefined,
-          borderLeft: '1px solid var(--color-border)',
-          boxShadow: embedded ? 'none' : '-6px 0 24px rgba(0,0,0,0.12)',
-          zIndex: embedded ? 'auto' : 1000,
-          display: 'flex',
-          flexDirection: 'column'
-        }}
       >
-      {/* Header */}
-      <div className="candidate-preview-header" style={{ padding: '16px 20px', borderBottom: '1px solid var(--color-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <h3 id="candidate-preview-title" style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <FileText size={18} /> Detalhes do Edital
-        </h3>
-        <div className="candidate-preview-header-actions">
-          {embedded && candidate?.id !== undefined && (
-            <button
-              type="button"
-              onClick={() => revealCandidate(candidate.id)}
-              className="codex-pill-btn codex-pill-btn-secondary"
-            >
-              Voltar ao card
+        {!embedded && (
+          <header className="candidate-preview-header">
+            <h3 id="candidate-preview-title"><FileText size={18} /> Detalhes do Edital</h3>
+            <button type="button" onClick={handleClose} className="candidate-preview-close">
+              <X size={14} /> Fechar
             </button>
+          </header>
+        )}
+
+        <div data-testid="candidate-detail-scroll" className="candidate-preview-content">
+          {embedded && !candidate && (
+            <div className="candidate-preview-detail-nav">{renderEmbeddedUtilities()}</div>
           )}
-          <button onClick={handleClose} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
-            <X size={14} /> Fechar
-          </button>
-        </div>
-      </div>
-
-      {/* Content */}
-      <div data-testid="candidate-detail-scroll" className="candidate-preview-content" style={{ flex: 1, overflowY: 'auto', padding: '20px' }}>
-        {isFetchingDetail && <p role="status">{candidate ? 'Trocando detalhes…' : 'Carregando metadados e arquivos do PNCP...'}</p>}
-        {isFetchingFiles && <p role="status">Carregando anexos do PNCP...</p>}
-        {!candidate && !isFetchingDetail ? (
-          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            Sem detalhes disponíveis.
-          </div>
-        ) : candidate ? (
-          <>
-            {/* Title & Control Number */}
-            <div style={{ marginBottom: '16px' }}>
-              <div className="candidate-preview-title-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-muted)' }}>
-                  {candidate.numero_controle_pncp}
-                </span>
-
-                {candidate.numero_controle_pncp && (
-                  <a
-                    href={getPncpEditalUrl(candidate)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="codex-pill-btn"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 10px', fontSize: '11px', backgroundColor: '#0056b3', color: '#ffffff', textDecoration: 'none', fontFamily: "'Raleway', sans-serif", fontWeight: '700' }}
-                  >
-                    <ExternalLink size={12} /> Ver Edital no PNCP
-                  </a>
-                )}
-                {sourceSystemUrl && (
-                  <a
-                    href={sourceSystemUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="codex-pill-btn codex-pill-btn-secondary"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 10px', fontSize: '11px', textDecoration: 'none' }}
-                  >
-                    <ExternalLink size={12} /> Sistema de origem
-                  </a>
-                )}
-              </div>
-              <h2 style={{ fontSize: '16px', fontWeight: '700', color: 'var(--color-text)', marginTop: '4px', marginBottom: '8px', fontFamily: "'Raleway', sans-serif" }}>
-                {candidate.title || 'Sem título'}
-              </h2>
-              <p style={{ fontSize: '14px', color: 'var(--color-text-secondary)', lineHeight: '1.5', fontFamily: "'Raleway', sans-serif" }}>
-                {candidate.description || 'Sem descrição cadastrada'}
-              </p>
-            </div>
-
-            {/* General Info Card */}
-            <div className="codex-card" style={{ marginBottom: '16px', backgroundColor: 'var(--color-surface-subtle)' }}>
-              <h4 style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', fontFamily: "'Raleway', sans-serif", color: 'var(--color-text-muted)', marginBottom: '8px' }}>
-                Informações da Compra
-              </h4>
-              <div className="candidate-preview-info-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '13px', fontFamily: "'Raleway', sans-serif" }}>
-                <div><strong>Órgão:</strong> {candidate.orgao_nome}</div>
-                <div><strong>UF:</strong> {candidate.uf}</div>
-                <div><strong>Valor Estimado:</strong> {formatValorEstimado(candidate.valor_estimado, candidate.sigiloso)}</div>
-                <div><strong>Valor Homologado:</strong> {formatValorHomologado(candidate.valor_homologado)}</div>
-                <div><strong>Data:</strong> {candidate.data_publicacao}</div>
-              </div>
-            </div>
-
-
-
-            <div role="tablist" aria-label="Detalhes da contratação" className={styles.tabs}>
-              {tabs.map((tab, index) => (
-                <button key={tab.id} type="button" role="tab"
-                  id={`candidate-detail-tab-${tab.id}`}
-                  aria-controls={`candidate-detail-panel-${tab.id}`}
-                  aria-selected={activeTab === tab.id}
-                  tabIndex={activeTab === tab.id ? 0 : -1}
-                  onClick={() => setActiveTab(tab.id)}
-                  onKeyDown={(event) => handleTabKeyDown(event, index)}
-                >{tab.label} ({selectedCandidateDetail?.sections?.[tab.id]?.total_count ?? tab.rows.length})</button>
-              ))}
-            </div>
-            {tabs.map((tab) => {
-              const section = selectedCandidateDetail?.sections?.[tab.id];
-              const status = {
-                partial: 'Dados parciais', failed: 'Falha ao carregar', stale: 'Dados desatualizados',
-                deferred: 'Carregamento pendente', not_available: 'Dados indisponíveis',
-              }[section?.state];
-              return (
-                <div key={tab.id} hidden={activeTab !== tab.id} role="tabpanel"
-                  id={`candidate-detail-panel-${tab.id}`} aria-labelledby={`candidate-detail-tab-${tab.id}`}
-                  tabIndex={0} className={styles.tabPanel}>
-                  {status && <p role="status">{status}{section.errors?.length ? `: ${section.errors.join('; ')}` : '.'}</p>}
-                  {section?.warnings?.length > 0 && <p role="status">{section.warnings.join('; ')}</p>}
-                  {section?.omitted_count > 0 && <p>Exibindo {tab.rows.length} de {section.total_count} registros; {section.omitted_count} omitidos nesta projeção.</p>}
-                  {tab.rows.length === 0 && <p>{status || (tab.id === 'files' && isFetchingFiles) ? 'Ainda sem dados disponíveis nesta seção.' : 'Nenhum registro informado nesta seção.'}</p>}
-                  {(tab.id === 'atas' || tab.id === 'contratos') && tab.rows.map((row, index) => (
-                    <div key={row.numeroControlePNCP || row.id || index} className={styles.relatedRow}>
-                      <strong>{row.objeto || row.objetoContratacao || row.numero_ata || row.numeroContratoEmpenho || 'Registro vinculado'}</strong>
-                      <div>{row.numeroControlePNCP || row.ata_pncp_id || row.numero_controle_pncp}</div>
-                    </div>
-                  ))}
-                  {tab.id === 'items' && items.length > 0 && <div style={{ marginBottom: '16px' }}>
-                <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)', marginBottom: '8px', fontFamily: "'Raleway', sans-serif" }}>
-                  Itens da Contratação ({items.length})
-                </h4>
-                <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', overflow: 'hidden', fontSize: '12px' }}>
-                  {items.map((item, idx) => (
-                    <div key={idx} style={{ padding: '8px 12px', borderBottom: '1px solid var(--color-border)', backgroundColor: idx % 2 === 0 ? 'var(--color-surface)' : 'var(--color-surface-subtle)' }}>
-                      <div style={{ fontWeight: '600', color: 'var(--color-text)' }}>{item.descricao || `Item ${idx+1}`}</div>
-                      <div className="candidate-preview-item-meta" style={{ display: 'flex', gap: '12px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono)', marginTop: '2px' }}>
-                        <span>Qtd: {item.quantidade ?? '-'}</span>
-                        <span>Unitário: {formatCurrency(item.valorUnitarioEstimado)}</span>
-                        <span>Total: {formatCurrency(item.valorTotal)}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>}
-
-            {/* Attached Files List */}
-            {tab.id === 'files' && <div style={{ marginBottom: '16px' }}>
-              <div className="candidate-preview-files-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--color-text)' }}>
-                  📎 Anexos e Documentos ({arquivos.length})
-                </h4>
-                {arquivos.length > 0 && candidate && (
-                  <button
-                    onClick={() => downloadCandidateFilesZip(candidate.id)}
-                    disabled={isDownloadingZip}
-                    className="codex-pill-btn codex-pill-btn-secondary"
-                    style={{ padding: '3px 8px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}
-                    title="Baixar todos os anexos desta contratação em arquivo ZIP"
-                  >
-                    {isDownloadingZip ? <Loader2 size={11} className="animate-spin" /> : <Archive size={11} />}
-                    {isDownloadingZip ? 'Baixando...' : 'Baixar Todos (ZIP)'}
-                  </button>
-                )}
-              </div>
-              {arquivos.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  {arquivos.map((file) => (
-                    <div key={file.id} className="candidate-preview-file-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', fontSize: '12px' }}>
-                      <span className="candidate-preview-file-name" style={{ fontWeight: '500', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '300px' }}>
-                        {file.titulo || file.tipo_documento_nome || `Arquivo ${file.id}`}
-                      </span>
-                      {file.url && (
-                        <a href={file.url} target="_blank" rel="noreferrer" className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '2px 8px', fontSize: '11px', textDecoration: 'none' }}>
-                          <Download size={11} /> Baixar
+          {isFetchingDetail && <p role="status" className="candidate-preview-status">{candidate ? 'Trocando detalhes…' : 'Carregando metadados e arquivos do PNCP...'}</p>}
+          {isFetchingFiles && <p role="status" className="candidate-preview-status">Carregando anexos do PNCP...</p>}
+          {!candidate && !isFetchingDetail ? (
+            <div className="candidate-preview-empty">Sem detalhes disponíveis.</div>
+          ) : candidate ? (
+            <>
+              {!embedded && (
+                <section className="candidate-preview-summary">
+                  <div className="candidate-preview-summary-kicker">
+                    <span>{candidate.numero_controle_pncp}</span>
+                    <div className="candidate-preview-summary-actions">
+                      {candidate.numero_controle_pncp && (
+                        <a href={getPncpEditalUrl(candidate)} target="_blank" rel="noopener noreferrer">
+                          <ExternalLink size={12} /> Ver Edital no PNCP
+                        </a>
+                      )}
+                      {sourceSystemUrl && (
+                        <a href={sourceSystemUrl} target="_blank" rel="noopener noreferrer">
+                          <ExternalLink size={12} /> Sistema de origem
                         </a>
                       )}
                     </div>
-                  ))}
-                </div>
+                  </div>
+                  <h2>{candidate.title || 'Sem título'}</h2>
+                  <p>{candidate.description || 'Sem descrição cadastrada'}</p>
+                  <dl className="candidate-preview-summary-grid">
+                    {candidate.orgao_nome && <div><dt>Órgão</dt><dd>{candidate.orgao_nome}</dd></div>}
+                    {local && <div><dt>Local</dt><dd>{local}</dd></div>}
+                    <div><dt>Valor Estimado</dt><dd>{formatEstimatedValue(candidate.valor_estimado, candidate.sigiloso)}</dd></div>
+                    <div><dt>Valor Homologado</dt><dd>{formatHomologatedValue(candidate.valor_homologado)}</dd></div>
+                    {candidate.data_publicacao && <div><dt>Data</dt><dd>{candidate.data_publicacao}</dd></div>}
+                  </dl>
+                </section>
               )}
-            </div>}
+
+              <div className={showSideContext ? 'candidate-preview-sticky-head' : undefined}>
+                {showSideContext && (
+                  <button
+                    type="button"
+                    className="candidate-preview-side-context"
+                    title={`Voltar ao card de ${candidate.title || 'contratação selecionada'}`}
+                    aria-label={`Voltar ao card de ${candidate.title || 'contratação selecionada'}`}
+                    onClick={() => revealCandidate(candidate.id)}
+                  >
+                    <strong className="candidate-preview-side-title">{candidate.title || 'Contratação selecionada'}</strong>
+                    <span className="candidate-preview-side-meta">
+                      {candidate.orgao_nome && <span><b>Órgão:</b> {candidate.orgao_nome}</span>}
+                      {local && <span><b>Local:</b> {local}</span>}
+                    </span>
+                    <span className="candidate-preview-side-values">
+                      <span><b>Valor Estimado:</b> {formatEstimatedValue(candidate.valor_estimado, candidate.sigiloso)}</span>
+                      <span><b>Valor Homologado:</b> {formatHomologatedValue(candidate.valor_homologado)}</span>
+                    </span>
+                  </button>
+                )}
+                <div className="candidate-preview-detail-nav">
+                  {renderTabs()}
+                  {renderEmbeddedUtilities()}
                 </div>
-              );
-            })}
-          </>
-        ) : null}
+              </div>
+
+              {tabs.map((tab) => {
+                const section = selectedCandidateDetail?.sections?.[tab.id];
+                const status = {
+                  partial: 'Dados parciais', failed: 'Falha ao carregar', stale: 'Dados desatualizados',
+                  deferred: 'Carregamento pendente', not_available: 'Dados indisponíveis',
+                }[section?.state];
+                const shouldShowPendingEmpty = Boolean(status || (tab.id === 'files' && isFetchingFiles));
+
+                return (
+                  <div
+                    key={tab.id}
+                    hidden={activeTab !== tab.id}
+                    role="tabpanel"
+                    id={`candidate-detail-panel-${tab.id}`}
+                    aria-labelledby={`candidate-detail-tab-${tab.id}`}
+                    tabIndex={0}
+                    className="candidate-preview-tab-panel"
+                  >
+                    {status && <p role="status" className="candidate-preview-section-status">{status}{section.errors?.length ? `: ${section.errors.join('; ')}` : '.'}</p>}
+                    {section?.warnings?.length > 0 && <p role="status" className="candidate-preview-section-status">{section.warnings.join('; ')}</p>}
+                    {section?.omitted_count > 0 && (
+                      <p className="candidate-preview-section-status">Exibindo {tab.rows.length} de {section.total_count} registros; {section.omitted_count} omitidos nesta projeção.</p>
+                    )}
+                    {tab.rows.length === 0 && (
+                      <div className="candidate-preview-empty-state">
+                        {shouldShowPendingEmpty ? 'Ainda sem dados disponíveis nesta seção.' : 'Nenhum registro informado nesta seção.'}
+                      </div>
+                    )}
+
+                    {tab.id === 'items' && items.length > 0 && (
+                      <div className="candidate-preview-table-wrap">
+                        <table className="candidate-preview-items-table">
+                          <thead>
+                            <tr>
+                              <th>Item #</th>
+                              <th>Descrição</th>
+                              <th>Qtd</th>
+                              <th>Unidade</th>
+                              <th>Valor Unitário</th>
+                              <th>Valor Total</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {items.map((item, index) => {
+                              const number = itemField(item, 'numeroItem', 'numero_item');
+                              const quantity = itemField(item, 'quantidade');
+                              const unit = itemField(item, 'unidadeMedida', 'unidade_medida', 'unidade');
+                              const unitValue = itemField(item, 'valorUnitarioEstimado', 'valor_unitario_estimado', 'valor_unitario');
+                              const totalValue = itemField(item, 'valorTotal', 'valor_total');
+                              return (
+                                <tr key={number ?? item?.id ?? index}>
+                                  <td>{number ?? '—'}</td>
+                                  <td>{item?.descricao || 'Descrição não informada'}</td>
+                                  <td>
+                                    <span className="candidate-preview-sr-only">Qtd: {quantity ?? '—'}</span>
+                                    <span aria-hidden="true">{quantity ?? '—'}</span>
+                                  </td>
+                                  <td>{unit ?? '—'}</td>
+                                  <td>{formatCurrency(unitValue)}</td>
+                                  <td>{formatCurrency(totalValue)}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {tab.id === 'files' && arquivos.length > 0 && (
+                      <div className="candidate-preview-documents">
+                        {candidate && (
+                          <div className="candidate-preview-files-actions">
+                            <button
+                              type="button"
+                              onClick={() => downloadCandidateFilesZip(candidate.id)}
+                              disabled={isDownloadingZip}
+                              title="Baixar todos os anexos desta contratação em arquivo ZIP"
+                            >
+                              {isDownloadingZip ? <Loader2 size={12} className="animate-spin" /> : <Archive size={12} />}
+                              {isDownloadingZip ? 'Baixando…' : 'Baixar todos (ZIP)'}
+                            </button>
+                          </div>
+                        )}
+                        {arquivos.map((file, index) => {
+                          const url = file?.url || getSourceSystemUrl(file);
+                          const title = file?.titulo || file?.nome || file?.tipo_documento_nome || 'Arquivo sem título';
+                          const meta = fileMetadata(file);
+                          const content = (
+                            <>
+                              <span className="candidate-preview-file-icon">{fileExtensionLabel(file)}</span>
+                              <span className="candidate-preview-document-copy">
+                                <b>{title}</b>
+                                {meta && <small>{meta}</small>}
+                              </span>
+                              {url && <span className="candidate-preview-doc-action">Abrir</span>}
+                            </>
+                          );
+                          return url ? (
+                            <a
+                              key={file?.id ?? file?.sequencialDocumento ?? index}
+                              href={url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="candidate-preview-document-row"
+                            >
+                              {content}
+                            </a>
+                          ) : (
+                            <div key={file?.id ?? file?.sequencialDocumento ?? index} className="candidate-preview-document-row is-static">
+                              {content}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {(tab.id === 'atas' || tab.id === 'contratos') && tab.rows.length > 0 && (
+                      <div className="candidate-preview-related-list">
+                        {tab.rows.map((row, index) => {
+                          const title = relatedTitle(row, tab.id);
+                          const meta = relatedMetadata(row, title);
+                          const url = relatedUrl(row, tab.id);
+                          return (
+                            <div key={row.numeroControlePNCP || row.ata_pncp_id || row.id || index} className="candidate-preview-related-row">
+                              <div>
+                                <b>{title}</b>
+                                {meta && <small>{meta}</small>}
+                              </div>
+                              {url && (
+                                <a href={url} target="_blank" rel="noreferrer">
+                                  {tab.id === 'atas' ? 'Abrir ata' : 'Abrir contrato'}
+                                </a>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          ) : null}
+        </div>
       </div>
-    </div>
-  </>
+    </>
   );
 }

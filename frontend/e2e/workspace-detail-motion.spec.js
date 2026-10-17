@@ -1,5 +1,12 @@
 import { test, expect } from '@playwright/test';
 
+// The approved header omits the redundant active-workspace link while already
+// inside it. Keep the navigation action when coming from Home/Configuration.
+async function enterWorkspace(page) {
+  if (await page.getByTestId('workspace-shell').isVisible()) return;
+  await page.getByRole('button', { name: 'Workspace Ativo' }).click();
+}
+
 async function updateWorkspaceStore(page, nextState) {
   return page.evaluate(async (patch) => {
     const storeUrl = performance.getEntriesByType('resource')
@@ -187,7 +194,7 @@ test('keyboard focus reveals the scroll-collapsed Workspace toolbar', async ({ p
     candidates: [],
     browserRows: [],
   });
-  await page.getByRole('button', { name: 'Workspace Ativo' }).click();
+  await enterWorkspace(page);
 
   const toolbar = page.locator('.candidate-queue-toolbar');
   const list = page.locator('.workspace-browser-list');
@@ -278,7 +285,7 @@ test('switching Workspace capability animates the shell and preserves the select
   const capabilityAnimation = captureAnimationOnAttribute(
     page, '.workspace-main', 'data-capability-transition', 'true',
   );
-  await page.getByRole('button', { name: 'Benchmarking' }).click();
+  await page.getByRole('combobox', { name: 'Capacidade do Workspace' }).selectOption('benchmarking');
   const workspaceMain = page.locator('.workspace-main');
   await expect(workspaceMain).toHaveAttribute('data-capability', 'benchmarking');
   expect(await capabilityAnimation).toContain('workspace-capability-swap');
@@ -309,8 +316,7 @@ test('candidate detail tabs animate the active projection without losing the sel
       candidates: [], browserRows: [],
   });
   expect(seeded).toMatchObject({ activeTab: 'workspace', workspaceId: 'motion-workspace', previewOpen: true });
-  await expect(page.getByRole('button', { name: 'Workspace Ativo' })).toBeVisible();
-  await page.getByRole('button', { name: 'Workspace Ativo' }).click();
+  await enterWorkspace(page);
 
   const detail = page.getByTestId('candidate-preview-panel');
   const documentsTab = detail.getByRole('tab', { name: /Documentos/ });
@@ -329,7 +335,7 @@ test('candidate detail tabs animate the active projection without losing the sel
   await expect.poll(() => page.evaluate(() => window.__candidateProjectionAnimations.length)).toBe(1);
   const projectionAnimation = await page.evaluate(() => window.__candidateProjectionAnimations[0]);
   expect(projectionAnimation.options).toMatchObject({ duration: 180, easing: 'ease-out' });
-  await expect(detail.getByRole('heading', { name: 'Contratação preservada' })).toBeVisible();
+  await expect(detail).toHaveAttribute('data-candidate-id', '42');
   await expect(detail.locator('#candidate-detail-panel-files').getByText('Documento de teste')).toBeVisible();
 });
 
@@ -375,8 +381,7 @@ test('Home, Configurações and Workspace navigation use the shared screen trans
         descricao_necessidade: 'Objeto preservado', modo_operacao: 'pesquisa_precos',
       },
   });
-  await expect(page.getByRole('button', { name: 'Workspace Ativo' })).toBeVisible();
-  await page.getByRole('button', { name: 'Workspace Ativo' }).click();
+  await enterWorkspace(page);
   await expect(page.getByTestId('workspace-shell')).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__appViewTransitions.length)).toBe(2);
   const workspaceTransitionAnimations = await page.evaluate(async () => {
@@ -432,7 +437,7 @@ test('Ata parent navigation keeps Atas visible while hydrating and shows a retry
       candidates: [],
   });
 
-  await page.getByRole('button', { name: 'Workspace Ativo' }).click();
+  await enterWorkspace(page);
   await page.getByRole('tab', { name: /Atas/ }).click();
   await page.getByRole('button', { name: 'Detalhes & Arquivos' }).click();
   await page.getByRole('button', { name: /Contratação vinculada/ }).click();
@@ -487,7 +492,7 @@ test('successful Ata parent hydration switches to Editais and highlights the can
       candidates: [],
   });
 
-  await page.getByRole('button', { name: 'Workspace Ativo' }).click();
+  await enterWorkspace(page);
   await page.getByRole('tab', { name: /Atas/ }).click();
   const browserList = page.locator('.workspace-browser-list');
   await expect.poll(() => browserList.evaluate(element => element.getAnimations().some(
@@ -526,11 +531,11 @@ test('Workspace keeps the selected candidate detail within desktop and mobile vi
     candidates: [],
     browserRows: [],
   });
-  await page.getByRole('button', { name: 'Workspace Ativo' }).click();
+  await enterWorkspace(page);
 
   const detail = page.getByTestId('candidate-preview-panel');
   await expect(detail).toBeVisible();
-  await expect(detail.getByRole('heading', { name: 'Contratação móvel' })).toBeVisible();
+  await expect(detail).toHaveAttribute('data-candidate-id', '42');
   for (const width of [1920, 1440, 1080, 760, 540, 390, 320]) {
     await page.setViewportSize({ width, height: 844 });
     await expect(detail).toBeVisible();
@@ -549,7 +554,7 @@ test('favorite control is keyboard-operable and does not open candidate details'
     candidates: [{ id: 42, title: 'Pregão favorito', description: 'Objeto de teste' }],
     browserRows: [],
   });
-  await page.getByRole('button', { name: 'Workspace Ativo' }).click();
+  await expect(page.locator('.candidate-card').first()).toBeVisible();
 
   const favorite = page.getByRole('button', { name: 'Adicionar aos favoritos' });
   await expect(favorite).toBeVisible();
@@ -589,13 +594,16 @@ test('candidate selection remains separate from detail and survives capability a
     browserRows: [],
     browserTotals: { editais: 2, atas: 1, filtered: 2 },
   });
-  await page.getByRole('button', { name: 'Workspace Ativo' }).click();
-
+  const firstCard = page.locator('.candidate-card[data-candidate-id="42"]');
+  await firstCard.getByRole('button', { name: 'Mais opções' }).click();
   const firstSelection = page.getByRole('button', { name: 'Selecionar contratação Pregão 42/2026' });
   await firstSelection.focus();
   await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  await page.locator('.candidate-card[data-candidate-id="43"]').getByRole('button', { name: 'Mais opções' }).click();
   const selectionEntryAnimation = captureAnimationOnMount(page, '.workspace-selection-panel');
   await page.getByRole('button', { name: 'Selecionar contratação Pregão 43/2026' }).click();
+  await page.keyboard.press('Escape');
   const selection = page.getByRole('region', { name: 'Candidatos selecionados' });
   await expect(selection).toBeVisible();
   expect(await selectionEntryAnimation).toContain('workspace-selection-panel-in');
@@ -605,7 +613,7 @@ test('candidate selection remains separate from detail and survives capability a
 
   await page.setViewportSize({ width: 390, height: 844 });
   for (const control of [
-    page.getByRole('button', { name: 'Remover contratação Pregão 42/2026 da seleção' }),
+    firstCard.getByRole('button', { name: 'Mais opções' }),
     selection.getByRole('button', { name: 'Limpar seleção' }),
     selection.getByRole('button', { name: 'Remover Pregão 42/2026 da seleção' }),
   ]) {
@@ -614,13 +622,15 @@ test('candidate selection remains separate from detail and survives capability a
     expect(box?.height).toBeGreaterThanOrEqual(44);
   }
 
-  await page.getByRole('button', { name: 'Benchmarking' }).click();
+  await page.getByRole('combobox', { name: 'Capacidade do Workspace' }).selectOption('benchmarking');
   await expect(page.locator('.workspace-main')).toHaveAttribute('data-capability', 'benchmarking');
   await expect(selection).toBeVisible();
   await page.getByRole('tab', { name: /Atas/ }).click();
   await expect(page.getByTestId('ata-card')).toHaveAttribute('data-multiselected', 'true');
+  await page.getByTestId('ata-card').getByRole('button', { name: 'Mais opções' }).click();
   await expect(page.getByRole('button', { name: 'Remover contratação Pregão 42/2026 da seleção' }))
     .toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
   await expect(selection).toBeVisible();
 
   await page.getByRole('button', { name: 'Limpar seleção' }).click();

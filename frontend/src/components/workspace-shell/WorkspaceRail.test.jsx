@@ -72,6 +72,23 @@ describe('WorkspaceRail', () => {
     expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
   });
 
+  it('waits for activation on mobile so focus cannot hide the drawer trigger before its click', () => {
+    const previousWidth = window.innerWidth;
+    window.innerWidth = 390;
+    try {
+      render(<RailHarness />);
+      const trigger = screen.getByRole('button', { name: 'Abrir painel Itens e consultas' });
+      fireEvent.focus(trigger);
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
+      fireEvent.click(trigger);
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('Conteúdo real do trilho')).toBeDefined();
+    } finally {
+      window.innerWidth = previousWidth;
+    }
+  });
+
   it('scopes Escape to the rail that contains focus when both rails are open', () => {
     vi.useFakeTimers();
     render(<TwoRailHarness />);

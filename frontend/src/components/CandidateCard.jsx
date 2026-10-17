@@ -1,4 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ChevronRight, Ellipsis, ExternalLink } from 'lucide-react';
+import { getPncpEditalUrl, getSourceSystemUrl } from '../services/pncpUrl';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import styles from './CandidateCard.module.css';
 import { CandidateFavoriteButton } from './CandidateFavoriteButton';
@@ -7,6 +10,85 @@ import { CandidateSelectionButton } from './CandidateSelectionButton';
 const DEEP_ANALYSIS_ENABLED = import.meta.env.VITE_DEEP_ANALYSIS_ENABLED === 'true';
 import { DeepAnalysisView } from './DeepAnalysisView';
 
+
+// Shared by the two projections: portal keeps the popup outside clipped cards.
+export function CardActionsMenu({ children }) {
+  const [open, setOpen] = useState(false);
+  const [position, setPosition] = useState({ left: 8, top: 8 });
+  const trigger = useRef(null);
+  const popup = useRef(null);
+  const id = useId();
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const rect = trigger.current.getBoundingClientRect();
+    const height = popup.current.offsetHeight;
+    const width = popup.current.offsetWidth;
+    setPosition({
+      left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
+      top: Math.max(8, rect.bottom + height + 8 > window.innerHeight
+        ? rect.top - height - 4 : rect.bottom + 4),
+    });
+    const controls = [...popup.current.querySelectorAll('button:not(:disabled), a[href]')];
+    (controls.find(control => !control.checkVisibility || control.checkVisibility()) || popup.current).focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event) => {
+      if (!popup.current?.contains(event.target) && !trigger.current?.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    const escape = (event) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        event.preventDefault();
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    };
+    const dismiss = (event) => {
+      if (popup.current?.contains(event.target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', escape);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('scroll', dismiss, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', escape);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('scroll', dismiss, true);
+    };
+  }, [open]);
+
+  return <>
+    {/* The selection panel uses this selector to return focus to its source card. */}
+    <button type="button" ref={trigger} className={`candidate-selection-button ${styles.moreButton}`}
+      aria-label="Mais opções" title="Mais opções" aria-haspopup="dialog"
+      aria-expanded={open} aria-controls={open ? id : undefined}
+      onClick={(event) => { event.stopPropagation(); setOpen(current => !current); }}>
+      <Ellipsis size={18} aria-hidden="true" />
+    </button>
+    {open && createPortal(
+      <div ref={popup} id={id} role="dialog" aria-label="Mais opções" tabIndex={-1}
+        className={styles.actionsMenu} style={position}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (event.target.closest('button:not(:disabled), a[href]')) {
+            setOpen(false);
+            trigger.current?.focus();
+          }
+        }}>
+        {children}
+      </div>, document.body)}
+  </>;
+}
+
 function formatDateOnly(isoString) {
   if (!isoString) return 'Data não informada';
   try {
@@ -14,13 +96,13 @@ function formatDateOnly(isoString) {
     if (parts.length === 3) {
       return `${parts[2]}/${parts[1]}/${parts[0]}`;
     }
-  } catch (e) {
+  } catch {
     // Fallback
   }
   return isoString;
 }
 
-export function CandidateCard({ candidate, isHighlighted = false, variant = 'B', appearance = 'clean' }) {
+export function CandidateCard({ candidate, isHighlighted = false, variant: _variant = 'B', appearance = 'clean' }) {
   const [isDeepAnalysisExpanded, setIsDeepAnalysisExpanded] = useState(false);
   const [isObjectExpanded, setIsObjectExpanded] = useState(false);
   const [isUpdatingDisposition, setIsUpdatingDisposition] = useState(false);
@@ -147,9 +229,11 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
     ? new Date(candidate.analise_profunda_updated_at) < new Date(currentWorkspace.maestro_instructions_updated_at)
     : false;
 
-  const titleText = candidate.title || `Edital nº ${candidate.id}/2026`;
-  const pncpId = candidate.numero_controle_pncp || `13096029000160-1-0000${candidate.id}/2026`;
-  const modalidade = candidate.modalidade_nome || 'Pregão - Eletrônico';
+  const titleText = candidate.title || `Contratação ${candidate.id}`;
+  const pncpId = candidate.numero_controle_pncp || candidate.pncp_id || 'Não informado';
+  const pncpUrl = getPncpEditalUrl(candidate);
+  const sourceUrl = getSourceSystemUrl(candidate);
+  const modalidade = candidate.modalidade_nome || 'Não informada';
   const dataAtualizacao = formatDateOnly(candidate.data_publicacao);
   const orgao = candidate.orgao_nome || 'Órgão não informado';
   const local = candidate.local || [candidate.municipio, candidate.uf].filter(Boolean).join('/') || 'Não informado';
@@ -272,15 +356,6 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
       data-multiselected={isMultiSelected ? 'true' : 'false'}
       aria-busy={detailState === 'opening' ? 'true' : undefined}
       className={`pncp-row candidate-card workspace-browser-card appearance-${appearance} ${isMultiSelected ? 'is-multiselected' : ''} ${styles.card} ${styles[appearance]} ${isHighlighted ? 'ring-2 ring-emerald-400' : ''}`}
-      style={{
-        position: 'relative',
-        marginBottom: appearance === 'normal' ? '20px' : '0',
-        fontFamily: "'Raleway', sans-serif",
-        fontSize: '14px',
-        color: '#0f172a',
-        cursor: 'pointer',
-        overflow: 'hidden'
-      }}
       title="Clique no resumo para abrir ou fechar os detalhes da contratação"
     >
       {/* MAIN CONTENT: Authentic PNCP 5-Line Schema & Side Toolbar */}
@@ -291,17 +366,10 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
         onPointerUp={() => clearLongPress({ preserveTriggered: true })}
         onPointerCancel={() => clearLongPress()}
         onPointerLeave={() => clearLongPress()}
-        className="candidate-card-layout"
-        style={{
-          padding: '16px 20px',
-          display: 'grid',
-          gridTemplateColumns: '1fr 220px',
-          gap: '20px',
-          alignItems: 'start'
-        }}
+        className={`candidate-card-layout ${styles.summary}`}
       >
         {/* Left Column: Authentic PNCP 5-Line Schema */}
-        <div className="candidate-card-copy" style={{ minWidth: 0 }}>
+        <div className={`candidate-card-copy ${styles.copy}`}>
           {/* Line 1 (L1): Title / Edital Number */}
           <div className={styles.titleRow} style={{ marginBottom: '4px' }}>
             <button
@@ -334,53 +402,32 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
           </div>
 
           {/* Line 2 (L2): Id contratação PNCP + Valor Estimado + Valor Homologado */}
-          <div className="candidate-card-meta-row" style={{ marginBottom: '4px', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
+          <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong style={{ fontWeight: '700' }}>Id contratação PNCP:</strong> {pncpId}</span>
             <span><strong style={{ fontWeight: '700' }}>Valor Estimado:</strong> {formatValorEstimado(candidate.valor_estimado, candidate.sigiloso)}</span>
             <span><strong style={{ fontWeight: '700' }}>Valor Homologado:</strong> {formatValorHomologado(candidate.valor_homologado)}</span>
           </div>
 
           {/* Line 3 (L3): Modalidade da Contratação + Última Atualização */}
-          <div className="candidate-card-meta-row" style={{ marginBottom: '4px', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
+          <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong style={{ fontWeight: '700' }}>Modalidade da Contratação:</strong> {modalidade}</span>
             <span><strong style={{ fontWeight: '700' }}>Última Atualização:</strong> {dataAtualizacao}</span>
           </div>
 
           {/* Line 4 (L4): Órgão + Local */}
-          <div className="candidate-card-meta-row" style={{ marginBottom: '6px', color: '#334155', display: 'flex', flexWrap: 'wrap', gap: '20px' }}>
+          <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong style={{ fontWeight: '700' }}>Órgão:</strong> {orgao}</span>
             <span><strong style={{ fontWeight: '700' }}>Local:</strong> {local}</span>
           </div>
 
-          {/* Line 5 (L5): Objeto */}
-          <div
-            id={`candidate-object-${candidate.id}`}
-            style={{
-              color: '#334155',
-              lineHeight: '1.5',
-              marginTop: '2px',
-              display: isObjectExpanded ? 'block' : '-webkit-box',
-              WebkitLineClamp: isObjectExpanded ? 'unset' : 3,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis'
-            }}
-          >
-            <strong style={{ fontWeight: '700', color: '#0f172a' }}>Objeto:</strong> {objeto}
+          <div className={styles.mobileSummary}>
+            <div>{[modalidade, orgao, local, dataAtualizacao].join(' · ')}</div>
+            <div className={styles.mobileValues}>Est. {formatValorEstimado(candidate.valor_estimado, candidate.sigiloso)} · Homol. {formatValorHomologado(candidate.valor_homologado)}</div>
           </div>
-          <button
-            type="button"
-            className="codex-pill-btn codex-pill-btn-secondary"
-            aria-expanded={isObjectExpanded}
-            aria-controls={`candidate-object-${candidate.id}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              setIsObjectExpanded((current) => !current);
-            }}
-            style={{ marginTop: '6px', padding: '2px 8px', fontSize: '11px' }}
-          >
-            {isObjectExpanded ? 'Recolher objeto' : 'Ver objeto completo'}
-          </button>
+          <div id={`candidate-object-${candidate.id}`} className={styles.object}
+            data-expanded={isObjectExpanded ? 'true' : 'false'}>
+            <strong>Objeto:</strong> {objeto}
+          </div>
 
           {/* Deep Analysis View */}
           {analiseParsed && (
@@ -398,212 +445,75 @@ export function CandidateCard({ candidate, isHighlighted = false, variant = 'B',
           )}
         </div>
 
-        {/* Right Column: Bordered Side Box with Stacked Buttons */}
-        <div
-          className="candidate-card-actions"
-          style={{
-            backgroundColor: '#f8fafc',
-            border: '1px solid #cbd5e1',
-            padding: '10px 12px',
-            borderRadius: '6px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-            justify: 'center'
-          }}
-          >
-          <div className="candidate-card-favorite-row">
+        <div className={`candidate-card-actions ${styles.actions}`}>
+          <div className={styles.desktopFavorite}><CandidateFavoriteButton candidateId={candidate.id} /></div>
+          <CardActionsMenu>
+            <div className={styles.mobileMenuActions}>
+              <CandidateFavoriteButton candidateId={candidate.id} />
+              <button type="button" onClick={toggleCandidateDetail}
+                aria-expanded={isDetailSelected || isOpeningDetail} aria-controls="candidate-preview-panel">
+                Detalhes &amp; Arquivos
+              </button>
+            </div>
             <CandidateSelectionButton candidateId={candidate.id} candidateTitle={titleText} />
-            <CandidateFavoriteButton candidateId={candidate.id} />
-          </div>
-          <div
-            style={{
-              padding: '6px 8px',
-              borderRadius: '4px',
-              border: '1px solid #e2e8f0',
-              backgroundColor: '#ffffff',
-              fontSize: '11px',
-              lineHeight: '1.45',
-              color: '#334155'
-            }}
-          >
-            <div><strong>Avaliação semântica:</strong> {semanticTriage}</div>
-            <div><strong>Viabilidade rápida:</strong> {quickViabilityLabel}</div>
-            <div><strong>Decisão:</strong> {dispositionLabel}</div>
-          </div>
-
-          {userDisposition === 'excluded' ? (
-            <button
-              onClick={(e) => handleDisposition(
-                e,
-                'neutral',
-                'Reintroduzido pelo usuário na fila de pesquisa',
-              )}
-              disabled={isUpdatingDisposition || !hasReferentialRevision}
-              style={{
-                padding: '6px 12px',
-                fontSize: '12px',
-                fontWeight: '700',
-                fontFamily: "'Raleway', sans-serif",
-                backgroundColor: '#ffffff',
-                color: '#047857',
-                border: '1px solid #047857',
-                borderRadius: '4px',
-                cursor: isUpdatingDisposition || !hasReferentialRevision ? 'not-allowed' : 'pointer',
-                opacity: isUpdatingDisposition || !hasReferentialRevision ? 0.55 : 1,
-                textAlign: 'center',
-                width: '100%'
-              }}
-              title={hasReferentialRevision ? 'Reintroduzir na fila automática' : 'Aguardando revisão referencial ativa'}
-            >
-              Reintroduzir
+            {pncpUrl && <a href={pncpUrl} target="_blank" rel="noopener noreferrer">Abrir no PNCP <ExternalLink size={12} /></a>}
+            {sourceUrl && <a href={sourceUrl} target="_blank" rel="noopener noreferrer">Sistema de origem <ExternalLink size={12} /></a>}
+            <button type="button" aria-expanded={isObjectExpanded} aria-controls={`candidate-object-${candidate.id}`}
+              onClick={() => setIsObjectExpanded(current => !current)}>
+              {isObjectExpanded ? 'Recolher objeto' : 'Ver objeto completo'}
             </button>
-          ) : (
-            <div className="candidate-card-decision-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-              {userDisposition !== 'prioritized' && (
-                <button
-                  onClick={(e) => handleDisposition(
-                    e,
-                    'prioritized',
-                    'Priorizado pelo usuário para pesquisa',
-                  )}
-                  disabled={isUpdatingDisposition || !hasReferentialRevision}
-                  style={{
-                    padding: '5px 6px',
-                    fontSize: '11px',
-                    fontWeight: '700',
-                    backgroundColor: '#ffffff',
-                    color: '#0369a1',
-                    border: '1px solid #0369a1',
-                    borderRadius: '4px',
-                    cursor: isUpdatingDisposition || !hasReferentialRevision ? 'not-allowed' : 'pointer',
-                    opacity: isUpdatingDisposition || !hasReferentialRevision ? 0.55 : 1,
-                  }}
-                  title={hasReferentialRevision ? 'Priorizar na fila automática' : 'Aguardando revisão referencial ativa'}
-                >
-                  Priorizar
-                </button>
-              )}
-              <button
-                onClick={(e) => handleDisposition(
-                  e,
-                  'excluded',
-                  'Excluído pelo usuário da fila automática e da amostra padrão',
-                )}
+            {hasBottomLayer && <button type="button" onClick={toggleCardExpansion}
+              aria-expanded={isCardExpanded} aria-controls={`candidate-items-${candidate.id}`}>
+              {isCardExpanded ? 'Recolher itens' : 'Ver itens'}
+            </button>}
+            <div className={styles.assessment}>
+              <div><strong>Avaliação semântica:</strong> {semanticTriage}</div>
+              <div><strong>Viabilidade rápida:</strong> {quickViabilityLabel}</div>
+              <div><strong>Decisão:</strong> {dispositionLabel}</div>
+            </div>
+            {userDisposition === 'excluded' ? (
+              <button type="button" onClick={event => handleDisposition(event, 'neutral', 'Reintroduzido pelo usuário na fila de pesquisa')}
                 disabled={isUpdatingDisposition || !hasReferentialRevision}
-                style={{
-                  padding: '5px 6px',
-                  fontSize: '11px',
-                  fontWeight: '700',
-                  backgroundColor: '#ffffff',
-                  color: '#b45309',
-                  border: '1px solid #b45309',
-                  borderRadius: '4px',
-                  cursor: isUpdatingDisposition || !hasReferentialRevision ? 'not-allowed' : 'pointer',
-                  opacity: isUpdatingDisposition || !hasReferentialRevision ? 0.55 : 1,
-                }}
-                title={hasReferentialRevision ? 'Excluir da fila automática e da amostra padrão' : 'Aguardando revisão referencial ativa'}
-              >
+                title={hasReferentialRevision ? 'Reintroduzir na fila automática' : 'Aguardando revisão referencial ativa'}>
+                Reintroduzir
+              </button>
+            ) : <>
+              {userDisposition !== 'prioritized' && <button type="button"
+                onClick={event => handleDisposition(event, 'prioritized', 'Priorizado pelo usuário para pesquisa')}
+                disabled={isUpdatingDisposition || !hasReferentialRevision}
+                title={hasReferentialRevision ? 'Priorizar na fila automática' : 'Aguardando revisão referencial ativa'}>
+                Priorizar
+              </button>}
+              <button type="button"
+                onClick={event => handleDisposition(event, 'excluded', 'Excluído pelo usuário da fila automática e da amostra padrão')}
+                disabled={isUpdatingDisposition || !hasReferentialRevision}
+                title={hasReferentialRevision ? 'Excluir da fila automática e da amostra padrão' : 'Aguardando revisão referencial ativa'}>
                 Excluir
               </button>
-              {userDisposition === 'prioritized' && (
-                <button
-                  onClick={(e) => handleDisposition(
-                    e,
-                    'neutral',
-                    'Prioridade removida pelo usuário',
-                  )}
-                  disabled={isUpdatingDisposition || !hasReferentialRevision}
-                  style={{
-                    padding: '5px 6px',
-                    fontSize: '11px',
-                    fontWeight: '700',
-                    backgroundColor: '#ffffff',
-                    color: '#475569',
-                    border: '1px solid #94a3b8',
-                    borderRadius: '4px',
-                    cursor: isUpdatingDisposition || !hasReferentialRevision ? 'not-allowed' : 'pointer',
-                    opacity: isUpdatingDisposition || !hasReferentialRevision ? 0.55 : 1,
-                  }}
-                  title={hasReferentialRevision ? 'Retornar a decisão do usuário para neutra' : 'Aguardando revisão referencial ativa'}
-                >
-                  Neutralizar
-                </button>
-              )}
-            </div>
-          )}
-
-          <button
-            disabled={!DEEP_ANALYSIS_ENABLED}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!DEEP_ANALYSIS_ENABLED) return;
-              const question = window.prompt(
-                'Qual pergunta o Maestro deve responder sobre este candidato?',
-                '',
-              );
-              if (!question || !question.trim()) return;
-              startDeepAnalysis([candidate.id], question.trim());
-            }}
-            style={{
-              padding: '6px 12px',
-              fontSize: '12px',
-              fontWeight: '700',
-              fontFamily: "'Raleway', sans-serif",
-              backgroundColor: '#003366',
-              color: '#ffffff',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: DEEP_ANALYSIS_ENABLED ? 'pointer' : 'not-allowed',
-              opacity: DEEP_ANALYSIS_ENABLED ? 1 : 0.6,
-              textAlign: 'center',
-              width: '100%'
-            }}
-            title={DEEP_ANALYSIS_ENABLED
-              ? 'Executar análise profunda com o Maestro'
-              : 'Análise profunda temporariamente indisponível durante a estabilização do agente'}
-          >
-            {DEEP_ANALYSIS_ENABLED
-              ? (candidate.analise_profunda_status === 'analyzed' ? (isOutdated ? 'Reanalisar Maestro' : 'Reanalisar') : 'Análise Maestro')
-              : 'Análise profunda em implementação'}
-          </button>
-
-          <button
-            onClick={toggleCandidateDetail}
-            aria-expanded={isDetailSelected || isOpeningDetail}
-            aria-controls="candidate-preview-panel"
-            style={{
-              padding: '6px 12px',
-              fontSize: '12px',
-              fontWeight: '600',
-              fontFamily: "'Raleway', sans-serif",
-              backgroundColor: '#ffffff',
-              color: '#003366',
-              border: '1px solid #003366',
-              borderRadius: '4px',
-              cursor: 'pointer',
-              textAlign: 'center',
-              width: '100%'
-            }}
-            title="Ver Detalhes do Edital e Links PNCP"
-          >
-            Detalhes & Arquivos
-          </button>
-
-          {hasBottomLayer && (
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                toggleCardExpansion();
-              }}
-              className="candidate-card-expand"
-              aria-expanded={isCardExpanded}
-              aria-controls={`candidate-items-${candidate.id}`}
-            >
-              {isCardExpanded ? 'Recolher itens' : 'Ver itens'}
+              {userDisposition === 'prioritized' && <button type="button"
+                onClick={event => handleDisposition(event, 'neutral', 'Prioridade removida pelo usuário')}
+                disabled={isUpdatingDisposition || !hasReferentialRevision}
+                title={hasReferentialRevision ? 'Retornar a decisão do usuário para neutra' : 'Aguardando revisão referencial ativa'}>
+                Neutralizar
+              </button>}
+            </>}
+            <button type="button" disabled={!DEEP_ANALYSIS_ENABLED}
+              title={DEEP_ANALYSIS_ENABLED ? 'Executar análise profunda com o Maestro' : 'Análise profunda temporariamente indisponível durante a estabilização do agente'}
+              onClick={() => {
+                if (!DEEP_ANALYSIS_ENABLED) return;
+                const question = window.prompt('Qual pergunta o Maestro deve responder sobre este candidato?', '');
+                if (question?.trim()) startDeepAnalysis([candidate.id], question.trim());
+              }}>
+              {DEEP_ANALYSIS_ENABLED
+                ? (candidate.analise_profunda_status === 'analyzed' ? (isOutdated ? 'Reanalisar Maestro' : 'Reanalisar') : 'Análise Maestro')
+                : 'Análise profunda em implementação'}
             </button>
-          )}
+          </CardActionsMenu>
+          <button type="button" className={styles.detailsButton} onClick={toggleCandidateDetail}
+            aria-expanded={isDetailSelected || isOpeningDetail} aria-controls="candidate-preview-panel"
+            aria-label="Detalhes & Arquivos" title="Detalhes & Arquivos">
+            <ChevronRight size={18} strokeWidth={3} aria-hidden="true" />
+          </button>
         </div>
       </div>
 

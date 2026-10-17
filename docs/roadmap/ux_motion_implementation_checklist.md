@@ -8,10 +8,20 @@ harness isolado. Seguir a sequência atual do [plano mestre](ux_master_plan.md) 
 do [parecer de prontidão](ux_integration_readiness_audit_2026-10-15.md). Distinguir
 implementação, teste de browser e aceite visual do usuário.
 
-`status`: superfícies Início, Configurações e Workspace integradas localmente; 326 testes frontend, 20 E2Es determinísticos e 1.154 testes backend não-flaky passaram (10 skipped); revisão técnica cumulativa concluída; aceite visual ainda não concedido, portanto nenhum item está concluído
-`atualizado_em`: 2026-10-16
+`status`: superfícies integradas localmente; correção visual do Workspace revalidada em 2026-10-17 com 350 testes frontend e 13 E2Es Workspace/motion; evidência anterior de backend preservada abaixo; aceite visual ainda não concedido, portanto nenhum item está aprovado
+`atualizado_em`: 2026-10-17
 `tracker`: #172; IDs e escopo do [inventário de motion](ux_motion_inventory.md)
 `fonte_de_status`: checkpoints atuais do [plano mestre](ux_master_plan.md) e instrução atual do usuário
+
+**Revalidação após correção visual do Workspace — 2026-10-17:** passaram 350 testes
+frontend e os 13 E2Es de `workspace-detail-motion.spec.js`, com todas as APIs
+interceptadas. Entrada/saída do detalhe, menu, painel, aviso geral, troca de
+capacidade, navegação, abas, hidratação da contratação-pai, seleção e favoritos
+continuam verificados após a mudança de composição. O detalhe mantém fechamento
+compacto, foco, proteção contra resposta atrasada e movimento reduzido. A abertura
+de Atas preserva os estados reais de arquivos e navegação para o pai. Build/lint
+passaram; o build mantém aviso de bundle grande e o lint avisos preexistentes.
+Este registro comprova implementação/verificação, sem marcar aprovação visual.
 
 Este documento acompanhará, tela por tela, as transições entre telas e os efeitos
 de interação/progresso previstos para a integração UX. Não é autorização para inventar

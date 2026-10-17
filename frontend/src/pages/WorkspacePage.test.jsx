@@ -8,7 +8,7 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 vi.mock('../components/CriteriaPanel', () => ({ CriteriaPanel: () => null }));
 vi.mock('../components/BatchControls', () => ({ BatchControls: () => null }));
 vi.mock('../components/CandidateQueue', () => ({
-  CandidateQueue: () => <div data-testid="candidate-queue-mock">Fila</div>,
+  CandidateQueue: ({ toolbarActions }) => <div data-testid="candidate-queue-mock">{toolbarActions}Fila</div>,
 }));
 vi.mock('../components/ReportModal', () => ({ ReportModal: () => null }));
 vi.mock('@assistant-ui/react', () => ({
@@ -101,6 +101,18 @@ describe('Workspace chat layout preference', () => {
 
     fireEvent.keyDown(first, { key: 'Escape' });
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('opens and dismisses filters without adding another toolbar row', () => {
+    render(<WorkspacePage />);
+    const queue = screen.getByTestId('candidate-queue-mock');
+    openWorkspaceActions();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Mostrar filtros' }));
+    const filters = screen.getByRole('region', { name: 'Filtros do Workspace' });
+    expect(filters.classList.contains('workspace-filter-popover')).toBe(true);
+    expect(screen.getByTestId('candidate-queue-mock')).toBe(queue);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Fechar filtros' }), { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: 'Filtros do Workspace' })).toBeNull();
   });
 
   it.each([
@@ -241,7 +253,7 @@ describe('Workspace capability shell', () => {
     render(<WorkspacePage />);
     const queue = screen.getByTestId('candidate-queue-mock');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Benchmarking' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Capacidade do Workspace' }), { target: { value: 'benchmarking' } });
 
     await waitFor(() => {
       expect(useWorkspaceStore.getState().currentWorkspace.modo_operacao).toBe('benchmarking');
@@ -270,7 +282,7 @@ describe('Workspace capability shell', () => {
     }));
     try {
       render(<WorkspacePage />);
-      fireEvent.click(screen.getByRole('button', { name: 'Benchmarking' }));
+      fireEvent.change(screen.getByRole('combobox', { name: 'Capacidade do Workspace' }), { target: { value: 'benchmarking' } });
 
       await waitFor(() => {
         expect(useWorkspaceStore.getState().currentWorkspace.modo_operacao).toBe('benchmarking');
@@ -302,7 +314,8 @@ describe('Workspace capability shell', () => {
 
     expect(screen.getByRole('button', { name: 'Abrir painel Perguntas' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Abrir painel Estatísticas' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Abrir leitor de Benchmarking' })).toBeDefined();
+    openWorkspaceActions();
+    expect(screen.getByRole('menuitem', { name: 'Abrir leitor de Benchmarking' })).toBeDefined();
     expect(screen.queryByTestId('benchmark-reader')).toBeNull();
   });
 
@@ -319,7 +332,8 @@ describe('Workspace capability shell', () => {
       },
     }));
     fireEvent.click(screen.getByRole('button', { name: 'Abrir painel Perguntas' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Abrir leitor de Benchmarking' }));
+    openWorkspaceActions();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Abrir leitor de Benchmarking' }));
     expect(screen.getByTestId('benchmark-reader')).toBeDefined();
 
     act(() => useWorkspaceStore.setState({
@@ -339,6 +353,17 @@ describe('Workspace capability shell', () => {
     expect(screen.getByTestId('benchmark-reader')).toBeDefined();
   });
 
+  it('does not carry a transient hover peek into another capability', () => {
+    window.innerWidth = 1440;
+    render(<WorkspacePage />);
+    fireEvent.mouseEnter(document.querySelector('.workspace-rail-left'));
+    expect(document.querySelector('.workspace-rail-left').classList.contains('is-expanded')).toBe(true);
+    act(() => useWorkspaceStore.setState({ currentWorkspace: {
+      ...useWorkspaceStore.getState().currentWorkspace, modo_operacao: 'benchmarking',
+    } }));
+    expect(document.querySelector('.workspace-rail-left').classList.contains('is-collapsed')).toBe(true);
+  });
+
   it('surfaces a capability-switch error without changing the active capability or queue', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: false,
@@ -348,7 +373,7 @@ describe('Workspace capability shell', () => {
     render(<WorkspacePage />);
     const queue = screen.getByTestId('candidate-queue-mock');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Benchmarking' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Capacidade do Workspace' }), { target: { value: 'benchmarking' } });
 
     expect((await screen.findByRole('alert')).textContent).toContain('Benchmarking não pôde ser ativado.');
     expect(useWorkspaceStore.getState().currentWorkspace.modo_operacao).toBe('pesquisa_precos');

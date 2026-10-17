@@ -1,6 +1,31 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-10-16
+`updated`: 2026-10-17
+
+## Correção de fidelidade visual do Workspace — 2026-10-17
+
+A avaliação do usuário encontrou divergência significativa entre o Workspace React
+e o protótipo aprovado. A correção local reproduz o cabeçalho contextual e barra
+compacta, cards Normal/CleanPNCP, menus de ações secundárias, painéis e detalhes
+abaixo/lateral, Editais/Atas e mobile. Foram removidas as sobrescritas globais que
+transformavam ações compactas em formulários grandes. A aparência dos cards não
+troca a shell compartilhada. Preservados Maestro, seleção, favoritos, paginação,
+troca de capacidade no mesmo Workspace e animações.
+
+Cards/shell foram finalizados por agentes Sol após duas tentativas Web; o trabalho
+parcial Web do detalhe foi preservado e concluído por substituto Sol. Todos os
+resultados foram consumidos; nenhum desses executores permanece pendente.
+
+Verificações: 350/350 testes frontend, 13/13 E2Es de Workspace/motion com APIs
+interceptadas, build, lint e diff-check passaram. Harness visual local em
+`.scratch/workspace-parity.mjs` compara com o protótipo e verifica larguras entre
+320 e 1440px, modos/projeções, ações compactas e detalhe lateral mínimo de 560px.
+Ver [auditoria](../roadmap/workspace_visual_parity_audit_2026-10-17.md).
+Os protótipos e alterações anteriores foram preservados. Sem push/deploy nem
+alteração de banco/credenciais. Aceite visual do usuário ainda está pendente.
+App de desenvolvimento: `http://127.0.0.1:5173/`; backend existente em 8000 foi
+preservado. Conteúdo de estatísticas, itens estruturados e perguntas de Benchmarking
+sem backend continua vazio/identificado, conforme a direção aprovada.
 
 ## Status atual da integração UX #172
 

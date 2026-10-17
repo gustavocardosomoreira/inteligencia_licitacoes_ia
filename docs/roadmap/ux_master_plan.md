@@ -1,8 +1,20 @@
 # Planejamento mestre de UX
 
-`status`: superfícies Início, Configurações, Workspace e motion integradas localmente na branch codex/ux-integration-172; revisão cumulativa Spec/Standards concluída e findings concretos corrigidos; 326 testes frontend, 1.154 testes backend não-flaky + 10 skipped, build, lint e 20 E2Es passaram; pronto para validação visual, cujo aceite ainda está pendente
+`status`: integração local na branch codex/ux-integration-172; fidelidade visual do Workspace corrigida em 2026-10-17 após divergências apontadas pelo usuário; 350 testes frontend e 13 E2Es de Workspace/motion passaram; build/lint passaram; aceite visual continua pendente
 
-`atualizado_em`: 2026-10-16
+`atualizado_em`: 2026-10-17
+
+**Correção de fidelidade do Workspace — 2026-10-17:** a primeira integração React
+preservou funções, mas divergiu da composição aprovada. A correção substitui barras
+redundantes por uma barra contextual compacta, coloca o título no cabeçalho, aplica
+ações discretas aos cards Normal/CleanPNCP e reproduz painéis, detalhes e composição
+móvel. O detalhe abaixo acompanha o card selecionado; o lateral mantém pelo menos
+560px, contexto clicável e valores reais. Editais e Atas compartilham a linguagem
+visual; Preços e Benchmarking permanecem no mesmo Workspace. Conteúdo sem backend
+permanece explicitamente indisponível. O Maestro real foi preservado.
+Ver [auditoria e evidências](workspace_visual_parity_audit_2026-10-17.md).
+As verificações anteriores de backend abaixo são históricas da integração; esta
+rodada alterou frontend e não repetiu nem ampliou sua validação de domínio.
 
 `hub`: `codex://threads/01a0d019-4fd7-72a3-8b10-d183c3c1d6be`
 

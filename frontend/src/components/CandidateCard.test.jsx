@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
+import { act, cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { CandidateCard } from './CandidateCard';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { PreviewPanel } from './PreviewPanel';
+
+const openMore = () => fireEvent.click(screen.getByRole('button', { name: 'Mais opções' }));
 
 const initialStoreState = useWorkspaceStore.getState();
 
@@ -66,6 +68,65 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     });
   });
 
+  it.each(['normal', 'clean'])('keeps secondary actions behind the menu in %s appearance and restores focus on Escape', (appearance) => {
+    const openCandidateDetail = vi.fn();
+    useWorkspaceStore.setState({ currentWorkspace: { id: 'workspace-test' }, openCandidateDetail });
+    render(<CandidateCard candidate={dummyCandidateA} appearance={appearance} />);
+    expect(screen.queryByText('Avaliação semântica:')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Priorizar' })).toBeNull();
+    const trigger = screen.getByRole('button', { name: 'Mais opções' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(screen.getByRole('dialog', { name: 'Mais opções' })).toBeDefined();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('dialog', { name: 'Mais opções' }).contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Mais opções' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(openCandidateDetail).not.toHaveBeenCalled();
+  });
+
+  it('dismisses secondary actions on outside interaction and keeps missing PNCP identity honest', () => {
+    render(<CandidateCard candidate={dummyCandidateA} />);
+    expect(screen.getByText('Id contratação PNCP:').parentElement.textContent).toContain('Não informado');
+    openMore();
+    expect(screen.queryByRole('link', { name: 'Abrir no PNCP' })).toBeNull();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('dialog', { name: 'Mais opções' })).toBeNull();
+  });
+
+  it('uses the supplied PNCP identity for the external action', () => {
+    render(<CandidateCard candidate={{ ...dummyCandidateA, numero_controle_pncp: '29138550000105-1-000012/2026' }} />);
+    openMore();
+    expect(screen.getByRole('link', { name: 'Abrir no PNCP' }).getAttribute('href'))
+      .toBe('https://pncp.gov.br/app/editais/29138550000105/2026/12');
+  });
+
+  it.each([
+    ['neutral', 'Excluir', 'excluded', 'Excluído pelo usuário da fila automática e da amostra padrão'],
+    ['prioritized', 'Excluir', 'excluded', 'Excluído pelo usuário da fila automática e da amostra padrão'],
+    ['prioritized', 'Neutralizar', 'neutral', 'Prioridade removida pelo usuário'],
+  ])('preserves the %s → %s decision from the menu', async (initial, label, disposition, reason) => {
+    const setCandidateDisposition = vi.fn().mockResolvedValue({});
+    useWorkspaceStore.setState({
+      setCandidateDisposition,
+      candidateDecisionStates: { 1: { user_disposition: initial, current_referential_revision: 'rev-7' } },
+    });
+    render(<CandidateCard candidate={dummyCandidateA} />);
+    openMore();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: label })));
+    expect(setCandidateDisposition).toHaveBeenCalledWith(1, disposition, reason);
+  });
+
+  it('keeps decisions unavailable until a referential revision exists', () => {
+    useWorkspaceStore.setState({ candidateDecisionStates: {} });
+    render(<CandidateCard candidate={dummyCandidateA} />);
+    openMore();
+    expect(screen.getByRole('button', { name: 'Priorizar' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Excluir' }).disabled).toBe(true);
+  });
+
   it('can cancel an opening detail without sending another request or reviving it on late completion', async () => {
     let resolveDetail;
     const fetchDetail = vi.fn(() => new Promise((resolve) => { resolveDetail = resolve; }));
@@ -100,9 +161,9 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     });
     render(<><CandidateCard candidate={dummyCandidateA} /><CandidateCard candidate={dummyCandidateB} /><PreviewPanel embedded /></>);
     fireEvent.click(screen.getByRole('button', { name: dummyCandidateB.title }));
-    expect(await screen.findByRole('heading', { name: dummyCandidateB.title })).toBeDefined();
+    await waitFor(() => expect(useWorkspaceStore.getState().selectedCandidateDetail?.candidate?.id).toBe(2));
     vi.useFakeTimers();
-    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    fireEvent.keyDown(screen.getByTestId('candidate-preview-panel'), { key: 'Escape' });
     expect(useWorkspaceStore.getState()).toMatchObject({
       pendingMaestroIntent: intent, highlightedCandidateId: 1, expandedCandidateId: 1,
       candidateDecisionStates: { 1: { user_disposition: 'prioritized' } },
@@ -114,6 +175,7 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
 
   it('renders Candidate A items from the explicit item disclosure', () => {
     const { unmount } = render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
+    openMore();
     fireEvent.click(screen.getByRole('button', { name: 'Ver itens' }));
 
     expect(screen.getByText(/Camiseta Algodão/i)).toBeDefined();
@@ -124,11 +186,13 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
   it('provides an explicit keyboard-accessible control to expand candidate items', () => {
     render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
 
+    openMore();
     const expandButton = screen.getByRole('button', { name: 'Ver itens' });
     expect(expandButton.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(expandButton);
 
     expect(screen.getByText(/Camiseta Algodão/i)).toBeDefined();
+    openMore();
     expect(screen.getByRole('button', { name: 'Recolher itens' }).getAttribute('aria-expanded')).toBe('true');
   });
 
@@ -141,11 +205,13 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     render(<CandidateCard candidate={analyzedCandidate} />);
 
     expect(screen.queryByRole('button', { name: 'Ver itens' })).toBeNull();
+    openMore();
     const objectDisclosure = screen.getByRole('button', { name: 'Ver objeto completo' });
     expect(objectDisclosure.getAttribute('aria-expanded')).toBe('false');
 
     fireEvent.click(objectDisclosure);
 
+    openMore();
     expect(screen.getByRole('button', { name: 'Recolher objeto' }).getAttribute('aria-expanded')).toBe('true');
     expect(screen.queryByRole('button', { name: 'Ver itens' })).toBeNull();
   });
@@ -154,6 +220,7 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     const openCandidateDetail = vi.fn();
     useWorkspaceStore.setState({ openCandidateDetail });
     render(<CandidateCard candidate={dummyCandidateA} />);
+    openMore();
     fireEvent.click(screen.getByRole('button', { name: 'Ver itens' }));
     fireEvent.click(screen.getByText('Camiseta Algodão'));
     expect(openCandidateDetail).not.toHaveBeenCalled();
@@ -161,6 +228,7 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
 
   it('renders Candidate B unique items from the explicit item disclosure', () => {
     const { unmount } = render(<CandidateCard candidate={dummyCandidateB} isHighlighted={false} variant="B" />);
+    openMore();
     fireEvent.click(screen.getByRole('button', { name: 'Ver itens' }));
 
     expect(screen.getByText(/Notebook High-End 16GB RAM/i)).toBeDefined();
@@ -170,6 +238,7 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
 
   it('does not repeat Candidate A items for Candidate C with null metadata', () => {
     const { unmount } = render(<CandidateCard candidate={dummyCandidateC} isHighlighted={false} variant="B" />);
+    openMore();
     fireEvent.click(screen.getByRole('button', { name: 'Ver itens' }));
 
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
@@ -183,6 +252,7 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
 
     render(<CandidateCard candidate={dummyCandidateA} isHighlighted={false} variant="B" />);
 
+    openMore();
     const button = screen.getByRole('button', { name: /Análise profunda em implementação/i });
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
@@ -197,11 +267,13 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
       </>
     );
 
-    const expandButtons = screen.getAllByRole('button', { name: 'Ver itens' });
-    fireEvent.click(expandButtons[0]);
+    const moreButtons = screen.getAllByRole('button', { name: 'Mais opções' });
+    fireEvent.click(moreButtons[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Ver itens' }));
     expect(screen.getByText(/Camiseta Algodão/i)).toBeDefined();
 
-    fireEvent.click(expandButtons[1]);
+    fireEvent.click(moreButtons[1]);
+    fireEvent.click(screen.getByRole('button', { name: 'Ver itens' }));
     expect(screen.getByText(/Notebook High-End 16GB RAM/i)).toBeDefined();
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
   });
@@ -309,6 +381,7 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
       />
     );
 
+    openMore();
     expect(screen.getByText('Avaliação semântica:')).toBeDefined();
     expect(screen.getByText('MATCH')).toBeDefined();
     expect(screen.getByText(/Viabilidade rápida:/i)).toBeDefined();
@@ -343,6 +416,7 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
       />
     );
 
+    openMore();
     const prioritizeButton = screen.getByRole('button', { name: /Priorizar/i });
     expect(prioritizeButton.disabled).toBe(false);
     fireEvent.click(prioritizeButton);

@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { PreviewPanel } from './PreviewPanel';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
 const originalMatchMedia = window.matchMedia;
+// Vitest stubs CSS imports; load the real sheet to catch a disconnected entrance.
+const previewStyles = readFileSync(resolve(process.cwd(), 'src/components/PreviewPanel.css'), 'utf8');
+const originalViewportWidth = window.innerWidth;
 const originalAnimateDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
 const initialStoreState = useWorkspaceStore.getState();
 
@@ -39,6 +44,8 @@ function detailFixture(id = 7, title = `Edital ${id}`) {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: originalViewportWidth });
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     writable: true,
@@ -154,8 +161,89 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
     expect(revealCandidate).toHaveBeenCalledWith(7);
   });
 
-  it('keeps the PNCP portal action distinct from the source-system action', () => {
+  it.each(['normal', 'clean'])('keeps the real lateral context clickable in %s appearance', (appearance) => {
+    const revealCandidate = vi.fn().mockResolvedValue(true);
+    const detail = detailFixture();
+    detail.candidate.municipio = 'Maricá';
+    detail.candidate.valor_homologado = 0;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
     useWorkspaceStore.setState({
+      isPreviewOpen: true, selectedCandidateDetail: detail, workspaceDetailPlacement: 'side',
+      workspaceBrowserAppearance: appearance, revealCandidate,
+    });
+    render(<PreviewPanel embedded />);
+
+    const context = screen.getByRole('button', { name: 'Voltar ao card de Edital 7' });
+    expect(context.textContent).toContain('Município de Maricá');
+    expect(context.textContent).toContain('Maricá/RJ');
+    expect(context.textContent.replace(/\s/g, ' ')).toContain('Valor Estimado: R$ 1.000,00');
+    expect(context.textContent.replace(/\s/g, ' ')).toContain('Valor Homologado: R$ 0,00');
+    fireEvent.click(context);
+    expect(revealCandidate).toHaveBeenCalledExactlyOnceWith(7);
+    expect(useWorkspaceStore.getState().isPreviewOpen).toBe(true);
+    expect(screen.getByTestId('candidate-preview-panel').dataset.cardAppearance).toBe(appearance);
+    expect(screen.queryByRole('heading', { name: 'Detalhes do Edital' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Fechar' })).toBeDefined();
+  });
+
+  it.each([true, false])('keeps a compact embedded close control before detail arrives (loading=%s)', (loading) => {
+    vi.useFakeTimers();
+    useWorkspaceStore.setState({ isPreviewOpen: true, isFetchingDetail: loading, selectedCandidateDetail: null });
+    render(<PreviewPanel embedded />);
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    expect(screen.getByTestId('candidate-preview-panel').dataset.phase).toBe('exiting');
+    act(() => vi.advanceTimersByTime(180));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('keeps the embedded CSS entrance connected and lets closing replace it', () => {
+    vi.useFakeTimers();
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
+    render(<><style>{previewStyles}</style><PreviewPanel embedded /></>);
+    const panel = screen.getByTestId('candidate-preview-panel');
+    expect(window.getComputedStyle(panel).animation).toMatch(/detailReveal 180ms ease-out/);
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    expect(window.getComputedStyle(panel).animation).not.toContain('detailReveal');
+    expect(panel.dataset.phase).toBe('exiting');
+    expect(screen.getByText('Item 7')).toBeDefined();
+    act(() => vi.advanceTimersByTime(180));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('uses actual document metadata, URL and ZIP action without inventing missing metadata', () => {
+    const downloadCandidateFilesZip = vi.fn();
+    const detail = detailFixture();
+    detail.arquivos = [
+      { id: 'edital', titulo: 'Edital completo', url: 'https://files.example/edital.pdf?download=1', paginas: 84, size_bytes: 2516582, tipo_documento_nome: 'Edital' },
+      { id: 'pending', titulo: 'Anexo sem URL', size_bytes: null },
+    ];
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detail, downloadCandidateFilesZip });
+    render(<PreviewPanel embedded />);
+    fireEvent.click(screen.getByRole('tab', { name: /Documentos/i }));
+    const file = screen.getByRole('link', { name: /Edital completo/i });
+    expect(file.getAttribute('href')).toBe('https://files.example/edital.pdf?download=1');
+    expect(file.textContent).toContain('PDF');
+    expect(file.textContent).toContain('Edital · 84 páginas · 2,4 MB');
+    expect(screen.queryByRole('link', { name: /Anexo sem URL/i })).toBeNull();
+    expect(screen.queryByText('0 B')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Baixar todos \(ZIP\)/i }));
+    expect(downloadCandidateFilesZip).toHaveBeenCalledExactlyOnceWith(7);
+    act(() => useWorkspaceStore.setState({ downloadingCandidateZipIds: [7] }));
+    expect(screen.getByRole('button', { name: /Baixando/i }).disabled).toBe(true);
+  });
+
+  it('opens the real related ata in the PNCP portal', () => {
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
+    render(<PreviewPanel embedded />);
+    fireEvent.click(screen.getByRole('tab', { name: /Atas/i }));
+    expect(screen.getByRole('link', { name: 'Abrir ata' }).getAttribute('href'))
+      .toBe('https://pncp.gov.br/atas/00394411000109/2026/7/1');
+  });
+
+  it.each(['side', 'below'])('keeps the PNCP portal action distinct from the source-system action (%s)', (placement) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    useWorkspaceStore.setState({
+      workspaceDetailPlacement: placement,
       isPreviewOpen: true,
       isFetchingDetail: false,
       isFetchingFiles: false,
@@ -407,6 +495,35 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
 
     expect(useWorkspaceStore.getState().isPreviewOpen).toBe(false);
     expect(screen.queryByTestId('candidate-preview-panel')).toBeNull();
+  });
+
+  it('returns focus from the compact close control only after exit completes', () => {
+    vi.useFakeTimers();
+    const closeCandidateDetail = vi.fn(initialStoreState.closeCandidateDetail);
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture(), closeCandidateDetail });
+    render(<><article id="candidate-card-7"><button data-candidate-title-control="true">Explorar edital 7</button></article><PreviewPanel embedded /></>);
+    const close = screen.getByRole('button', { name: 'Fechar' });
+    close.focus();
+    fireEvent.click(close);
+    fireEvent.click(close);
+    expect(document.activeElement).toBe(close);
+    expect(closeCandidateDetail).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(180));
+    expect(closeCandidateDetail).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Explorar edital 7' }));
+  });
+
+  it('does not let an old exit clear a newer request for the same candidate', () => {
+    vi.useFakeTimers();
+    const closeCandidateDetail = vi.fn(initialStoreState.closeCandidateDetail);
+    useWorkspaceStore.setState({ isPreviewOpen: true, detailRequestId: 10, selectedCandidateDetail: detailFixture(), closeCandidateDetail });
+    render(<PreviewPanel embedded />);
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }));
+    act(() => useWorkspaceStore.setState({ detailRequestId: 11, isFetchingDetail: true }));
+    act(() => vi.advanceTimersByTime(180));
+    expect(closeCandidateDetail).not.toHaveBeenCalled();
+    expect(screen.getByTestId('candidate-preview-panel').dataset.phase).toBe('open');
+    expect(useWorkspaceStore.getState().selectedCandidateDetail.candidate.id).toBe(7);
   });
 
   it('does not let an old close timer clear a newly requested candidate detail', async () => {

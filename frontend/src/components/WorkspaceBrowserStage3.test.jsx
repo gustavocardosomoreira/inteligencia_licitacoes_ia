@@ -7,7 +7,8 @@ import { useWorkspaceStore } from '../store/workspaceStore';
 import { CandidateQueue } from './CandidateQueue';
 import { AtaCard } from './AtaCard';
 
-vi.mock('./CandidateCard', () => ({
+vi.mock('./CandidateCard', async (importOriginal) => ({
+  ...await importOriginal(),
   CandidateCard: ({ candidate, appearance }) => (
     <article data-testid={`edital-${candidate.id}`} data-appearance={appearance}>
       {candidate.title}
@@ -75,18 +76,30 @@ describe('WorkspaceBrowser Stage 3 shell', () => {
     const shell = screen.getByTestId('workspace-browser');
     expect(shell.dataset.appearance).toBe('clean');
     expect(shell.dataset.detailPlacement).toBe('below');
-    expect(screen.getByRole('tab', { name: /Editais \(1\)/ })).toBeDefined();
-    expect(screen.getByRole('tab', { name: /Atas \(1\)/ })).toBeDefined();
+    expect(screen.getByRole('tab', { name: /Editais 1/ })).toBeDefined();
+    expect(screen.getByRole('tab', { name: /Atas 1/ })).toBeDefined();
     expect(screen.getByTestId('edital-7').dataset.appearance).toBe('clean');
     expect(screen.getByTestId('browser-preview').dataset.embedded).toBe('true');
 
-    fireEvent.click(screen.getByRole('tab', { name: /Atas \(1\)/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Atas 1/ }));
     expect(switchBrowserView).toHaveBeenCalledWith('atas');
 
     const search = screen.getByRole('searchbox', { name: /Buscar no Workspace/i });
     fireEvent.change(search, { target: { value: 'notebook' } });
     fireEvent.keyDown(search, { key: 'Enter', code: 'Enter' });
     expect(searchBrowser).toHaveBeenCalledWith('notebook');
+  });
+
+  it('keeps the below detail next to its selected card before the following result', () => {
+    useWorkspaceStore.setState(baseState({
+      candidates: [{ id: 7, title: 'Primeiro edital' }, { id: 8, title: 'Segundo edital' }],
+      selectedCandidateDetail: { candidate: { id: 7 } },
+      isPreviewOpen: true,
+    }));
+    render(<CandidateQueue />);
+    const first = screen.getByTestId('edital-7').parentElement;
+    expect(first.nextElementSibling.querySelector('[data-testid="browser-preview"]')).toBeDefined();
+    expect(first.nextElementSibling.nextElementSibling.dataset.candidateId).toBe('8');
   });
 
   it('routes Maestro reveal events through the same off-page resolver', () => {
@@ -180,12 +193,13 @@ describe('ATA card Stage 3 projection', () => {
 
     expect(screen.getByText('Ata 17/2026')).toBeDefined();
     expect(screen.getByText(/Id ata PNCP:/)).toBeDefined();
-    expect(screen.getByText(/21\/09\/2026/)).toBeDefined();
-    expect(screen.getByText(/Município de Maricá/)).toBeDefined();
-    expect(screen.getByText(/Maricá\/RJ/)).toBeDefined();
+    expect(screen.getAllByText(/21\/09\/2026/)[0]).toBeDefined();
+    expect(screen.getAllByText(/Município de Maricá/)[0]).toBeDefined();
+    expect(screen.getAllByText(/Maricá\/RJ/)[0]).toBeDefined();
     expect(screen.getByText(/Permite Adesão:/)).toBeDefined();
     expect(screen.getByText(/Registro de preços para equipamentos/)).toBeDefined();
 
+    fireEvent.click(screen.getByRole('button', { name: 'Mais opções' }));
     expect(screen.getByRole('link', { name: /Abrir no PNCP/i }).getAttribute('href'))
       .toBe('https://pncp.gov.br/atas/00394411000109/2026/42/17');
     expect(screen.getByRole('link', { name: /Sistema de origem/i }).getAttribute('href'))

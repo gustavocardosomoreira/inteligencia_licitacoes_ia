@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ExternalLink, FileText, Loader2, RotateCcw } from 'lucide-react';
+import { ChevronRight, ExternalLink, Loader2, RotateCcw } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { getPncpAtaUrl, getSourceSystemUrl } from '../services/pncpUrl';
 import { CandidateFavoriteButton } from './CandidateFavoriteButton';
 import { CandidateSelectionButton } from './CandidateSelectionButton';
+import { CardActionsMenu } from './CandidateCard';
+import styles from './CandidateCard.module.css';
+import ataStyles from './AtaCard.module.css';
 
 function formatDate(value) {
   if (!value) return 'Não informada';
@@ -116,23 +119,27 @@ export function AtaCard({ ata, appearance = 'clean', detailPlacement = 'below' }
       event.preventDefault();
       return;
     }
-    if (!(event.ctrlKey || event.metaKey)) return;
     if (event.target.closest('button, a, input, select, textarea, [role="button"]')) return;
-    toggleWorkspaceSelection(event);
+    if (event.ctrlKey || event.metaKey) {
+      toggleWorkspaceSelection(event);
+      return;
+    }
+    setExpandedAta(ata.candidate_id, ata.ata_pncp_id);
   };
 
   return (
     <article
-      className={`pncp-row candidate-card ata-card workspace-browser-card appearance-${appearance} ${isMultiSelected ? 'is-multiselected' : ''} ${isExpanded && effectiveDetailPlacement === 'side' ? 'has-detail-side' : ''}`}
+      className={`pncp-row candidate-card ata-card workspace-browser-card appearance-${appearance} ${styles.card} ${styles[appearance]} ${ataStyles.card} ${isMultiSelected ? 'is-multiselected' : ''} ${isExpanded && effectiveDetailPlacement === 'side' ? 'has-detail-side' : ''}`}
       data-testid="ata-card"
+      data-appearance={appearance}
+      data-detail-state={isExpanded ? 'open' : 'idle'}
       data-detail-placement={effectiveDetailPlacement}
       data-ata-pncp-id={ata.ata_pncp_id}
       data-candidate-id={ata.candidate_id}
       data-multiselected={isMultiSelected ? 'true' : 'false'}
-      style={{ fontFamily: "'Raleway', sans-serif" }}
     >
       <div
-        className="candidate-card-layout workspace-browser-summary"
+        className={`candidate-card-layout workspace-browser-summary ${styles.summary}`}
         onClick={handleSummaryActivate}
         onPointerDown={handleSelectionPointerDown}
         onPointerMove={handleSelectionPointerMove}
@@ -140,11 +147,11 @@ export function AtaCard({ ata, appearance = 'clean', detailPlacement = 'below' }
         onPointerCancel={() => clearLongPress()}
         onPointerLeave={() => clearLongPress()}
       >
-        <div className="candidate-card-copy">
-          <div className="candidate-title-row">
+        <div className={`candidate-card-copy ${styles.copy}`}>
+          <div className={`candidate-title-row ${styles.titleRow}`}>
             <button
               type="button"
-              className="workspace-browser-title-button"
+              className={`workspace-browser-title-button ${styles.titleButton}`}
               onClick={(event) => {
                 if (longPressTriggeredRef.current) {
                   longPressTriggeredRef.current = false;
@@ -164,59 +171,58 @@ export function AtaCard({ ata, appearance = 'clean', detailPlacement = 'below' }
               {ata.numero_ata || `Ata ${ata.ata_pncp_id}`}
             </button>
           </div>
-          <div className="candidate-card-meta-row">
+          <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong>Id ata PNCP:</strong> {ata.ata_pncp_id}</span>
           </div>
-          <div className="candidate-card-meta-row">
+          <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong>Última Atualização:</strong> {formatDate(ata.data_atualizacao)}</span>
           </div>
-          <div className="candidate-card-meta-row">
+          <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong>Órgão:</strong> {ata.orgao_nome || 'Não informado'}</span>
+          </div>
+          <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong>Local:</strong> {ata.local || 'Não informado'}</span>
           </div>
-          <div className="candidate-card-meta-row">
+          <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong>Permite Adesão:</strong> {adhesionLabel(ata.permite_adesao)}</span>
           </div>
-          <div className="candidate-object">
+          <div className={styles.mobileSummary}>
+            <div>{[ata.orgao_nome || 'Não informado', ata.local || 'Não informado', formatDate(ata.data_atualizacao)].join(' · ')}</div>
+          </div>
+          <div className={`candidate-object ${styles.object}`}>
             <strong>Objeto:</strong> {ata.objeto || 'Objeto não informado.'}
           </div>
         </div>
 
-        <div className="candidate-card-actions workspace-browser-card-actions">
-          <CandidateSelectionButton candidateId={ata.candidate_id} candidateTitle={canonicalCandidateTitle} />
-          <CandidateFavoriteButton candidateId={ata.candidate_id} />
-          <span className={`workspace-resource-state state-${ata.resource_state || 'unknown'}`}>
-            {stateLabel(ata.resource_state)}
-          </span>
-          <button
-            type="button"
-            className="codex-pill-btn"
+        <div className={`candidate-card-actions ${styles.actions}`}>
+          <div className={styles.desktopFavorite}><CandidateFavoriteButton candidateId={ata.candidate_id} /></div>
+          <CardActionsMenu>
+            <div className={styles.mobileMenuActions}>
+              <CandidateFavoriteButton candidateId={ata.candidate_id} />
+              <button type="button" onClick={() => setExpandedAta(ata.candidate_id, ata.ata_pncp_id)}
+                aria-expanded={isExpanded} aria-controls={detailId}>Detalhes &amp; Arquivos</button>
+            </div>
+            <CandidateSelectionButton candidateId={ata.candidate_id} candidateTitle={canonicalCandidateTitle} />
+            {pncpUrl && <a href={pncpUrl} target="_blank" rel="noopener noreferrer">
+              Abrir no PNCP <ExternalLink size={12} aria-hidden="true" />
+            </a>}
+            {sourceUrl && <a href={sourceUrl} target="_blank" rel="noopener noreferrer">
+              Sistema de origem <ExternalLink size={12} aria-hidden="true" />
+            </a>}
+            <div className={styles.assessment}>
+              <span className={`workspace-resource-state state-${ata.resource_state || 'unknown'}`}>
+                {stateLabel(ata.resource_state)}
+              </span>
+              <div><strong>Id ata PNCP:</strong> {ata.ata_pncp_id}</div>
+              <div><strong>Permite Adesão:</strong> {adhesionLabel(ata.permite_adesao)}</div>
+            </div>
+          </CardActionsMenu>
+          <button type="button" className={styles.detailsButton}
             onClick={() => setExpandedAta(ata.candidate_id, ata.ata_pncp_id)}
-            aria-expanded={isExpanded}
-            aria-controls={detailId}
-          >
-            <FileText size={12} /> Detalhes &amp; Arquivos
+            aria-label="Detalhes & Arquivos" title="Detalhes & Arquivos"
+            aria-expanded={isExpanded} aria-controls={detailId}>
+            <ChevronRight size={18} strokeWidth={3} aria-hidden="true" />
           </button>
-          {pncpUrl && (
-            <a
-              className="codex-pill-btn codex-pill-btn-secondary workspace-external-action"
-              href={pncpUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <ExternalLink size={12} /> Abrir no PNCP
-            </a>
-          )}
-          {sourceUrl && (
-            <a
-              className="workspace-source-link"
-              href={sourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Sistema de origem <ExternalLink size={11} />
-            </a>
-          )}
         </div>
       </div>
 

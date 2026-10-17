@@ -16,6 +16,20 @@ afterEach(() => {
 });
 
 describe('App status notice integration', () => {
+  it('shows the active Workspace identity in the shared header and removes it when leaving', () => {
+    useWorkspaceStore.setState({
+      activeTab: 'workspace',
+      currentWorkspace: { id: 4, nome: 'Renovação de notebooks' },
+      workspaceBrowserAppearance: 'clean',
+    });
+    render(<App />);
+    const heading = screen.getByRole('heading', { name: 'Renovação de notebooks' });
+    expect(heading.closest('header')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Configurações' }));
+    expect(screen.queryByRole('heading', { name: 'Renovação de notebooks' })).toBeNull();
+    expect(screen.getByText('Config mock')).toBeDefined();
+  });
+
   it('mounts the notice in the app shell and shows only real published messages', () => {
     render(<App />);
     expect(screen.queryByRole('alert')).toBeNull();

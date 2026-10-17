@@ -29,9 +29,9 @@
 }
 
 .candidate-selection-button[data-selected='true'] {
-  border-color: #0f766e;
-  background: #f0fdfa;
-  color: #0f766e;
+  border-color: var(--control-selected-border);
+  background: var(--control-selected-bg);
+  color: var(--control-selected-text);
 }
 
 .workspace-browser-card {

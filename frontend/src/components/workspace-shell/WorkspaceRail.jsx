@@ -161,12 +161,12 @@ export function WorkspaceRail({
         ref={railRef}
         className={`workspace-rail workspace-rail-${side} ${visuallyExpanded ? 'is-expanded' : 'is-collapsed'} ${pinned ? 'is-pinned' : ''}`}
         data-side={side}
-        onMouseEnter={() => !open && beginPeek()}
+        onMouseEnter={() => window.innerWidth > 560 && !open && beginPeek()}
         onMouseLeave={() => {
           setPeeking(false);
           if (!open) beginExit();
         }}
-        onFocus={() => !open && beginPeek()}
+        onFocus={() => window.innerWidth > 560 && !open && beginPeek()}
         onBlur={closePeek}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
@@ -179,10 +179,12 @@ export function WorkspaceRail({
           className="workspace-rail-spine"
           aria-label={`${open ? 'Fechar' : 'Abrir'} painel ${title}`}
           aria-expanded={expanded}
+          title={`${expanded ? 'Ocultar' : 'Mostrar'} ${title}`}
           onClick={() => setRailOpen(!open)}
         >
-          {isLeft ? <ChevronRight size={15} aria-hidden="true" /> : <ChevronLeft size={15} aria-hidden="true" />}
-          <span>{title}</span>
+          <span className="workspace-rail-chevron" aria-hidden="true">
+            {isLeft === !visuallyExpanded ? <ChevronRight size={12} /> : <ChevronLeft size={12} />}
+          </span>
         </button>
 
         {visuallyExpanded && (

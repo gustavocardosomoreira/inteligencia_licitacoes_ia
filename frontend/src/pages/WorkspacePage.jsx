@@ -5,7 +5,7 @@ import { BatchControls } from '../components/BatchControls';
 import { AgentChatWindow } from '../components/AgentChatWindow';
 import { CandidateQueue } from '../components/CandidateQueue';
 import { ReportModal } from '../components/ReportModal';
-import { ArrowLeft, FileText, MoreHorizontal, RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { Archive, FileText, MoreHorizontal, RefreshCw, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { WorkspaceRail } from '../components/workspace-shell/WorkspaceRail';
 import './WorkspaceShell.css';
 
@@ -21,6 +21,9 @@ export function WorkspacePage() {
   const isSwitchingWorkspaceCapability = useWorkspaceStore((state) => state.isSwitchingWorkspaceCapability);
   const workspaceCapabilityError = useWorkspaceStore((state) => state.workspaceCapabilityError);
   const browserQuery = useWorkspaceStore((state) => state.browserQuery);
+  const browserView = useWorkspaceStore((state) => state.browserView);
+  const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
+  const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
 
   // Deep Analysis Store State & Actions
   const analysisStatus = useWorkspaceStore((state) => state.analysisStatus);
@@ -31,6 +34,7 @@ export function WorkspacePage() {
   const [isActionsClosing, setIsActionsClosing] = useState(false);
   const actionsRef = useRef(null);
   const actionsTriggerRef = useRef(null);
+  const filtersRef = useRef(null);
   const getActionsMenuItems = useCallback(() => Array.from(
     actionsRef.current?.querySelectorAll(
       '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)',
@@ -130,6 +134,23 @@ export function WorkspacePage() {
     getActionsMenuItems()[0]?.focus({ preventScroll: true });
   }, [getActionsMenuItems, isActionsClosing, isActionsOpen]);
 
+  useEffect(() => {
+    if (isPanelsCollapsed) return undefined;
+    const dismissFilters = (event) => {
+      if (event.type === 'keydown') {
+        if (event.key !== 'Escape' || !filtersRef.current?.contains(event.target)) return;
+        document.querySelector('.workspace-search-filter')?.focus({ preventScroll: true });
+      } else if (filtersRef.current?.contains(event.target) || event.target.closest?.('.workspace-search-filter')) return;
+      setIsPanelsCollapsed(true);
+    };
+    document.addEventListener('mousedown', dismissFilters);
+    document.addEventListener('keydown', dismissFilters);
+    return () => {
+      document.removeEventListener('mousedown', dismissFilters);
+      document.removeEventListener('keydown', dismissFilters);
+    };
+  }, [isPanelsCollapsed]);
+
   const handleActionsMenuKeyDown = (event) => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     const items = getActionsMenuItems();
@@ -160,48 +181,22 @@ export function WorkspacePage() {
     }));
   };
 
-  return (
-    <div data-testid="workspace-shell" className="workspace-shell">
-      {/* Top Streamlined Bar */}
-      <div className="workspace-toolbar">
-        <div className="workspace-heading-row">
-          <button onClick={() => setActiveTab('home')} className="codex-pill-btn codex-pill-btn-secondary" style={{ padding: '3px 8px', fontSize: '11px' }}>
-            <ArrowLeft size={12} /> Voltar
-          </button>
-
-          <div className="workspace-title-wrap">
-            <h2 className="workspace-title">
-              {currentWorkspace.descricao_necessidade}
-            </h2>
-          </div>
-
-          <span className="codex-badge codex-badge-neutral" style={{ flexShrink: 0 }}>
-            {currentWorkspace.total_candidates} editais
-          </span>
-        </div>
-
-        <div className="workspace-capability-selector" role="group" aria-label="Capacidade do Workspace">
-          <button
-            type="button"
-            aria-pressed={currentWorkspace.modo_operacao !== 'benchmarking'}
-            disabled={isSwitchingWorkspaceCapability}
-            onClick={() => switchWorkspaceCapability('pesquisa_precos')}
-          >
-            Pesquisa de Preços
-          </button>
-          <button
-            type="button"
-            aria-pressed={currentWorkspace.modo_operacao === 'benchmarking'}
-            disabled={isSwitchingWorkspaceCapability}
-            onClick={() => switchWorkspaceCapability('benchmarking')}
-          >
-            Benchmarking
-          </button>
-          {workspaceCapabilityError && (
-            <span className="workspace-capability-error" role="alert">{workspaceCapabilityError}</span>
-          )}
-        </div>
-
+  const toolbarActions = (
+    <div className="workspace-context-actions">
+        <select
+          className="workspace-capability-select"
+          aria-label="Capacidade do Workspace"
+          aria-busy={isSwitchingWorkspaceCapability}
+          value={capability}
+          disabled={isSwitchingWorkspaceCapability}
+          onChange={(event) => switchWorkspaceCapability(event.target.value)}
+        >
+          <option value="pesquisa_precos">Pesquisa de Preços</option>
+          <option value="benchmarking">Benchmarking</option>
+        </select>
+        <button type="button" className="workspace-report-link" aria-label="Relatório Art. 23" onClick={() => setReportModalOpen(true)}>
+          Relatório
+        </button>
         <div className="workspace-actions" ref={actionsRef}>
           <button
             type="button"
@@ -219,7 +214,7 @@ export function WorkspacePage() {
               }
             }}
           >
-            <MoreHorizontal size={14} aria-hidden="true" /> Ações
+            <MoreHorizontal size={18} aria-hidden="true" />
           </button>
           {isActionsOpen && (
             <div
@@ -278,6 +273,22 @@ export function WorkspacePage() {
                 <FileText size={13} aria-hidden="true" /> Relatório Art. 23
               </button>
               <div className="workspace-actions-separator" role="separator" />
+              {browserView === 'editais' && (
+                <button type="button" role="menuitem" disabled={isDownloadingZip} onClick={() => {
+                  downloadAllFilesZip();
+                  closeActionsMenu({ restoreFocus: true });
+                }}>
+                  <Archive size={13} aria-hidden="true" /> {isDownloadingZip ? 'Baixando…' : 'Baixar Anexos ZIP'}
+                </button>
+              )}
+              {capability === 'benchmarking' && (
+                <button type="button" role="menuitem" onClick={() => {
+                  updateCapabilityUi({ readerOpen: !activeCapabilityUi.readerOpen });
+                  closeActionsMenu({ restoreFocus: true });
+                }}>
+                  {activeCapabilityUi.readerOpen ? 'Fechar leitor de Benchmarking' : 'Abrir leitor de Benchmarking'}
+                </button>
+              )}
               <span className="workspace-actions-label">Maestro nesta sessão</span>
               <button
                 type="button"
@@ -304,7 +315,14 @@ export function WorkspacePage() {
             </div>
           )}
         </div>
-      </div>
+    </div>
+  );
+
+  return (
+    <div data-testid="workspace-shell" className="workspace-shell">
+      {workspaceCapabilityError && (
+        <span className="workspace-capability-error" role="alert">{workspaceCapabilityError}</span>
+      )}
 
       {/* Main Content Layout (Criteria Sidebar + Workspace Queue) */}
       <div
@@ -313,6 +331,7 @@ export function WorkspacePage() {
         data-capability-transition={isCapabilityTransitioning ? 'true' : 'false'}
       >
         <WorkspaceRail
+          key={`${capability}-left`}
           side="left"
           title={capability === 'benchmarking' ? 'Perguntas' : 'Itens e consultas'}
           open={activeCapabilityUi.leftOpen}
@@ -355,30 +374,24 @@ export function WorkspacePage() {
 
         {/* Right: Batch Controls + Candidate Queue (Full vertical space) */}
         <div className="workspace-content">
-          {capability === 'benchmarking' && (
-            <>
-              <div className="workspace-benchmark-reader-bar">
-                <span>Leitor de Benchmarking</span>
-                <button
-                  type="button"
-                  className="codex-pill-btn codex-pill-btn-secondary"
-                  aria-expanded={activeCapabilityUi.readerOpen}
-                  onClick={() => updateCapabilityUi({ readerOpen: !activeCapabilityUi.readerOpen })}
-                >
-                  {activeCapabilityUi.readerOpen ? 'Fechar leitor de Benchmarking' : 'Abrir leitor de Benchmarking'}
-                </button>
-              </div>
-              {activeCapabilityUi.readerOpen && (
-                <section className="workspace-benchmark-reader" data-testid="benchmark-reader">
-                  <h3>Leitor de pergunta</h3>
-                  <p>Nenhuma pergunta ou resposta publicada está disponível nesta versão.</p>
-                </section>
-              )}
-            </>
+          {capability === 'benchmarking' && activeCapabilityUi.readerOpen && (
+            <section className="workspace-benchmark-reader" data-testid="benchmark-reader">
+              <h3>Leitor de pergunta</h3>
+              <p>Nenhuma pergunta ou resposta publicada está disponível nesta versão.</p>
+            </section>
           )}
-          {!isPanelsCollapsed && <CriteriaPanel />}
+          {!isPanelsCollapsed && (
+            <section ref={filtersRef} className="workspace-filter-popover" aria-label="Filtros do Workspace">
+              <button type="button" className="workspace-filter-close" aria-label="Fechar filtros" onClick={() => setIsPanelsCollapsed(true)}><X size={14} /></button>
+              <CriteriaPanel />
+            </section>
+          )}
           <BatchControls />
-          <CandidateQueue />
+          <CandidateQueue
+            toolbarActions={toolbarActions}
+            filtersOpen={!isPanelsCollapsed}
+            onToggleFilters={() => setIsPanelsCollapsed((collapsed) => !collapsed)}
+          />
         </div>
 
         {capability === 'pesquisa_precos' && (

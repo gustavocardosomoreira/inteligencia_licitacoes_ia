@@ -66,13 +66,13 @@ describe('candidate multi-selection interactions', () => {
     useWorkspaceStore.setState({ openCandidateDetail });
     render(<CandidateCard candidate={candidate} />);
 
+    fireEvent.click(screen.getByRole('button', { name: 'Mais opções' }));
     const toggle = screen.getByRole('button', { name: 'Selecionar contratação Pregão 7/2026' });
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
 
     fireEvent.click(toggle);
 
-    expect(toggle.getAttribute('aria-pressed')).toBe('true');
-    expect(toggle.getAttribute('aria-label')).toBe('Remover contratação Pregão 7/2026 da seleção');
+    expect(screen.getByRole('button', { name: 'Remover contratação Pregão 7/2026 da seleção' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByTestId('single-card-container').dataset.multiselected).toBe('true');
     expect(openCandidateDetail).not.toHaveBeenCalled();
   });
@@ -94,21 +94,19 @@ describe('candidate multi-selection interactions', () => {
       </>,
     );
 
-    const toggles = screen.getAllByRole('button', { name: 'Selecionar contratação Pregão 7/2026' });
-    expect(toggles).toHaveLength(2);
-    fireEvent.click(toggles[0]);
-
-    const selectedToggles = screen.getAllByRole('button', {
-      name: 'Remover contratação Pregão 7/2026 da seleção',
-    });
-    expect(selectedToggles).toHaveLength(2);
+    const more = screen.getAllByRole('button', { name: 'Mais opções' });
+    fireEvent.click(more[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Selecionar contratação Pregão 7/2026' }));
     expect(screen.getByTestId('single-card-container').dataset.multiselected).toBe('true');
     expect(screen.getByTestId('ata-card').dataset.multiselected).toBe('true');
     expect(useWorkspaceStore.getState().candidateSelectionByWorkspace['workspace-selection']).toEqual([
       { candidateId: '7', title: 'Pregão 7/2026' },
     ]);
 
-    fireEvent.click(selectedToggles[1]);
+    fireEvent.click(more[1]);
+    const selectedToggle = screen.getByRole('button', { name: 'Remover contratação Pregão 7/2026 da seleção' });
+    expect(selectedToggle.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(selectedToggle);
     expect(useWorkspaceStore.getState().candidateSelectionByWorkspace['workspace-selection']).toEqual([]);
   });
 
@@ -315,7 +313,7 @@ describe('candidate multi-selection interactions', () => {
     expect(screen.queryByRole('region', { name: 'Candidatos selecionados' })).toBeNull();
     expect(screen.getByText('1 selecionada')).toBeDefined();
     expect(document.activeElement).toBe(
-      screen.getByRole('button', { name: 'Remover contratação Pregão 9/2026 da seleção' }),
+      within(screen.getByText('Pregão 9/2026').closest('article')).getByRole('button', { name: 'Mais opções' }),
     );
     expect(useWorkspaceStore.getState().candidateSelectionByWorkspace['workspace-selection']).toEqual([
       { candidateId: '9', title: 'Pregão 9/2026' },
@@ -355,7 +353,7 @@ describe('candidate multi-selection interactions', () => {
     expect(screen.queryByRole('region', { name: 'Candidatos selecionados' })).toBeNull();
     expect(screen.queryByText(/selecionadas?$/)).toBeNull();
     expect(document.activeElement).toBe(
-      screen.getByRole('button', { name: 'Selecionar contratação Pregão 7/2026' }),
+      within(screen.getByText('Pregão 7/2026').closest('article')).getByRole('button', { name: 'Mais opções' }),
     );
     expect(useWorkspaceStore.getState().candidateSelectionByWorkspace['workspace-selection']).toEqual([]);
   });

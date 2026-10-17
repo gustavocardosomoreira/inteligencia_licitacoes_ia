@@ -35,7 +35,7 @@ describe('Candidate Browser recently-added lens (#150)', () => {
 
   it('uses a reversible view lens without duplicating canonical candidate membership', () => {
     render(<CandidateQueue />);
-    expect(screen.getByText('Todos (2)')).toBeDefined();
+    expect(screen.getByRole('tab', { name: /Editais/ })).toBeDefined();
 
     act(() => {
       window.dispatchEvent(new CustomEvent('maestro:recently_added_candidates', {

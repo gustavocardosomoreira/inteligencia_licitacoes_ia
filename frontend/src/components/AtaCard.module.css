@@ -1,0 +1,110 @@
+/* Keep the existing inline/side file projection inside its card surface. */
+.card > :global(.workspace-browser-detail) {
+  border-top: 1px solid #e2e8f0;
+  background: #fff;
+  animation: ataDetailReveal 180ms ease-out;
+}
+
+.card :global(.ata-linked-procurement) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  width: 100%;
+  padding: 12px 16px;
+  border: 0;
+  border-bottom: 1px solid #e2e8f0;
+  background: #fff;
+  color: #0056b3;
+  font: 500 13px/1.45 'Raleway', sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+.card :global(.ata-linked-procurement):hover { background: #f3f7fb; }
+.card :global(.ata-linked-procurement) > span { min-width: 0; overflow-wrap: anywhere; }
+.card :global(.ata-linked-procurement) > span:last-child { margin-left: auto; }
+.card :global(.ata-files) { padding: 12px 16px; }
+.card :global(.document-row) {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  border: 1px solid #e0e7ed;
+  border-radius: 5px;
+  background: #fff;
+}
+.card :global(.file-icon) {
+  display: grid;
+  place-items: center;
+  height: 36px;
+  border: 1px solid #d9e2e8;
+  border-radius: 4px;
+  color: #526579;
+  background: #f8fafc;
+  font: 700 9px/1 monospace;
+}
+.card :global(.document-copy) { min-width: 0; font-size: 13px; color: #334155; }
+.card :global(.document-copy) b { display: block; overflow-wrap: anywhere; }
+.card :global(.document-copy) small { display: block; margin-top: 3px; font-size: 11px; color: #64748b; }
+.card :global(.doc-action) {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  color: #0056b3;
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.card :global(.ata-parent-status),
+.card :global(.workspace-detail-loading),
+.card :global(.workspace-detail-empty),
+.card :global(.workspace-detail-error) { padding: 10px 16px; font-size: 13px; color: #64748b; }
+.card :global(.ata-parent-status) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.card :global(.ata-parent-status.failed),
+.card :global(.workspace-detail-error) { color: #9a3412; background: #fff7ed; }
+
+@keyframes ataDetailReveal {
+  from { opacity: .7; }
+  to { opacity: 1; }
+}
+
+@media (min-width: 1280px) {
+  :global(.workspace-shell) .card:global(.has-detail-side) { display: block; }
+  :global(.workspace-shell:has(.ata-card.has-detail-side)) { max-width: none; padding-inline: 12px; }
+  :global(.workspace-shell:has(.ata-card.has-detail-side) .workspace-browser-body) { margin-inline: 18px 27px; }
+  :global(.workspace-shell:has(.ata-card.has-detail-side) .workspace-browser-list) {
+    padding-right: calc(clamp(560px, 38vw, 640px) + 5px);
+  }
+  .card:global(.has-detail-side) > :global(.workspace-browser-detail) {
+    position: fixed;
+    z-index: 30;
+    top: 112px;
+    right: 39px;
+    bottom: 12px;
+    width: clamp(560px, 38vw, 640px);
+    overflow: auto;
+    padding-left: 0;
+    border-top: 0;
+    border-left: 1px solid #d8e0e6;
+    box-shadow: -6px 0 18px rgba(15,23,42,.06);
+  }
+  :global(.workspace-shell .workspace-main:has(.workspace-rail-right.is-expanded)) .card:global(.has-detail-side) > :global(.workspace-browser-detail) {
+    right: calc(39px + var(--workspace-right-panel-width));
+  }
+}
+
+@media (max-width: 560px) {
+  .card :global(.ata-files) { padding: 8px; }
+  .card :global(.document-row) { grid-template-columns: 30px minmax(0, 1fr) auto; padding: 8px; gap: 8px; }
+  .card :global(.document-copy) { font-size: 12px; }
+  .card :global(.ata-linked-procurement) { padding: 10px; font-size: 12px; }
+  .card :global(.doc-action) { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card > :global(.workspace-browser-detail) { animation: none; }
+}

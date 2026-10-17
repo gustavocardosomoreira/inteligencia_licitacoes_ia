@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Archive, Layers, Loader2, Search } from 'lucide-react';
+import { Search, SlidersHorizontal } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { CandidateCard } from './CandidateCard';
 import { AtaCard } from './AtaCard';
@@ -19,7 +19,7 @@ function eventCandidateId(detail) {
   return value === null || value === undefined ? '' : String(value);
 }
 
-export function CandidateQueue() {
+export function CandidateQueue({ toolbarActions, filtersOpen = false, onToggleFilters } = {}) {
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const candidates = useWorkspaceStore((state) => state.candidates);
   const browserView = useWorkspaceStore((state) => state.browserView);
@@ -34,9 +34,9 @@ export function CandidateQueue() {
   const isLoadingBrowser = useWorkspaceStore((state) => state.isLoadingBrowser);
   const hydrationLifecycle = useWorkspaceStore((state) => state.hydrationLifecycle);
   const isPreviewOpen = useWorkspaceStore((state) => state.isPreviewOpen);
+  const selectedCandidateDetail = useWorkspaceStore((state) => state.selectedCandidateDetail);
   const workspaceBrowserAppearance = useWorkspaceStore((state) => state.workspaceBrowserAppearance);
   const workspaceDetailPlacement = useWorkspaceStore((state) => state.workspaceDetailPlacement);
-  const isDownloadingZip = useWorkspaceStore((state) => state.isDownloadingZip);
   const candidateSelectionByWorkspace = useWorkspaceStore((state) => state.candidateSelectionByWorkspace);
 
   const loadBrowserPage = useWorkspaceStore((state) => state.loadBrowserPage);
@@ -47,7 +47,6 @@ export function CandidateQueue() {
   const refreshHydrationLifecycle = useWorkspaceStore((state) => state.refreshHydrationLifecycle);
   const setBrowserScrollPosition = useWorkspaceStore((state) => state.setBrowserScrollPosition);
   const consumeBrowserScrollTarget = useWorkspaceStore((state) => state.consumeBrowserScrollTarget);
-  const downloadAllFilesZip = useWorkspaceStore((state) => state.downloadAllFilesZip);
 
   const [textSearch, setTextSearch] = useState(browserQuery || '');
   const [highlightedCandidateId, setHighlightedCandidateId] = useState(null);
@@ -79,6 +78,9 @@ export function CandidateQueue() {
   const totalPages = Math.max(1, Math.ceil(filteredTotal / (browserPageSize || 50)));
   const hasPreviousPage = browserOffset > 0;
   const hasNextPage = browserOffset + rows.length < filteredTotal;
+  const detailIndex = browserView === 'editais'
+    ? rows.findIndex((candidate) => String(candidate.id) === String(selectedCandidateDetail?.candidate?.id))
+    : -1;
 
   useEffect(() => {
     setTextSearch(browserQuery || '');
@@ -221,6 +223,12 @@ export function CandidateQueue() {
       data-appearance={workspaceBrowserAppearance}
       data-detail-placement={workspaceDetailPlacement}
     >
+      <div
+        ref={toolbarRef}
+        className={`candidate-queue-toolbar workspace-browser-scroll-toolbar ${isToolbarHidden ? 'is-scroll-hidden' : ''}`}
+        data-scroll-hidden={String(isToolbarHidden)}
+        onFocusCapture={() => setIsToolbarHidden(false)}
+      >
       <div className="workspace-browser-tabs" role="tablist" aria-label="Projeção do Workspace">
         <button
           type="button"
@@ -229,7 +237,7 @@ export function CandidateQueue() {
           className={browserView === 'editais' ? 'is-active' : ''}
           onClick={() => switchBrowserView('editais')}
         >
-          Editais ({Number(browserTotals?.editais || currentWorkspace?.total_candidates || candidates.length || 0)})
+          Editais <b>{Number(browserTotals?.editais ?? currentWorkspace?.total_candidates ?? candidates.length ?? 0)}</b>
         </button>
         <button
           type="button"
@@ -238,22 +246,45 @@ export function CandidateQueue() {
           className={browserView === 'atas' ? 'is-active' : ''}
           onClick={() => switchBrowserView('atas')}
         >
-          Atas ({Number(browserTotals?.atas || 0)})
+          Atas <b>{Number(browserTotals?.atas ?? 0)}</b>
         </button>
-        <span className="workspace-browser-lifecycle" role="status">
-          {hydrationLifecycle === 'draining' ? 'Atualizando dados…' : 'Dados locais'}
-        </span>
       </div>
-
-      <div
-        ref={toolbarRef}
-        className={`candidate-queue-toolbar workspace-browser-scroll-toolbar ${isToolbarHidden ? 'is-scroll-hidden' : ''}`}
-        data-scroll-hidden={String(isToolbarHidden)}
-        onFocusCapture={() => setIsToolbarHidden(false)}
-      >
+        <div className="candidate-queue-actions">
+          <div className="candidate-search-wrap">
+            <Search size={13} aria-hidden="true" />
+            <input
+              type="search"
+              role="searchbox"
+              aria-label="Buscar no Workspace"
+              placeholder="Busca instantânea (Título, Órgão, PNCP, UF)…"
+              value={textSearch}
+              onChange={(event) => setTextSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  submitSearch();
+                }
+              }}
+            />
+            {textSearch && (
+              <button type="button" className="candidate-search-clear" aria-label="Limpar busca do Workspace" onClick={() => {
+                setTextSearch('');
+                searchBrowser('');
+              }}>×</button>
+            )}
+            {onToggleFilters && (
+              <button type="button" className="workspace-search-filter" aria-label="Abrir filtros" aria-expanded={filtersOpen} onClick={onToggleFilters}>
+                <SlidersHorizontal size={13} aria-hidden="true" /><span>Filtros</span>
+              </button>
+            )}
+          </div>
+          {toolbarActions}
+        </div>
+      </div>
+      {(selectedCandidates.length > 0 || filteredTotal > browserPageSize || recentlyAddedCandidateIds.length > 0 || hydrationLifecycle === 'draining') && (
         <div className="workspace-browser-toolbar-left">
-          <span className="workspace-browser-count" title="Total da projeção atual">
-            <Layers size={12} /> Todos ({totalForView})
+          <span className="workspace-browser-lifecycle" role="status">
+            {hydrationLifecycle === 'draining' ? 'Atualizando dados…' : `${totalForView} registros`}
           </span>
           {selectedCandidates.length > 0 && (
             <span className="workspace-selection-count" role="status" aria-live="polite">
@@ -296,51 +327,7 @@ export function CandidateQueue() {
           )}
         </div>
 
-        <div className="candidate-queue-actions">
-          {browserView === 'editais' && (
-            <button
-              type="button"
-              onClick={downloadAllFilesZip}
-              disabled={isDownloadingZip}
-              className="codex-pill-btn codex-pill-btn-secondary"
-            >
-              {isDownloadingZip ? <Loader2 size={11} className="animate-spin" /> : <Archive size={11} />}
-              {isDownloadingZip ? ' Baixando…' : ' Baixar Anexos ZIP'}
-            </button>
-          )}
-
-          <div className="candidate-search-wrap">
-            <Search size={13} aria-hidden="true" />
-            <input
-              type="search"
-              role="searchbox"
-              aria-label="Buscar no Workspace"
-              placeholder={browserView === 'atas' ? 'Buscar atas no Workspace…' : 'Buscar editais no Workspace…'}
-              value={textSearch}
-              onChange={(event) => setTextSearch(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  submitSearch();
-                }
-              }}
-            />
-            {textSearch && (
-              <button
-                type="button"
-                className="candidate-search-clear"
-                aria-label="Limpar busca do Workspace"
-                onClick={() => {
-                  setTextSearch('');
-                  searchBrowser('');
-                }}
-              >
-                ×
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+      )}
 
       {browserRevealLens && (
         <div className="workspace-browser-reveal" role="status">
@@ -376,7 +363,7 @@ export function CandidateQueue() {
               />
             ))
           ) : (
-            rows.map((candidate) => (
+            rows.flatMap((candidate, index) => [
               <div key={candidate.id} data-candidate-id={candidate.id}>
                 <CandidateCard
                   candidate={candidate}
@@ -387,11 +374,16 @@ export function CandidateQueue() {
                   }
                   variant="B"
                 />
-              </div>
-            ))
+              </div>,
+              ...(index === detailIndex ? [
+                <div className="workspace-inline-preview" key="candidate-preview"><PreviewPanel embedded /></div>,
+              ] : []),
+            ])
+          )}
+          {(detailIndex < 0 || isLoadingBrowser) && (
+            <div className="workspace-inline-preview" key="candidate-preview"><PreviewPanel embedded /></div>
           )}
         </div>
-        <PreviewPanel embedded />
       </div>
       <CandidateSelectionPanel workspaceId={workspaceId} entries={selectedCandidates} />
     </section>
