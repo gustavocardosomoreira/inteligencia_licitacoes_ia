@@ -375,7 +375,8 @@
 }
 
 .workspace-browser-scroll-toolbar {
-  transition: opacity 160ms ease, transform 160ms ease;
+  transition: opacity 160ms ease, transform 160ms ease, max-height 160ms ease,
+    min-height 160ms ease, height 160ms ease, padding 160ms ease, border-color 160ms ease;
 }
 
 .workspace-browser-scroll-toolbar.is-scroll-hidden {
@@ -542,6 +543,18 @@
   border-bottom: 1px solid #e5e7eb;
   background: #fff;
 }
+.workspace-shell .workspace-browser-scroll-toolbar {
+  max-height: 48px;
+  overflow: hidden;
+}
+.workspace-shell .workspace-browser-scroll-toolbar.is-scroll-hidden {
+  height: 0;
+  min-height: 0;
+  max-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-bottom-color: transparent;
+}
 .workspace-shell .workspace-browser-tabs {
   height: 100%;
   flex: 0 0 auto;
@@ -586,6 +599,34 @@
   font-size: 9px;
 }
 .workspace-shell .workspace-browser-tabs .is-active b { background: #e7eff7; color: #0056b3; }
+.workspace-app.view-normal .workspace-shell .workspace-browser-tabs {
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid #b8c4cf;
+  border-radius: 5px;
+  background: #f8fafc;
+}
+.workspace-app.view-normal .workspace-shell .workspace-browser-tabs [role='tab'] {
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 3px;
+  color: #526579;
+}
+.workspace-app.view-normal .workspace-shell .workspace-browser-tabs [role='tab'].is-active {
+  background: #fff;
+  color: #0056b3;
+  box-shadow: 0 1px 2px rgba(15,23,42,.12);
+}
+.workspace-app.view-normal .workspace-shell .workspace-browser-tabs [role='tab'].is-active::after { display: none; }
+.workspace-app.view-normal .workspace-shell .workspace-browser-tabs b {
+  min-width: auto;
+  padding: 0;
+  background: transparent;
+}
+.workspace-app.view-normal .workspace-shell .workspace-browser-tabs .is-active b {
+  background: transparent;
+  color: #0056b3;
+}
 .workspace-shell .candidate-queue-actions {
   flex: 1 1 auto;
   width: auto;
@@ -777,6 +818,14 @@
     flex-wrap: wrap;
     gap: 0;
     padding: 0 10px 3px;
+  }
+  .workspace-shell .workspace-browser-scroll-toolbar { max-height: 92px; }
+  .workspace-shell .workspace-browser-scroll-toolbar.is-scroll-hidden {
+    height: 0;
+    min-height: 0;
+    max-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
   }
   .workspace-shell .workspace-browser-tabs { height: 44px; width: 100%; justify-content: center; gap: 26px; }
   .workspace-shell .workspace-browser-tabs [role='tab'] { min-height: 44px; }

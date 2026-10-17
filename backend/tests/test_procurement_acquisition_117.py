@@ -721,6 +721,14 @@ def test_strict_collection_fetch_rejects_malformed_http_200(method_name, args):
         getattr(client, method_name)(*args)
 
 
+def test_strict_ata_fetch_treats_http_204_as_empty_collection():
+    client = PNCPClient(max_attempts=1)
+    response = MagicMock(status_code=204)
+    client._request_with_retry = MagicMock(return_value=response)
+
+    assert client.buscar_atas_por_compra_strict("00000000000191", 2026, 1) == []
+
+
 @pytest.mark.parametrize("payload", [[], {}])
 def test_strict_metadata_fetch_rejects_malformed_http_200(payload):
     client = PNCPClient(max_attempts=1)

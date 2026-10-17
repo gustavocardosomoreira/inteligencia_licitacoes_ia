@@ -1026,7 +1026,7 @@ class PNCPClient:
         resp = self._request_with_retry(self.pncp_session, "GET", url)
         if resp.status_code == 200:
             return self._parse_collection_response_strict(resp.json(), "atas")
-        if resp.status_code == 404:
+        if resp.status_code in (204, 404):
             return []
         raise RuntimeError(f"PNCP atas retornou HTTP {resp.status_code}")
 

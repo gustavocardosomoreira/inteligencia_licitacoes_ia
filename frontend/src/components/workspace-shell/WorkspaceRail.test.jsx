@@ -56,6 +56,20 @@ describe('WorkspaceRail', () => {
     vi.useRealTimers();
   });
 
+  it('does not open on hover and opens only after activation', () => {
+    render(<RailHarness />);
+    const rail = document.querySelector('.workspace-rail');
+    const spine = screen.getByRole('button', { name: 'Abrir painel Itens e consultas' });
+
+    fireEvent.mouseEnter(rail);
+    expect(spine.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Conteúdo real do trilho')).toBeNull();
+
+    fireEvent.click(spine);
+    expect(spine.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Conteúdo real do trilho')).toBeDefined();
+  });
+
   it('peeks on keyboard focus without committing the open state', () => {
     vi.useFakeTimers();
     render(<RailHarness />);

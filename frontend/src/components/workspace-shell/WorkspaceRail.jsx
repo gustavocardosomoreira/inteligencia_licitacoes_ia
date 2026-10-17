@@ -161,7 +161,6 @@ export function WorkspaceRail({
         ref={railRef}
         className={`workspace-rail workspace-rail-${side} ${visuallyExpanded ? 'is-expanded' : 'is-collapsed'} ${pinned ? 'is-pinned' : ''}`}
         data-side={side}
-        onMouseEnter={() => window.innerWidth > 560 && !open && beginPeek()}
         onMouseLeave={() => {
           setPeeking(false);
           if (!open) beginExit();

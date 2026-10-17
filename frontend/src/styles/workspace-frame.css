@@ -2,6 +2,9 @@
    Workspace-specific context and canvas remain scoped below. */
 .workspace-app,
 .workspace-app .app-main { background: #fff; }
+.workspace-app.view-normal,
+.workspace-app.view-normal .app-main,
+.workspace-app.view-normal .workspace-shell { background: #f8fafc; }
 .app-container > .codex-header {
   height: 44px;
   min-height: 44px;

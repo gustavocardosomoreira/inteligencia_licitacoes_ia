@@ -237,17 +237,17 @@
   align-items: stretch;
   gap: 2px;
   padding: 0 13px;
-  overflow-x: auto;
+  overflow: hidden;
   border-bottom: 1px solid #cbd5e1;
   background: transparent;
-  scrollbar-width: thin;
 }
 
 .candidate-preview-tabs button {
   position: relative;
-  flex: 0 0 auto;
+  flex: 1 1 0;
+  min-width: 0;
   height: 36px;
-  padding: 0 14px;
+  padding: 0 8px;
   border: 0;
   background: transparent;
   color: #5b6e82;
@@ -494,7 +494,8 @@
 
 @media (max-width: 560px) {
   .candidate-preview-tabs { min-height: 44px; height: auto; align-items: stretch; padding-inline: 8px; }
-  .candidate-preview-tabs button { height: 44px; min-width: max-content; padding-inline: 10px; }
+  .candidate-preview-tabs button { height: 44px; min-width: 0; padding-inline: 2px; font-size: 10px; }
+  .candidate-preview-tabs button span { display: none; }
   .candidate-preview-utilities { height: 44px; padding-inline: 4px; }
   .candidate-preview-utility { width: 44px; height: 44px; }
   .candidate-preview-items-table { min-width: 720px; font-size: 11px; }

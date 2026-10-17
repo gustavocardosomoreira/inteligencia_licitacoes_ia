@@ -8,6 +8,71 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('workspace navigation concurrency', () => {
+  it('keeps the latest loadWorkspace request authoritative when an older request resolves first', async () => {
+    let resolveOld;
+    let resolveFresh;
+    const oldResponse = new Promise(resolve => { resolveOld = resolve; });
+    const freshResponse = new Promise(resolve => { resolveFresh = resolve; });
+
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'existing' },
+      activeTab: 'home',
+      isLoadingWorkspace: false,
+      threads: [],
+      candidates: [],
+      browserRows: [],
+      candidateDecisionStates: {},
+    });
+
+    vi.stubGlobal('fetch', vi.fn((url) => {
+      const requestUrl = String(url);
+      if (requestUrl === '/api/workspace/old') return oldResponse;
+      if (requestUrl === '/api/workspace/fresh') return freshResponse;
+      if (requestUrl === '/api/workspace/fresh/conversations') {
+        return Promise.resolve({ ok: true, json: async () => [] });
+      }
+      if (requestUrl.startsWith('/api/workspace/fresh/browser?')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            rows: [],
+            total: 0,
+            total_candidates: 0,
+            total_atas: 0,
+            offset: 0,
+          }),
+        });
+      }
+      if (requestUrl === '/api/workspace/fresh/candidate-decisions') {
+        return Promise.resolve({ ok: true, json: async () => [] });
+      }
+      throw new Error(`Unexpected fetch in loadWorkspace race test: ${requestUrl}`);
+    }));
+
+    const oldLoad = useWorkspaceStore.getState().loadWorkspace('old');
+    const freshLoad = useWorkspaceStore.getState().loadWorkspace('fresh');
+
+    resolveOld({ ok: true, json: async () => ({ id: 'old' }) });
+    await oldLoad;
+
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      currentWorkspace: { id: 'existing' },
+      activeTab: 'home',
+      isLoadingWorkspace: true,
+    });
+
+    resolveFresh({ ok: true, json: async () => ({ id: 'fresh' }) });
+    await freshLoad;
+
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      currentWorkspace: { id: 'fresh' },
+      activeTab: 'workspace',
+      isLoadingWorkspace: false,
+    });
+  });
+});
+
 describe('workspace candidate metadata hydration', () => {
   it('uses values in metadata when the candidate projection is blank', async () => {
     useWorkspaceStore.setState({

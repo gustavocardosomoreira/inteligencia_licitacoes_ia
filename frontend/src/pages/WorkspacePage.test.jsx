@@ -353,11 +353,11 @@ describe('Workspace capability shell', () => {
     expect(screen.getByTestId('benchmark-reader')).toBeDefined();
   });
 
-  it('does not carry a transient hover peek into another capability', () => {
+  it('does not open a rail on hover or carry transient rail state into another capability', () => {
     window.innerWidth = 1440;
     render(<WorkspacePage />);
     fireEvent.mouseEnter(document.querySelector('.workspace-rail-left'));
-    expect(document.querySelector('.workspace-rail-left').classList.contains('is-expanded')).toBe(true);
+    expect(document.querySelector('.workspace-rail-left').classList.contains('is-collapsed')).toBe(true);
     act(() => useWorkspaceStore.setState({ currentWorkspace: {
       ...useWorkspaceStore.getState().currentWorkspace, modo_operacao: 'benchmarking',
     } }));

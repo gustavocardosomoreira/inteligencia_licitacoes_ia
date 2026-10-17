@@ -9,9 +9,14 @@ const WORKSPACE_DETAIL_PLACEMENT_KEY = 'workspace_detail_placement';
 
 let browserNavigationController = null;
 let workspaceCapabilityRequestSequence = 0;
+let workspaceLoadRequestSequence = 0;
 
 function invalidateWorkspaceCapabilityRequest() {
   workspaceCapabilityRequestSequence += 1;
+}
+
+function invalidateWorkspaceLoadRequest() {
+  workspaceLoadRequestSequence += 1;
 }
 
 function publishStatusNotice(tone, message, duration = 6000) {
@@ -330,6 +335,7 @@ export const useWorkspaceStore = create((set, get) => ({
     }));
   },
   closeWorkspace: () => {
+    invalidateWorkspaceLoadRequest();
     invalidateWorkspaceCapabilityRequest();
     get().pncpQueueEngine.reset();
     if (browserNavigationController) {
@@ -416,13 +422,14 @@ export const useWorkspaceStore = create((set, get) => ({
   },
 
   // Thread Actions
-  loadConversations: async (workspaceId) => {
+  loadConversations: async (workspaceId, options = {}) => {
     if (!workspaceId) return [];
     try {
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}/conversations`);
       if (!res.ok) throw new Error(`Erro ao carregar conversas: ${res.status}`);
       const data = await res.json();
       const threads = (Array.isArray(data) ? data : []).map(createThreadStateFromConversation);
+      if (options.isCurrentRequest && !options.isCurrentRequest()) return threads;
       if (threads.length > 0) {
         const currentActiveThreadId = get().activeThreadId;
         const storedActiveThreadId = readStoredActiveConversation(workspaceId);
@@ -441,11 +448,11 @@ export const useWorkspaceStore = create((set, get) => ({
       return threads;
     } catch (err) {
       console.error('Error loading workspace conversations:', err);
-      set({ error: err.message });
+      if (!options.isCurrentRequest || options.isCurrentRequest()) set({ error: err.message });
       return [];
     }
   },
-  loadCandidateDecisionStates: async (workspaceId) => {
+  loadCandidateDecisionStates: async (workspaceId, options = {}) => {
     if (!workspaceId) return {};
     try {
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}/candidate-decisions`);
@@ -457,6 +464,7 @@ export const useWorkspaceStore = create((set, get) => ({
         }
         return result;
       }, {});
+      if (options.isCurrentRequest && !options.isCurrentRequest()) return states;
       set(current => ({
         candidateDecisionStates: states,
         candidates: current.candidates.map(candidate => ({
@@ -582,6 +590,7 @@ export const useWorkspaceStore = create((set, get) => ({
   },
 
   createWorkspace: async (descricaoNecessidade, criterios, maxResults = 200, tipoBusca = 'editais') => {
+    invalidateWorkspaceLoadRequest();
     get().cancelBrowserNavigation();
     set({ isLoadingWorkspace: true, error: null });
     try {
@@ -634,12 +643,15 @@ export const useWorkspaceStore = create((set, get) => ({
   },
 
   loadWorkspace: async (workspaceId) => {
+    const requestId = ++workspaceLoadRequestSequence;
+    const isCurrentRequest = () => requestId === workspaceLoadRequestSequence;
     get().cancelBrowserNavigation();
     set({ isLoadingWorkspace: true, error: null });
     try {
       const res = await fetch(`${API_BASE}/workspace/${workspaceId}`);
       if (!res.ok) throw new Error("Workspace não encontrado");
       const ws = await res.json();
+      if (!isCurrentRequest()) return null;
       const isDifferentWorkspace = String(get().currentWorkspace?.id) !== String(ws?.id);
       if (isDifferentWorkspace) invalidateWorkspaceCapabilityRequest();
       set({
@@ -664,11 +676,15 @@ export const useWorkspaceStore = create((set, get) => ({
           workspaceCapabilityError: null,
         } : {}),
       });
-      await get().loadConversations(workspaceId);
-      await get().loadBrowserPage(workspaceId, { view: 'editais', offset: 0, query: '' });
-      await get().loadCandidateDecisionStates(workspaceId);
+      await get().loadConversations(workspaceId, { isCurrentRequest });
+      if (!isCurrentRequest()) return null;
+      await get().loadBrowserPage(workspaceId, { view: 'editais', offset: 0, query: '', isCurrentRequest });
+      if (!isCurrentRequest()) return null;
+      await get().loadCandidateDecisionStates(workspaceId, { isCurrentRequest });
+      return isCurrentRequest() ? ws : null;
     } catch (err) {
-      set({ error: err.message, isLoadingWorkspace: false });
+      if (isCurrentRequest()) set({ error: err.message, isLoadingWorkspace: false });
+      return null;
     }
   },
 
@@ -713,6 +729,7 @@ export const useWorkspaceStore = create((set, get) => ({
         targetAtaPncpId: options.targetAtaPncpId,
       }, options.signal);
       if (options.apply === false) return data;
+      if (options.isCurrentRequest && !options.isCurrentRequest()) return data;
       set((current) => ({
         browserView: view,
         browserRows: Array.isArray(data.rows) ? data.rows : [],
@@ -731,6 +748,7 @@ export const useWorkspaceStore = create((set, get) => ({
       return data;
     } catch (err) {
       if (err?.name === 'AbortError') return null;
+      if (options.isCurrentRequest && !options.isCurrentRequest()) return null;
       if (options.apply !== false) {
         set({ isLoadingBrowser: false, error: err.message });
       }
