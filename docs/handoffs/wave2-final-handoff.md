@@ -13,6 +13,9 @@ Conforme ADR-013, a preparação agora rejeita catálogos em base_oficial com or
 de reparo ao agente, preserva o código em especificacao e mantém o item pesquisável.
 O prompt esclarece a reconstrução de colunas de tabelas. Fixtures de exceção usam
 SINAPI; regressões cobrem rejeição de catálogos e reparo pelo protocolo AGY no mesmo turno.
+O primeiro smoke no DEV, sem texto adicional, concluiu em 147 s e devolveu o item
+incluído, UN, quantidade 1 e CATMAT separado, mas omitiu a medida de 95 cm e a cor preta.
+O prompt passou a exigir conferência das especificações explícitas antes da publicação.
 O leitor compartilhado e o Maestro não foram alterados.
 
 ## Direção atual de integração e envio de anexos — 2026-10-17

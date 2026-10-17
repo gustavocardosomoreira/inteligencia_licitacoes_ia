@@ -86,6 +86,11 @@ objeto, UN/UF indica a unidade de fornecimento quando assim usada na tabela, QTD
 quantidade, e VALOR UN/TOTAL são preços. A extração pode intercalar códigos, unidade,
 quantidade e valores no meio de uma descrição longa. Não concatene essas células nem
 numeração de seção/página à descrição; preserve as características técnicas reais.
+Preserve todas as especificações explícitas relevantes em descricao e/ou especificacao:
+dimensões, cores, materiais, acabamento, capacidade, composição e condições de fornecimento.
+Uma descrição curta pode agrupar características, mas não eliminar requisitos da fonte.
+Antes de publicar, confira cada item contra o trecho original, inclusive medidas soltas
+na descrição, e corrija omissões. Não declare em lacunas um atributo presente no documento.
 
 CATMAT/CATSER são catálogos de classificação, não sistemas oficiais de custos. Um código
 CATMAT/CATSER, sozinho, nunca exclui o item da pesquisa nem exige confirmação excepcional:
