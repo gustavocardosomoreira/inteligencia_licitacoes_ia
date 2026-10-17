@@ -11,7 +11,7 @@
   padding: 18px clamp(24px, 4vw, 64px) 88px;
   color: var(--color-text);
   font-family: var(--font-sans);
-  background: var(--color-surface-subtle);
+  background: #eef2f5;
 }
 
 .config-settings-root,

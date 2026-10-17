@@ -58,7 +58,9 @@
 .app-container > .codex-header .codex-nav [aria-current='page'] { font-weight: 700; }
 .app-container:not(.workspace-app) > .codex-header .codex-nav svg { display: none; }
 .app-container[data-page='home'],
-.app-container[data-page='home'] .app-main { background: #eef2f5; }
+.app-container[data-page='home'] .app-main,
+.app-container[data-page='config'],
+.app-container[data-page='config'] .app-main { background: #eef2f5; }
 @media (max-width: 760px) {
   .app-container:not(.workspace-app) > .codex-header {
     height: 52px;
