@@ -42,9 +42,39 @@ function sourceStatus(file) {
 }
 
 function PreparationFiles({ state, preparation, isBusy, allowAdd = false }) {
+  const [dropActive, setDropActive] = useState(false);
   const failed = state.files.filter(file => file.state === 'failed');
   if (!allowAdd && state.files.length === 0) return null;
-  return <section className={`home-attachments ${allowAdd ? '' : 'home-review-files'}`} aria-label={allowAdd ? 'Documentos da entrada' : 'Arquivos considerados'}>
+  const handleDragEnter = event => {
+    if (!allowAdd || isBusy) return;
+    event.preventDefault();
+    setDropActive(true);
+  };
+  const handleDragOver = event => {
+    if (!allowAdd || isBusy) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    setDropActive(true);
+  };
+  const handleDragLeave = event => {
+    if (!allowAdd || isBusy) return;
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    setDropActive(false);
+  };
+  const handleDrop = event => {
+    if (!allowAdd || isBusy) return;
+    event.preventDefault();
+    setDropActive(false);
+    preparation.addFiles(event.dataTransfer?.files);
+  };
+  return <section
+    className={`home-attachments ${allowAdd ? 'is-drop-target' : 'home-review-files'} ${dropActive ? 'is-drop-active' : ''}`}
+    aria-label={allowAdd ? 'Documentos da entrada' : 'Arquivos considerados'}
+    onDragEnter={handleDragEnter}
+    onDragOver={handleDragOver}
+    onDragLeave={handleDragLeave}
+    onDrop={handleDrop}
+  >
     {!allowAdd && <div className="home-files-heading"><strong>Arquivos considerados</strong><span>{state.files.length}</span></div>}
     {state.files.length > 0 && <div className="home-file-list" aria-label="Arquivos adicionados">
       {state.files.map(file => <div className={`home-file-row is-${file.state} ${file.warning ? 'has-warning' : ''}`} key={file.client_id}>
@@ -62,7 +92,7 @@ function PreparationFiles({ state, preparation, isBusy, allowAdd = false }) {
         <input type="file" multiple aria-label="Adicionar arquivos" accept=".pdf,.zip,.rar,.7z,application/pdf,application/zip" disabled={isBusy} onChange={event => { preparation.addFiles(event.target.files); event.target.value = ''; }} />
         <Plus size={15} aria-hidden="true" /> Anexar
       </label>
-      <span className="home-attachment-limits">PDF ou container ZIP/RAR/7z com PDFs · até 20 arquivos, 25 MiB por arquivo e 100 MiB no total</span>
+      <span className="home-attachment-limits">Anexe ou arraste PDF/ZIP/RAR/7z com PDFs · até 20 arquivos, 25 MiB por arquivo e 100 MiB no total</span>
     </>}
   </section>;
 }

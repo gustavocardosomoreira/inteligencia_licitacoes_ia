@@ -489,6 +489,24 @@ it('accepts multiple files as the only entry and uploads them before the AGY tur
   expect(requests.find(request => request.url.endsWith('/turns')).body.expected_version).toBe(3);
 });
 
+it('accepts files by drag-and-drop through the same real preparation path', async () => {
+  const requests = preparationTransport();
+  render(<HomePage preparation={createHomePreparation()} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
+  const dropTarget = screen.getByRole('region', { name: 'Documentos da entrada' });
+  const termo = new File(['pdf-drop'], 'termo-arrastado.pdf', { type: 'application/pdf' });
+
+  fireEvent.dragEnter(dropTarget, { dataTransfer: { files: [termo] } });
+  expect(dropTarget.classList.contains('is-drop-active')).toBe(true);
+  fireEvent.drop(dropTarget, { dataTransfer: { files: [termo] } });
+
+  expect(dropTarget.classList.contains('is-drop-active')).toBe(false);
+  expect(screen.getByText('termo-arrastado.pdf')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(requests.filter(request => request.url.endsWith('/files')).map(request => request.body.get('files').name)).toEqual(['termo-arrastado.pdf']);
+});
+
 it('removes a queued file without uploading it', async () => {
   const requests = preparationTransport();
   render(<HomePage preparation={createHomePreparation()} />);

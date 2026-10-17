@@ -26,6 +26,25 @@ alterar Workspaces reais. Há screenshots e harness local .scratch/home-config-p
 comparando Início/Configurações com os protótipos entre 320 e 1440px; o harness anterior
 do Workspace também passou. Build e regressões focadas passaram; aceite visual pendente.
 
+## Continuação funcional da Início + estatísticas — 2026-10-17
+
+Branch: `codex/home-intake-docs-statistics` no worktree
+`C:\Users\gusta\.codex\worktrees\home-intake-docs-statistics\inteligencia_licitacoes_ia`.
+Os commits `97166aa` e `f1b3949` entregam, respectivamente, estatísticas visíveis de
+Pesquisa de Preços e a entrada real por documentos na Home. A continuação local adiciona
+drag-and-drop ao mesmo caminho de upload usado pelo botão **Anexar**, sem segundo pipeline.
+
+A Home aceita múltiplos arquivos, mostra estado individual, cobertura parcial e falha
+parcial sem apagar as demais fontes, permite retry/remoção e invalida/reinterpreta a
+proposta quando as fontes mudam. A confirmação permanece bloqueada enquanto houver fonte
+não pronta. Em Preços, o painel estatístico resume somente a lista visível de Editais:
+amostra, média, mediana, mínimo e máximo; prefere homologado, usa estimado quando necessário
+e exclui sigilosos/sem valor. É uma heurística operacional da lista visível, não uma
+declaração de comparabilidade. Atas não reutilizam o valor da contratação-pai para fabricar
+estatística. Benchmarking continua sem conteúdo inventado onde o backend ainda não existe.
+As seções históricas abaixo que registram upload desabilitado ou estatísticas em placeholder
+descrevem checkpoints anteriores e não o estado desta branch.
+
 ## Correção de fidelidade visual do Workspace — 2026-10-17
 
 A avaliação do usuário encontrou divergência significativa entre o Workspace React

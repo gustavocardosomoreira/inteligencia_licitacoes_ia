@@ -1,6 +1,6 @@
 # Planejamento mestre de UX
 
-`status`: integração local na branch codex/ux-integration-172; fidelidade visual do Workspace corrigida em 2026-10-17 após divergências apontadas pelo usuário; 350 testes frontend e 13 E2Es de Workspace/motion passaram; build/lint passaram; aceite visual continua pendente
+`status`: integração UX base na branch codex/ux-integration-172; continuação funcional da Início + estatísticas na branch codex/home-intake-docs-statistics; aceite visual continua pendente
 
 `atualizado_em`: 2026-10-17
 
@@ -13,6 +13,20 @@ interceptadas compara 320/390/540/760/1080/1440px; inclui navegação com Worksp
 aberto e conferência de regressão do Workspace. Aceite visual segue pendente.
 O novo trabalho de uploads/estatísticas fica isolado no fork e branch
 codex/home-intake-docs-statistics; não integra esta publicação da #172.
+
+**Continuação funcional da Início + estatísticas — 2026-10-17:** a branch
+`codex/home-intake-docs-statistics` habilita o percurso real de documentos na Home sobre
+o backend #174. Texto e arquivos continuam complementares; botão **Anexar** e
+drag-and-drop convergem no mesmo pipeline de upload, com múltiplos arquivos, estado por
+fonte, cobertura parcial, falha parcial preservando as demais entradas, retry, remoção e
+reinterpretação quando as fontes mudam. A confirmação permanece bloqueada enquanto houver
+fonte não pronta. Pesquisa de Preços passa a exibir estatísticas da lista visível de
+Editais — amostra, média, mediana, mínimo e máximo — preferindo valor homologado e usando
+estimado quando não houver homologado, excluindo sigilosos/sem valor. Essa leitura é
+explicitamente heurística da lista visível, não comprovação de comparabilidade. Atas não
+herdam valor da contratação vinculada para fabricar estatística. Benchmarking continua sem
+inventar conteúdo de backend ainda inexistente. Os checkpoints abaixo que dizem que upload
+estava desabilitado ou estatísticas estavam vazias são históricos do estado anterior.
 
 **Correção de fidelidade do Workspace — 2026-10-17:** a primeira integração React
 preservou funções, mas divergiu da composição aprovada. A correção substitui barras
@@ -102,10 +116,13 @@ em uma lista finita, sem o agente inventar aprovação ou esperar indefinidament
    preservados.
 2. **Implementado localmente:** navegação, estado compartilhado e shell de Workspace.
    Preços/Benchmarking usam o mesmo Workspace e mantêm seleção, detalhe e conversa;
-   painéis ainda sem backend usam estados vazios/placeholder.
+   painéis ainda sem backend usam estados vazios/placeholder. Em Pesquisa de Preços, o
+   painel estatístico já resume honestamente a lista visível de Editais.
 3. **Implementado localmente:** Configurações e Início. A entrada real da Home aceita
-   texto; anexos permanecem desabilitados. A Home usa o backend #174 para preparar,
-   revisar/iterar e confirmar, sem inventar conteúdo. Confirmação final e abertura do
+   texto e documentos pelo botão Anexar ou drag-and-drop, usando o pipeline #174 com
+   estados reais por arquivo, cobertura, falha parcial, retry e remoção. A Home usa o
+   backend #174 para preparar, revisar/iterar e confirmar, sem inventar conteúdo.
+   Confirmação final e abertura do
    Workspace foram exercitadas contra uma instância isolada compatível com #174, usando
    SQLite descartável e agente/waker determinísticos, sem provider ou PNCP reais.
 4. **Implementado localmente:** Workspace compartilhado, Editais/Atas, Normal/CleanPNCP,

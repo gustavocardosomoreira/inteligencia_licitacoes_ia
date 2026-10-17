@@ -115,6 +115,7 @@
 }
 
 .home-attachments { margin-top: 9px; display: flex; flex-direction: column; align-items: flex-start; gap: 7px; }
+.home-attachments.is-drop-target.is-drop-active { outline: 2px dashed #2583d5; outline-offset: 4px; border-radius: 4px; background: #f6fbff; }
 .home-file-list { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
 .home-file-row { min-height: 32px; max-width: 100%; display: inline-flex; align-items: center; gap: 7px; padding: 4px 7px; border: 1px solid #dbe3ea; border-radius: 4px; background: #f8fafc; color: #334155; }
 .home-file-row > svg { flex: 0 0 auto; }
