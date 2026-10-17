@@ -34,7 +34,7 @@ function Activity({ label }) {
 }
 
 function sourceStatus(file) {
-  if (file.state === 'queued') return 'Aguardando envio';
+  if (file.state === 'queued') return 'Anexado · envio ainda não iniciado';
   if (file.state === 'uploading') return 'Lendo arquivo…';
   if (file.state === 'failed') return file.error || 'Não foi possível ler este arquivo.';
   if (file.warning) return file.warning;
@@ -585,6 +585,11 @@ export function HomePage({ preparation = homePreparation }) {
               {state.phase === 'interpreting' ? <><LoaderCircle size={16} /> Interpretando…</> : state.session ? state.draft && !state.inputDirty ? 'Voltar à revisão' : state.draft ? 'Reinterpretar entrada' : 'Tentar interpretar novamente' : <>Criar Workspace <ArrowRight size={16} /></>}
             </button>
           </div>
+          {!isBusy && state.files.some(file => file.state === 'queued') && (
+            <p className="home-attachment-next-step" role="status">
+              {`${state.mode ? 'Clique' : 'Escolha o tipo de pesquisa e clique'} em “${state.session ? 'Tentar interpretar novamente' : 'Criar Workspace'}” para enviar e interpretar os arquivos.`}
+            </p>
+          )}
           {state.phase === 'interpreting' && <Activity label="Interpretando sua entrada…" />}
         </div>
       </section>}

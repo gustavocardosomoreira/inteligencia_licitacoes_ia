@@ -464,6 +464,25 @@ it('closes the official-cost confirmation immediately when reduced motion is req
   expect(within(officialRow).getByText('Fora da pesquisa')).toBeTruthy();
 });
 
+it('explains how to start sending an attached file instead of suggesting a running upload', async () => {
+  const requests = preparationTransport();
+  render(<HomePage preparation={createHomePreparation()} />);
+  fireEvent.change(screen.getByLabelText('Adicionar arquivos'), { target: { files: [
+    new File(['pdf'], 'termo.pdf', { type: 'application/pdf' }),
+  ] } });
+
+  expect(screen.getByText('Anexado · envio ainda não iniciado')).toBeTruthy();
+  expect(screen.getByText(/Escolha o tipo de pesquisa e clique em “Criar Workspace”/)).toBeTruthy();
+  expect(requests.some(request => request.url.endsWith('/files'))).toBe(false);
+  fireEvent.click(screen.getByRole('radio', { name: 'Pesquisa de Preços' }));
+  expect(screen.getByText('Clique em “Criar Workspace” para enviar e interpretar os arquivos.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+
+  await screen.findByRole('heading', { name: /Confirme/ });
+  expect(screen.queryByText(/envio ainda não iniciado/)).toBeNull();
+  expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
+});
+
 it('accepts multiple files as the only entry and uploads them before the AGY turn', async () => {
   const requests = preparationTransport();
   render(<HomePage preparation={createHomePreparation()} />);

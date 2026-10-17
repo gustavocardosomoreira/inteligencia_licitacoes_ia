@@ -146,6 +146,7 @@
 .home-attach-action input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .home-attach-action.is-disabled { opacity: .58; cursor: not-allowed; }
 .home-attachment-limits { color: var(--color-text-muted); font-size: 10.5px; line-height: 1.4; }
+.home-attachment-next-step { margin: 8px 0 0; color: var(--color-text-secondary); font-size: 13px; line-height: 1.4; }
 
 .home-entry-actions {
   display: flex;

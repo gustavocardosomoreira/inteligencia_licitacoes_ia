@@ -2,6 +2,21 @@
 
 `updated`: 2026-10-17
 
+## Direção atual de integração e envio de anexos — 2026-10-17
+
+Após aceite do usuário, integrar `codex/home-intake-docs-statistics` em
+`codex/ux-integration-172`, e depois em `main`. A branch filha foi rebaseada sobre
+`ebdb99e` da #172; ao integrar, consolidar os registros deste handoff preservando
+as entregas de ambos os recortes e suas evidências. As notas de isolamento abaixo
+descrevem a separação original do trabalho.
+
+Anexar seleciona os arquivos localmente; o envio começa ao escolher o modo e clicar
+em **Criar Workspace** (ou **Tentar interpretar novamente** em uma preparação existente).
+O relato de espera foi confirmado pelo usuário como anterior a esse clique.
+O estado agora diz **Anexado · envio ainda não iniciado**, com orientação junto à ação.
+Os 25 testes da Home passaram, incluindo anexar antes da escolha do modo e enviar
+o arquivo até a revisão pelo botão correto. A interpretação continua explícita.
+
 ## Início e Configurações — correção do tema em 2026-10-17
 
 O usuário encontrou diferenças ainda presentes fora do Workspace: cabeçalho antigo,
