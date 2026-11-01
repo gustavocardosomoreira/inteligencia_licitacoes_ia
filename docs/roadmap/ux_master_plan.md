@@ -2,7 +2,14 @@
 
 `status`: Início com arquivos, estatísticas e correções do Workspace reunidos em codex/ux-integration-172; aceite visual continua pendente
 
-`atualizado_em`: 2026-10-31
+`atualizado_em`: 2026-11-01
+
+**Correções locais do Normal — 2026-11-01:** contexto lateral usa a fonte Raleway
+do app em vez do Arial padrão do botão. Divisória entre abas e cabeçalho dos itens
+usa borda fina, não sombra: esta alternava entre um e dois pixels no Firefox com
+escala 125%, conforme a posição da contratação. Altura das abas, sublinhado ativo,
+Ctrl e CleanPNCP preservados; regressões incluem leitura dos pixels renderizados.
+Aceite visual continua pendente.
 
 **Aparências independentes — DECIDIDO em 2026-10-31:** Normal e CleanPNCP mantêm
 regras visuais independentes; uma alteração não se propaga à outra sem solicitação

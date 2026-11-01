@@ -12,6 +12,7 @@ async function openFixture(page, { appearance = 'normal', width = 1440, placemen
     const { useWorkspaceStore } = await import(url);
     const candidate = {
       id: 42, title: 'Edital de teste', description: 'Aquisição de notebooks',
+      orgao_nome: 'Município de Teste', local: 'Imbé/RS',
       numero_controle_pncp: '00394411000109-1-000042/2026', valor_estimado: 1000,
       metadata_json: { itens: [{ descricao: 'Notebook', quantidade: 2, unidadeMedida: 'UN' }] },
     };
@@ -97,6 +98,19 @@ test('Normal lateral detail remains separate and does not reshape its source car
   await expect(page.getByTestId('candidate-preview-panel')).toHaveAttribute('data-detail-placement', 'side');
 });
 
+test('Normal lateral context uses the application font, including labels and values', async ({ page }) => {
+  await openFixture(page, { placement: 'side' });
+  const family = await page.getByTestId('single-card-container').first()
+    .evaluate(el => getComputedStyle(el).fontFamily);
+  for (const selector of [
+    '.candidate-preview-side-context', '.candidate-preview-side-title',
+    '.candidate-preview-side-meta', '.candidate-preview-side-meta b',
+    '.candidate-preview-side-values', '.candidate-preview-side-values b',
+  ]) {
+    await expect(page.locator(selector).first()).toHaveCSS('font-family', family);
+  }
+});
+
 for (const appearance of ['normal', 'clean']) {
   test(`${appearance} side-context title returns to its card without opening duplicate inline items`, async ({ page }) => {
     await openFixture(page, { appearance, placement: 'side' });
@@ -126,4 +140,54 @@ test('Normal does not join an out-of-filter detail to an unrelated last card', a
   const unrelated = page.getByTestId('single-card-container');
   await expect(unrelated).toHaveCSS('border-bottom-left-radius', '6px');
   await expect(unrelated).toHaveCSS('margin-bottom', '8px');
+});
+
+test.describe('Firefox fractional-scale separator regression', () => {
+  for (const placement of ['below', 'side']) {
+    test(`Normal ${placement}: tabs/items separator paints one thin line at different card positions`, async ({ playwright, baseURL }) => {
+      const browser = await playwright.firefox.launch();
+      const page = await browser.newPage({ baseURL, deviceScaleFactor: 1.25 });
+      try {
+        await openFixture(page, { placement });
+        for (const id of [42, 43]) {
+          await page.evaluate(async id => {
+            const url = performance.getEntriesByType('resource').map(entry => entry.name)
+              .find(name => new URL(name).pathname.endsWith('/src/store/workspaceStore.js'));
+            const { useWorkspaceStore: store } = await import(url);
+            store.setState(state => ({ selectedCandidateDetail: {
+              ...state.selectedCandidateDetail, candidate: state.candidates.find(c => c.id === id),
+            } }));
+          }, id);
+          const nav = page.locator('.candidate-preview-detail-nav');
+          await nav.scrollIntoViewIfNeeded();
+          // Wait for the existing detail entrance; do not sample a moving/fading surface.
+          await page.waitForTimeout(250);
+          const rect = await nav.boundingBox();
+          // Sample the full screenshot: a cropped shot can snap the fractional origin.
+          const shot = await page.screenshot();
+          const inkRows = await page.evaluate(async ({ base64, rect }) => {
+            const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
+            const canvas = document.createElement('canvas');
+            canvas.width = bitmap.width;
+            canvas.height = bitmap.height;
+            const context = canvas.getContext('2d');
+            context.drawImage(bitmap, 0, 0);
+            // Away from the active-tab underline and the table header's text.
+            const x = Math.floor((rect.x + rect.width * 0.6) * devicePixelRatio);
+            const yStart = Math.floor((rect.y + rect.height) * devicePixelRatio) - 3;
+            const { data } = context.getImageData(x, yStart, 1, 6);
+            let rows = 0;
+            for (let y = 0; y < 6; y++) {
+              if (data[y * 4] < 244 && data[y * 4 + 1] < 247) rows++;
+            }
+            bitmap.close();
+            return rows;
+          }, { base64: shot.toString('base64'), rect });
+          expect(inkRows, `Candidate ${id}: separator must not spread over two pixel rows`).toBe(1);
+        }
+      } finally {
+        await browser.close();
+      }
+    });
+  }
 });

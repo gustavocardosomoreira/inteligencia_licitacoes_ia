@@ -1,4 +1,9 @@
 /* Normal is an independent appearance. Never use these rules for CleanPNCP. */
+.workspace-browser[data-appearance='normal'] .candidate-preview-side-context {
+  /* Buttons otherwise retain the browser's Arial instead of the app typeface. */
+  font-family: var(--font-sans, 'Raleway', sans-serif);
+}
+
 .workspace-browser[data-appearance='normal'] .candidate-card:not([data-multiselected='true']) {
   background: #fff;
   border-color: #cbd5e1;
@@ -26,7 +31,19 @@
 
 /* Match the Items table header: the same surface, type size, weight and ink. */
 .workspace-browser[data-appearance='normal'] .candidate-preview-detail-nav {
+  position: relative;
   background: #f8fafc;
+  box-shadow: none;
+}
+
+/* A real border snaps to the pixel grid at fractional scale; an inset shadow
+   can spread across two rows. Overlay it without changing the fixed nav height. */
+.workspace-browser[data-appearance='normal'] .candidate-preview-detail-nav::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-bottom: 1px solid #cbd5e1;
+  pointer-events: none;
 }
 
 .workspace-browser[data-appearance='normal'] .candidate-preview-tabs button,

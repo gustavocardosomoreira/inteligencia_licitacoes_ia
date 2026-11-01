@@ -2,6 +2,28 @@
 
 `updated`: 2026-11-01
 
+## Fonte lateral e divisória interna do Normal — 2026-11-01
+
+Correções exclusivamente em `workspace-normal.css`; CleanPNCP permanece independente.
+O contexto lateral é um botão que conservava Arial do navegador, mesmo dentro do
+painel Raleway. Agora recebe explicitamente `--font-sans`, inclusive título,
+órgão, local e valores. A regressão reproduziu Arial antes e Raleway depois.
+
+A linha entre abas e cabeçalho dos itens era uma sombra interna, não uma borda.
+Reprodução com os dados locais dos Editais 0063/2026 e 90318/2025 do Notebook,
+somente por GET e renderização interceptada: Firefox com escala 125% pintava
+respectivamente duas e uma linhas de pixels, conforme a posição fracionária.
+Uma borda absoluta de 1px substitui a sombra no Normal sem mudar a altura das abas,
+sem alterar o sublinhado ativo e sem tocar bordas externas ou seleção Ctrl.
+Após a correção, a mesma captura dos dois editais tem uma linha de pixels em ambos.
+
+27 regressões de navegador passaram: medem a fonte e os pixels da divisória em detalhe abaixo
+e lateral (Firefox 125%), além de preservar aparência, altura e rolagem nos dois
+modos. Para executá-las, instalar também `npx playwright install firefox`.
+Build passou com o aviso preexistente de chunk grande; lint do teste passou.
+Comparação com o baseline CleanPNCP em 1440/390/320px passou. Aceite visual pendente;
+sem alteração backend, publicação ou deploy.
+
 ## Retorno ao card pelo título lateral — 2026-11-01
 
 O clique no contexto/título do detalhe lateral também acionava a tabela legada de
