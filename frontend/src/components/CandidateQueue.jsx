@@ -381,7 +381,8 @@ export function CandidateQueue({
             ))
           ) : (
             rows.flatMap((candidate, index) => [
-              <div key={candidate.id} data-candidate-id={candidate.id}>
+              <div key={candidate.id} data-candidate-id={candidate.id}
+                data-detail-attached={index === detailIndex && isPreviewOpen ? 'true' : undefined}>
                 <CandidateCard
                   candidate={candidate}
                   appearance={workspaceBrowserAppearance}

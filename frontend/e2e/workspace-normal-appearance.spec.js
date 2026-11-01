@@ -1,0 +1,110 @@
+import { test, expect } from '@playwright/test';
+
+// Entirely isolated: no request reaches a real Workspace or provider.
+async function openFixture(page, { appearance = 'normal', width = 1440, placement = 'below' } = {}) {
+  await page.setViewportSize({ width, height: 950 });
+  await page.route('**/api/**', route => route.fulfill({ json: [] }));
+  await page.goto('/');
+  await page.locator('.codex-header').waitFor();
+  await page.evaluate(async ({ appearance, placement }) => {
+    const url = performance.getEntriesByType('resource').map(entry => entry.name)
+      .find(name => new URL(name).pathname.endsWith('/src/store/workspaceStore.js'));
+    const { useWorkspaceStore } = await import(url);
+    const candidate = {
+      id: 42, title: 'Edital de teste', description: 'Aquisição de notebooks',
+      numero_controle_pncp: '00394411000109-1-000042/2026', valor_estimado: 1000,
+    };
+    useWorkspaceStore.setState({
+      activeTab: 'workspace', currentWorkspace: { id: 'normal-style-fixture', nome: 'Notebook', modo_operacao: 'pesquisa_precos' },
+      candidates: [candidate, { ...candidate, id: 43, title: 'Outro edital' }],
+      browserRows: [], browserTotals: { editais: 2, atas: 0, filtered: 2 },
+      hydrationLifecycle: 'idle', isLoadingWorkspace: false, isLoadingBrowser: false,
+      workspaceBrowserAppearance: appearance, workspaceDetailPlacement: placement,
+      isPreviewOpen: true, isFetchingDetail: false, isFetchingFiles: false,
+      candidateSelectionByWorkspace: {},
+      selectedCandidateDetail: {
+        candidate, metadata: {}, arquivos: [], atas: [], contratos: [],
+        items: [{ numeroItem: 1, descricao: 'Notebook', quantidade: 2, unidadeMedida: 'UN' }],
+      },
+    });
+  }, { appearance, placement });
+  await expect(page.getByTestId('candidate-preview-panel')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+}
+
+for (const width of [1440, 390, 320]) {
+  test(`Normal ${width}px: unified surface, table-header tabs and Ctrl-only selection`, async ({ page }) => {
+    await openFixture(page, { width });
+    const card = page.getByTestId('single-card-container').first();
+    const panel = page.getByTestId('candidate-preview-panel');
+    await expect(card.getByText('Detalhes abertos')).toHaveCount(0);
+    await expect(card).toHaveCSS('background-image', 'none');
+    await expect(card).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(card).toHaveCSS('box-shadow', 'none');
+    const geometry = await page.evaluate(() => {
+      const c = document.querySelector('.candidate-card');
+      const p = document.querySelector('.candidate-preview-panel');
+      return p.getBoundingClientRect().top - c.getBoundingClientRect().bottom;
+    });
+    expect(Math.abs(geometry)).toBeLessThanOrEqual(1);
+    const header = panel.locator('th').first();
+    const headerColor = await header.evaluate(el => getComputedStyle(el).color);
+    const headerBackground = await header.evaluate(el => getComputedStyle(el).backgroundColor);
+    await expect(panel.locator('.candidate-preview-detail-nav')).toHaveCSS('background-color', headerBackground);
+    for (const label of ['Itens', 'Documentos', 'Atas', 'Contratos']) {
+      const tab = panel.getByRole('tab', { name: new RegExp(`^${label}`) });
+      await expect(tab).toHaveCSS('font-size', '13px');
+      await expect(tab).toHaveCSS('color', headerColor);
+      await expect(tab.locator('span')).toBeVisible();
+      await expect(tab.locator('span')).toHaveCSS('font-size', '13px');
+      expect(await tab.evaluate(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el.firstChild);
+        const label = range.getBoundingClientRect();
+        const button = el.getBoundingClientRect();
+        return label.left >= button.left - 1 && label.right <= button.right + 1;
+      })).toBe(true);
+    }
+    const background = await page.locator('.workspace-shell').evaluate(el => getComputedStyle(el).backgroundColor);
+    await expect(page.locator('.workspace-browser-list')).toHaveCSS('background-color', background);
+
+    // Ctrl selection keeps its existing green treatment even while details are open.
+    await card.locator('[data-candidate-title-control]').click({ modifiers: ['Control'] });
+    await expect(card).toHaveAttribute('data-multiselected', 'true');
+    await expect(card).toHaveCSS('background-color', 'rgb(248, 255, 254)');
+    await expect(card).toHaveCSS('border-left-color', 'rgb(94, 234, 212)');
+    await expect(card).toHaveCSS('box-shadow', 'rgb(15, 118, 110) 3px 0px 0px 0px inset');
+    await expect(page.locator('.workspace-browser-list')).toHaveCSS('background-color', background);
+  });
+}
+
+test('CleanPNCP retains its independent tabs and open-detail indicator', async ({ page }) => {
+  await openFixture(page, { appearance: 'clean' });
+  const card = page.getByTestId('single-card-container').first();
+  await expect(card.getByText('Detalhes abertos')).toBeVisible();
+  await expect(card).toHaveCSS('box-shadow', 'rgb(0, 86, 179) 3px 0px 0px 0px inset');
+  await expect(page.locator('.candidate-preview-tabs button').first()).toHaveCSS('font-size', '12px');
+  await expect(page.locator('.candidate-preview-tabs button span').first()).toHaveCSS('font-size', '9px');
+});
+
+test('Normal lateral detail remains separate and does not reshape its source card', async ({ page }) => {
+  await openFixture(page, { placement: 'side' });
+  const card = page.getByTestId('single-card-container').first();
+  await expect(card).toHaveCSS('border-bottom-left-radius', '6px');
+  await expect(card).toHaveCSS('margin-bottom', '8px');
+  await expect(card).toHaveCSS('background-image', 'none');
+  await expect(page.getByTestId('candidate-preview-panel')).toHaveAttribute('data-detail-placement', 'side');
+});
+
+test('Normal does not join an out-of-filter detail to an unrelated last card', async ({ page }) => {
+  await openFixture(page);
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').map(entry => entry.name)
+      .find(name => new URL(name).pathname.endsWith('/src/store/workspaceStore.js'));
+    const { useWorkspaceStore } = await import(url);
+    useWorkspaceStore.setState({ candidates: [{ id: 43, title: 'Outro edital' }] });
+  });
+  const unrelated = page.getByTestId('single-card-container');
+  await expect(unrelated).toHaveCSS('border-bottom-left-radius', '6px');
+  await expect(unrelated).toHaveCSS('margin-bottom', '8px');
+});

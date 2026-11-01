@@ -394,7 +394,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant: _vari
             >
               {titleText}
             </button>
-            {detailStatusLabel && (
+            {detailStatusLabel && appearance !== 'normal' && (
               <span className={styles.detailState} role={detailState === 'opening' || detailState === 'replacing' ? 'status' : undefined}>
                 {detailStatusLabel}
               </span>

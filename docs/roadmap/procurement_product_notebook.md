@@ -1,5 +1,13 @@
 # Caderno de produto e prática de licitações
 
+**2026-10-31 — DECIDIDO / UX #172:** as aparências Normal e CleanPNCP são independentes.
+Mudanças visuais em uma só devem alcançar a outra por pedido explícito. No Normal,
+o usuário aprovou nomes/contadores das quatro abas com 13 px e o tema do cabeçalho de
+Itens; card e detalhe abaixo devem parecer uma superfície só. Abertura do detalhe
+não é seleção visual: remover fundo/borda azuis e badge; a seleção verde fica no Ctrl.
+O fundo entre cards deve ter a mesma cor das margens em qualquer estado da seleção.
+Fonte: orientação e screenshots do usuário nesta conversa; plano mestre de UX.
+
 **DECIDIDO (integração UX #172, 2026-10-15)** — implementar todas as superfícies e
 estados aprovados do protótipo, com suas animações, mesmo quando faltarem funções de
 backend dos painéis. Na Início, o percurso real habilita somente texto e usa atalho

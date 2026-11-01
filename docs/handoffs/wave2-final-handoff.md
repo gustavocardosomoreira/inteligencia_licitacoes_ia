@@ -1,6 +1,29 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-10-17
+`updated`: 2026-10-31
+
+## Ajuste exclusivo da aparência Normal — 2026-10-31
+
+O usuário determinou que Normal e CleanPNCP têm aparências independentes: alterações
+visuais de uma não devem alcançar a outra sem autorização explícita. As regras desta
+rodada ficam em `frontend/src/styles/workspace-normal.css`, sob o seletor
+`[data-appearance='normal']`. Nenhuma regra visual de CleanPNCP foi alterada.
+
+No Normal, as quatro abas de detalhes usam fundo #f8fafc, texto #475569 e fontes de
+13 px nos nomes e contadores, como o cabeçalho da tabela de itens. Em mobile os
+contadores ficam abaixo dos nomes dentro da mesma linha de 44 px. Card e detalhe
+abaixo formam um contorno contínuo, sem a antiga margem de 8 px; o vínculo explícito
+evita unir o detalhe fora do filtro a outro card. A disposição lateral continua separada.
+O estado aberto conserva ARIA/controles, mas perde fundo/borda azuis e badge no Normal.
+Multisseleção Ctrl conserva o fundo e a borda verdes. A sombra externa foi removida
+dos cards Normal sem multisseleção: ela escurecia o fundo entre os cards e desaparecia
+ao aplicar o estilo verde, explicando a diferença relatada.
+
+Verificação: 48 testes de componentes, 22 E2Es interceptados de aparência/rolagem e
+build passaram. O harness `.scratch/normal-workspace-appearance.mjs` reproduziu a
+separação e as fontes antigas antes da mudança e passou depois; a comparação dos
+estilos computados de CleanPNCP em 1440/390/320 px ficou idêntica ao baseline anterior.
+Aceite visual do usuário segue pendente. Não houve alteração backend ou deploy nesta rodada.
 
 ## Integração da branch filha e bugs da validação — 2026-10-17
 

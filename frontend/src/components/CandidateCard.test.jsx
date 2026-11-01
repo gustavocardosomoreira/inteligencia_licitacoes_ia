@@ -281,7 +281,7 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     expect(screen.queryByText(/Camiseta Algodão/i)).toBeNull();
   });
 
-  it.each(['normal', 'clean'])('shows an explicit explored state when details are open in %s appearance', async (appearance) => {
+  it.each(['normal', 'clean'])('keeps detail state accessible and shows the explored badge only in CleanPNCP (%s)', async (appearance) => {
     const startDeepAnalysis = vi.fn();
     const openCandidateDetail = vi.fn(async (candidateId) => {
       useWorkspaceStore.setState({
@@ -295,7 +295,8 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     render(<CandidateCard candidate={dummyCandidateA} appearance={appearance} />);
     fireEvent.click(screen.getByRole('button', { name: /Detalhes & Arquivos/i }));
 
-    expect(await screen.findByText('Detalhes abertos')).toBeDefined();
+    if (appearance === 'clean') expect(await screen.findByText('Detalhes abertos')).toBeDefined();
+    else expect(screen.queryByText('Detalhes abertos')).toBeNull();
     expect(screen.getByTestId('single-card-container').dataset.detailState).toBe('open');
     expect(screen.getByRole('button', { name: /Detalhes & Arquivos/i }).getAttribute('aria-expanded')).toBe('true');
     expect(openCandidateDetail).toHaveBeenCalledWith(1);

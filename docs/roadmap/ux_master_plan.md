@@ -2,7 +2,16 @@
 
 `status`: Início com arquivos, estatísticas e correções do Workspace reunidos em codex/ux-integration-172; aceite visual continua pendente
 
-`atualizado_em`: 2026-10-17
+`atualizado_em`: 2026-10-31
+
+**Aparências independentes — DECIDIDO em 2026-10-31:** Normal e CleanPNCP mantêm
+regras visuais independentes; uma alteração não se propaga à outra sem solicitação
+explícita. Nesta rodada apenas Normal recebe o tema do cabeçalho de Itens nas quatro
+abas (nomes/contadores 13 px), união visual do card ao detalhe abaixo, retirada do
+destaque azul/badge de detalhe aberto e remoção da sombra que escurecia o intervalo
+entre cards. O verde da multisseleção Ctrl é preservado. Disposição lateral não é
+fundida ao card. Verificação: 48 testes de componentes, 22 E2Es de aparência/rolagem,
+build e comparação de estilos CleanPNCP antes/depois passaram; aceite visual pendente.
 
 **Correção do tema de Início/Configurações — 2026-10-17:** o cabeçalho antigo dessas
 duas telas foi substituído pela marca LICITA.IA e navegação plana compartilhada com

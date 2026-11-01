@@ -1,0 +1,55 @@
+/* Normal is an independent appearance. Never use these rules for CleanPNCP. */
+.workspace-browser[data-appearance='normal'] .candidate-card:not([data-multiselected='true']) {
+  background: #fff;
+  border-color: #cbd5e1;
+  box-shadow: none;
+}
+
+.workspace-browser[data-appearance='normal'] .candidate-card[data-multiselected='true'] {
+  background: #f8fffe;
+  border-color: #5eead4;
+  box-shadow: inset 3px 0 0 #0f766e;
+}
+
+/* The attached detail and its source card form one continuous bordered surface. */
+.workspace-browser[data-appearance='normal'] [data-detail-attached='true']:has(+ .workspace-inline-preview > .placement-below) > .candidate-card {
+  margin-bottom: 0;
+  border-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.workspace-browser[data-appearance='normal'] [data-detail-attached='true'] + .workspace-inline-preview > .candidate-preview-embedded.placement-below {
+  border: 1px solid #cbd5e1;
+  border-radius: 0 0 6px 6px;
+}
+
+/* Match the Items table header: the same surface, type size, weight and ink. */
+.workspace-browser[data-appearance='normal'] .candidate-preview-detail-nav {
+  background: #f8fafc;
+}
+
+.workspace-browser[data-appearance='normal'] .candidate-preview-tabs button,
+.workspace-browser[data-appearance='normal'] .candidate-preview-tabs button span {
+  color: #475569;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.workspace-browser[data-appearance='normal'] .candidate-preview-tabs button span {
+  min-width: 20px;
+  height: 20px;
+}
+
+@media (max-width: 560px) {
+  .workspace-browser[data-appearance='normal'] .candidate-preview-tabs button {
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .workspace-browser[data-appearance='normal'] .candidate-preview-tabs button span {
+    display: inline-grid;
+    height: 17px;
+    margin-left: 0;
+  }
+}

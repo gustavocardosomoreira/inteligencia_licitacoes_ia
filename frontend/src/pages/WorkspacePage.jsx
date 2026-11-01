@@ -9,6 +9,7 @@ import { Archive, FileText, MoreHorizontal, RefreshCw, SlidersHorizontal, Sparkl
 import { WorkspaceRail } from '../components/workspace-shell/WorkspaceRail';
 import { WorkspaceStatisticsPanel } from '../components/workspace-shell/WorkspaceStatisticsPanel';
 import './WorkspaceShell.css';
+import '../styles/workspace-normal.css';
 
 
 
