@@ -656,6 +656,12 @@
 }
 .workspace-shell .workspace-filter-popover .criteria-panel { width: 100% !important; border: 0; box-shadow: none; }
 .workspace-shell .workspace-browser { overflow: visible; }
+.workspace-shell .workspace-browser {
+  --workspace-browser-toolbar-offset: 48px;
+}
+.workspace-shell .workspace-browser[data-toolbar-hidden='true'] {
+  --workspace-browser-toolbar-offset: 0px;
+}
 .workspace-shell .candidate-queue-toolbar {
   position: relative;
   z-index: 10;
@@ -910,12 +916,13 @@
   }
   .workspace-shell .detail-preference-side.has-detail .workspace-inline-preview:has(.candidate-preview-embedded) {
     position: fixed;
-    top: 112px;
+    top: calc(64px + var(--workspace-browser-toolbar-offset));
     right: 39px;
     bottom: 12px;
     z-index: 30;
     width: clamp(560px, 38vw, 640px);
     margin: 0;
+    transition: top 160ms ease;
   }
   .workspace-shell .workspace-main:has(.workspace-rail-right.is-expanded) .workspace-inline-preview:has(.placement-side) {
     right: calc(39px + var(--workspace-right-panel-width));

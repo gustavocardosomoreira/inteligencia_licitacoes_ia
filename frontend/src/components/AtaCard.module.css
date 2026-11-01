@@ -82,7 +82,7 @@
   .card:global(.has-detail-side) > :global(.workspace-browser-detail) {
     position: fixed;
     z-index: 30;
-    top: 112px;
+    top: calc(64px + var(--workspace-browser-toolbar-offset, 48px));
     right: 39px;
     bottom: 12px;
     width: clamp(560px, 38vw, 640px);
@@ -91,6 +91,7 @@
     border-top: 0;
     border-left: 1px solid #d8e0e6;
     box-shadow: -6px 0 18px rgba(15,23,42,.06);
+    transition: top 160ms ease;
   }
   :global(.workspace-shell .workspace-main:has(.workspace-rail-right.is-expanded)) .card:global(.has-detail-side) > :global(.workspace-browser-detail) {
     right: calc(39px + var(--workspace-right-panel-width));

@@ -215,6 +215,181 @@ test('keyboard focus reveals the scroll-collapsed Workspace toolbar', async ({ p
   await expect(toolbar).toHaveCSS('opacity', '1');
 });
 
+test('side detail reclaims the collapsed Workspace toolbar height in Normal and CleanPNCP', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.route('**/api/**', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: '[]',
+  }));
+  await page.goto('/');
+
+  const candidate = {
+    id: 42,
+    title: 'Pregão 42/2026',
+    description: 'Objeto de teste para o painel lateral',
+  };
+
+  for (const appearance of ['normal', 'clean']) {
+    await updateWorkspaceStore(page, {
+      activeTab: 'workspace',
+      currentWorkspace: {
+        id: 'motion-workspace',
+        nome: 'Workspace de teste',
+        modo_operacao: 'pesquisa_precos',
+      },
+      workspaceBrowserAppearance: appearance,
+      workspaceDetailPlacement: 'side',
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      selectedCandidateDetail: {
+        candidate,
+        metadata: { itens: [] },
+        items: [],
+        arquivos: [],
+        atas: [],
+        contratos: [],
+      },
+      candidates: [candidate],
+      browserRows: [],
+      browserTotals: { editais: 1, atas: 0, filtered: 1 },
+    });
+    await enterWorkspace(page);
+
+    const toolbar = page.locator('.candidate-queue-toolbar');
+    const list = page.locator('.workspace-browser-list');
+    const detailHost = page.locator('.workspace-inline-preview:has(.candidate-preview-embedded.placement-side)');
+    await expect(detailHost).toBeVisible();
+
+    const before = await page.evaluate(() => {
+      const toolbarElement = document.querySelector('.candidate-queue-toolbar');
+      const detailElement = document.querySelector('.workspace-inline-preview:has(.candidate-preview-embedded.placement-side)');
+      const toolbarRect = toolbarElement.getBoundingClientRect();
+      const detailRect = detailElement.getBoundingClientRect();
+      return {
+        toolbarHeight: toolbarRect.height,
+        detailTop: detailRect.top,
+        detailBottom: detailRect.bottom,
+      };
+    });
+
+    await list.evaluate(element => {
+      let spacer = element.querySelector('[data-collapse-repro-spacer]');
+      if (!spacer) {
+        spacer = document.createElement('div');
+        spacer.dataset.collapseReproSpacer = 'true';
+        spacer.style.height = '1200px';
+        element.append(spacer);
+      }
+      element.style.height = '300px';
+      element.style.overflow = 'auto';
+      element.scrollTop = 180;
+      element.dispatchEvent(new Event('scroll'));
+    });
+    await expect(toolbar).toHaveAttribute('data-scroll-hidden', 'true');
+    await page.waitForTimeout(220);
+
+    const after = await page.evaluate(() => {
+      const toolbarElement = document.querySelector('.candidate-queue-toolbar');
+      const detailElement = document.querySelector('.workspace-inline-preview:has(.candidate-preview-embedded.placement-side)');
+      const toolbarRect = toolbarElement.getBoundingClientRect();
+      const detailRect = detailElement.getBoundingClientRect();
+      return {
+        toolbarHeight: toolbarRect.height,
+        detailTop: detailRect.top,
+        detailBottom: detailRect.bottom,
+      };
+    });
+
+    expect(before.toolbarHeight).toBeGreaterThanOrEqual(40);
+    expect(after.toolbarHeight).toBeLessThanOrEqual(1);
+    expect.soft(after.detailTop, `${appearance}: lateral detail must move up with the collapsed toolbar`)
+      .toBeLessThanOrEqual(before.detailTop - 40);
+    expect.soft(Math.abs(after.detailBottom - before.detailBottom), `${appearance}: lateral detail keeps its bottom anchor`)
+      .toBeLessThanOrEqual(2);
+
+    await list.evaluate(element => {
+      element.scrollTop = 0;
+      element.dispatchEvent(new Event('scroll'));
+    });
+    await expect(toolbar).toHaveAttribute('data-scroll-hidden', 'false');
+  }
+});
+
+test('Ata side detail uses the same collapsed-toolbar offset in Normal and CleanPNCP', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.route('**/api/**', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: '[]',
+  }));
+  await page.goto('/');
+
+  const ata = {
+    candidate_id: 42,
+    ata_pncp_id: 'ata-42',
+    numero_ata: 'Ata RP-42/2026',
+    numero_controle_pncp: 'pncp-parent-42',
+    orgao_nome: 'Órgão de teste',
+    objeto: 'Objeto da ata para teste de layout',
+    parent_summary: { title: 'Pregão 42/2026' },
+    resource_state: 'fresh',
+  };
+
+  for (const appearance of ['normal', 'clean']) {
+    await updateWorkspaceStore(page, {
+      activeTab: 'workspace',
+      currentWorkspace: {
+        id: 'motion-workspace',
+        nome: 'Workspace de teste',
+        modo_operacao: 'pesquisa_precos',
+      },
+      workspaceBrowserAppearance: appearance,
+      workspaceDetailPlacement: 'side',
+      browserView: 'atas',
+      browserRows: [ata],
+      browserTotals: { editais: 1, atas: 1, filtered: 1 },
+      expandedAtaPncpId: ata.ata_pncp_id,
+      ataFilesByKey: { '42:ata-42': { state: 'fresh', files: [] } },
+      candidates: [],
+      isLoadingBrowser: false,
+    });
+    await enterWorkspace(page);
+
+    const toolbar = page.locator('.candidate-queue-toolbar');
+    const list = page.locator('.workspace-browser-list');
+    const detail = page.locator('.ata-card .workspace-browser-detail.detail-side');
+    await expect(detail).toBeVisible();
+    const beforeTop = await detail.evaluate(element => element.getBoundingClientRect().top);
+
+    await list.evaluate(element => {
+      let spacer = element.querySelector('[data-collapse-repro-spacer]');
+      if (!spacer) {
+        spacer = document.createElement('div');
+        spacer.dataset.collapseReproSpacer = 'true';
+        spacer.style.height = '1200px';
+        element.append(spacer);
+      }
+      element.style.height = '300px';
+      element.style.overflow = 'auto';
+      element.scrollTop = 180;
+      element.dispatchEvent(new Event('scroll'));
+    });
+    await expect(toolbar).toHaveAttribute('data-scroll-hidden', 'true');
+    await page.waitForTimeout(220);
+    const afterTop = await detail.evaluate(element => element.getBoundingClientRect().top);
+    expect(afterTop).toBeLessThanOrEqual(beforeTop - 40);
+
+    await list.evaluate(element => {
+      element.scrollTop = 0;
+      element.dispatchEvent(new Event('scroll'));
+    });
+    await expect(toolbar).toHaveAttribute('data-scroll-hidden', 'false');
+  }
+});
+
 test('global status notice animates its entrance and dismissal without changing operation state', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.route('**/api/**', route => route.fulfill({

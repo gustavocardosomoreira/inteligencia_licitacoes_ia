@@ -239,6 +239,7 @@ export function CandidateQueue({
       data-testid="workspace-browser"
       data-appearance={workspaceBrowserAppearance}
       data-detail-placement={workspaceDetailPlacement}
+      data-toolbar-hidden={String(isToolbarHidden)}
     >
       <div
         ref={toolbarRef}
