@@ -80,14 +80,21 @@ for (const width of [1440, 390, 320]) {
   });
 }
 
-test('CleanPNCP retains its independent tabs and open-detail indicator', async ({ page }) => {
-  await openFixture(page, { appearance: 'clean' });
+for (const width of [1440, 390, 320]) {
+test(`CleanPNCP ${width}px shares Normal detail tabs but retains its open-detail indicator`, async ({ page }) => {
+  await openFixture(page, { appearance: 'clean', width });
   const card = page.getByTestId('single-card-container').first();
   await expect(card.getByText('Detalhes abertos')).toBeVisible();
   await expect(card).toHaveCSS('box-shadow', 'rgb(0, 86, 179) 3px 0px 0px 0px inset');
-  await expect(page.locator('.candidate-preview-tabs button').first()).toHaveCSS('font-size', '12px');
-  await expect(page.locator('.candidate-preview-tabs button span').first()).toHaveCSS('font-size', '9px');
+  await expect(page.locator('.candidate-preview-detail-nav')).toHaveCSS('background-color', 'rgb(248, 250, 252)');
+  await expect(page.locator('.candidate-preview-detail-nav')).toHaveCSS('box-shadow', 'none');
+  for (const tab of await page.locator('.candidate-preview-tabs button').all()) {
+    await expect(tab).toHaveCSS('font-size', '13px');
+    await expect(tab.locator('span')).toBeVisible();
+    await expect(tab.locator('span')).toHaveCSS('font-size', '13px');
+  }
 });
+}
 
 test('Normal lateral detail remains separate and does not reshape its source card', async ({ page }) => {
   await openFixture(page, { placement: 'side' });
@@ -98,8 +105,9 @@ test('Normal lateral detail remains separate and does not reshape its source car
   await expect(page.getByTestId('candidate-preview-panel')).toHaveAttribute('data-detail-placement', 'side');
 });
 
-test('Normal lateral context uses the application font, including labels and values', async ({ page }) => {
-  await openFixture(page, { placement: 'side' });
+for (const appearance of ['normal', 'clean']) {
+test(`${appearance} lateral context uses the application font, including labels and values`, async ({ page }) => {
+  await openFixture(page, { appearance, placement: 'side' });
   const family = await page.getByTestId('single-card-container').first()
     .evaluate(el => getComputedStyle(el).fontFamily);
   for (const selector of [
@@ -109,7 +117,15 @@ test('Normal lateral context uses the application font, including labels and val
   ]) {
     await expect(page.locator(selector).first()).toHaveCSS('font-family', family);
   }
+  if (appearance === 'clean') {
+    const panel = page.getByTestId('candidate-preview-panel');
+    await expect(panel).toHaveCSS('border-top-width', '1px');
+    await expect(panel).toHaveCSS('border-bottom-width', '1px');
+    await expect(panel).toHaveCSS('border-top-color', 'rgb(216, 224, 230)');
+    await expect(panel).toHaveCSS('border-bottom-color', 'rgb(216, 224, 230)');
+  }
 });
+}
 
 for (const appearance of ['normal', 'clean']) {
   test(`${appearance} side-context title returns to its card without opening duplicate inline items`, async ({ page }) => {
@@ -143,12 +159,13 @@ test('Normal does not join an out-of-filter detail to an unrelated last card', a
 });
 
 test.describe('Firefox fractional-scale separator regression', () => {
+  for (const appearance of ['normal', 'clean']) {
   for (const placement of ['below', 'side']) {
-    test(`Normal ${placement}: tabs/items separator paints one thin line at different card positions`, async ({ playwright, baseURL }) => {
+    test(`${appearance} ${placement}: tabs/items separator paints one thin line at different card positions`, async ({ playwright, baseURL }) => {
       const browser = await playwright.firefox.launch();
       const page = await browser.newPage({ baseURL, deviceScaleFactor: 1.25 });
       try {
-        await openFixture(page, { placement });
+        await openFixture(page, { appearance, placement });
         for (const id of [42, 43]) {
           await page.evaluate(async id => {
             const url = performance.getEntriesByType('resource').map(entry => entry.name)
@@ -176,18 +193,28 @@ test.describe('Firefox fractional-scale separator regression', () => {
             const x = Math.floor((rect.x + rect.width * 0.6) * devicePixelRatio);
             const yStart = Math.floor((rect.y + rect.height) * devicePixelRatio) - 3;
             const { data } = context.getImageData(x, yStart, 1, 6);
-            let rows = 0;
+            let rows = 0, inkPixels = 0;
             for (let y = 0; y < 6; y++) {
               if (data[y * 4] < 244 && data[y * 4 + 1] < 247) rows++;
+              // Normalize coverage against the actual surface (#f8fafc) and
+              // border (#cbd5e1), rather than counting antialiased pixels as
+              // multiple borders. A 1 CSS px line is 1.25 device px at this scale.
+              inkPixels += Math.max(0, (248 - data[y * 4]) / (248 - 203));
             }
             bitmap.close();
-            return rows;
+            return { rows, inkPixels };
           }, { base64: shot.toString('base64'), rect });
-          expect(inkRows, `Candidate ${id}: separator must not spread over two pixel rows`).toBe(1);
+          // Preserve the existing Normal pixel-snapping regression. Clean's
+          // rounded clip can antialias the same single border across two rows.
+          if (appearance === 'normal') expect(inkRows.rows).toBe(1);
+          else expect(inkRows.rows).toBeLessThanOrEqual(2);
+          expect(inkRows.inkPixels, `Candidate ${id}: separator must be one thin border`).toBeGreaterThan(0.8);
+          expect(inkRows.inkPixels).toBeLessThanOrEqual(1.35);
         }
       } finally {
         await browser.close();
       }
     });
+  }
   }
 });

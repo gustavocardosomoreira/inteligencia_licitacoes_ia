@@ -1,5 +1,11 @@
 # Caderno de produto e prática de licitações
 
+**2026-11-01 — DECIDIDO / UX #172:** exceção explícita à independência visual:
+CleanPNCP deve usar o tema das abas de detalhes do Normal (fundo, texto/contadores
+13 px e divisória simples) e a fonte do contexto lateral. O painel lateral
+CleanPNCP deve ter bordas superior e inferior. Nenhuma autorização para igualar
+cards, seleção ou outras características entre modos.
+
 **2026-10-31 — DECIDIDO / UX #172:** as aparências Normal e CleanPNCP são independentes.
 Mudanças visuais em uma só devem alcançar a outra por pedido explícito. No Normal,
 o usuário aprovou nomes/contadores das quatro abas com 13 px e o tema do cabeçalho de

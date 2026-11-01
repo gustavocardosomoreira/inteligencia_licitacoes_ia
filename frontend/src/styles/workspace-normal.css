@@ -1,5 +1,6 @@
-/* Normal is an independent appearance. Never use these rules for CleanPNCP. */
-.workspace-browser[data-appearance='normal'] .candidate-preview-side-context {
+/* Only detail typography and tabs are shared by explicit user request.
+   Card appearance, attachment and selection remain independent. */
+.workspace-browser:is([data-appearance='normal'], [data-appearance='clean']) .candidate-preview-side-context {
   /* Buttons otherwise retain the browser's Arial instead of the app typeface. */
   font-family: var(--font-sans, 'Raleway', sans-serif);
 }
@@ -30,7 +31,7 @@
 }
 
 /* Match the Items table header: the same surface, type size, weight and ink. */
-.workspace-browser[data-appearance='normal'] .candidate-preview-detail-nav {
+.workspace-browser:is([data-appearance='normal'], [data-appearance='clean']) .candidate-preview-detail-nav {
   position: relative;
   background: #f8fafc;
   box-shadow: none;
@@ -38,7 +39,7 @@
 
 /* A real border snaps to the pixel grid at fractional scale; an inset shadow
    can spread across two rows. Overlay it without changing the fixed nav height. */
-.workspace-browser[data-appearance='normal'] .candidate-preview-detail-nav::before {
+.workspace-browser:is([data-appearance='normal'], [data-appearance='clean']) .candidate-preview-detail-nav::before {
   content: '';
   position: absolute;
   inset: auto 0 0;
@@ -46,25 +47,25 @@
   pointer-events: none;
 }
 
-.workspace-browser[data-appearance='normal'] .candidate-preview-tabs button,
-.workspace-browser[data-appearance='normal'] .candidate-preview-tabs button span {
+.workspace-browser:is([data-appearance='normal'], [data-appearance='clean']) .candidate-preview-tabs button,
+.workspace-browser:is([data-appearance='normal'], [data-appearance='clean']) .candidate-preview-tabs button span {
   color: #475569;
   font-size: 13px;
   font-weight: 700;
 }
 
-.workspace-browser[data-appearance='normal'] .candidate-preview-tabs button span {
+.workspace-browser:is([data-appearance='normal'], [data-appearance='clean']) .candidate-preview-tabs button span {
   min-width: 20px;
   height: 20px;
 }
 
 @media (max-width: 560px) {
-  .workspace-browser[data-appearance='normal'] .candidate-preview-tabs button {
+  .workspace-browser:is([data-appearance='normal'], [data-appearance='clean']) .candidate-preview-tabs button {
     flex-direction: column;
     gap: 1px;
   }
 
-  .workspace-browser[data-appearance='normal'] .candidate-preview-tabs button span {
+  .workspace-browser:is([data-appearance='normal'], [data-appearance='clean']) .candidate-preview-tabs button span {
     display: inline-grid;
     height: 17px;
     margin-left: 0;

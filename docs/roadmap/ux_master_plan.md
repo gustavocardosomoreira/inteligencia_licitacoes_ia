@@ -4,6 +4,13 @@
 
 `atualizado_em`: 2026-11-01
 
+**Exceção explícita para CleanPNCP — 2026-11-01:** por novo pedido do usuário,
+compartilhar somente o tema das quatro abas de detalhes do Normal (fundo, nomes e
+contadores 13 px, divisória fina), a fonte do contexto lateral e acrescentar bordas
+superior/inferior ao painel lateral CleanPNCP. As demais aparências continuam
+independentes. Este pedido supera a exclusividade desses dois estilos nas notas
+anteriores; aceite visual pendente.
+
 **Correções locais do Normal — 2026-11-01:** contexto lateral usa a fonte Raleway
 do app em vez do Arial padrão do botão. Divisória entre abas e cabeçalho dos itens
 usa borda fina, não sombra: esta alternava entre um e dois pixels no Firefox com

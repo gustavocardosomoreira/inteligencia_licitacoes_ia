@@ -2,6 +2,23 @@
 
 `updated`: 2026-11-01
 
+## Exceção visual explícita para detalhes CleanPNCP — 2026-11-01
+
+Pedido posterior do usuário estende apenas três características ao CleanPNCP:
+abas Itens/Documentos/Atas/Contratos com o fundo, nomes e contadores de 13 px do
+Normal (incluindo a divisória fina sem sombra dupla); fonte do app no contexto
+lateral, inclusive título e valores; bordas superior e inferior de 1 px no painel
+lateral CleanPNCP. As regras de cards, seleção e união card/detalhe continuam
+independentes. Esta exceção substitui apenas a afirmação abaixo de que fonte e abas
+permaneceriam exclusivas do Normal. Aceite visual continua pendente; sem backend,
+publicação ou deploy.
+
+Validação: 16 E2Es de aparência e 16 E2Es de altura/rolagem passaram com todas as
+APIs interceptadas; 35 testes PreviewPanel passaram, assim como build e lint do
+teste. A regressão Firefox a 125% verifica espessura integrada da divisória:
+o recorte arredondado Clean pode suavizar um traço de 1 px CSS em dois pixels
+físicos, sem representar duas bordas. Normal conserva a asserção de pixel único.
+
 ## Fonte lateral e divisória interna do Normal — 2026-11-01
 
 Correções exclusivamente em `workspace-normal.css`; CleanPNCP permanece independente.
