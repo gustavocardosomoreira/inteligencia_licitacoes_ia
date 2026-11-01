@@ -148,7 +148,7 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
     expect(screen.queryByText('Detalhes abertos')).toBeNull();
   });
 
-  it('explores and closes candidates with the real store while preserving Maestro intent, expansion and disposition', async () => {
+  it('explores and closes candidates while clearing competing item expansion and preserving Maestro intent and disposition', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url) => ({
       ok: true,
       json: async () => ({ candidate: url.includes('/candidate/2') ? dummyCandidateB : dummyCandidateA, arquivos: [], items: [] }),
@@ -160,12 +160,15 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
       candidateDecisionStates: { 1: { user_disposition: 'prioritized' } },
     });
     render(<><CandidateCard candidate={dummyCandidateA} /><CandidateCard candidate={dummyCandidateB} /><PreviewPanel embedded /></>);
+    expect(screen.getByTestId('items-section')).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: dummyCandidateB.title }));
     await waitFor(() => expect(useWorkspaceStore.getState().selectedCandidateDetail?.candidate?.id).toBe(2));
+    expect(screen.queryByTestId('items-section')).toBeNull();
+    expect(screen.getAllByTestId('candidate-preview-panel')).toHaveLength(1);
     vi.useFakeTimers();
     fireEvent.keyDown(screen.getByTestId('candidate-preview-panel'), { key: 'Escape' });
     expect(useWorkspaceStore.getState()).toMatchObject({
-      pendingMaestroIntent: intent, highlightedCandidateId: 1, expandedCandidateId: 1,
+      pendingMaestroIntent: intent, highlightedCandidateId: 1, expandedCandidateId: null,
       candidateDecisionStates: { 1: { user_disposition: 'prioritized' } },
     });
     expect(screen.getByTestId('candidate-preview-panel').dataset.phase).toBe('exiting');

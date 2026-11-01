@@ -264,7 +264,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant: _vari
   );
   const isOpeningDetail = isPreviewOpen && openingRequestId !== null && openingRequestId === detailRequestId;
   const detailState = isDetailSelected
-    ? (isFetchingDetail ? 'replacing' : 'open')
+    ? (!isFetchingDetail ? 'open' : (isOpeningDetail ? 'opening' : 'replacing'))
     : (isOpeningDetail ? 'opening' : 'idle');
   const detailStatusLabel = detailState === 'open'
     ? 'Detalhes abertos'

@@ -82,6 +82,99 @@ describe('workspace navigation concurrency', () => {
   });
 });
 
+describe('workspace candidate detail switching', () => {
+  it('closes an open detail before expanding an inline item disclosure', () => {
+    useWorkspaceStore.setState({
+      expandedCandidateId: null,
+      detailRequestId: 20,
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+      selectedCandidateDetail: { candidate: { id: 1, title: 'Edital A' } },
+    });
+
+    useWorkspaceStore.getState().toggleCandidateExpansion(2);
+
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      expandedCandidateId: 2,
+      detailRequestId: 21,
+      isPreviewOpen: false,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+      selectedCandidateDetail: null,
+    });
+  });
+
+  it('collapses an older inline item disclosure before opening candidate details', () => {
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-detail-switch' },
+      candidates: [
+        { id: 1, title: 'Edital A' },
+        { id: 2, title: 'Edital B' },
+      ],
+      expandedCandidateId: 1,
+      isPreviewOpen: false,
+      selectedCandidateDetail: null,
+    });
+
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+
+    void useWorkspaceStore.getState().openCandidateDetail(2);
+
+    expect(useWorkspaceStore.getState().expandedCandidateId).toBeNull();
+  });
+
+  it('does not leave the previously opened candidate selected while a new detail request is pending', async () => {
+    let resolveNextDetail;
+    const nextDetail = new Promise(resolve => { resolveNextDetail = resolve; });
+
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'workspace-detail-switch' },
+      candidates: [
+        { id: 1, title: 'Edital A' },
+        { id: 2, title: 'Edital B' },
+      ],
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+      detailRequestId: 10,
+      selectedCandidateDetail: { candidate: { id: 1, title: 'Edital A' } },
+    });
+
+    vi.stubGlobal('fetch', vi.fn((url) => {
+      const requestUrl = String(url);
+      if (requestUrl === '/api/workspace/workspace-detail-switch/candidate/2') return nextDetail;
+      if (requestUrl === '/api/workspace/workspace-detail-switch/candidate/2?fetch_files=true') {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ candidate: { id: 2, title: 'Edital B' }, arquivos: [] }),
+        });
+      }
+      throw new Error(`Unexpected fetch in detail switching test: ${requestUrl}`);
+    }));
+
+    const opening = useWorkspaceStore.getState().openCandidateDetail(2);
+
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      isPreviewOpen: true,
+      isFetchingDetail: true,
+      selectedCandidateDetail: { candidate: { id: 2, title: 'Edital B' } },
+    });
+
+    resolveNextDetail({
+      ok: true,
+      json: async () => ({ candidate: { id: 2, title: 'Edital B' } }),
+    });
+    await opening;
+
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      isPreviewOpen: true,
+      isFetchingDetail: false,
+      selectedCandidateDetail: { candidate: { id: 2, title: 'Edital B' } },
+    });
+  });
+});
+
 describe('workspace candidate metadata hydration', () => {
   it('uses values in metadata when the candidate projection is blank', async () => {
     useWorkspaceStore.setState({

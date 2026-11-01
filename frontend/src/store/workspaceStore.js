@@ -251,9 +251,20 @@ export const useWorkspaceStore = create((set, get) => ({
   reportPreviewData: null,
 
   setReportModalOpen: (open) => set({ isReportModalOpen: open }),
-  toggleCandidateExpansion: (candidateId) => set(state => ({
-    expandedCandidateId: state.expandedCandidateId === candidateId ? null : candidateId,
-  })),
+  toggleCandidateExpansion: (candidateId) => set(state => {
+    const nextExpandedCandidateId = state.expandedCandidateId === candidateId ? null : candidateId;
+    if (nextExpandedCandidateId === null) {
+      return { expandedCandidateId: null };
+    }
+    return {
+      expandedCandidateId: nextExpandedCandidateId,
+      detailRequestId: state.detailRequestId + 1,
+      isPreviewOpen: false,
+      selectedCandidateDetail: null,
+      isFetchingDetail: false,
+      isFetchingFiles: false,
+    };
+  }),
   setActiveTab: (tab) => {
     if (tab === 'home') {
       get().pncpQueueEngine.reset();
@@ -1225,7 +1236,16 @@ export const useWorkspaceStore = create((set, get) => ({
     if (!ws) return;
 
     const requestId = get().detailRequestId + 1;
-    set({ detailRequestId: requestId, isFetchingDetail: true, isFetchingFiles: false, isPreviewOpen: true });
+    const candidate = get().candidates.find((entry) => String(entry.id) === String(candidateId))
+      || { id: candidateId };
+    set({
+      detailRequestId: requestId,
+      expandedCandidateId: null,
+      isFetchingDetail: true,
+      isFetchingFiles: false,
+      isPreviewOpen: true,
+      selectedCandidateDetail: { candidate },
+    });
     try {
       const detailResponse = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}`);
       if (!detailResponse.ok) {
