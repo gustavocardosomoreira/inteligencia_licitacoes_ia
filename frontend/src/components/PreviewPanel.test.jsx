@@ -179,7 +179,7 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
     expect(context.textContent.replace(/\s/g, ' ')).toContain('Valor Estimado: R$ 1.000,00');
     expect(context.textContent.replace(/\s/g, ' ')).toContain('Valor Homologado: R$ 0,00');
     fireEvent.click(context);
-    expect(revealCandidate).toHaveBeenCalledExactlyOnceWith(7);
+    expect(revealCandidate).toHaveBeenCalledExactlyOnceWith(7, { expandItems: false });
     expect(useWorkspaceStore.getState().isPreviewOpen).toBe(true);
     expect(screen.getByTestId('candidate-preview-panel').dataset.cardAppearance).toBe(appearance);
     expect(screen.queryByRole('heading', { name: 'Detalhes do Edital' })).toBeNull();

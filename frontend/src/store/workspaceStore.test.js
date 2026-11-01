@@ -8,6 +8,31 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('returning to a candidate card', () => {
+  const initialState = useWorkspaceStore.getState();
+  afterEach(() => useWorkspaceStore.setState(initialState));
+
+  it.each([true, false])('preserves the preview and scroll target with expandItems=%s', async (expandItems) => {
+    const candidate = { id: 42, title: 'Edital de teste' };
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'reveal-fixture' }, candidates: [candidate],
+      browserQuery: '', expandedCandidateId: 7, isPreviewOpen: true,
+      selectedCandidateDetail: { candidate },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      rows: [{ candidate_id: 42, title: candidate.title }], offset: 0,
+      total: 1, total_candidates: 1, total_atas: 0, target: { found: true },
+    }) }));
+
+    const reveal = useWorkspaceStore.getState().revealCandidate;
+    expect(await (expandItems ? reveal(42) : reveal(42, { expandItems: false }))).toBe(true);
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      expandedCandidateId: expandItems ? 42 : null, browserScrollTarget: 42,
+      isPreviewOpen: true, selectedCandidateDetail: { candidate },
+    });
+  });
+});
+
 describe('workspace navigation concurrency', () => {
   it('keeps the latest loadWorkspace request authoritative when an older request resolves first', async () => {
     let resolveOld;

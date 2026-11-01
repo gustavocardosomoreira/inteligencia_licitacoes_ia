@@ -964,7 +964,7 @@ export const useWorkspaceStore = create((set, get) => ({
       : get().navigateToParent(candidateId);
   },
 
-  revealCandidate: async (candidateId) => {
+  revealCandidate: async (candidateId, { expandItems = true } = {}) => {
     const workspaceId = get().currentWorkspace?.id;
     if (!workspaceId || candidateId === null || candidateId === undefined) return false;
     if (browserNavigationController) browserNavigationController.abort();
@@ -1007,7 +1007,7 @@ export const useWorkspaceStore = create((set, get) => ({
         },
         browserRevealLens: revealLens,
         candidates: editalRowsAsCandidates(page.rows, current.candidates),
-        expandedCandidateId: candidateId,
+        expandedCandidateId: expandItems ? candidateId : null,
         browserScrollTarget: candidateId,
       }));
       browserNavigationController = null;

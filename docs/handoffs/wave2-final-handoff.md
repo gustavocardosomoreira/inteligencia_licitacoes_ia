@@ -1,6 +1,22 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-10-31
+`updated`: 2026-11-01
+
+## Retorno ao card pelo título lateral — 2026-11-01
+
+O clique no contexto/título do detalhe lateral também acionava a tabela legada de
+itens do card: `revealCandidate` sempre preenchia `expandedCandidateId`. O teste de
+navegador reproduziu a duplicação mantendo o painel em `side`, descartando troca de
+layout como causa. O título lateral agora solicita apenas localizar/rolar ao card,
+sem expansão de itens, mantendo o detalhe lateral aberto. Os demais chamadores
+conservam o comportamento anterior por padrão. Por instrução explícita posterior
+do usuário, a correção comportamental vale para Normal **e** CleanPNCP; não altera
+suas aparências independentes.
+
+Regressões cobrem o clique real nos dois modos com APIs integralmente interceptadas,
+além de preservar o detalhe e o destino de rolagem no store. Validação desta rodada:
+81 testes focados, 24 E2Es de aparência/rolagem, build e lint dos arquivos alterados.
+Aceite visual continua pendente; sem alteração backend ou deploy.
 
 ## Ajuste exclusivo da aparência Normal — 2026-10-31
 

@@ -13,6 +13,7 @@ async function openFixture(page, { appearance = 'normal', width = 1440, placemen
     const candidate = {
       id: 42, title: 'Edital de teste', description: 'Aquisição de notebooks',
       numero_controle_pncp: '00394411000109-1-000042/2026', valor_estimado: 1000,
+      metadata_json: { itens: [{ descricao: 'Notebook', quantidade: 2, unidadeMedida: 'UN' }] },
     };
     useWorkspaceStore.setState({
       activeTab: 'workspace', currentWorkspace: { id: 'normal-style-fixture', nome: 'Notebook', modo_operacao: 'pesquisa_precos' },
@@ -95,6 +96,24 @@ test('Normal lateral detail remains separate and does not reshape its source car
   await expect(card).toHaveCSS('background-image', 'none');
   await expect(page.getByTestId('candidate-preview-panel')).toHaveAttribute('data-detail-placement', 'side');
 });
+
+for (const appearance of ['normal', 'clean']) {
+  test(`${appearance} side-context title returns to its card without opening duplicate inline items`, async ({ page }) => {
+    await openFixture(page, { appearance, placement: 'side' });
+    await page.route('**/api/workspace/normal-style-fixture/browser?**', route => route.fulfill({ json: {
+      rows: [{ kind: 'edital', candidate_id: 42, title: 'Edital de teste',
+        numero_controle_pncp: '00394411000109-1-000042/2026', objeto: 'Aquisição de notebooks' }],
+      offset: 0, total: 1, total_candidates: 1, total_atas: 0,
+      target: { found: true, hidden_by_filter: false },
+    } }));
+    const panel = page.getByTestId('candidate-preview-panel');
+    await panel.getByRole('button', { name: 'Voltar ao card de Edital de teste', exact: true }).click();
+    await expect(page.getByTestId('single-card-container')).toHaveCount(1);
+    await expect(panel).toHaveAttribute('data-detail-placement', 'side');
+    await expect(panel.getByRole('cell', { name: 'Notebook', exact: true })).toBeVisible();
+    await expect(page.getByTestId('items-section')).toHaveCount(0);
+  });
+}
 
 test('Normal does not join an out-of-filter detail to an unrelated last card', async ({ page }) => {
   await openFixture(page);

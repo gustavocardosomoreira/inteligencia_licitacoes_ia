@@ -420,7 +420,7 @@ export function PreviewPanel({ embedded = false }) {
                     className="candidate-preview-side-context"
                     title={`Voltar ao card de ${candidate.title || 'contratação selecionada'}`}
                     aria-label={`Voltar ao card de ${candidate.title || 'contratação selecionada'}`}
-                    onClick={() => revealCandidate(candidate.id)}
+                    onClick={() => revealCandidate(candidate.id, { expandItems: false })}
                   >
                     <strong className="candidate-preview-side-title">{candidate.title || 'Contratação selecionada'}</strong>
                     <span className="candidate-preview-side-meta">
