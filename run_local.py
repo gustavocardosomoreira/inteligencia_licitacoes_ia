@@ -241,7 +241,18 @@ def main():
         sys.exit(1)
 
     # 5. Iniciar Frontend
-    frontend_cmd = ["npm.cmd", "run", "dev"] if os.name == 'nt' else ["npm", "run", "dev"]
+    npm_command = "npm.cmd" if os.name == 'nt' else "npm"
+    frontend_cmd = [
+        npm_command,
+        "run",
+        "dev",
+        "--",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(frontend_port),
+        "--strictPort",
+    ]
     log("Orchestrator", f"Iniciando Vite Frontend em http://localhost:{frontend_port}...", GREEN)
     try:
         frontend_proc = subprocess.Popen(
