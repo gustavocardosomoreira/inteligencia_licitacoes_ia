@@ -67,6 +67,7 @@
 .candidate-preview-close,
 .candidate-preview-summary-actions a,
 .candidate-preview-files-actions button,
+.candidate-preview-related-files button,
 .candidate-preview-related-row a {
   display: inline-flex;
   align-items: center;
@@ -86,6 +87,7 @@
 .candidate-preview-close:hover,
 .candidate-preview-summary-actions a:hover,
 .candidate-preview-files-actions button:hover,
+.candidate-preview-related-files button:hover,
 .candidate-preview-related-row a:hover {
   background: #f8fafc;
   border-color: #94a3b8;
@@ -428,20 +430,30 @@
   font-weight: 600;
 }
 
+.candidate-preview-related-list { overflow-x: auto; }
 .candidate-preview-related-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(100px, auto) minmax(0, 1fr) auto;
+  min-width: 540px;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   padding: 10px 16px;
   border-bottom: 1px solid #e2e8f0;
+  font-size: 13px;
 }
 
+.candidate-preview-related-row.is-contratos { grid-template-columns: auto minmax(0, 1fr) auto auto; }
 .candidate-preview-related-row:hover { background: #f8fafc; }
-.candidate-preview-related-row > div { min-width: 0; }
-.candidate-preview-related-row b { display: block; color: #334155; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
-.candidate-preview-related-row small { display: block; margin-top: 2px; color: #64748b; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
-.candidate-preview-related-row a { flex: 0 0 auto; }
+.candidate-preview-related-row > b,
+.candidate-preview-related-row > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.candidate-preview-related-row b { color: #334155; font-size: inherit; line-height: 1.4; }
+.candidate-preview-related-row > span { color: #64748b; }
+.candidate-preview-related-value { font-variant-numeric: tabular-nums; }
+.candidate-preview-related-file-status { font-size: 11px; }
+.candidate-preview-related-files { min-width: 0; }
+.candidate-preview-related-files ul { margin: 6px 0 0; padding: 0; list-style: none; max-width: 220px; }
+.candidate-preview-related-files li + li { margin-top: 4px; }
+.candidate-preview-related-files li a { display: block; overflow-wrap: anywhere; }
 
 .candidate-preview-empty,
 .candidate-preview-empty-state {
