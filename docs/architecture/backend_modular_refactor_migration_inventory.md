@@ -64,7 +64,13 @@ The scoped tool registry contains exactly fourteen supported tools: `salvar_apre
 
 ### Final scheduler inventory
 
-`HydrationCoordinator` (the compatibility name `MetadataScheduler` remains importable) retains only scheduling policy and execution-class pacing. Active-workspace selection and global fallback use `BackgroundCases` with `ExecutionOrigin.SCHEDULER`; each candidate is revalidated in a short session before `ProcurementAcquisition` hydration. The coordinator owns idempotent `wake -> drain -> idle`, active-Workspace priority, deterministic dynamic 70/15/15 selection, session-local deferral of exhausted failures, and the final wake-generation check. Queue construction reads Procurement resource state locally; it does not query Workspace ORM models directly or call PNCP transport directly.
+The supported scoped HTTP adapter also exposes
+`PUT /api/workspace/{workspace_id}/candidate/{candidate_id}/hydration-focus`
+(`set_candidate_hydration_focus`): it validates local Workspace ownership and
+authorization before setting/clearing the coordinator's preference, with no remote
+acquisition and no general wake.
+
+`HydrationCoordinator` (the compatibility name `MetadataScheduler` remains importable) retains only scheduling policy and execution-class pacing. Active-workspace selection and global fallback use `BackgroundCases` with `ExecutionOrigin.SCHEDULER`; each candidate is revalidated in a short session before `ProcurementAcquisition` hydration. The coordinator owns idempotent `wake -> drain -> idle`, an ephemeral open-candidate preference before active-Workspace priority, deterministic dynamic 70/15/15 selection, session-local deferral of exhausted failures, and the final wake-generation check. The first failed prioritized unit yields the open candidate's special preference for that session. Focus updates are local-only and do not wake/rearm work; window-return recovery reads only the open candidate through the existing foreground Dossier path. Queue construction reads Procurement resource state locally; it does not query Workspace ORM models directly or call PNCP transport directly.
 
 ### Architecture exit checks
 

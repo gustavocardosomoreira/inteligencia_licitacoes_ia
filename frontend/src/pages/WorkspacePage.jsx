@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { useCandidateHydrationFocus } from '../hooks/useCandidateHydrationFocus';
 import { CriteriaPanel } from '../components/CriteriaPanel';
 import { BatchControls } from '../components/BatchControls';
 import { AgentChatWindow } from '../components/AgentChatWindow';
@@ -15,6 +16,7 @@ import '../styles/workspace-normal.css';
 
 
 export function WorkspacePage() {
+  useCandidateHydrationFocus();
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
   const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);

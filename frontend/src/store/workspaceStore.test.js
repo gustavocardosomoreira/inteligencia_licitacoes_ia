@@ -227,6 +227,51 @@ describe('workspace candidate detail switching', () => {
   });
 });
 
+describe('recovering only the open candidate', () => {
+  const initialState = useWorkspaceStore.getState();
+  afterEach(() => useWorkspaceStore.setState(initialState));
+
+  it('retries a failed open detail through foreground without waking the workspace backlog', async () => {
+    const recovered = { candidate: { id: 7 }, items: [{ numeroItem: 1 }],
+      sections: { items: { state: 'fresh', errors: [] } } };
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'recovery' }, candidates: [recovered.candidate],
+      isPreviewOpen: true, isFetchingDetail: false, isFetchingFiles: false,
+      selectedCandidateDetail: { candidate: recovered.candidate,
+        sections: { items: { state: 'failed', errors: ['HTTP 503'] } } },
+    });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => recovered });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const recovery = useWorkspaceStore.getState().retryOpenCandidateDetail();
+    await useWorkspaceStore.getState().retryOpenCandidateDetail();
+    await recovery;
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/workspace/recovery/candidate/7',
+      '/api/workspace/recovery/candidate/7?fetch_files=true',
+    ]);
+    expect(useWorkspaceStore.getState().selectedCandidateDetail.items).toEqual(recovered.items);
+    await useWorkspaceStore.getState().retryOpenCandidateDetail();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry an authoritative empty or a closed detail', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    useWorkspaceStore.setState({
+      currentWorkspace: { id: 'recovery' }, isPreviewOpen: true,
+      isFetchingDetail: false, isFetchingFiles: false,
+      selectedCandidateDetail: { candidate: { id: 7 }, sections: { items: { state: 'empty' } } },
+    });
+    await useWorkspaceStore.getState().retryOpenCandidateDetail();
+    useWorkspaceStore.setState({ isPreviewOpen: false,
+      selectedCandidateDetail: { candidate: { id: 7 }, request_error: 'offline' } });
+    await useWorkspaceStore.getState().retryOpenCandidateDetail();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('workspace candidate metadata hydration', () => {
   it('uses values in metadata when the candidate projection is blank', async () => {
     useWorkspaceStore.setState({
