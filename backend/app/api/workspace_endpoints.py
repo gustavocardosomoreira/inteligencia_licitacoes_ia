@@ -13,6 +13,7 @@ from starlette.responses import FileResponse
 from app.db.session import get_db
 from app.domain.agent_contract import AgentEventType
 from app.api.execution_dependencies import get_authorization_policy, get_execution_context
+from app.api.hydration_endpoints import get_hydration_coordinator
 from app.candidate_dossier import (
     ArchiveManifestQuery,
     CandidateDossierNotFound,
@@ -44,6 +45,7 @@ from app.entry_preparation.proposal import EntryProposalItem
 from app.procurement import ProcurementAcquisition, get_procurement_acquisition
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
+from app.services.scheduler import HydrationCoordinator
 from app.services.price_evidence_service import PriceEvidenceService
 from app.services.report_service import ReportService
 from app.services.workspace_context_service import WorkspaceContextService
@@ -2584,6 +2586,33 @@ def save_conversation_chat(
         "sdk_conversation_id": conversation.sdk_conversation_id,
         "messages": saved_chats,
     }
+
+
+class CandidateHydrationFocusRequest(BaseModel):
+    active: bool
+
+
+@router.put("/{workspace_id}/candidate/{candidate_id}/hydration-focus")
+def set_candidate_hydration_focus(
+    workspace_id: str,
+    candidate_id: int,
+    request: CandidateHydrationFocusRequest,
+    db: Session = Depends(get_db),
+    context: ExecutionContext = Depends(get_execution_context),
+    cases: WorkspaceLifecycleCases = Depends(get_workspace_cases),
+    coordinator: HydrationCoordinator = Depends(get_hydration_coordinator),
+):
+    """Update a local selection preference without waking deferred work."""
+    try:
+        candidate = cases.candidate_read_snapshot(db, context, workspace_id, candidate_id)
+    except (AuthorizationDenied, ValueError) as exc:
+        _raise_case_error(exc)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Candidato não encontrado neste Workspace")
+    if request.active:
+        coordinator.focus_candidate(workspace_id, candidate_id)
+        return {"updated": True}
+    return {"updated": coordinator.clear_candidate_focus(workspace_id, candidate_id)}
 
 
 @router.get("/{workspace_id}/candidate/{candidate_id}", summary="Obter detalhes de metadados e arquivos de um candidato")

@@ -10,12 +10,16 @@ from app.db.models import Base
 from app.procurement import (
     DocumentSizeLimitExceeded,
     DocumentRef,
+    HydrationResult,
     PNCPDocumentTransport,
     ProcurementAcquisition,
     ProcurementDocumentService,
     ProcurementDocumentStore,
     ProcurementFileService,
     ResourceKind,
+    ResourceRef,
+    ResourceResult,
+    ResourceState,
 )
 from app.integrations.pncp_enums import PNCPFileSource
 from app.procurement.transport import PNCPMetadataTransport
@@ -193,6 +197,22 @@ def test_failed_refresh_returns_stale_file_metadata_at_file_entry_point(tmp_path
     assert stale.state == "stale"
     assert stale.errors[key] == "refresh unavailable"
 
+    with sessions() as db:
+        reused = files.list_files(
+            db, ROOT_NCP, include_related=False,
+            prior_hydration=HydrationResult(ROOT_NCP, stale.resources),
+        )
+    assert reused.files == stale.files
+    assert reused.errors == stale.errors
+    assert transport.calls == [key, key]
+
+    transport.responses[key] = [{"sequencialDocumento": 5, "titulo": "recovered.pdf"}]
+    with sessions() as db:
+        recovered = files.list_files(db, ROOT_NCP, include_related=False)
+    assert recovered.state == "fresh"
+    assert recovered.files[0]["titulo"] == "recovered.pdf"
+    assert transport.calls == [key, key, key]
+
 
 def test_ambiguous_empty_legacy_file_cache_does_not_suppress_procurement_hydration(tmp_path):
     sessions = _sessions(tmp_path)
@@ -213,6 +233,34 @@ def test_ambiguous_empty_legacy_file_cache_does_not_suppress_procurement_hydrati
     assert [item["titulo"] for item in result.files] == ["fresh.pdf"]
     assert transport.calls == [key]
     assert result.legacy_sources == frozenset()
+
+
+def test_prior_unattempted_files_still_receive_their_first_acquisition(tmp_path):
+    sessions = _sessions(tmp_path)
+    key = ResourceKind.CONTRATACAO_FILES.value
+    ref = ResourceRef(ResourceKind.CONTRATACAO_FILES)
+    prior = HydrationResult(ROOT_NCP, {
+        key: ResourceResult(ref=ref, state=ResourceState.UNATTEMPTED),
+    })
+    transport = FakeTransport({key: [{"sequencialDocumento": 9, "titulo": "first.pdf"}]})
+    files = ProcurementFileService(ProcurementAcquisition(transport))
+
+    with sessions() as db:
+        result = files.list_files(db, ROOT_NCP, include_related=False, prior_hydration=prior)
+
+    assert result.files[0]["titulo"] == "first.pdf"
+    assert transport.calls == [key]
+
+
+def test_prior_hydration_cannot_be_reused_for_another_purchase(tmp_path):
+    sessions = _sessions(tmp_path)
+    transport = FakeTransport({})
+    files = ProcurementFileService(ProcurementAcquisition(transport))
+
+    with sessions() as db, pytest.raises(ValueError, match="another contratação"):
+        files.list_files(db, ROOT_NCP, prior_hydration=HydrationResult("another-ncp", {}))
+
+    assert transport.calls == []
 
 
 def test_document_transport_uses_parent_entity_identity_without_local_io():

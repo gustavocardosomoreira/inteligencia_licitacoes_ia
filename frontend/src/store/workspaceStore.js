@@ -1307,6 +1307,19 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   },
 
+  retryOpenCandidateDetail: async () => {
+    const state = get();
+    const detail = state.selectedCandidateDetail;
+    if (!state.currentWorkspace || !state.isPreviewOpen || !detail?.candidate?.id
+      || state.isFetchingDetail || state.isFetchingFiles) return false;
+    const needsRecovery = detail.request_error || Object.values(detail.sections || {}).some(
+      section => section.state === 'failed' || section.errors?.length > 0
+    );
+    if (!needsRecovery) return false;
+    await get().openCandidateDetail(detail.candidate.id);
+    return true;
+  },
+
   closeCandidateDetail: () => set(state => ({
     detailRequestId: state.detailRequestId + 1,
     isPreviewOpen: false,
