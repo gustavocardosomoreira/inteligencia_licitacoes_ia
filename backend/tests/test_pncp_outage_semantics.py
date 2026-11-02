@@ -1,7 +1,7 @@
 import pytest
 from unittest.mock import MagicMock
 from app.integrations.pncp import PNCPClient
-from app.procurement import ProcurementAcquisition, ResourceKind, ResourceState, ResourceRef
+from app.procurement import ExecutionClass, ProcurementAcquisition, ResourceKind, ResourceState, ResourceRef
 from tests.test_procurement_acquisition_117 import NCP, sessions
 from datetime import timedelta
 import requests
@@ -146,7 +146,7 @@ def test_hours_long_outage_preserves_last_items_then_recovers(sessions):
     assert recovered.error is None
 
 
-def test_dossier_retries_real_http_outage_and_recovers_after_hours():
+def test_dossier_foreground_outage_recovers_on_later_attempt():
     import json
     from app.candidate_dossier import CandidateDossierCases
     from app.workspace_core import ExecutionContext
@@ -183,8 +183,8 @@ def test_dossier_retries_real_http_outage_and_recovers_after_hours():
         assert failed.sections['items']['state'] == 'failed'
         assert failed.sections['items']['errors']
         assert failed.items == []
-        assert len([url for url in calls if url.endswith('/itens')]) == 3
-        assert waits == [0.5]
+        assert len([url for url in calls if url.endswith('/itens')]) == 2
+        assert waits == []
         clock.advance(timedelta(hours=6))
         offline = False
         restarted = CandidateDossierCases(procurement_acquisition=ProcurementAcquisition(
@@ -194,6 +194,71 @@ def test_dossier_retries_real_http_outage_and_recovers_after_hours():
         assert recovered.sections['items']['state'] == 'fresh'
         assert recovered.items[0]['descricao'] == 'Ar condicionado'
         assert not recovered.sections['items'].get('errors')
+
+
+def test_foreground_dossier_does_not_spend_background_retry_budget_on_outage():
+    import json
+    from app.candidate_dossier import CandidateDossierCases
+    from app.workspace_core import ExecutionContext
+    from tests.test_candidate_dossier import _database, _workspace
+
+    calls = []
+    client = PNCPClient(timeout=27, max_attempts=3, sleeper=lambda _seconds: None)
+
+    def request(*, url, **kwargs):
+        calls.append((url, kwargs.get("timeout")))
+        if url.endswith("/compras/2026/41"):
+            response = requests.Response()
+            response.status_code = 200
+            response._content = json.dumps({
+                "numeroControlePNCP": "00000000000191-1-000041/2026",
+                "objetoCompra": "Ar condicionado",
+            }).encode()
+            return response
+        raise requests.Timeout("PNCP detail family unavailable")
+
+    client.pncp_session.request = MagicMock(side_effect=request)
+    with _database() as db:
+        workspace, candidate = _workspace(db)
+        context = ExecutionContext.http(workspace.id)
+        cases = CandidateDossierCases(
+            procurement_acquisition=ProcurementAcquisition(PNCPMetadataTransport(client))
+        )
+        detail = cases.candidate_details(db, context, workspace.id, candidate.id)
+
+    assert detail.sections["items"]["state"] == "failed"
+    remote_calls = [(url, timeout) for url, timeout in calls if not url.endswith("/compras/2026/41")]
+    assert remote_calls
+    assert max(timeout for _url, timeout in remote_calls) <= 5
+
+
+@pytest.mark.parametrize(
+    "execution_class",
+    [ExecutionClass.ACTIVE_BACKGROUND, ExecutionClass.BACKGROUND],
+)
+def test_background_hydration_keeps_full_pncp_retry_budget(execution_class, sessions):
+    calls = []
+    waits = []
+    client = PNCPClient(timeout=27, max_attempts=3, sleeper=waits.append)
+
+    def request(*, url, **kwargs):
+        calls.append((url, kwargs.get("timeout")))
+        raise requests.Timeout("PNCP unavailable")
+
+    client.pncp_session.request = MagicMock(side_effect=request)
+    acquisition = ProcurementAcquisition(PNCPMetadataTransport(client))
+    with sessions() as db:
+        result = acquisition.hydrate(
+            db,
+            NCP,
+            [ResourceKind.ATA_ENTITIES],
+            execution_class=execution_class,
+        ).get(ResourceKind.ATA_ENTITIES)
+
+    assert result.state == ResourceState.FAILED
+    assert len(calls) == 3
+    assert all(timeout == 27 for _url, timeout in calls)
+    assert waits == [0.5, 1.0]
 
 
 @pytest.mark.parametrize('status', [200, 204, 404])

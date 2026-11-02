@@ -109,7 +109,7 @@ def test_acquisition_remote_success_and_cache_hit_share_sanitized_contract(sessi
     assert "pncp.gov.br" not in serialized
 
 
-def test_retry_recovered_emits_attempt_sequence_without_changing_backoff():
+def test_background_retry_recovered_emits_attempt_sequence_without_changing_backoff():
     recorder = MemoryPNCPEventRecorder()
     monotonic = FakeMonotonicClock(10.0)
     response = MagicMock(status_code=200)
@@ -126,7 +126,7 @@ def test_retry_recovered_emits_attempt_sequence_without_changing_backoff():
     with bind_pncp_observation(
         correlation_id="corr-retry",
         resource_kind="items",
-        execution_class="foreground",
+        execution_class="background",
         operation="items",
     ):
         result = client._request_with_retry(session, "GET", "https://example.test/private?q=secret")

@@ -31,6 +31,8 @@ Values match PNCPFileSource enum values (not names).
 
 MIN_PAGE_SIZE = 10
 MAX_PAGE_SIZE = 50
+FOREGROUND_REQUEST_TIMEOUT_SECONDS = 5
+FOREGROUND_REQUEST_MAX_ATTEMPTS = 1
 
 
 def clamp_page_size(n: Optional[int], min_val: int = MIN_PAGE_SIZE, max_val: int = MAX_PAGE_SIZE) -> int:
@@ -197,7 +199,8 @@ class PNCPClient:
         last_error = None
         recovered_retry = False
         operation = self._request_operation(url, params=params, stream=stream)
-        for attempt in range(self.max_attempts):
+        request_timeout, max_attempts = self._effective_request_policy()
+        for attempt in range(max_attempts):
             attempt_number = attempt + 1
             cooldown_wait = self._wait_for_cooldown()
             if cooldown_wait > 0:
@@ -214,7 +217,7 @@ class PNCPClient:
                     method=method,
                     url=url,
                     params=params,
-                    timeout=self.timeout,
+                    timeout=request_timeout,
                     stream=stream
                 )
                 
@@ -292,7 +295,7 @@ class PNCPClient:
                         retry_after_used=retry_after_used,
                     )
 
-                will_retry = attempt < self.max_attempts - 1
+                will_retry = attempt < max_attempts - 1
                 self._emit_remote_event(
                     event="pncp.remote.attempt",
                     operation=operation,
@@ -324,6 +327,16 @@ class PNCPClient:
         if last_error:
             raise last_error
         raise RuntimeError("Falha na requisição PNCP")
+
+    def _effective_request_policy(self) -> Tuple[float, int]:
+        """Keep interactive PNCP calls bounded without weakening background recovery."""
+        context = get_pncp_observation_context()
+        if context.execution_class == "foreground":
+            return (
+                min(float(self.timeout), FOREGROUND_REQUEST_TIMEOUT_SECONDS),
+                min(max(1, int(self.max_attempts)), FOREGROUND_REQUEST_MAX_ATTEMPTS),
+            )
+        return float(self.timeout), max(1, int(self.max_attempts))
 
     def _emit_remote_event(
         self,

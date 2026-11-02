@@ -3,8 +3,9 @@
 PNCP observability is split across the existing Procurement seams. `ProcurementAcquisition`
 emits one final acquisition event per requested resource. `PNCPMetadataTransport` binds the
 normalized `ResourceKind` operation to the current acquisition context. `PNCPClient` emits
-request-attempt and cooldown events from its shared retry loop, so every remote route keeps
-the same retry, backoff and process-wide cooldown policy.
+request-attempt and cooldown events from its shared retry loop. Foreground routes use one
+attempt capped at five seconds, while active/background hydration retains the configured
+retry/backoff budget; all execution classes keep the same process-wide cooldown semantics.
 
 The internal contract is `PNCPEvent` plus `PNCPEventSink` in
 `app.integrations.pncp_observability`. Production uses `LoggingPNCPEventSink`, which writes a
@@ -37,7 +38,9 @@ lists (including empty lists), HTTP 204, and supported HTTP 404 absence response
 A missing fallback route cannot establish absence after the preferred route failed.
 Metadata/items and document downloads preserve that failure unless another route
 actually succeeds. A failed later contract page cannot commit a partial collection
-as complete. Existing retry limits, backoff and the shared 429 cooldown still apply.
+as complete. Foreground requests spend at most one five-second attempt per route so
+the UI receives partial failed/stale state promptly. Active/background hydration keeps
+the configured retry limits and backoff. The shared 429 cooldown applies to all callers.
 
 Successful nonempty resources retain their existing TTL (90 days by default).
 Successful empty resources have a separate five-minute TTL, capped by the normal
