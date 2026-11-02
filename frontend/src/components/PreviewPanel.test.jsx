@@ -2,7 +2,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { PreviewPanel } from './PreviewPanel';
 import { useWorkspaceStore } from '../store/workspaceStore';
 
@@ -30,8 +30,8 @@ function detailFixture(id = 7, title = `Edital ${id}`) {
     },
     items: [{ numeroItem: 1, descricao: `Item ${id}`, quantidade: 2, valorUnitarioEstimado: 50, valorTotal: 100 }],
     arquivos: [{ id: `doc-${id}`, titulo: `Documento ${id}`, url: `https://files.example/${id}.pdf` }],
-    atas: [{ numeroControlePNCP: `00394411000109-1-0000${id}/2026-000001`, objeto: `Ata vinculada ${id}` }],
-    contratos: [{ numeroControlePNCP: `00394411000109-2-0000${id}/2026`, objeto: `Contrato vinculado ${id}` }],
+    atas: [{ numeroControlePNCP: `00394411000109-1-0000${id}/2026-000001`, numeroAtaRegistroPreco: String(id), anoAta: 2026, objeto: `Ata vinculada ${id}` }],
+    contratos: [{ numeroControlePNCP: `00394411000109-2-0000${id}/2026`, numeroContratoEmpenho: String(id), objeto: `Contrato vinculado ${id}` }],
     sections: {
       items: { state: 'fresh', total_count: 1 },
       files: { state: 'fresh', total_count: 1 },
@@ -66,6 +66,119 @@ afterEach(() => {
 });
 
 describe('PreviewPanel Component (No Classification Badges TDD)', () => {
+  it('keeps purchase, ata and contract files beside their owning entities with compact PNCP metadata', () => {
+    const detail = detailFixture();
+    const ataId = '05288790000176-1-000237/2024-000002';
+    const contractId = '05288790000176-2-000503/2024';
+    detail.atas = [{ numeroControlePNCP: ataId, numeroAtaRegistroPreco: '0087', anoAta: 2024,
+      dataVigenciaInicio: '2024-08-05', dataVigenciaFim: '2025-08-05', objetoCompra: 'Objeto não necessário' }];
+    detail.contratos = [{ numeroControlePNCP: contractId, numeroContratoEmpenho: '130',
+      nomeRazaoSocialFornecedor: 'THADS SERVIÇOS LTDA', valorGlobal: 214240, objetoContrato: 'Outro objeto' }];
+    detail.arquivos = [
+      { id: 'compra__1', source: 'compra', titulo: 'Edital principal', url: 'https://files.example/edital.pdf' },
+      { id: 'ata__1', source: 'ata', source_entity_id: ataId, titulo: 'Arquivo da ata', url: 'https://files.example/ata.pdf' },
+      { id: 'contrato__1', source: 'contrato', source_entity_id: contractId, titulo: 'Arquivo do contrato', url: 'https://files.example/contrato.pdf' },
+    ];
+    detail.sections.files.total_count = 3;
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detail });
+    render(<PreviewPanel embedded />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Documentos (1)' }));
+    let panel = screen.getByRole('tabpanel');
+    expect(within(panel).getByRole('link', { name: /Edital principal/ }).getAttribute('href')).toBe('https://files.example/edital.pdf');
+    expect(panel.textContent).not.toContain('Arquivo da ata');
+    expect(panel.textContent).not.toContain('Arquivo do contrato');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Atas (1)' }));
+    panel = screen.getByRole('tabpanel');
+    expect(panel.textContent).toContain('Ata 0087/2024');
+    expect(panel.textContent).toContain('Vigência: 05/08/2024 a 05/08/2025');
+    expect(within(panel).getByRole('link', { name: 'Abrir arquivo' }).getAttribute('href')).toBe('https://files.example/ata.pdf');
+    expect(within(panel).getAllByRole('link')).toHaveLength(1);
+    expect(panel.querySelectorAll('.candidate-preview-related-row')).toHaveLength(1);
+    expect(panel.textContent).not.toContain('Objeto não necessário');
+    expect(panel.textContent).not.toContain('Edital principal');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Contratos (1)' }));
+    panel = screen.getByRole('tabpanel');
+    expect(panel.textContent).toContain('Contrato 130');
+    expect(panel.textContent).toContain('THADS SERVIÇOS LTDA');
+    expect(panel.textContent.replace(/\s/g, ' ')).toContain('R$ 214.240,00');
+    expect(within(panel).getByRole('link', { name: 'Abrir arquivo' }).getAttribute('href')).toBe('https://files.example/contrato.pdf');
+    expect(within(panel).getAllByRole('link')).toHaveLength(1);
+    expect(panel.querySelectorAll('.candidate-preview-related-row')).toHaveLength(1);
+    expect(panel.textContent).not.toContain('Outro objeto');
+    expect(panel.textContent).not.toContain('Edital principal');
+  });
+
+  it.each(['atas', 'contratos'])('uses one expandable file control per entity and never mixes matching document numbers in %s', (tab) => {
+    const detail = detailFixture();
+    const source = tab === 'atas' ? 'ata' : 'contrato';
+    detail[tab] = [
+      { numeroControlePNCP: 'entity-A', numeroAtaRegistroPreco: '87', anoAta: 2024, numeroContratoEmpenho: '130' },
+      { numeroControlePNCP: 'entity-B', numeroAtaRegistroPreco: '88', anoAta: 2024, numeroContratoEmpenho: '131' },
+    ];
+    detail.sections[tab].total_count = 2;
+    detail.arquivos = [
+      { id: `${source}__A__1`, source, source_entity_id: 'entity-A', titulo: 'Documento A', url: 'https://files.example/A.pdf' },
+      { id: `${source}__A__2`, source, source_entity_id: 'entity-A', titulo: 'Anexo A', url: 'https://files.example/A2.pdf' },
+      { id: `${source}__B__1`, source, source_entity_id: 'entity-B', titulo: 'Documento B', url: 'https://files.example/B.pdf' },
+    ];
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detail });
+    render(<PreviewPanel embedded />);
+    fireEvent.click(screen.getByRole('tab', { name: `${tab === 'atas' ? 'Atas' : 'Contratos'} (2)` }));
+    const panel = screen.getByRole('tabpanel');
+    expect(within(panel).getAllByRole('button')).toHaveLength(1);
+    const toggle = within(panel).getByRole('button', { name: 'Arquivos (2)' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(within(panel).queryByRole('link', { name: 'Documento A' })).toBeNull();
+    expect(within(panel).getByRole('link', { name: 'Abrir arquivo' }).getAttribute('href')).toBe('https://files.example/B.pdf');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(within(panel).getByRole('link', { name: 'Documento A' }).getAttribute('href')).toBe('https://files.example/A.pdf');
+    expect(within(panel).getByRole('link', { name: 'Anexo A' }).getAttribute('href')).toBe('https://files.example/A2.pdf');
+    const rows = panel.querySelectorAll('.candidate-preview-related-row');
+    expect(within(rows[0]).queryByRole('link', { name: 'Documento B' })).toBeNull();
+    fireEvent.click(toggle);
+    expect(within(panel).queryByRole('link', { name: 'Documento A' })).toBeNull();
+  });
+
+  it.each([
+    ['empty', 'Sem arquivo publicado'],
+    ['failed', 'Falha ao carregar arquivos'],
+  ])('keeps related-file %s separate from successful purchase documents', (state, message) => {
+    const detail = detailFixture();
+    const ataId = detail.atas[0].numeroControlePNCP;
+    detail.sections.files = {
+      state: 'failed', total_count: 1, errors: ['Falha nos anexos da ata'],
+      provenance: { file_acquisition: {
+        resources: { contratacao_files: 'fresh', [`ata_files:${ataId}`]: state },
+        errors: state === 'failed' ? { [`ata_files:${ataId}`]: 'Falha nos anexos da ata' } : {},
+      } },
+    };
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detail });
+    render(<PreviewPanel embedded />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Documentos (1)' }));
+    const documents = screen.getByRole('tabpanel');
+    expect(within(documents).getByRole('link', { name: /Documento 7/ })).toBeDefined();
+    expect(documents.textContent).not.toContain('Falha ao carregar');
+    fireEvent.click(screen.getByRole('tab', { name: 'Atas (1)' }));
+    expect(within(screen.getByRole('tabpanel')).getByText(message)).toBeDefined();
+  });
+
+  it('does not present whole-dossier omissions as a purchase-file total', () => {
+    const detail = detailFixture();
+    detail.sections.files = {
+      state: 'partial', total_count: 50, omitted_count: 49,
+      provenance: { file_acquisition: { resources: { contratacao_files: 'fresh' } } },
+    };
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detail });
+    render(<PreviewPanel embedded />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Documentos (1)' }));
+    expect(screen.getByRole('tabpanel').textContent).toContain('Projeção de anexos do dossiê incompleta: 49 registros omitidos.');
+    expect(screen.getByRole('tabpanel').textContent).not.toContain('Exibindo 1 de 1');
+  });
+
   it('renders retry after an initial request fails without any section data', () => {
     useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: {
       candidate: { id: 7, title: 'Edital' },
@@ -267,12 +380,12 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
     expect(screen.getByRole('button', { name: /Baixando/i }).disabled).toBe(true);
   });
 
-  it('opens the real related ata in the PNCP portal', () => {
+  it('does not substitute a PNCP portal link for a missing ata file', () => {
     useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detailFixture() });
     render(<PreviewPanel embedded />);
     fireEvent.click(screen.getByRole('tab', { name: /Atas/i }));
-    expect(screen.getByRole('link', { name: 'Abrir ata' }).getAttribute('href'))
-      .toBe('https://pncp.gov.br/atas/00394411000109/2026/7/1');
+    expect(within(screen.getByRole('tabpanel')).queryByRole('link')).toBeNull();
+    expect(within(screen.getByRole('tabpanel')).getByText('Arquivos indisponíveis')).toBeDefined();
   });
 
   it.each(['side', 'below'])('keeps the PNCP portal action distinct from the source-system action (%s)', (placement) => {
@@ -324,10 +437,10 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
     expect(screen.getByText('Documento 7')).toBeDefined();
 
     fireEvent.click(atasTab);
-    expect(screen.getByText('Ata vinculada 7')).toBeDefined();
+    expect(screen.getByText('Ata 7/2026')).toBeDefined();
 
     fireEvent.click(contractsTab);
-    expect(screen.getByText('Contrato vinculado 7')).toBeDefined();
+    expect(screen.getByText('Contrato 7')).toBeDefined();
   });
 
   it('animates the selected tab projection and bypasses motion when requested', () => {
@@ -471,7 +584,7 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
     });
 
     expect(screen.getByRole('tab', { name: /Atas \(1\)/i }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByText('Ata vinculada 8')).toBeDefined();
+    expect(screen.getByText('Ata 8/2026')).toBeDefined();
     expect(scrollRegion.scrollTop).toBe(87);
   });
 
@@ -492,7 +605,7 @@ describe('PreviewPanel Component (No Classification Badges TDD)', () => {
     render(<PreviewPanel embedded />);
     fireEvent.click(screen.getByRole('tab', { name: /Atas \(1\)/i }));
 
-    expect(screen.getByText('Ata vinculada 7')).toBeDefined();
+    expect(screen.getByText('Ata 7/2026')).toBeDefined();
     expect(screen.getByText(/Dados parciais.*ata discovery refresh failed/i)).toBeDefined();
   });
 

@@ -1,5 +1,23 @@
 # Caderno de produto e prática de licitações
 
+**2026-11-02 — DECIDIDO / arquivos no painel da contratação:** Documentos exibe
+somente arquivos da contratação principal; anexos de atas e contratos aparecem
+junto à respectiva entidade. Atas usam uma linha com número/ano e vigência;
+contratos, uma linha com número, fornecedor e valor global. Um arquivo tem link
+Abrir arquivo; vários usam um único Arquivos (N), expansível. Associação por tipo
+de origem e ID PNCP completo, preservando aquisição/hidratação e ZIP do dossiê.
+Referência: `05288790000176-1-000237/2024`, conferida na API pública: três atas,
+seis contratos e um arquivo principal; uma ata sem arquivo e contrato com dois.
+
+**2026-11-02 — DECIDIDO / escala do seletor Editais–Atas:** o texto e os contadores
+devem usar 13 px, harmonizados às abas internas. Nesta branch, isso aumenta texto
+de 12 px e contador de 9 px. O usuário confirmou que aumentar era a intenção.
+
+**2026-11-02 — HISTÓRICO / escala do seletor Editais–Atas:** o pedido inicial era harmonizar
+texto/contadores com as abas internas, sem redesenho. Nesta branch o seletor
+estava em 12 px (contador 9 px) e as abas internas em 13 px. A dúvida foi
+esclarecida: a harmonização deveria aumentar o seletor.
+
 **2026-11-02 — PRÁTICA / disponibilidade PNCP:** o usuário relatou que o portal
 pode ficar indisponível por horas e depois voltar a mostrar a mesma contratação.
 O caso `27142694000158-1-000257/2026`, no Workspace de ar condicionado split

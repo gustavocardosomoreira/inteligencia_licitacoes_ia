@@ -4,6 +4,7 @@
   /* Official PNCP Visual System & Government Tokens */
   --font-sans: 'Raleway', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-display: 'Raleway', sans-serif;
+  --workspace-tab-font-size: 13px;
   --color-primary: #003366;
   --color-primary-hover: #002244;
   --color-primary-subtle: #f0f4f8;

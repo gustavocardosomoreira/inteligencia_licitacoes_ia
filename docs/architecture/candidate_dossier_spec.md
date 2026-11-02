@@ -33,6 +33,25 @@ The Focus Packet, the agent tool `obter_detalhes_candidato`, and the existing fo
 
 “Canonical” means one assembly policy and one normalized read model per use. It does not mean a persisted aggregate, a second source cache, or a long-lived copy of the candidate.
 
+## Candidate-detail presentation (2026-11-02)
+
+The detail panel partitions the existing file projection by ownership. Documentos
+shows contratação files only (including legacy files with no related-entity
+source). Ata and contract files remain beside their owning entity, matched by
+source type and complete PNCP entity control ID. A document sequence alone is not
+an entity identity. The combined API file projection, acquisition, hydration,
+agent tools and whole-dossier ZIP download remain unchanged; the ZIP control's
+tooltip explicitly includes ata and contract attachments.
+
+Each ata occupies one compact row with `numeroAtaRegistroPreco`/`anoAta` and
+`dataVigenciaInicio`–`dataVigenciaFim`. Each contract occupies one compact row
+with `numeroContratoEmpenho`, `nomeRazaoSocialFornecedor` and `valorGlobal`.
+One file produces an Abrir arquivo link; multiple files produce one Arquivos (N)
+control that reveals that entity's files. Missing files never become an invented
+portal link. Existing per-resource acquisition evidence distinguishes confirmed
+empty results from failed or unavailable file reads. Documentos uses the
+contratação resource state when supplied, rather than a related-file failure.
+
 ## Domain boundaries
 
 The Dossier is a read-only composition. Existing owners remain authoritative:

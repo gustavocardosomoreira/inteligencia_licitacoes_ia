@@ -2,6 +2,39 @@
 
 `updated`: 2026-11-02
 
+## UI dos anexos por entidade — 2026-11-02 (pendente de revisão/commit)
+
+Na mesma branch `codex/hydration-active-candidate`, após `3b404bf7`, o painel
+separa arquivos da contratação (Documentos) dos anexos de cada ata/contrato.
+Atas usam número/ano e vigência; contratos usam número, fornecedor e valor global.
+Cada entidade tem um link Abrir arquivo ou um único botão Arquivos (N), expansível.
+Não há alteração backend, de aquisição, coordinator ou retry. O ZIP permanece do
+dossiê completo, com tooltip explícito. A projeção continua combinada na API e é
+particionada somente na UI por origem e ID PNCP completo. Ausência confirmada e
+falha de arquivo permanecem distintas; uma falha de anexo relacionado não marca
+Documentos como falho quando a aquisição principal foi bem-sucedida. O aviso de
+truncamento continua referindo-se ao dossiê, sem inventar total por origem.
+
+TDD em PreviewPanel: isolamento de arquivos, metadados, botão único expansível,
+associação entre entidades com sequenciais iguais e estados vazio/falha. Os testes
+centrais de separação e múltiplos arquivos falharam antes da implementação. Caso
+real conferido nas APIs públicas: `05288790000176-1-000237/2024` (3 atas, 6
+contratos, 1 arquivo principal). Dois testes Playwright determinísticos usam essa
+estrutura, verificam associação/linhas no painel lateral e largura móvel nas
+aparências Normal e CleanPNCP; APIs locais interceptadas, sem tocar o app aberto.
+
+Validação: suíte frontend completa com 391 testes passou; após o último ajuste
+textual do aviso de truncamento, os 44 testes de PreviewPanel passaram novamente.
+Os dois novos testes Playwright passaram. Build passou; lint passou com avisos
+preexistentes. Sem alteração backend, não houve nova rodada backend. O seletor
+Editais/Atas compartilha provisoriamente o token de 13 px das abas internas;
+ver ressalva PENDENTE no caderno (nesta branch estava em 12 px, não maior).
+
+O usuário dispensou revisão por subagentes para esta mudança pequena e autorizou
+organizar commits, publicar no GitHub, integrar à main e remover a branch da
+feature. O app do outro worktree e o P2 de coalescência de foco abaixo continuam
+fora deste escopo.
+
 ## P1 da revisão cumulativa: recursos independentes mantêm sua tentativa — 2026-11-02
 
 O usuário aprovou corrigir o P1 de Spec e o mesmo defeito reportado como P2 de
