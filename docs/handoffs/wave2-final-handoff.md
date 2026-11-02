@@ -1,6 +1,35 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-01
+`updated`: 2026-11-02
+
+## PNCP: indisponibilidade não é ausência — 2026-11-02
+
+Correção em `codex/fix-pncp-outage-semantics`, baseada no HEAD `347001d` do
+worktree que serve localhost:5173. O teste reproduziu timeout na rota preferida
+seguido de 404 no fallback como `empty` persistido; agora esse caminho preserva
+`failed` e volta a consultar após recuperação. A causa HTTP específica da queda
+de 2026-11-01 não é recuperável pelos consoles/histórico enviados pelo usuário.
+
+Todos os métodos de coleção deixam de ocultar falhas de transporte/payload;
+downloads preservam falhas entre rotas; busca rejeita envelopes de erro HTTP 200.
+Vazios canônicos expiram em cinco minutos (dados não vazios mantêm o TTL existente),
+sem apagar registros. Estados de falha no detalhe mostram quantidade indisponível
+e permitem tentar novamente. Quedas podem durar horas; TTL não é prazo de recuperação.
+Contrato e testes: [PNCP observability](../architecture/pncp_observability.md).
+
+Preservar as mudanças locais ainda sem commit no Dossier, ferramentas documentais,
+testes e CSS do worktree `home-intake-docs-statistics`; elas não pertencem a este fix.
+Não houve integração em main nem deploy Railway.
+
+Validação final: 296 testes backend, 70 frontend, build, lint e compileall passaram.
+Na composição com as alterações documentais locais preexistentes, 196 testes de
+integração passaram. Revisões de padrões e requisitos encontraram casos adicionais
+(fila sem término por expiração, paginação incompleta, timeout no corpo de download,
+ZIP parcial e retry em duas requisições), reproduzidos antes das correções e cobertos
+por regressões. No mesmo banco local, o candidato 795 passou de `empty`/0 para
+`fresh`/50 itens, confirmado via backend, proxy de localhost:5173 e cache persistido.
+Não interpretar 50 como total do edital: corresponde à primeira página atual do
+endpoint de itens. Não houve mudança da política de paginação de itens neste fix.
 
 ## Exceção visual explícita para detalhes CleanPNCP — 2026-11-01
 

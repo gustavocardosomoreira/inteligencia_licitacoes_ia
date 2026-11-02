@@ -122,6 +122,7 @@ class HydrationCoordinator:
         self._idle_event.set()
         self._stop_event = threading.Event()
         self._deferred_resources: set[tuple[str, int, ResourceKind]] = set()
+        self._completed_resources: set[tuple[str, int, ResourceKind]] = set()
         self._procurement = procurement_acquisition or get_procurement_acquisition()
         self._sleep = sleep_fn
         self._session_factory = session_factory
@@ -175,6 +176,7 @@ class HydrationCoordinator:
             self._state = HydrationLifecycle.DRAINING
             self._session_id = uuid.uuid4().hex
             self._deferred_resources.clear()
+            self._completed_resources.clear()
             self._idle_event.clear()
             self._stop_event.clear()
 
@@ -335,6 +337,11 @@ class HydrationCoordinator:
             group.append(candidate)
         return self._select_for_workspace(db, group) if group else None
 
+    def _satisfied_in_session(self, candidate, resource, result) -> bool:
+        return result.state in _SATISFIED_STATES or (
+            candidate.workspace_id, candidate.id, resource
+        ) in self._completed_resources
+
     def _select_for_workspace(
         self,
         db: Session,
@@ -368,7 +375,7 @@ class HydrationCoordinator:
                 candidate.id,
                 ResourceKind.METADATA,
             )
-            if result.state in _SATISFIED_STATES:
+            if self._satisfied_in_session(candidate, ResourceKind.METADATA, result):
                 self._deferred_resources.discard(deferred_key)
                 continue
             if deferred_key in self._deferred_resources:
@@ -398,7 +405,8 @@ class HydrationCoordinator:
         for position, candidate, local in snapshots:
             for track, track_resources in _TRACK_RESOURCES.items():
                 results = [local.get(resource) for resource in track_resources]
-                if all(result.state in _SATISFIED_STATES for result in results):
+                if all(self._satisfied_in_session(candidate, resource, result)
+                       for resource, result in zip(track_resources, results)):
                     coverage[track] += 1
                     for resource in track_resources:
                         self._deferred_resources.discard(
@@ -409,7 +417,7 @@ class HydrationCoordinator:
                 eligible: list[ResourceKind] = []
                 for resource, result in zip(track_resources, results):
                     deferred_key = (candidate.workspace_id, candidate.id, resource)
-                    if result.state in _SATISFIED_STATES:
+                    if self._satisfied_in_session(candidate, resource, result):
                         self._deferred_resources.discard(deferred_key)
                         continue
                     if deferred_key in self._deferred_resources:
@@ -503,6 +511,10 @@ class HydrationCoordinator:
             )
             for resource in work.resources:
                 result = hydration.get(resource)
+                if result.state in _SATISFIED_STATES:
+                    self._completed_resources.add(
+                        (work.workspace_id, work.candidate_id, resource)
+                    )
                 if result.state is ResourceState.FAILED or (
                     result.state is ResourceState.STALE and result.error
                 ):

@@ -34,6 +34,33 @@ describe('returning to a candidate card', () => {
 });
 
 describe('workspace navigation concurrency', () => {
+  it('retains the same candidate facts and failure if retrying detail fails', async () => {
+    const detail = { candidate: { id: 2 }, items: [{ descricao: 'Já adquirido' }],
+      sections: { items: { state: 'stale', errors: ['PNCP indisponível'], total_count: 1 } } };
+    useWorkspaceStore.setState({ currentWorkspace: { id: 'ws' }, candidates: [detail.candidate],
+      selectedCandidateDetail: detail, isPreviewOpen: true });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    await useWorkspaceStore.getState().openCandidateDetail(2);
+    expect(useWorkspaceStore.getState().selectedCandidateDetail).toMatchObject(detail);
+    expect(useWorkspaceStore.getState().isFetchingDetail).toBe(false);
+  });
+
+  it('retains documents and exposes a retryable failure when the second detail request fails', async () => {
+    const previous = { candidate: { id: 2 }, arquivos: [{ id: 'doc-1', titulo: 'edital.pdf' }],
+      sections: { files: { state: 'fresh', total_count: 1 } } };
+    useWorkspaceStore.setState({ currentWorkspace: { id: 'ws' }, candidates: [previous.candidate],
+      selectedCandidateDetail: previous, isPreviewOpen: true });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ...previous, arquivos: [] }) })
+      .mockRejectedValueOnce(new Error('offline')));
+    await useWorkspaceStore.getState().openCandidateDetail(2);
+    const detail = useWorkspaceStore.getState().selectedCandidateDetail;
+    expect(detail.arquivos).toEqual(previous.arquivos);
+    expect(detail.request_error).toBe('Não foi possível atualizar os documentos do PNCP. Tente novamente.');
+    expect(detail.sections.files.state).toBe('stale');
+    expect(useWorkspaceStore.getState().isFetchingFiles).toBe(false);
+  });
+
   it('keeps the latest loadWorkspace request authoritative when an older request resolves first', async () => {
     let resolveOld;
     let resolveFresh;

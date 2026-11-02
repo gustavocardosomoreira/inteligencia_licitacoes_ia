@@ -1235,6 +1235,9 @@ export const useWorkspaceStore = create((set, get) => ({
     const ws = get().currentWorkspace;
     if (!ws) return;
 
+    const previousDetail = get().selectedCandidateDetail;
+    const retainedDetail = String(previousDetail?.candidate?.id) === String(candidateId)
+      ? previousDetail : null;
     const requestId = get().detailRequestId + 1;
     const candidate = get().candidates.find((entry) => String(entry.id) === String(candidateId))
       || { id: candidateId };
@@ -1244,7 +1247,7 @@ export const useWorkspaceStore = create((set, get) => ({
       isFetchingDetail: true,
       isFetchingFiles: false,
       isPreviewOpen: true,
-      selectedCandidateDetail: { candidate },
+      selectedCandidateDetail: retainedDetail || { candidate },
     });
     try {
       const detailResponse = await fetch(`${API_BASE}/workspace/${ws.id}/candidate/${candidateId}`);
@@ -1253,8 +1256,18 @@ export const useWorkspaceStore = create((set, get) => ({
       }
       const detail = await detailResponse.json();
       if (get().detailRequestId !== requestId) return;
+      // The first endpoint deliberately omits files; only the second response
+      // can replace a previously acquired file list, including with a real empty.
+      const pendingFilesDetail = retainedDetail ? {
+        ...detail,
+        arquivos: retainedDetail.arquivos || [],
+        sections: {
+          ...detail.sections,
+          files: retainedDetail.sections?.files || detail.sections?.files,
+        },
+      } : detail;
       set(state => ({
-        selectedCandidateDetail: detail,
+        selectedCandidateDetail: pendingFilesDetail,
         isFetchingDetail: false,
         isFetchingFiles: true,
         candidates: state.candidates.map(candidate =>
@@ -1276,7 +1289,21 @@ export const useWorkspaceStore = create((set, get) => ({
     } catch (err) {
       if (get().detailRequestId !== requestId) return;
       console.error("Error fetching candidate detail:", err);
-      set({ isFetchingDetail: false, isFetchingFiles: false });
+      set(state => {
+        const requestError = state.isFetchingFiles
+          ? 'Não foi possível atualizar os documentos do PNCP. Tente novamente.'
+          : 'Não foi possível atualizar os detalhes do PNCP. Tente novamente.';
+        const detail = { ...state.selectedCandidateDetail, request_error: requestError };
+        if (state.isFetchingFiles) {
+          const files = detail.sections?.files || {};
+          const fileState = detail.arquivos?.length ? 'stale' : 'failed';
+          detail.sections = { ...detail.sections, files: {
+            ...files, state: fileState, freshness: fileState,
+            errors: [...new Set([...(files.errors || []), requestError])],
+          } };
+        }
+        return { selectedCandidateDetail: detail, isFetchingDetail: false, isFetchingFiles: false };
+      });
     }
   },
 

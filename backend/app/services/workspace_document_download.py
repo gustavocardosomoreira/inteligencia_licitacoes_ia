@@ -102,7 +102,12 @@ class WorkspaceDocumentDownloadService:
                 continue
             if db.in_transaction():
                 db.rollback()
-            file_path = self._procurement_documents.materialize(db, ref)
+            try:
+                file_path = self._procurement_documents.materialize(db, ref)
+            except Exception:
+                omissions.append(self._omission(item, reason="Falha ao consultar documento no PNCP"))
+                logger.warning("Omitting PNCP document from ZIP after acquisition failure")
+                continue
             elapsed = time.time() - started_at
             if file_path and os.path.exists(file_path):
                 relative_name = f"{display_id}_{safe_filename}"

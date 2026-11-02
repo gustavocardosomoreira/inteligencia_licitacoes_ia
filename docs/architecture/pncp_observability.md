@@ -25,3 +25,35 @@ the stable value `pncp_request_failed` instead of the underlying transport excep
 
 Observability is best-effort: a failing sink is isolated and cannot change cache, retry,
 backoff, cooldown or acquisition outcomes.
+
+## Failure and absence semantics (2026-11-02)
+
+All PNCP entry points preserve transport, HTTP and payload failures. Compatibility
+collection methods delegate to their strict counterparts rather than returning `[]`
+on exception. Search retains the public `pncp_request_failed` error envelope;
+malformed HTTP 200 payloads also produce that error. Collections accept validated
+lists (including empty lists), HTTP 204, and supported HTTP 404 absence responses.
+
+A missing fallback route cannot establish absence after the preferred route failed.
+Metadata/items and document downloads preserve that failure unless another route
+actually succeeds. A failed later contract page cannot commit a partial collection
+as complete. Existing retry limits, backoff and the shared 429 cooldown still apply.
+
+Successful nonempty resources retain their existing TTL (90 days by default).
+Successful empty resources have a separate five-minute TTL, capped by the normal
+TTL, so prior false-empty records and later publication can recover on ordinary
+hydration without deleting cache rows or Workspace data. This TTL is a freshness
+policy, not a provider recovery deadline or an unbounded retry loop. Failed refreshes
+preserve previously acquired facts as stale; no previous facts means failed.
+The background coordinator records successful resources for the current drain so
+their expiry cannot requeue them indefinitely or starve another Workspace. A later
+wake clears this session bookkeeping and can refresh them again.
+
+The detail UI shows an unknown count for unavailable empty sections, keeps the
+failure visible and offers an explicit retry. Confirmed empty sections still show
+zero; known totals survive projection truncation. Retrying the same candidate
+retains prior facts/errors during request failure. Buffered document downloads try
+alternative routes after body-read failure; streaming failures propagate. ZIPs keep
+available documents and record failed downloads in `omitted_files.json` with a safe
+reason. Regression coverage lives in `backend/tests/test_pncp_outage_semantics.py` and
+`frontend/src/components/PreviewPanel.test.jsx`.

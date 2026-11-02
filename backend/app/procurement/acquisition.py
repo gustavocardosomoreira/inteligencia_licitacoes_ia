@@ -130,6 +130,7 @@ class ProcurementAcquisition:
         transport: ProcurementTransport,
         *,
         ttl: timedelta = timedelta(days=90),
+        empty_ttl: timedelta = timedelta(minutes=5),
         clock: Callable[[], datetime] | None = None,
         store_factory: Callable[[Session], SQLAlchemyProcurementCacheStore] | None = None,
         event_sink: PNCPEventSink | None = None,
@@ -141,6 +142,7 @@ class ProcurementAcquisition:
             raise ValueError("metadata_wait_timeout must be positive or None")
         self._transport = transport
         self._ttl = ttl
+        self._empty_ttl = min(empty_ttl, ttl)
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._store_factory = store_factory or SQLAlchemyProcurementCacheStore.from_session
         self._event_sink = event_sink or get_default_pncp_event_sink()
@@ -393,7 +395,8 @@ class ProcurementAcquisition:
         if record.fetched_at is None:
             return self._record_to_result(ref, record, from_cache=True)
         age = now - record.fetched_at.astimezone(timezone.utc)
-        if age > self._ttl:
+        ttl = self._empty_ttl if record.data is None or record.data == [] or record.data == {} else self._ttl
+        if age > ttl:
             return ResourceResult(
                 ref=ref,
                 state=ResourceState.STALE,

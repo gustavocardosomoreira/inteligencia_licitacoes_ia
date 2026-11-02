@@ -1,5 +1,7 @@
 import io
 import zipfile
+import json
+import pytest
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -69,6 +71,36 @@ class _RecordingDocuments:
         path = self.tmp_path / f"doc-{len(self.refs)}.pdf"
         path.write_bytes(f"document-{len(self.refs)}".encode())
         return str(path)
+
+
+@pytest.mark.parametrize('scope', ['candidate', 'workspace'])
+def test_zip_preserves_available_documents_when_one_download_fails(tmp_path, scope):
+    db = _database()
+    workspace = Workspace(id='ws-partial-zip', descricao_necessidade='Equipamentos', criterios_json='{}')
+    candidate = WorkspaceCandidate(workspace_id=workspace.id, numero_controle_pncp=PARENT, title='Edital')
+    db.add_all([workspace, candidate])
+    db.commit()
+    documents = _RecordingDocuments(tmp_path)
+    materialize = documents.materialize
+
+    def fail_one(db, ref):
+        if ref.source_entity_id == ATA_1:
+            raise RuntimeError('provider failed; secret must not be exposed')
+        return materialize(db, ref)
+
+    documents.materialize = fail_one
+    service = WorkspaceDocumentDownloadService(
+        workspace_core=WorkspaceCoreService(), procurement_acquisition=_RelatedFilesAcquisition(),
+        procurement_documents=documents,
+    )
+    result = (service.download_candidate_files_zip(db, workspace.id, candidate.id)
+              if scope == 'candidate' else service.download_all_files_zip(db, workspace.id))
+    with zipfile.ZipFile(io.BytesIO(result[0])) as archive:
+        omitted = json.loads(archive.read('omitted_files.json'))['omitted_files']
+        assert len(archive.namelist()) == 6
+        assert len(omitted) == 1
+        assert 'secret' not in str(omitted)
+        assert 'PNCP' in omitted[0]['reason']
 
 
 def test_candidate_zip_preserves_internal_identity_for_repeated_document_sequences(tmp_path):

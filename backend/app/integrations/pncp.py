@@ -505,7 +505,9 @@ class PNCPClient:
         try:
             resp = self._request_with_retry(self.search_session, "GET", SEARCH_BASE_URL, params=params)
             resp.raise_for_status()
-            return resp.json()
+            data = resp.json()
+            self._parse_collection_response_strict(data, "busca")
+            return data
         except Exception:
             return {"items": [], "total": 0, "error": "pncp_request_failed"}
 
@@ -557,7 +559,7 @@ class PNCPClient:
             resp.raise_for_status()
             data = resp.json()
 
-            items = data.get("items", [])
+            items = self._parse_collection_response_strict(data, "busca de atas")
             raw_count = len(items)
             item_positions = list(range(1, raw_count + 1))
             
@@ -592,31 +594,28 @@ class PNCPClient:
 
 
     def buscar_metadados_contratacao(self, numero_controle_pncp: str) -> Optional[Dict[str, Any]]:
-        """
-        3. buscar_metadados_contratacao (Detalhes completos)
-        Tenta via /api/consulta/v1/orgaos/{cnpj}/compras/{ano}/{sequencial} e fallback para /api/pncp/v1/contratacoes/...
-        """
-        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
-        
-        if cnpj and ano and sequencial:
-            url_consulta = f"{CONSULTA_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}"
-            try:
-                resp = self._request_with_retry(self.pncp_session, "GET", url_consulta)
-                if resp.status_code == 200:
-                    return resp.json()
-            except Exception:
-                pass
+        """Compatibility entry point with the same failure semantics as acquisition."""
+        return self.buscar_metadados_contratacao_strict(numero_controle_pncp)
 
-        # Fallback para rota v1
-        url_v1 = f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}"
+    @staticmethod
+    def _has_provider_error(data: Dict[str, Any]) -> bool:
         try:
-            resp = self._request_with_retry(self.pncp_session, "GET", url_v1)
-            if resp.status_code == 200:
-                return resp.json()
-        except Exception:
-            pass
+            status = int(data.get("status") or data.get("statusCode") or 0)
+        except (ValueError, TypeError):
+            status = 0
+        return bool(data.get("error") or data.get("errors") or status >= 400)
 
-        return None
+    @staticmethod
+    def _parse_metadata_response_strict(data: Any) -> Dict[str, Any]:
+        error_fields = {"message", "mensagem", "status", "timestamp", "path"}
+        if (
+            not isinstance(data, dict)
+            or not data
+            or PNCPClient._has_provider_error(data)
+            or set(data).issubset(error_fields)
+        ):
+            raise RuntimeError("PNCP metadata retornou HTTP 200 com objeto ausente ou inválido")
+        return data
 
     def buscar_metadados_contratacao_strict(self, numero_controle_pncp: str) -> Optional[Dict[str, Any]]:
         """Remote-only metadata fetch that preserves transport failures for callers."""
@@ -627,12 +626,7 @@ class PNCPClient:
             try:
                 resp = self._request_with_retry(self.pncp_session, "GET", url_consulta)
                 if resp.status_code == 200:
-                    data = resp.json()
-                    if not isinstance(data, dict) or not data:
-                        raise RuntimeError(
-                            "PNCP metadata retornou HTTP 200 com objeto ausente ou inválido"
-                        )
-                    return data
+                    return self._parse_metadata_response_strict(resp.json())
                 if resp.status_code != 404:
                     raise RuntimeError(f"PNCP metadata retornou HTTP {resp.status_code}")
             except Exception as exc:
@@ -642,13 +636,10 @@ class PNCPClient:
         try:
             resp = self._request_with_retry(self.pncp_session, "GET", url_v1)
             if resp.status_code == 200:
-                data = resp.json()
-                if not isinstance(data, dict) or not data:
-                    raise RuntimeError(
-                        "PNCP metadata retornou HTTP 200 com objeto ausente ou inválido"
-                    )
-                return data
+                return self._parse_metadata_response_strict(resp.json())
             if resp.status_code == 404:
+                if last_error is not None:
+                    raise RuntimeError("PNCP metadata indisponível; rota alternativa ausente") from last_error
                 return None
             raise RuntimeError(f"PNCP metadata retornou HTTP {resp.status_code}")
         except Exception as exc:
@@ -661,42 +652,10 @@ class PNCPClient:
             raise
 
     def list_licitacao_itens(self, numero_controle_pncp: str, pagina: int = 1, tamanho_pagina: int = 50) -> List[Dict[str, Any]]:
-        """
-        Busca a lista estruturada de itens de uma licitação no PNCP.
-        GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens
-        Fallback: GET /api/consulta/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens
-        """
-        cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
-        if not (cnpj and ano and sequencial):
+        """Fetch items without disguising an unavailable provider as an empty list."""
+        if not all(parse_numero_controle_pncp(numero_controle_pncp)):
             return []
-
-        # Tentativa 1: API /api/pncp/v1
-        url_v1 = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
-        try:
-            resp = self._request_with_retry(self.pncp_session, "GET", url_v1, params={"pagina": pagina, "tamanhoPagina": tamanho_pagina})
-            if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, list):
-                    return data
-                elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
-                    return data["data"]
-        except Exception:
-            pass
-
-        # Tentativa 2: API /api/consulta/v1
-        url_consulta = f"{CONSULTA_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
-        try:
-            resp = self._request_with_retry(self.pncp_session, "GET", url_consulta, params={"pagina": pagina})
-            if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, list):
-                    return data
-                elif isinstance(data, dict) and "data" in data and isinstance(data["data"], list):
-                    return data["data"]
-        except Exception:
-            pass
-
-        return []
+        return self.list_licitacao_itens_strict(numero_controle_pncp, pagina, tamanho_pagina)
 
     def list_licitacao_itens_strict(
         self,
@@ -720,6 +679,8 @@ class PNCPClient:
             )
             if resp.status_code == 200:
                 return self._parse_collection_response_strict(resp.json(), "itens")
+            if resp.status_code == 204:
+                return []
             if resp.status_code != 404:
                 raise RuntimeError(f"PNCP itens retornou HTTP {resp.status_code}")
         except Exception as exc:
@@ -735,7 +696,11 @@ class PNCPClient:
             )
             if resp.status_code == 200:
                 return self._parse_collection_response_strict(resp.json(), "itens")
+            if resp.status_code == 204:
+                return []
             if resp.status_code == 404:
+                if last_error is not None:
+                    raise RuntimeError("PNCP itens indisponível; rota alternativa ausente") from last_error
                 return []
             raise RuntimeError(f"PNCP itens retornou HTTP {resp.status_code}")
         except Exception as exc:
@@ -748,23 +713,17 @@ class PNCPClient:
             raise
 
     def list_licitacao_resultados(self, numero_controle_pncp: str, numero_item: int) -> List[Dict[str, Any]]:
-        """
-        Listagem dos resultados (fornecedor vencedor, valor homologado, etc.) para um item específico de uma licitação.
-        GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens/{numero_item}/resultados
-        """
+        """Fetch awarded results, preserving provider and payload failures."""
         cnpj, ano, sequencial = parse_numero_controle_pncp(numero_controle_pncp)
         if not (cnpj and ano and sequencial):
             return []
-
         url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens/{numero_item}/resultados"
-        try:
-            resp = self._request_with_retry(self.pncp_session, "GET", url)
-            if resp.status_code == 200:
-                return resp.json()
-        except Exception:
-            pass
-
-        return []
+        resp = self._request_with_retry(self.pncp_session, "GET", url)
+        if resp.status_code == 200:
+            return self._parse_collection_response_strict(resp.json(), "resultados")
+        if resp.status_code in (204, 404):
+            return []
+        raise RuntimeError(f"PNCP resultados retornou HTTP {resp.status_code}")
 
     def _build_file_url(
         self,
@@ -821,41 +780,22 @@ class PNCPClient:
     @staticmethod
     def _parse_collection_response_strict(data: Any, label: str) -> List[Dict[str, Any]]:
         """Parse a successful PNCP collection response without inventing emptiness."""
-        if isinstance(data, list):
-            return data
-        if isinstance(data, dict) and isinstance(data.get("data"), list):
-            return data["data"]
-        if isinstance(data, dict) and isinstance(data.get("items"), list):
-            return data["items"]
-        raise ValueError(f"Resposta PNCP 200 inválida para {label}: coleção ausente")
+        rows = data
+        if isinstance(data, dict):
+            if PNCPClient._has_provider_error(data):
+                raise ValueError(f"Resposta PNCP 200 inválida para {label}: erro do provedor")
+            rows = data.get("data") if isinstance(data.get("data"), list) else data.get("items")
+        if not isinstance(rows, list):
+            raise ValueError(f"Resposta PNCP 200 inválida para {label}: coleção ausente")
+        if not all(isinstance(item, dict) for item in rows):
+            raise ValueError(f"Resposta PNCP 200 inválida para {label}: registro inválido")
+        return rows
 
     def listar_arquivos(self, numero_controle_pncp: str, source_type: SourceType = "contratacao") -> List[Dict[str, Any]]:
-        """
-        Listagem de arquivos associados a uma contratação, ata ou contrato.
-        source_type: "contratacao" (default), "ata", "contrato"
-        """
-        cnpj, ano, sequencial, entity_sequencial = self._parse_file_coordinates(
-            numero_controle_pncp,
-            source_type,
-        )
-        if not (cnpj and ano and sequencial):
+        """Compatibility entry point; only a confirmed absence returns an empty list."""
+        if not all(self._parse_file_coordinates(numero_controle_pncp, source_type)[:3]):
             return []
-
-        url = self._build_file_url(
-            cnpj,
-            ano,
-            sequencial,
-            source_type,
-            entity_sequencial=entity_sequencial,
-        )
-
-        try:
-            resp = self._request_with_retry(self.pncp_session, "GET", url)
-            if resp.status_code == 200:
-                return self._parse_arquivos_response(resp.json())
-            return []
-        except Exception:
-            return []
+        return self.listar_arquivos_strict(numero_controle_pncp, source_type)
 
     def listar_arquivos_strict(
         self,
@@ -880,7 +820,7 @@ class PNCPClient:
         resp = self._request_with_retry(self.pncp_session, "GET", url)
         if resp.status_code == 200:
             return self._parse_collection_response_strict(resp.json(), f"arquivos/{source_type}")
-        if resp.status_code == 404:
+        if resp.status_code in (204, 404):
             return []
         raise RuntimeError(f"PNCP arquivos ({source_type}) retornou HTTP {resp.status_code}")
 
@@ -890,133 +830,78 @@ class PNCPClient:
         """
         return self.listar_arquivos(numero_controle_pncp, source_type="contratacao")
 
-    def baixar_arquivo(
-        self,
-        numero_controle_pncp: str,
-        id_documento: Union[str, int],
-        source_type: SourceType = "contratacao",
-        url_direta: Optional[str] = None
-    ) -> Optional[bytes]:
-        """
-        Download de binários (PDFs) para contratações, atas ou contratos.
-        source_type: "contratacao" (default), "ata", "contrato"
-        """
-        if url_direta:
-            try:
-                resp = self._request_with_retry(self.pncp_session, "GET", url_direta, stream=True)
-                if resp.status_code == 200:
-                    return resp.content
-            except Exception:
-                pass
-
+    def _request_document(self, numero_controle_pncp, id_documento, source_type, url_direta, *, buffered=False):
+        """Try document routes without allowing a missing fallback to hide an outage."""
+        targets = [url_direta] if url_direta else []
         cnpj, ano, sequencial, entity_sequencial = self._parse_file_coordinates(
-            numero_controle_pncp,
-            source_type,
+            numero_controle_pncp, source_type,
         )
         if cnpj and ano and sequencial:
-            url = self._build_file_url(
-                cnpj,
-                ano,
-                sequencial,
-                source_type,
-                id_documento,
-                entity_sequencial,
-            )
-
+            targets.append(self._build_file_url(
+                cnpj, ano, sequencial, source_type, id_documento, entity_sequencial,
+            ))
+        if source_type == "contratacao":
+            targets.append(f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}/documentos/{id_documento}/download")
+        last_error = None
+        for url in dict.fromkeys(targets):
             try:
                 resp = self._request_with_retry(self.pncp_session, "GET", url, stream=True)
-                if resp.status_code == 200:
-                    return resp.content
-            except Exception:
-                pass
-
-        if source_type == "contratacao":
-            url_v1 = f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}/documentos/{id_documento}/download"
-            try:
-                resp = self._request_with_retry(self.pncp_session, "GET", url_v1, stream=True)
-                if resp.status_code == 200:
-                    return resp.content
-            except Exception:
-                pass
-
+            except Exception as exc:
+                last_error = exc
+                continue
+            if resp.status_code == 200:
+                if buffered:
+                    try:
+                        # Consume within the fallback loop: HTTP 200 only confirms headers.
+                        _ = resp.content
+                    except requests.exceptions.RequestException as exc:
+                        last_error = exc
+                        resp.close()
+                        continue
+                return resp
+            status = resp.status_code
+            resp.close()
+            if status not in (204, 404):
+                last_error = RuntimeError(f"PNCP arquivo retornou HTTP {status}")
+        if last_error is not None:
+            raise RuntimeError(f"Falha ao baixar arquivo PNCP: {self._safe_exception_detail(last_error)}") from last_error
         return None
 
+    def baixar_arquivo(
+        self, numero_controle_pncp: str, id_documento: Union[str, int],
+        source_type: SourceType = "contratacao", url_direta: Optional[str] = None,
+    ) -> Optional[bytes]:
+        """Download bytes; None means confirmed absence, never transport failure."""
+        resp = self._request_document(numero_controle_pncp, id_documento, source_type, url_direta, buffered=True)
+        if resp is None:
+            return None
+        try:
+            return resp.content
+        finally:
+            resp.close()
+
     def iterar_arquivo(
-        self,
-        numero_controle_pncp: str,
-        id_documento: Union[str, int],
-        source_type: SourceType = "contratacao",
-        url_direta: Optional[str] = None,
+        self, numero_controle_pncp: str, id_documento: Union[str, int],
+        source_type: SourceType = "contratacao", url_direta: Optional[str] = None,
         chunk_size: int = 64 * 1024,
     ) -> Iterator[bytes]:
-        """Stream a document response without buffering the full body in memory."""
+        """Stream a document, propagating acquisition and mid-stream failures."""
         if chunk_size < 1:
             raise ValueError("chunk_size must be positive")
-
-        targets: List[str] = []
-        if url_direta:
-            targets.append(url_direta)
-
-        cnpj, ano, sequencial, entity_sequencial = self._parse_file_coordinates(
-            numero_controle_pncp,
-            source_type,
-        )
-        if cnpj and ano and sequencial:
-            targets.append(
-                self._build_file_url(
-                    cnpj,
-                    ano,
-                    sequencial,
-                    source_type,
-                    id_documento,
-                    entity_sequencial,
-                )
-            )
-
-        if source_type == "contratacao":
-            targets.append(
-                f"{PNCP_BASE_URL}/contratacoes/{numero_controle_pncp}/documentos/"
-                f"{id_documento}/download"
-            )
-
-        seen = set()
-        for url in targets:
-            if url in seen:
-                continue
-            seen.add(url)
-            try:
-                resp = self._request_with_retry(
-                    self.pncp_session, "GET", url, stream=True
-                )
-            except Exception:
-                continue
-            if resp.status_code != 200:
-                resp.close()
-                continue
-            try:
-                for chunk in resp.iter_content(chunk_size=chunk_size):
-                    if chunk:
-                        yield chunk
-            finally:
-                resp.close()
+        resp = self._request_document(numero_controle_pncp, id_documento, source_type, url_direta)
+        if resp is None:
             return
+        try:
+            for chunk in resp.iter_content(chunk_size=chunk_size):
+                if chunk:
+                    yield chunk
+        finally:
+            resp.close()
 
     def buscar_atas_por_compra(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
-        """
-        Busca a lista de Atas de Registro de Preço vinculadas a uma compra.
-        GET /api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/atas
-        """
         if not (cnpj and ano and sequencial):
             return []
-
-        url = f"{PNCP_BASE_URL}/orgaos/{cnpj}/compras/{ano}/{sequencial}/atas"
-        try:
-            resp = self._request_with_retry(self.pncp_session, "GET", url)
-            if resp.status_code == 200:
-                return self._parse_arquivos_response(resp.json())
-            return []
-        except Exception:
-            return []
+        return self.buscar_atas_por_compra_strict(cnpj, ano, sequencial)
 
     def buscar_atas_por_compra_strict(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
         """Remote-only ata entity fetch with explicit failure semantics."""
@@ -1030,24 +915,11 @@ class PNCPClient:
             return []
         raise RuntimeError(f"PNCP atas retornou HTTP {resp.status_code}")
 
-    def buscar_contratos_por_ata(
-        self,
-        numero_controle_pncp_ata: str,
-    ) -> List[Dict[str, Any]]:
-        """Fetch contracts linked to one ata, preserving the ata relationship."""
-        try:
-            return self.buscar_contratos_por_ata_strict(numero_controle_pncp_ata)
-        except Exception:
-            return []
+    def buscar_contratos_por_ata(self, numero_controle_pncp_ata: str) -> List[Dict[str, Any]]:
+        return self.buscar_contratos_por_ata_strict(numero_controle_pncp_ata)
 
-    def buscar_partes_por_ata(
-        self,
-        numero_controle_pncp_ata: str,
-    ) -> List[Dict[str, Any]]:
-        try:
-            return self.buscar_partes_por_ata_strict(numero_controle_pncp_ata)
-        except Exception:
-            return []
+    def buscar_partes_por_ata(self, numero_controle_pncp_ata: str) -> List[Dict[str, Any]]:
+        return self.buscar_partes_por_ata_strict(numero_controle_pncp_ata)
 
     def buscar_partes_por_ata_strict(
         self,
@@ -1065,7 +937,7 @@ class PNCPClient:
         resp = self._request_with_retry(self.pncp_session, "GET", url)
         if resp.status_code == 200:
             return self._parse_collection_response_strict(resp.json(), "partes/ata")
-        if resp.status_code == 404:
+        if resp.status_code in (204, 404):
             return []
         raise RuntimeError(f"PNCP partes da ata retornou HTTP {resp.status_code}")
 
@@ -1085,16 +957,12 @@ class PNCPClient:
         resp = self._request_with_retry(self.pncp_session, "GET", url)
         if resp.status_code == 200:
             return self._parse_collection_response_strict(resp.json(), "contratos/ata")
-        if resp.status_code == 404:
+        if resp.status_code in (204, 404):
             return []
         raise RuntimeError(f"PNCP contratos da ata retornou HTTP {resp.status_code}")
 
     def buscar_contratos_por_compra(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
-        """Fetch all contracts linked to a purchase through the official route."""
-        try:
-            return self.buscar_contratos_por_compra_strict(cnpj, ano, sequencial)
-        except Exception:
-            return []
+        return self.buscar_contratos_por_compra_strict(cnpj, ano, sequencial)
 
     def buscar_contratos_por_compra_strict(self, cnpj: str, ano: int, sequencial: int) -> List[Dict[str, Any]]:
         """Remote-only, paginated contrato entity fetch with explicit failures."""
@@ -1105,6 +973,8 @@ class PNCPClient:
         )
         page = 1
         collected: List[Dict[str, Any]] = []
+        expected_more = False
+        advertised_total_pages = 0
         while True:
             resp = self._request_with_retry(
                 self.pncp_session,
@@ -1112,12 +982,16 @@ class PNCPClient:
                 url,
                 params={"pagina": page, "tamanhoPagina": 50},
             )
-            if resp.status_code == 404:
+            if resp.status_code in (204, 404):
+                if expected_more or (collected and resp.status_code == 404):
+                    raise RuntimeError("PNCP contratos: página subsequente ausente")
                 return collected
             if resp.status_code != 200:
                 raise RuntimeError(f"PNCP contratos retornou HTTP {resp.status_code}")
             payload = resp.json()
             items = self._parse_collection_response_strict(payload, "contratos")
+            if expected_more and not items:
+                raise RuntimeError("PNCP contratos: página anunciada vazia")
             collected.extend(items)
             total_pages = (
                 int(payload.get("totalPaginas") or 0)
@@ -1126,11 +1000,13 @@ class PNCPClient:
             )
             has_remaining = isinstance(payload, dict) and "paginasRestantes" in payload
             remaining_pages = int(payload.get("paginasRestantes") or 0) if has_remaining else None
-            if (total_pages and page >= total_pages) or (
+            advertised_total_pages = max(advertised_total_pages, total_pages)
+            expected_more = advertised_total_pages > page or (remaining_pages is not None and remaining_pages > 0)
+            if not expected_more and ((advertised_total_pages and page >= advertised_total_pages) or (
                 remaining_pages is not None and remaining_pages <= 0
-            ):
+            )):
                 break
-            if not total_pages and len(items) < 50:
+            if not expected_more and len(items) < 50:
                 break
             page += 1
         return collected

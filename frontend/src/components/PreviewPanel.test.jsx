@@ -66,6 +66,41 @@ afterEach(() => {
 });
 
 describe('PreviewPanel Component (No Classification Badges TDD)', () => {
+  it('renders retry after an initial request fails without any section data', () => {
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: {
+      candidate: { id: 7, title: 'Edital' },
+      request_error: 'Não foi possível atualizar os detalhes do PNCP. Tente novamente.',
+    } });
+    render(<PreviewPanel embedded />);
+    expect(screen.getByRole('tab', { name: 'Itens (quantidade indisponível)' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Tentar novamente' })).toBeDefined();
+  });
+
+  it('shows unknown counts and offers retry after an item acquisition failure', () => {
+    const detail = detailFixture();
+    detail.items = [];
+    detail.metadata.itens = [];
+    detail.sections.items = { state: 'failed', total_count: 0, errors: ['Falha de transporte PNCP'] };
+    const retry = vi.fn();
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detail, openCandidateDetail: retry });
+    render(<PreviewPanel embedded />);
+    expect(screen.getByRole('tab', { name: 'Itens (quantidade indisponível)' })).toBeDefined();
+    expect(screen.queryByRole('tab', { name: 'Itens (0)' })).toBeNull();
+    expect(screen.getByRole('tabpanel').textContent).toContain('Falha ao carregar');
+    expect(screen.getByRole('tabpanel').textContent).not.toContain('Nenhum registro informado');
+    fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }));
+    expect(retry).toHaveBeenCalledWith(detail.candidate.id);
+  });
+
+  it('retains known counts when stale rows were omitted by the projection budget', () => {
+    const detail = detailFixture();
+    detail.items = [];
+    detail.sections.items = { state: 'stale', total_count: 50, omitted_count: 50 };
+    useWorkspaceStore.setState({ isPreviewOpen: true, selectedCandidateDetail: detail });
+    render(<PreviewPanel embedded />);
+    expect(screen.getByRole('tab', { name: 'Itens (50)' })).toBeDefined();
+  });
+
   it('should NOT render Resultado da Triagem IA or Classificação: MATCH text', () => {
     render(<PreviewPanel />);
     expect(screen.queryByText(/Resultado da Triagem IA/i)).toBeNull();

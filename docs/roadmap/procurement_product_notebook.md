@@ -1,5 +1,18 @@
 # Caderno de produto e prática de licitações
 
+**2026-11-02 — PRÁTICA / disponibilidade PNCP:** o usuário relatou que o portal
+pode ficar indisponível por horas e depois voltar a mostrar a mesma contratação.
+O caso `27142694000158-1-000257/2026`, no Workspace de ar condicionado split
+18.000 BTU, ficou salvo com itens vazios como sucesso em 2026-11-01; em 2026-11-02
+a primeira página da API retornou 50 itens. Os consoles das páginas falha/sucesso
+continham os mesmos avisos CSS; o HTTP antigo não foi recuperado do histórico.
+
+**2026-11-02 — DECIDIDO / aquisição PNCP:** indisponibilidade, erro HTTP e resposta
+inválida não significam ausência de itens, arquivos, atas ou contratos. Preservar
+dados já adquiridos e permitir recuperação depois da queda, sem recriar o Workspace.
+O prazo curto do cache vazio é validade da evidência de ausência, não estimativa
+de duração da queda. Contrato técnico: `docs/architecture/pncp_observability.md`.
+
 **2026-11-01 — DECIDIDO / UX #172:** exceção explícita à independência visual:
 CleanPNCP deve usar o tema das abas de detalhes do Normal (fundo, texto/contadores
 13 px e divisória simples) e a fonte do contexto lateral. O painel lateral

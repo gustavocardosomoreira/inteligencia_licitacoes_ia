@@ -95,6 +95,7 @@ export function PreviewPanel({ embedded = false }) {
   const isFetchingFiles = useWorkspaceStore((state) => state.isFetchingFiles);
   const selectedCandidateDetail = useWorkspaceStore((state) => state.selectedCandidateDetail);
   const closeCandidateDetail = useWorkspaceStore((state) => state.closeCandidateDetail);
+  const openCandidateDetail = useWorkspaceStore((state) => state.openCandidateDetail);
   const downloadCandidateFilesZip = useWorkspaceStore((state) => state.downloadCandidateFilesZip);
   const downloadingCandidateZipIds = useWorkspaceStore((state) => state.downloadingCandidateZipIds || []);
   const workspaceDetailPlacement = useWorkspaceStore((state) => state.workspaceDetailPlacement);
@@ -264,7 +265,10 @@ export function PreviewPanel({ embedded = false }) {
   const renderTabs = () => (
     <div role="tablist" aria-label="Detalhes da contratação" className="candidate-preview-tabs">
       {tabs.map((tab, index) => {
-        const count = selectedCandidateDetail?.sections?.[tab.id]?.total_count ?? tab.rows.length;
+        const section = selectedCandidateDetail?.sections?.[tab.id];
+        const countUnavailable = (section ? !['fresh', 'empty'].includes(section.state) : Boolean(selectedCandidateDetail?.request_error))
+          && tab.rows.length === 0 && !(section?.total_count > 0);
+        const count = countUnavailable ? '?' : (section?.total_count ?? tab.rows.length);
         return (
           <button
             key={tab.id}
@@ -273,7 +277,7 @@ export function PreviewPanel({ embedded = false }) {
             id={`candidate-detail-tab-${tab.id}`}
             aria-controls={`candidate-detail-panel-${tab.id}`}
             aria-selected={activeTab === tab.id}
-            aria-label={`${tab.label} (${count})`}
+            aria-label={`${tab.label} (${countUnavailable ? 'quantidade indisponível' : count})`}
             tabIndex={activeTab === tab.id ? 0 : -1}
             className={activeTab === tab.id ? 'is-active' : undefined}
             onClick={() => setActiveTab(tab.id)}
@@ -380,6 +384,13 @@ export function PreviewPanel({ embedded = false }) {
           )}
           {isFetchingDetail && <p role="status" className="candidate-preview-status">{candidate ? 'Trocando detalhes…' : 'Carregando metadados e arquivos do PNCP...'}</p>}
           {isFetchingFiles && <p role="status" className="candidate-preview-status">Carregando anexos do PNCP...</p>}
+          {selectedCandidateDetail?.request_error && (
+            <div>
+              <p role="status" className="candidate-preview-section-status">{selectedCandidateDetail.request_error}</p>
+              <button type="button" disabled={isFetchingDetail || isFetchingFiles}
+                onClick={() => openCandidateDetail(candidate.id)}>Tentar novamente</button>
+            </div>
+          )}
           {!candidate && !isFetchingDetail ? (
             <div className="candidate-preview-empty">Sem detalhes disponíveis.</div>
           ) : candidate ? (
@@ -458,6 +469,12 @@ export function PreviewPanel({ embedded = false }) {
                     className="candidate-preview-tab-panel"
                   >
                     {status && <p role="status" className="candidate-preview-section-status">{status}{section.errors?.length ? `: ${section.errors.join('; ')}` : '.'}</p>}
+                    {!selectedCandidateDetail?.request_error && (section?.state === 'failed' || section?.errors?.length > 0) && (
+                      <button type="button" disabled={isFetchingDetail || isFetchingFiles}
+                        onClick={() => openCandidateDetail(candidate.id)}>
+                        Tentar novamente
+                      </button>
+                    )}
                     {section?.warnings?.length > 0 && <p role="status" className="candidate-preview-section-status">{section.warnings.join('; ')}</p>}
                     {section?.omitted_count > 0 && (
                       <p className="candidate-preview-section-status">Exibindo {tab.rows.length} de {section.total_count} registros; {section.omitted_count} omitidos nesta projeção.</p>
