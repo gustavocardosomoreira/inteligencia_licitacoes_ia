@@ -6,6 +6,9 @@ normalized `ResourceKind` operation to the current acquisition context. `PNCPCli
 request-attempt and cooldown events from its shared retry loop. Foreground routes use one
 attempt capped at five seconds, while active/background hydration retains the configured
 retry/backoff budget; all execution classes keep the same process-wide cooldown semantics.
+Candidate Dossier also makes later related-resource expansion local-only for the same
+foreground assembly after at least two base detail resources fail (or return stale data
+with refresh errors). This is request-scoped and does not suppress later wake-driven recovery.
 
 The internal contract is `PNCPEvent` plus `PNCPEventSink` in
 `app.integrations.pncp_observability`. Production uses `LoggingPNCPEventSink`, which writes a

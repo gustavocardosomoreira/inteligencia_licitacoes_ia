@@ -105,6 +105,7 @@ class ProcurementFileService:
         include_related: bool = True,
         execution_class: ExecutionClass = ExecutionClass.FOREGROUND,
         legacy_files: Mapping[PNCPFileSource, list[dict[str, Any]]] | None = None,
+        allow_remote: bool = True,
     ) -> FileAcquisitionResult:
         legacy_files = {
             source: values
@@ -113,6 +114,16 @@ class ProcurementFileService:
         }
         resources: dict[str, ResourceResult] = {}
         collected: list[dict[str, Any]] = []
+
+        def acquire(refs: list[ResourceRef | ResourceKind]):
+            if allow_remote:
+                return self._acquisition.hydrate(
+                    db,
+                    numero_controle_pncp,
+                    refs,
+                    execution_class=execution_class,
+                )
+            return self._acquisition.local_state(db, numero_controle_pncp, refs)
 
         initial_refs: list[ResourceRef | ResourceKind] = []
         if PNCPFileSource.compra not in legacy_files:
@@ -127,12 +138,7 @@ class ProcurementFileService:
                 initial_refs.append(ResourceKind.CONTRATO_ENTITIES)
 
         if initial_refs:
-            initial = self._acquisition.hydrate(
-                db,
-                numero_controle_pncp,
-                initial_refs,
-                execution_class=execution_class,
-            )
+            initial = acquire(initial_refs)
             resources.update(initial.resources)
 
         if PNCPFileSource.compra in legacy_files:
@@ -181,12 +187,7 @@ class ProcurementFileService:
                     ata_refs.append(ResourceRef(ResourceKind.ATA_CONTRACTS, entity_id=ata_id))
 
         if ata_refs:
-            ata_related = self._acquisition.hydrate(
-                db,
-                numero_controle_pncp,
-                ata_refs,
-                execution_class=execution_class,
-            )
+            ata_related = acquire(ata_refs)
             resources.update(ata_related.resources)
             for result in ata_related.resources.values():
                 if (
@@ -227,12 +228,7 @@ class ProcurementFileService:
             for contract_id in contract_ids
         ]
         if contract_file_refs:
-            contract_files = self._acquisition.hydrate(
-                db,
-                numero_controle_pncp,
-                contract_file_refs,
-                execution_class=execution_class,
-            )
+            contract_files = acquire(contract_file_refs)
             resources.update(contract_files.resources)
             for result in contract_files.resources.values():
                 if result.usable and isinstance(result.data, list):

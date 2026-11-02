@@ -371,10 +371,12 @@ class CandidateDossierCases:
             execution_class=ExecutionClass.FOREGROUND,
         )
         self._validate_source_identity(initial["numero_controle_pncp"], hydration)
+        allow_related_remote = not self._systemic_detail_family_failure(hydration)
         ata_supplements = self._hydrate_ata_supplements(
             db,
             initial["numero_controle_pncp"],
             hydration,
+            allow_remote=allow_related_remote,
         )
         legacy_files = self._legacy_file_sources(initial)
         # Access to detached/test snapshot values or owner-side bookkeeping may
@@ -388,6 +390,7 @@ class CandidateDossierCases:
             include_related=True,
             execution_class=ExecutionClass.FOREGROUND,
             legacy_files=legacy_files,
+            allow_remote=allow_related_remote,
         )
         source_sections = self._source_sections(initial, hydration, file_result)
         ata_entities_section = source_sections["atas"]
@@ -677,6 +680,8 @@ class CandidateDossierCases:
         db: Session,
         numero_controle_pncp: str,
         hydration: HydrationResult,
+        *,
+        allow_remote: bool = True,
     ) -> Mapping[str, ResourceResult]:
         ata_result = hydration.get(ResourceKind.ATA_ENTITIES)
         if not ata_result.usable or not isinstance(ata_result.data, list):
@@ -696,13 +701,37 @@ class CandidateDossierCases:
             return {}
         if db.in_transaction():
             db.rollback()
-        related = self._procurement.hydrate(
-            db,
-            numero_controle_pncp,
-            refs,
-            execution_class=ExecutionClass.FOREGROUND,
-        )
+        if allow_remote:
+            related = self._procurement.hydrate(
+                db,
+                numero_controle_pncp,
+                refs,
+                execution_class=ExecutionClass.FOREGROUND,
+            )
+        else:
+            related = self._procurement.local_state(db, numero_controle_pncp, refs)
         return related.resources
+
+    @staticmethod
+    def _systemic_detail_family_failure(hydration: HydrationResult) -> bool:
+        """Stop same-request cascades after multiple PNCP detail refresh failures.
+
+        EMPTY is authoritative and never counts as an outage. STALE only counts
+        when it carries a refresh error, preserving usable cached data while
+        avoiding another foreground remote cascade during the same open.
+        """
+        failures = 0
+        for kind in (
+            ResourceKind.ITEMS,
+            ResourceKind.ATA_ENTITIES,
+            ResourceKind.CONTRATO_ENTITIES,
+        ):
+            result = hydration.get(kind)
+            if result.state == ResourceState.FAILED or (
+                result.state == ResourceState.STALE and result.error
+            ):
+                failures += 1
+        return failures >= 2
 
     @staticmethod
     def _ata_entity_id(entity: Any) -> Optional[str]:
