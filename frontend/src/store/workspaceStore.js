@@ -930,12 +930,15 @@ export const useWorkspaceStore = create((set, get) => ({
         },
         browserRevealLens: revealLens,
         candidates: editalRowsAsCandidates(destination.rows, current.candidates),
-        expandedCandidateId: candidateId,
+        expandedCandidateId: null,
         browserScrollTarget: candidateId,
         pendingNavigation: null,
         isLoadingBrowser: false,
       }));
       browserNavigationController = null;
+      // Open the Dossier, just like the card's detail action. Expanding legacy
+      // inline items does not select or open the actual detail panel.
+      get().openCandidateDetail(candidateId);
       return true;
     } catch (err) {
       if (err?.name === 'AbortError' || get().browserNavigationRequestId !== requestId) return false;

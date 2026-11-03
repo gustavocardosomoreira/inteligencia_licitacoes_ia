@@ -57,6 +57,8 @@ function resetBrowserState() {
     browserRevealLens: null,
     pendingNavigation: null,
     expandedCandidateId: null,
+    isPreviewOpen: false,
+    selectedCandidateDetail: null,
   });
 }
 
@@ -67,25 +69,30 @@ beforeEach(() => {
 
 afterEach(() => {
   useWorkspaceStore.getState().cancelBrowserNavigation?.();
+  useWorkspaceStore.getState().closeCandidateDetail();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('workspace browser parent navigation', () => {
   it('loads the off-page Editais target before switching when the parent base is ready', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(response(browserPage(7)));
+    const fetchMock = vi.fn(url => Promise.resolve(response(
+      String(url).includes('/browser?') ? browserPage(7) : { candidate: { id: 7 } },
+    )));
     vi.stubGlobal('fetch', fetchMock);
 
     await useWorkspaceStore.getState().navigateToParent(7);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     expect(String(fetchMock.mock.calls[0][0])).toContain('/browser?');
     expect(String(fetchMock.mock.calls[0][0])).toContain('target_candidate_id=7');
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/prepare-base'))).toBe(false);
     expect(useWorkspaceStore.getState()).toMatchObject({
       browserView: 'editais',
       browserOffset: 50,
-      expandedCandidateId: 7,
+      expandedCandidateId: null,
+      isPreviewOpen: true,
+      selectedCandidateDetail: { candidate: { id: 7 } },
       pendingNavigation: null,
     });
   });
@@ -101,7 +108,8 @@ describe('workspace browser parent navigation', () => {
     const prepare = new Promise((resolve) => { resolvePrepare = resolve; });
     const fetchMock = vi.fn()
       .mockImplementationOnce(() => prepare)
-      .mockResolvedValueOnce(response(browserPage(7)));
+      .mockResolvedValueOnce(response(browserPage(7)))
+      .mockImplementation(() => Promise.resolve(response({ candidate: { id: 7 } })));
     vi.stubGlobal('fetch', fetchMock);
 
     const navigation = useWorkspaceStore.getState().navigateToParent(7);
@@ -122,7 +130,7 @@ describe('workspace browser parent navigation', () => {
     }));
     await navigation;
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
     expect(String(fetchMock.mock.calls[0][0])).toContain('/prepare-base');
     expect(useWorkspaceStore.getState().browserView).toBe('editais');
   });
@@ -177,6 +185,7 @@ describe('workspace browser parent navigation', () => {
         });
       }
       if (String(url).includes('target_candidate_id=8')) return Promise.resolve(response(browserPage(8)));
+      if (String(url).includes('/candidate/8')) return Promise.resolve(response({ candidate: { id: 8 } }));
       throw new Error(`Unexpected fetch ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -187,7 +196,9 @@ describe('workspace browser parent navigation', () => {
     await stale;
 
     expect(useWorkspaceStore.getState().browserView).toBe('editais');
-    expect(useWorkspaceStore.getState().expandedCandidateId).toBe(8);
+    expect(useWorkspaceStore.getState().expandedCandidateId).toBeNull();
+    expect(useWorkspaceStore.getState().isPreviewOpen).toBe(true);
+    expect(useWorkspaceStore.getState().selectedCandidateDetail.candidate.id).toBe(8);
     expect(useWorkspaceStore.getState().pendingNavigation).toBeNull();
   });
 });
