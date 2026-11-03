@@ -1,6 +1,24 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-02
+`updated`: 2026-11-03
+
+## #178 — abrir o detalhe da contratação vinculada à ata — 2026-11-03
+
+Correção isolada em `codex/issue-178-parent-detail`, baseada na main remota
+`45475fe`. Após localizar/carregar a página do edital, `navigateToParent` abre
+o Dossier pelo mesmo `openCandidateDetail` do card. O estado antigo expandia
+somente os itens legados e deixava o painel fechado ou com outro edital.
+O destino agora fica selecionado e com detalhes abertos, inclusive durante o
+carregamento; a tabela legada não é aberta em duplicidade. Preparo da base,
+filtros temporários, rolagem, erros e proteção contra navegação obsoleta seguem
+os caminhos existentes.
+
+Os três novos testes de regressão falharam antes da correção e passaram depois.
+Seis E2Es verificam o clique real na contratação vinculada: Normal/CleanPNCP,
+abaixo/lateral em desktop e abaixo em celular, com APIs interceptadas.
+Coordenação com `atualiza pncp (2)`: integrar por PR para a main remota, sem
+alterar o worktree ativo de `codex/issue-180-home-preparation`, os worktrees
+anteriores de UX ou os serviços compartilhados. Sem deploy Railway.
 
 ## UI dos anexos por entidade — 2026-11-02 (pendente de revisão/commit)
 
