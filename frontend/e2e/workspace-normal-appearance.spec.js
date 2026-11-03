@@ -85,7 +85,10 @@ test(`CleanPNCP ${width}px shares Normal detail tabs but retains its open-detail
   await openFixture(page, { appearance: 'clean', width });
   const card = page.getByTestId('single-card-container').first();
   await expect(card.getByText('Detalhes abertos')).toBeVisible();
-  await expect(card).toHaveCSS('box-shadow', 'rgb(0, 86, 179) 3px 0px 0px 0px inset');
+  await expect(card).toHaveCSS('box-shadow', 'none');
+  await expect(card).toHaveCSS('background-image', 'none');
+  expect(await card.locator('.candidate-card-layout').evaluate(el =>
+    getComputedStyle(el, '::after').content)).toBe('none');
   await expect(page.locator('.candidate-preview-detail-nav')).toHaveCSS('background-color', 'rgb(248, 250, 252)');
   await expect(page.locator('.candidate-preview-detail-nav')).toHaveCSS('box-shadow', 'none');
   for (const tab of await page.locator('.candidate-preview-tabs button').all()) {
@@ -102,6 +105,12 @@ test('Normal lateral detail remains separate and does not reshape its source car
   await expect(card).toHaveCSS('border-bottom-left-radius', '6px');
   await expect(card).toHaveCSS('margin-bottom', '8px');
   await expect(card).toHaveCSS('background-image', 'none');
+  const marker = await card.locator('.candidate-card-layout').evaluate(el => {
+    const style = getComputedStyle(el, '::after');
+    return { content: style.content, width: style.width, color: style.backgroundColor };
+  });
+  expect(marker).toEqual({ content: '""', width: '2px', color: 'rgb(154, 171, 185)' });
+  await expect(card.getByText('Detalhes abertos')).toHaveCount(0);
   await expect(page.getByTestId('candidate-preview-panel')).toHaveAttribute('data-detail-placement', 'side');
 });
 

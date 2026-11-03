@@ -201,6 +201,15 @@ por regressões. No mesmo banco local, o candidato 795 passou de `empty`/0 para
 `fresh`/50 itens, confirmado via backend, proxy de localhost:5173 e cache persistido.
 Não interpretar 50 como total do edital: corresponde à primeira página atual do
 endpoint de itens. Não houve mudança da política de paginação de itens neste fix.
+## Indicador de detalhes aprovado — 2026-11-03
+
+Por autorização do usuário, publicar em `codex/home-intake-docs-statistics` o
+ajuste já aprovado: microbarra discreta no card Normal, sem fundo azul; no
+CleanPNCP, somente o texto “Detalhes abertos”, sem microbarra nem fundo azul.
+Multisseleção Ctrl mantém sua aparência verde. Validação: 24 testes do card,
+7 testes de navegador isolados e build passaram. Esta publicação não inclui
+as correções documentais/PNCP locais nem integra em main.
+Ver [nota de integração do indicador](2026-11-03-approved-detail-indicator-handoff.md).
 
 ## Exceção visual explícita para detalhes CleanPNCP — 2026-11-01
 
