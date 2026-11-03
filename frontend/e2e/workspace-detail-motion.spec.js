@@ -79,6 +79,95 @@ function captureAnimationOnMount(page, selector) {
   }), { selector });
 }
 
+// Metadata and file ownership checked against the public PNCP APIs on 2026-11-02.
+// Keep this deterministic: this presentation check must not depend on PNCP uptime.
+for (const appearance of ['normal', 'clean']) {
+  test(`PNCP entity files stay compact and associated in ${appearance} detail`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.route('**/api/**', route => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
+    await page.goto('/');
+    const purchaseId = '05288790000176-1-000237/2024';
+    const atas = ['0087', '00087', '00088'].map((number, index) => ({
+      numeroControlePNCPAta: `${purchaseId}-00000${index + 1}`,
+      numeroAtaRegistroPreco: number, anoAta: 2024,
+      dataVigenciaInicio: index === 2 ? '2024-08-06' : '2024-08-05',
+      dataVigenciaFim: index === 2 ? '2025-08-06' : '2025-08-05',
+    }));
+    const contratos = [
+      ['82951229000176-2-000001/2025', '0009', 'ATHENAS AUTOMACAO LTDA', 281542],
+      ['13950733000139-2-000001/2025', '005', 'ATHENAS AUTOMACAO LTDA', 1852250],
+      ['05288790000176-2-000505/2024', '130', 'THADS SERVIÇOS LTDA', 214240],
+      ['05288790000176-2-000504/2024', '131', 'ATHENAS AUTOMAÇAO LTDA', 1481800],
+      ['05288790000176-2-000656/2024', '164', 'ATHENAS AUTOMAÇAO LTDA', 103726],
+      ['05288790000176-2-000632/2024', '163', 'ATHENAS AUTOMAÇAO LTDA', 2593150],
+    ].map(([numeroControlePNCP, numeroContratoEmpenho, nomeRazaoSocialFornecedor, valorGlobal]) => ({
+      numeroControlePNCP, numeroContratoEmpenho, nomeRazaoSocialFornecedor, valorGlobal,
+    }));
+    const makeFile = (source, entityId, sequence, title) => {
+      const [, cnpj, entitySequence, year, ataSequence] = entityId.match(/^(\d+)-\d-(\d+)\/(\d+)(?:-(\d+))?$/);
+      const entityPath = source === 'ata'
+        ? `compras/${year}/${Number(entitySequence)}/atas/${Number(ataSequence)}`
+        : `contratos/${year}/${Number(entitySequence)}`;
+      return {
+        id: `${source}__${entityId}__${sequence}`, source, source_entity_id: entityId, titulo: title,
+        url: `https://pncp.gov.br/pncp-api/v1/orgaos/${cnpj}/${entityPath}/arquivos/${sequence}`,
+      };
+    };
+    const arquivos = [
+      { id: 'compra__1', source: 'compra', titulo: '92512505900272024000', url: 'https://pncp.gov.br/pncp-api/v1/orgaos/05288790000176/compras/2024/237/arquivos/1' },
+      ...atas.slice(1).map(ata => makeFile('ata', ata.numeroControlePNCPAta, 1, `Ata de Registro de Preços nº ${ata.numeroAtaRegistroPreco}`)),
+      ...contratos.map((contract, index) => makeFile('contrato', contract.numeroControlePNCP, index < 2 ? 1 : 2, `Contrato ${contract.numeroContratoEmpenho}.pdf`)),
+      makeFile('contrato', contratos[1].numeroControlePNCP, 2, 'NotadeEmpenho.pdf'),
+    ];
+    await updateWorkspaceStore(page, {
+      activeTab: 'workspace',
+      currentWorkspace: { id: 'entity-files-workspace', nome: 'Arquivos por entidade', modo_operacao: 'pesquisa_precos' },
+      workspaceBrowserAppearance: appearance, workspaceDetailPlacement: 'side',
+      isPreviewOpen: true, isFetchingDetail: false, isFetchingFiles: false,
+      selectedCandidateDetail: {
+        candidate: { id: 42, numero_controle_pncp: purchaseId, title: 'Edital de referência' },
+        items: [], arquivos, atas, contratos,
+        sections: { files: { state: 'fresh', total_count: arquivos.length,
+          provenance: { file_acquisition: { resources: {
+            contratacao_files: 'fresh', [`ata_files:${atas[0].numeroControlePNCPAta}`]: 'empty',
+          } } } } },
+      },
+      candidates: [], browserRows: [],
+    });
+    const panel = page.getByTestId('candidate-preview-panel');
+    await expect(panel).toBeVisible();
+    const topTabs = page.locator('.workspace-browser-tabs [role="tab"]');
+    const detailTab = panel.getByRole('tab', { name: 'Documentos (1)' });
+    expect(await topTabs.first().evaluate(el => getComputedStyle(el).fontSize))
+      .toBe(await detailTab.evaluate(el => getComputedStyle(el).fontSize));
+    await detailTab.click();
+    await expect(panel.getByRole('tabpanel').locator('.candidate-preview-document-row')).toHaveCount(1);
+    await panel.getByRole('tab', { name: 'Atas (3)' }).click();
+    await expect(panel.getByRole('tabpanel').locator('.candidate-preview-related-row')).toHaveCount(3);
+    await expect(panel.getByRole('tabpanel')).toContainText('Vigência: 05/08/2024 a 05/08/2025');
+    await expect(panel.getByRole('tabpanel').getByRole('link', { name: 'Abrir arquivo' })).toHaveCount(2);
+    await panel.getByRole('tab', { name: 'Contratos (6)' }).click();
+    const rows = panel.getByRole('tabpanel').locator('.candidate-preview-related-row');
+    await expect(rows).toHaveCount(6);
+    await expect(rows.filter({ hasText: 'Contrato 130' })).toContainText('THADS SERVIÇOS LTDA');
+    await expect(rows.filter({ hasText: 'Contrato 130' })).toContainText('214.240,00');
+    // All cells fit one physical line even in the narrow side panel.
+    for (const row of await rows.all()) {
+      const bounds = await row.evaluate(el => [...el.children].map(child => {
+        const { top, bottom } = child.getBoundingClientRect();
+        return { top, bottom };
+      }));
+      expect(Math.max(...bounds.map(b => b.top))).toBeLessThan(Math.min(...bounds.map(b => b.bottom)));
+    }
+    await panel.getByRole('button', { name: 'Arquivos (2)' }).click();
+    await expect(rows.filter({ hasText: 'Contrato 005' }).getByRole('link')).toHaveCount(2);
+    await expect(rows.filter({ hasText: 'Contrato 130' }).getByRole('link')).toHaveCount(1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(panel).toBeVisible();
+    expect(await panel.evaluate(el => el.getBoundingClientRect().width)).toBeLessThanOrEqual(390);
+  });
+}
+
 test('embedded candidate detail animates its exit before clearing the selection', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.route('**/api/**', route => route.fulfill({

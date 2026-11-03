@@ -69,6 +69,7 @@ WORKSPACE_SUPPORTED_ROUTES = {
     "get_conversation_chat",
     "save_conversation_chat",
     "get_candidate_detail",
+    "set_candidate_hydration_focus",
     "get_workspace_browser",
     "get_workspace_browser_references",
     "get_initial_discovery",

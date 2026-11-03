@@ -551,6 +551,123 @@ def test_active_workspace_drains_before_inactive_workspace(sessions):
     assert [ncp for ncp, _key in transport.calls[5:]] == ["ncp-inactive"] * 5
 
 
+def test_focused_candidate_drains_before_the_workspace_natural_order(sessions):
+    workspace_id = "ws-focused"
+    _candidate(sessions, workspace_id, "ncp-natural-first", rank=1)
+    focused_candidate_id = _candidate(
+        sessions,
+        workspace_id,
+        "ncp-focused",
+        rank=2,
+    )
+    transport = FakeTransport()
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(transport),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    coordinator.focus_candidate(workspace_id, focused_candidate_id)
+    coordinator.wake(reason="workspace_opened", active_workspace_id=workspace_id)
+
+    assert coordinator.wait_for_idle(timeout=2)
+    assert [ncp for ncp, _key in transport.calls[:5]] == ["ncp-focused"] * 5
+    assert [ncp for ncp, _key in transport.calls[5:]] == ["ncp-natural-first"] * 5
+
+
+def test_failed_focused_candidate_yields_to_healthy_workspace_work(sessions):
+    workspace_id = "ws-focused-failure"
+    focused_candidate_id = _candidate(
+        sessions,
+        workspace_id,
+        "ncp-focused-failure",
+        rank=1,
+    )
+    _candidate(sessions, workspace_id, "ncp-healthy", rank=2)
+
+    class CandidateSpecificFailureTransport(FakeTransport):
+        def fetch(self, numero_controle_pncp, ref):
+            self.calls.append((numero_controle_pncp, ref.key))
+            if numero_controle_pncp == "ncp-focused-failure":
+                raise RuntimeError("candidate-specific PNCP failure")
+            return []
+
+    transport = CandidateSpecificFailureTransport()
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(transport),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    coordinator.focus_candidate(workspace_id, focused_candidate_id)
+    coordinator.wake(reason="workspace_opened", active_workspace_id=workspace_id)
+
+    assert coordinator.wait_for_idle(timeout=2)
+    assert transport.calls[:2] == [
+        ("ncp-focused-failure", "metadata"),
+        ("ncp-healthy", "metadata"),
+    ]
+    assert [key for ncp, key in transport.calls if ncp == "ncp-healthy"] == [
+        "metadata",
+        "items",
+        "contratacao_files",
+        "ata_entities",
+        "contrato_entities",
+    ]
+    assert len(transport.calls) == 10
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_DEFERRED
+
+
+def test_focus_switch_affects_next_selection_and_old_close_cannot_clear_it(sessions):
+    workspace_id = "ws-focus-switch"
+    first_id = _candidate(sessions, workspace_id, "ncp-first", rank=1)
+    next_id = _candidate(sessions, workspace_id, "ncp-next", rank=2)
+    transport = BlockingTransport()
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(transport),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+    coordinator.focus_candidate(workspace_id, first_id)
+    first = coordinator.wake(reason="workspace_opened", active_workspace_id=workspace_id)
+    assert transport.started.wait(2)
+    try:
+        coordinator.focus_candidate(workspace_id, next_id)
+        assert not coordinator.clear_candidate_focus(workspace_id, first_id)
+        assert coordinator.snapshot().session_id == first.session_id
+    finally:
+        transport.release.set()
+
+    assert coordinator.wait_for_idle(timeout=2)
+    assert transport.calls[0] == ("ncp-first", "metadata")
+    assert [ncp for ncp, _key in transport.calls[1:6]] == ["ncp-next"] * 5
+
+
+def test_focus_updates_do_not_restart_idle_or_rearm_deferred_resources(sessions):
+    candidate_id = _candidate(sessions)
+    transport = FailureBarrierTransport()
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(transport),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+    first = coordinator.wake(reason="workspace_opened", active_workspace_id="ws-170")
+    assert transport.contrato_started.wait(2)
+    try:
+        coordinator.focus_candidate("ws-170", candidate_id)
+        coordinator.clear_candidate_focus("ws-170", candidate_id)
+        coordinator.focus_candidate("ws-170", candidate_id)
+    finally:
+        transport.release_contrato.set()
+    assert coordinator.wait_for_idle(timeout=2)
+    assert [key for _ncp, key in transport.calls].count("ata_entities") == 1
+    calls = list(transport.calls)
+    coordinator.focus_candidate("ws-170", candidate_id)
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_DEFERRED
+    assert coordinator.snapshot().session_id == first.session_id
+    assert transport.calls == calls
+
+
 def test_never_attempted_candidate_wins_tie_over_prior_failure(sessions):
     _candidate(sessions, "ws-tie", "ncp-failed", rank=1)
     _candidate(sessions, "ws-tie", "ncp-new", rank=2)

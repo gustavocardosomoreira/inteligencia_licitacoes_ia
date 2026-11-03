@@ -29,6 +29,7 @@ from app.procurement import (
     DocumentRef,
     FileAcquisitionResult,
     HydrationResult,
+    ProcurementAcquisition,
     ProcurementDocumentService,
     ResourceKind,
     ResourceRef,
@@ -376,51 +377,35 @@ def test_optional_source_failure_is_explicit_and_shared_by_projections():
     assert focus.overall_state == detail.overall_state == "partial"
 
 
-def test_systemic_base_detail_failure_does_not_repeat_remote_file_hydration():
+@pytest.mark.parametrize("failed_kinds", [
+    (),
+    (ResourceKind.ITEMS,),
+    (ResourceKind.ITEMS, ResourceKind.ATA_ENTITIES),
+    (ResourceKind.ITEMS, ResourceKind.CONTRATO_ENTITIES),
+    (ResourceKind.ITEMS, ResourceKind.ATA_ENTITIES, ResourceKind.CONTRATO_ENTITIES),
+])
+def test_independent_documents_load_despite_base_failures_without_repeating_resources(failed_kinds):
     db = _database()
     workspace, candidate = _workspace(db)
 
-    class _SystemicDetailFailure(_Acquisition):
+    class Transport:
         def __init__(self):
-            super().__init__()
-            self.local_calls = []
+            self.calls = []
 
-        def hydrate(self, db, ncp, resources, **kwargs):
-            hydrated = super().hydrate(db, ncp, resources, **kwargs)
-            mapping = dict(hydrated.resources)
-            for key, result in list(mapping.items()):
-                if result.ref.kind in {
-                    ResourceKind.ITEMS,
-                    ResourceKind.ATA_ENTITIES,
-                    ResourceKind.CONTRATO_ENTITIES,
-                }:
-                    mapping[key] = ResourceResult(
-                        ref=result.ref,
-                        state=ResourceState.FAILED,
-                        data=None,
-                        fetched_at=None,
-                        attempted_at=result.attempted_at,
-                        error="PNCP detail family unavailable",
-                    )
-            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
+        def fetch(self, ncp, ref):
+            self.calls.append(ref.key)
+            if ref.kind in failed_kinds:
+                raise TimeoutError("PNCP timeout")
+            if ref.kind == ResourceKind.METADATA:
+                return {"numeroControlePNCP": ncp}
+            if ref.kind == ResourceKind.CONTRATACAO_FILES:
+                return [{"sequencialDocumento": 7, "titulo": "edital-disponivel.pdf"}]
+            return []
 
-        def local_state(self, _db, ncp, resources):
-            refs = [item if isinstance(item, ResourceRef) else ResourceRef(item) for item in resources]
-            self.local_calls.append(tuple(ref.key for ref in refs))
-            mapping = {}
-            for ref in refs:
-                failed = ref.kind in {ResourceKind.ATA_ENTITIES, ResourceKind.CONTRATO_ENTITIES}
-                mapping[ref.key] = ResourceResult(
-                    ref=ref,
-                    state=ResourceState.FAILED if failed else ResourceState.UNATTEMPTED,
-                    error="PNCP detail family unavailable" if failed else None,
-                )
-            return HydrationResult(numero_controle_pncp=ncp, resources=mapping)
-
-    acquisition = _SystemicDetailFailure()
+    transport = Transport()
     detail = CandidateDossierCases(
         policy=PermitAllAuthorizationPolicy(),
-        procurement_acquisition=acquisition,
+        procurement_acquisition=ProcurementAcquisition(transport),
         procurement_documents=_NoDocumentReads(),
     ).candidate_details(
         db,
@@ -429,58 +414,63 @@ def test_systemic_base_detail_failure_does_not_repeat_remote_file_hydration():
         candidate.id,
     )
 
-    assert acquisition.calls == [
-        (
-            ResourceKind.METADATA.value,
-            ResourceKind.ITEMS.value,
-            ResourceKind.ATA_ENTITIES.value,
-            ResourceKind.CONTRATO_ENTITIES.value,
-        )
+    assert [file["titulo"] for file in detail.arquivos] == ["edital-disponivel.pdf"]
+    assert transport.calls == [
+        "metadata", "items", "ata_entities", "contrato_entities", "contratacao_files",
     ]
-    assert acquisition.local_calls == [
-        (
-            ResourceKind.CONTRATACAO_FILES.value,
-            ResourceKind.ATA_ENTITIES.value,
-            ResourceKind.CONTRATO_ENTITIES.value,
-        )
-    ]
+    expected_items_state = "failed" if ResourceKind.ITEMS in failed_kinds else "empty"
+    assert detail.sections["items"]["state"] == expected_items_state
+
+
+def test_known_ata_documents_are_attempted_and_failed_supplements_are_not_repeated():
+    db = _database()
+    workspace, candidate = _workspace(db)
+    ata_id = f"{candidate.numero_controle_pncp}-000001"
+
+    class Transport:
+        def __init__(self):
+            self.calls = []
+
+        def fetch(self, ncp, ref):
+            self.calls.append(ref.key)
+            if ref.kind in {ResourceKind.ITEMS, ResourceKind.CONTRATO_ENTITIES, ResourceKind.ATA_CONTRACTS}:
+                raise TimeoutError("PNCP timeout")
+            if ref.kind == ResourceKind.METADATA:
+                return {"numeroControlePNCP": ncp}
+            if ref.kind == ResourceKind.ATA_ENTITIES:
+                return [{"numeroControlePNCP": ata_id}]
+            if ref.kind == ResourceKind.ATA_FILES:
+                return [{"sequencialDocumento": 8, "titulo": "ata-disponivel.pdf"}]
+            if ref.kind == ResourceKind.CONTRATACAO_FILES:
+                return [{"sequencialDocumento": 7, "titulo": "edital-disponivel.pdf"}]
+            return []
+
+    transport = Transport()
+    cases = CandidateDossierCases(
+        policy=PermitAllAuthorizationPolicy(),
+        procurement_acquisition=ProcurementAcquisition(transport),
+        procurement_documents=_NoDocumentReads(),
+    )
+    context = ExecutionContext.http(workspace.id)
+    workspace_id, candidate_id = workspace.id, candidate.id
+    detail = cases.candidate_details(db, context, workspace_id, candidate_id)
+
+    assert {file["titulo"] for file in detail.arquivos} == {
+        "edital-disponivel.pdf", "ata-disponivel.pdf",
+    }
     assert detail.sections["items"]["state"] == "failed"
-    assert detail.sections["files"]["state"] == "failed"
+    assert detail.sections["contratos"]["state"] == "partial"
+    assert detail.sections["contratos"]["errors"]
+    assert transport.calls.count(f"ata_contracts:{ata_id}") == 1
+    assert len(transport.calls) == len(set(transport.calls)) == 8
 
-
-def test_authoritative_empty_detail_resources_do_not_look_like_systemic_outage():
-    def hydration_for(states):
-        return HydrationResult(
-            numero_controle_pncp="00000000000191-1-000041/2026",
-            resources={
-                kind.value: ResourceResult(
-                    ref=ResourceRef(kind),
-                    state=state,
-                    error="temporary failure" if state == ResourceState.FAILED else None,
-                )
-                for kind, state in states.items()
-            },
-        )
-
-    all_empty = hydration_for({
-        ResourceKind.ITEMS: ResourceState.EMPTY,
-        ResourceKind.ATA_ENTITIES: ResourceState.EMPTY,
-        ResourceKind.CONTRATO_ENTITIES: ResourceState.EMPTY,
-    })
-    one_failure = hydration_for({
-        ResourceKind.ITEMS: ResourceState.FAILED,
-        ResourceKind.ATA_ENTITIES: ResourceState.EMPTY,
-        ResourceKind.CONTRATO_ENTITIES: ResourceState.EMPTY,
-    })
-    two_failures = hydration_for({
-        ResourceKind.ITEMS: ResourceState.FAILED,
-        ResourceKind.ATA_ENTITIES: ResourceState.FAILED,
-        ResourceKind.CONTRATO_ENTITIES: ResourceState.EMPTY,
-    })
-
-    assert CandidateDossierCases._systemic_detail_family_failure(all_empty) is False
-    assert CandidateDossierCases._systemic_detail_family_failure(one_failure) is False
-    assert CandidateDossierCases._systemic_detail_family_failure(two_failures) is True
+    # Another assembly is a new opportunity, even though no cache TTL elapsed.
+    cases.candidate_details(db, context, workspace_id, candidate_id)
+    assert transport.calls.count(f"ata_contracts:{ata_id}") == 2
+    assert transport.calls.count("contrato_entities") == 2
+    assert transport.calls.count("items") == 2
+    assert transport.calls.count("contratacao_files") == 1
+    assert transport.calls.count(f"ata_files:{ata_id}") == 1
 
 
 def test_source_identity_accepts_legacy_ata_alias_for_same_parent_purchase():

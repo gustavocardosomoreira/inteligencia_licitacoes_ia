@@ -3,7 +3,7 @@
 import logging
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from fractions import Fraction
 from types import SimpleNamespace
@@ -63,6 +63,7 @@ class _WorkItem:
     numero_controle_pncp: str
     track: str
     resources: tuple[ResourceKind, ...]
+    focused_priority: bool = False
 
 
 _TRACK_RESOURCES: dict[str, tuple[ResourceKind, ...]] = {
@@ -113,6 +114,7 @@ class HydrationCoordinator:
         authorization_policy: Optional[AuthorizationPolicy] = None,
     ):
         self._active_workspace_id: Optional[str] = None
+        self._focused_candidate: Optional[tuple[str, int]] = None
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._state = HydrationLifecycle.IDLE_COMPLETE
@@ -123,6 +125,7 @@ class HydrationCoordinator:
         self._stop_event = threading.Event()
         self._deferred_resources: set[tuple[str, int, ResourceKind]] = set()
         self._completed_resources: set[tuple[str, int, ResourceKind]] = set()
+        self._yielded_focused_candidates: set[tuple[str, int]] = set()
         self._procurement = procurement_acquisition or get_procurement_acquisition()
         self._sleep = sleep_fn
         self._session_factory = session_factory
@@ -149,6 +152,27 @@ class HydrationCoordinator:
         """Thread-safe getter for the active workspace."""
         with self._lock:
             return self._active_workspace_id
+
+    def focus_candidate(self, workspace_id: str, candidate_id: int) -> None:
+        """Prefer one visible candidate without starting a new drain session."""
+        with self._lock:
+            self._active_workspace_id = workspace_id
+            self._focused_candidate = (workspace_id, int(candidate_id))
+            self._wake_generation += 1
+
+    def clear_candidate_focus(self, workspace_id: str, candidate_id: int) -> bool:
+        """Clear focus only when the closing card still owns it."""
+        with self._lock:
+            expected = (workspace_id, int(candidate_id))
+            if self._focused_candidate != expected:
+                return False
+            self._focused_candidate = None
+            self._wake_generation += 1
+            return True
+
+    def _active_scope(self) -> tuple[Optional[str], Optional[tuple[str, int]]]:
+        with self._lock:
+            return self._active_workspace_id, self._focused_candidate
 
     def snapshot(self) -> HydrationSnapshot:
         with self._lock:
@@ -177,6 +201,7 @@ class HydrationCoordinator:
             self._session_id = uuid.uuid4().hex
             self._deferred_resources.clear()
             self._completed_resources.clear()
+            self._yielded_focused_candidates.clear()
             self._idle_event.clear()
             self._stop_event.clear()
 
@@ -308,9 +333,23 @@ class HydrationCoordinator:
 
     def _next_work_item(self, db: Session) -> Optional[_WorkItem]:
         """Reconstruct and choose one unit from canonical candidate/cache state."""
-        active_id = self.get_active_workspace_id()
+        active_id, focused_candidate = self._active_scope()
         if active_id is not None:
             active_candidates = self._get_candidates_needing_enrichment(db, active_id)
+            if (
+                focused_candidate is not None
+                and focused_candidate[0] == active_id
+                and focused_candidate not in self._yielded_focused_candidates
+            ):
+                focused_id = focused_candidate[1]
+                focused_rows = [
+                    candidate
+                    for candidate in active_candidates
+                    if candidate.id == focused_id
+                ]
+                selected = self._select_for_workspace(db, focused_rows)
+                if selected is not None:
+                    return replace(selected, focused_priority=True)
             selected = self._select_for_workspace(db, active_candidates)
             if selected is not None:
                 return selected
@@ -509,6 +548,7 @@ class HydrationCoordinator:
                 work.candidate_id,
                 hydration,
             )
+            focused_failed = False
             for resource in work.resources:
                 result = hydration.get(resource)
                 if result.state in _SATISFIED_STATES:
@@ -518,9 +558,14 @@ class HydrationCoordinator:
                 if result.state is ResourceState.FAILED or (
                     result.state is ResourceState.STALE and result.error
                 ):
+                    focused_failed = True
                     self._deferred_resources.add(
                         (work.workspace_id, work.candidate_id, resource)
                     )
+            if work.focused_priority and focused_failed:
+                self._yielded_focused_candidates.add(
+                    (work.workspace_id, work.candidate_id)
+                )
         except Exception:
             logger.exception(
                 "Error hydrating %s (%s)",
@@ -531,6 +576,10 @@ class HydrationCoordinator:
             for resource in work.resources:
                 self._deferred_resources.add(
                     (work.workspace_id, work.candidate_id, resource)
+                )
+            if work.focused_priority:
+                self._yielded_focused_candidates.add(
+                    (work.workspace_id, work.candidate_id)
                 )
         finally:
             db.close()

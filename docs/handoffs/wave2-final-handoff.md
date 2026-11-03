@@ -2,6 +2,87 @@
 
 `updated`: 2026-11-02
 
+## UI dos anexos por entidade — 2026-11-02 (pendente de revisão/commit)
+
+Na mesma branch `codex/hydration-active-candidate`, após `3b404bf7`, o painel
+separa arquivos da contratação (Documentos) dos anexos de cada ata/contrato.
+Atas usam número/ano e vigência; contratos usam número, fornecedor e valor global.
+Cada entidade tem um link Abrir arquivo ou um único botão Arquivos (N), expansível.
+Não há alteração backend, de aquisição, coordinator ou retry. O ZIP permanece do
+dossiê completo, com tooltip explícito. A projeção continua combinada na API e é
+particionada somente na UI por origem e ID PNCP completo. Ausência confirmada e
+falha de arquivo permanecem distintas; uma falha de anexo relacionado não marca
+Documentos como falho quando a aquisição principal foi bem-sucedida. O aviso de
+truncamento continua referindo-se ao dossiê, sem inventar total por origem.
+
+TDD em PreviewPanel: isolamento de arquivos, metadados, botão único expansível,
+associação entre entidades com sequenciais iguais e estados vazio/falha. Os testes
+centrais de separação e múltiplos arquivos falharam antes da implementação. Caso
+real conferido nas APIs públicas: `05288790000176-1-000237/2024` (3 atas, 6
+contratos, 1 arquivo principal). Dois testes Playwright determinísticos usam essa
+estrutura, verificam associação/linhas no painel lateral e largura móvel nas
+aparências Normal e CleanPNCP; APIs locais interceptadas, sem tocar o app aberto.
+
+Validação: suíte frontend completa com 391 testes passou; após o último ajuste
+textual do aviso de truncamento, os 44 testes de PreviewPanel passaram novamente.
+Os dois novos testes Playwright passaram. Build passou; lint passou com avisos
+preexistentes. Sem alteração backend, não houve nova rodada backend. O seletor
+Editais/Atas compartilha provisoriamente o token de 13 px das abas internas;
+ver ressalva PENDENTE no caderno (nesta branch estava em 12 px, não maior).
+
+O usuário dispensou revisão por subagentes para esta mudança pequena e autorizou
+organizar commits, publicar no GitHub, integrar à main e remover a branch da
+feature. O app do outro worktree e o P2 de coalescência de foco abaixo continuam
+fora deste escopo.
+
+## P1 da revisão cumulativa: recursos independentes mantêm sua tentativa — 2026-11-02
+
+O usuário aprovou corrigir o P1 de Spec e o mesmo defeito reportado como P2 de
+Standards: o corte de `919a1f2` podia pular documentos saudáveis ao observar duas
+falhas em outras abas. A heurística foi removida. A montagem passa à descoberta
+de arquivos os resultados tipados já obtidos para a mesma contratação, incluindo
+complementos de atas. O reaproveitamento por recurso/entidade evita duplicação na
+requisição, mas recursos ainda não tentados continuam sendo adquiridos; outra
+requisição pode retentar as falhas normalmente. ADR-003, spec, observabilidade e
+caderno substituem explicitamente a regra anterior.
+
+Validação desta correção: 296 testes backend relevantes passaram (60 de Dossier,
+arquivos/atas e 236 de aquisição, consumidores, downloads, PNCP, hidratação e
+arquitetura), além de compileall e diff-check. A regressão foi reproduzida antes
+do ajuste: três combinações de falhas faziam documentos saudáveis desaparecerem.
+Os testes também cobrem complementos sem duplicação, reaproveitamento de stale
+com erro, nova tentativa em outra requisição e rejeição de resultado de outra
+contratação. Não houve nova validação visual nem atualização do app aberto.
+
+Em 2026-11-02 o usuário autorizou consolidar as alterações pendentes em um commit
+descritivo e publicar em `codex/hydration-active-candidate`, preservando os três
+commits PNCP já publicados. Integração em main, deploy e teste manual do app não
+fazem parte desta publicação. Os dois revisores 6.1 Sol High avaliaram o conjunto
+cumulativo antes desta correção; os 296 testes acima validam o ajuste posterior.
+O P2 independente da coalescência de foco (abrir A, trocar para B e fechar B enquanto
+a gravação de A está pendente) continua aberto; não foi incluído nesta correção.
+
+## Card aberto: prioridade de hidratação e recuperação ao retornar — 2026-11-02
+
+Implementação isolada em `codex/hydration-active-candidate`, base `919a1f2`.
+O coordenador prefere o candidato aberto durante o drain e cede sua preferência
+especial após a primeira unidade prioritária falhar; as falhas permanecem adiadas
+na sessão e os demais candidatos continuam pela seleção normal. Foco é atualizado
+por rota local autorizada, sem wake nem limpeza global de adiamentos.
+
+O frontend mantém a leitura foreground ao abrir/trocar. Retornar à janela agrupa
+foco/visibilidade e retenta somente o card aberto com erro e sem leitura já em
+andamento. Fechamento/troca cancela a retomada pendente; gravações de foco são
+serializadas e agrupadas. Nenhum timer periódico foi acrescentado: um card imóvel
+não detecta sozinho a recuperação do PNCP após idle. ADR-003, spec modular,
+inventário, observabilidade e caderno acompanham a entrega nesta branch.
+
+As correções PNCP anteriores (`984f912`, `13adc72`, `919a1f2`) já compõem main;
+os relatos de ausência de integração na seção anterior abaixo são históricos.
+Esta nova mudança é entregue em branch própria, sem atualização do app aberto
+nem deploy Railway. Preservar as alterações locais de documentação na main e
+o trabalho não relacionado no worktree `home-intake-docs-statistics`.
+
 ## PNCP: indisponibilidade não é ausência — 2026-11-02
 
 Correção em `codex/fix-pncp-outage-semantics`, baseada no HEAD `347001d` do

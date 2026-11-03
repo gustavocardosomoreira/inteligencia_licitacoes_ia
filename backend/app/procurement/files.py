@@ -11,6 +11,7 @@ from app.integrations.pncp_enums import CompositeFileId, PNCPFileSource, get_tip
 from app.procurement.identity import DocumentRef
 from app.procurement.acquisition import (
     ExecutionClass,
+    HydrationResult,
     ProcurementAcquisition,
     ResourceKind,
     ResourceRef,
@@ -105,8 +106,12 @@ class ProcurementFileService:
         include_related: bool = True,
         execution_class: ExecutionClass = ExecutionClass.FOREGROUND,
         legacy_files: Mapping[PNCPFileSource, list[dict[str, Any]]] | None = None,
-        allow_remote: bool = True,
+        prior_hydration: HydrationResult | None = None,
     ) -> FileAcquisitionResult:
+        """Discover files, reusing earlier acquisitions from this assembly only."""
+        if prior_hydration is not None and prior_hydration.numero_controle_pncp != numero_controle_pncp:
+            raise ValueError("Prior hydration belongs to another contratação")
+        acquired = dict(prior_hydration.resources) if prior_hydration is not None else {}
         legacy_files = {
             source: values
             for source, values in dict(legacy_files or {}).items()
@@ -115,15 +120,24 @@ class ProcurementFileService:
         resources: dict[str, ResourceResult] = {}
         collected: list[dict[str, Any]] = []
 
-        def acquire(refs: list[ResourceRef | ResourceKind]):
-            if allow_remote:
-                return self._acquisition.hydrate(
+        def acquire(refs: list[ResourceRef | ResourceKind]) -> HydrationResult:
+            refs = list(dict.fromkeys(
+                item if isinstance(item, ResourceRef) else ResourceRef(item) for item in refs
+            ))
+            missing = [
+                ref for ref in refs
+                if ref.key not in acquired or acquired[ref.key].state == ResourceState.UNATTEMPTED
+            ]
+            if missing:
+                hydrated = self._acquisition.hydrate(
                     db,
                     numero_controle_pncp,
-                    refs,
+                    missing,
                     execution_class=execution_class,
                 )
-            return self._acquisition.local_state(db, numero_controle_pncp, refs)
+                acquired.update(hydrated.resources)
+            snapshot = HydrationResult(numero_controle_pncp, acquired)
+            return HydrationResult(numero_controle_pncp, {ref.key: snapshot.get(ref) for ref in refs})
 
         initial_refs: list[ResourceRef | ResourceKind] = []
         if PNCPFileSource.compra not in legacy_files:

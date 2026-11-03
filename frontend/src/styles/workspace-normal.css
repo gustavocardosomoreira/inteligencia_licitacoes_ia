@@ -50,7 +50,7 @@
 .workspace-browser:is([data-appearance='normal'], [data-appearance='clean']) .candidate-preview-tabs button,
 .workspace-browser:is([data-appearance='normal'], [data-appearance='clean']) .candidate-preview-tabs button span {
   color: #475569;
-  font-size: 13px;
+  font-size: var(--workspace-tab-font-size, 13px);
   font-weight: 700;
 }
 
