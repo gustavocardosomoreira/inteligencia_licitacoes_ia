@@ -1,8 +1,55 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-03
+`updated`: 2026-11-04
+
+## #178 — contratação vinculada à ata e títulos estáveis — 2026-11-04
+
+Correção isolada em `codex/issue-178-parent-detail`, PR #181, baseada na main
+remota `45475fe`. `navigateToParent` abre o Dossier da contratação localizada
+por `openCandidateDetail`, sem abrir em duplicidade a tabela legada de itens.
+
+A validação do usuário encontrou regressões adicionais no workspace de garrafas
+d'água. O diagnóstico confirmou quatro causas no caminho existente:
+
+- O destino de rolagem era consumido antes de o cartão existir; a animação de
+  rolagem também competia com o layout do detalhe. A lista agora é posicionada
+  no layout, com o destino montado, sem esconder as abas durante essa navegação.
+- Respostas atrasadas da atualização automática de Atas podiam substituir a
+  página de Editais já selecionada. A sequência de requests invalida páginas
+  antigas no início e na conclusão da navegação, inclusive respostas de erro.
+- O detalhe lateral do edital anterior continuava montado em Atas e interceptava
+  cliques. O painel de contratação agora pertence visualmente apenas a Editais;
+  sua seleção é preservada ao alternar as projeções.
+- O cache substituía `Ata nº 00464/2026` pelo número cru `00464`. A projeção mantém
+  o título descoberto quando o cache só repete o mesmo número, preservando zeros
+  e ano. Outros números e demais campos continuam recebendo os dados do cache.
+
+Validação: 95 testes frontend focados, 16 testes backend do browser e 10 E2Es
+passaram, além de build, lint dos arquivos alterados e diff-check. Dois testes
+novos reproduziram a resposta atrasada devolvendo a tela a Atas antes da correção;
+o E2E sequencial lateral também capturou a sobreposição antes da correção.
+Os E2Es cobrem as posições 15/29/47/56/57, duas páginas, Normal/CleanPNCP,
+abaixo/lateral e celular. O banco local indicado pelo usuário foi usado para
+repetir as cinco atas reais: 00464, 00003, 00001, 219 e 180/Vinhedo.
+
+App local: frontend em `http://127.0.0.1:5173`, backend na porta 8000 a partir
+deste worktree, com `sqlite:///C:/Users/gusta/.codex/worktrees/home-intake-docs-statistics/inteligencia_licitacoes_ia/data/local.db`.
+Um worker antigo de backend que continuava atendendo na mesma porta foi encerrado.
+Coordenação: alterações limitadas a este worktree/PR, preservando os trabalhos de
+`atualiza pncp (2)` e `atualiza PNCP 4`. O usuário aprovou a correção e autorizou
+o merge da PR #181 em 2026-11-04.
+A composição incorpora `db57f4d` (#180), preservando ambas as entradas deste
+handoff. Nenhum deploy Railway foi feito por esta conversa.
+
+Validação da composição: 402 testes frontend e 95 testes backend de browser/Home
+passaram; os 12 E2Es de atas e reinterpretação passaram, com uma reexecução após
+falha transitória de inicialização (`Resulting promise was garbage collected`).
+Build, lint dos arquivos de integração e diff-check passaram.
 
 ## #180: editar objeto e reinterpretar — 2026-11-03
+
+Atualização de integração em 2026-11-04: entregue na main pela PR #182,
+commit `db57f4d`. O relato abaixo registra o checkpoint de desenvolvimento.
 
 Branch local `codex/issue-180-home-preparation`, baseada em `origin/main`
 `45475fe5f2eae60e32a9fca42595d9414c0e46f4`. Worktree:
