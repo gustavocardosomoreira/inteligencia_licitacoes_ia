@@ -38,6 +38,18 @@ Benchmarking e início diretamente em Benchmarking. Smoke do Maestro com sessão
 real, foco/scroll e avaliação dos tempos dos efeitos restantes podem ser feitos
 no Railway DEV após publicar esta branch.
 
+**Auditoria final de disponibilidade — 2026-11-04:** não são todos os percursos
+apenas validação pendente. A expansão remota ainda depende da #130; a UX de
+revisão sucessora do Research Referential não foi implementada e continua fora
+do recorte da Início, aguardando definição de fluxo em trilha própria. A primeira
+configuração ao trocar Preços/Benchmarking é uma **falta de implementação da #172
+(T10)**: o seletor hoje troca a capacidade diretamente, sem confirmar e registrar
+sua base inicial. A criação diretamente em Benchmarking já existe, mas precisa
+do teste real do usuário; conteúdo analítico/evidências continua na #100. T17 não
+exige novo leitor interno: fontes externas abrem em nova aba e o retorno deve
+ser validado nas superfícies existentes. Ver
+[parecer e encaminhamentos](ux_completion_audit_2026-11-04.md).
+
 Validação desta rodada: 407 testes frontend e 9 E2Es (Configurações e painel de
 itens em Normal/CleanPNCP, 1440/320 px, teclado e movimento reduzido) passaram;
 build e lint passaram, com avisos preexistentes. Os testes de navegador usam

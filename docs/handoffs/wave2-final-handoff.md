@@ -28,6 +28,18 @@ Validação: 407 testes frontend, 9 E2Es de Configurações/painel de itens em
 1440/320 px e Normal/CleanPNCP, build e lint passaram; avisos preexistentes de
 lint/bundle grande permanecem. E2Es desta rodada interceptam todas as APIs.
 
+Auditoria pontual concluída por Newton e conferida no código/contrato:
+`docs/roadmap/ux_completion_audit_2026-11-04.md`. **#172 não está encerrada**:
+a confirmação/registro da primeira base ao trocar capacidade (T10) ainda precisa
+ser implementada; hoje há troca direta. Expansão remota pertence à #130;
+perguntas/respostas/evidências de Benchmarking à #100. A revisão referencial
+sucessora tem backend, mas não jornada frontend definida/implementada: não
+anunciá-la como pronta para teste nem inventá-la nesta publicação. T17 não exige
+novo viewer; validar retorno nas superfícies existentes. Home Benchmarking e
+Maestro real aguardam smoke no DEV. T08 está aprovado, sem aceite genérico de
+todos os microefeitos. O auditor foi consumido/fechado; não iniciar nova rodada
+completa de revisão para contradizer seu status final.
+
 ## #178 — contratação vinculada à ata e títulos estáveis — 2026-11-04
 
 Correção isolada em `codex/issue-178-parent-detail`, PR #181, baseada na main

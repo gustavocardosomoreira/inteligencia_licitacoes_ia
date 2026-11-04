@@ -21,6 +21,13 @@ em Configurações; controles de override no Workspace foram removidos. Passaram
 407 testes frontend, 9 E2Es isolados (Configurações e painel de itens), build e lint. A evidência histórica a seguir não substitui
 o aceite atual: somente as transições entre telas foram aprovadas neste relato.
 
+**Limites de conclusão auditados em 2026-11-04:** T10 tem implementação faltante,
+não só aceite pendente: a primeira configuração da capacidade ainda troca
+diretamente, sem confirmar/registrar itens ou objeto/contexto. Expansão remota
+(#130) e revisão sucessora sem jornada UX não são funções disponíveis aguardando
+teste. T17 cobre recursos de leitura existentes, sem exigir um viewer novo.
+Detalhes no [parecer de pendências](ux_completion_audit_2026-11-04.md).
+
 **Correções após teste do usuário — 2026-10-17:** painéis só abrem por ativação;
 duração de abertura/fechamento dobrada para 360 ms, respeitando movimento reduzido.
 A troca de Workspace desmonta os painéis anteriores durante a espera. A barra mobile
@@ -127,7 +134,7 @@ animação perceptível.
 | [~] | T07 | Abrir recente → carregando → retomada | Início, Recentes → Workspace | Início e Workspace integrados; restauração real | Lista/ação de abrir recente integradas e navegação ligada ao store; exercício E2E e continuidade visual pendentes. |
 | [x] | T08 | Início ↔ Configurações ↔ Workspace; Configurações ↔ roteamento | Shell, cabeçalho e retorno | Rotas/superfícies integradas | View Transition API com fallback e reduced-motion; usuário confirmou em 2026-11-04 que testou as transições entre telas. Smoke da sessão Maestro permanece em T16; este aceite não aprova todos os efeitos internos. |
 | [~] | T09 | Editais ↔ Atas | Workspace, seletor de projeção e navegador | Shell/navegador #172 integrados | Seletor/projeção integrados na shell compartilhada; falta validação visual completa de contexto/contagens/preferências. |
-| [~] | T10 | Pesquisa de Preços ↔ Benchmarking | Workspace, seletor de capacidade | Workspace integrado; confirmação da primeira base conforme contrato | E2E confirma transição animada na shell compartilhada sem remontar a fila e preservando o detalhe selecionado; estado permanece no mesmo Workspace. Conteúdo sem backend #100 continua identificado/vazio. Aceite visual/funcional final pendente. |
+| [~] | T10 | Pesquisa de Preços ↔ Benchmarking | Workspace, seletor de capacidade | Workspace integrado; confirmação da primeira base conforme contrato | E2E confirma troca direta animada na mesma shell e preservação do detalhe. **Falta implementar** confirmação e registro da primeira base por capacidade, sem repetir ao retornar; a troca direta não cumpre esse trecho do contrato. Conteúdo sem backend #100 continua identificado/vazio. Aceite visual/funcional final também pendente. |
 | [~] | T11 | Ata → preparando contratação-pai → Editais | Workspace, card de Ata e destino | Workspace visual integrado; comportamento #162 existente | Navegação preserva Atas até preparação do pai; estado integrado, mas falta verificar motion no app real. |
 | [~] | T12 | Preparando contratação-pai → falha → retry | Workspace, Atas e aviso geral | Falha/retry #162; A03 | Evento da falha emite aviso global temporário; motivo e retry persistem na visão Atas. Falta validação visual E2E. |
 | [~] | T13 | Card fechado ↔ detalhe aberto; trocar card | Workspace, navegador/detalhe abaixo ou lateral | Workspace integrado; layouts responsivos reais | E2E Chromium confirma animação CSS de entrada (`detailReveal`) e saída no Workspace. Fechamento preserva conteúdo/foco durante 180 ms (imediato com movimento reduzido), coberto por testes unitários. Aceite desktop/mobile final pendente. |
