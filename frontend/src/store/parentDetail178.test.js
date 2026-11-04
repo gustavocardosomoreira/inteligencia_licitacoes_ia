@@ -29,6 +29,33 @@ afterEach(() => {
 });
 
 describe('ata → original procurement detail (#178)', () => {
+  it.each(['before', 'during'])('ignores an Atas refresh started %s parent navigation that finishes after it', async (phase) => {
+    let releaseAtas;
+    const pendingAtas = new Promise(resolve => { releaseAtas = resolve; });
+    vi.stubGlobal('fetch', vi.fn(url => {
+      if (String(url).includes('/browser?')) {
+        return String(url).includes('view=atas') ? pendingAtas : Promise.resolve(response(page));
+      }
+      return Promise.resolve(response(detail));
+    }));
+    const refresh = () => useWorkspaceStore.getState().loadBrowserPage('parent-detail-178', {
+      view: 'atas', loading: false,
+    });
+    let refreshRequest;
+    if (phase === 'before') refreshRequest = refresh();
+    const navigation = useWorkspaceStore.getState().navigateToParent(7);
+    if (phase === 'during') refreshRequest = refresh();
+    await navigation;
+    releaseAtas(response({ rows: [{ kind: 'ata', candidate_id: 7 }], offset: 0 }));
+    await refreshRequest;
+
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      browserView: 'editais', browserOffset: 50,
+      isPreviewOpen: true, selectedCandidateDetail: { candidate: { id: 7 } },
+      browserRows: page.rows,
+    });
+  });
+
   it.each(['below', 'side'])('opens the actual %s detail immediately while the detail request is pending', async (placement) => {
     let resolveDetail;
     const pendingDetail = new Promise(resolve => { resolveDetail = resolve; });

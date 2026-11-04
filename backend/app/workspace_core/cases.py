@@ -8,6 +8,7 @@ use case family so no central application dispatcher is introduced.
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from typing import Any, Mapping, Optional, Sequence
 
@@ -741,6 +742,16 @@ class WorkspaceBrowserCases(_ScopedCases):
             ),
         }
 
+    @classmethod
+    def _prefer_discovery_ata_number(cls, discovery_value: Any, cache_value: Any) -> bool:
+        """Keep the discovered label/year when cache only repeats the same number."""
+        discovery = cls._text(discovery_value)
+        cached = cls._text(cache_value)
+        if not discovery or not cached or not cached.isdecimal():
+            return False
+        number_with_year = re.search(r"(?<!\d)(\d+)\s*/\s*\d{4}\s*$", discovery)
+        return bool(number_with_year and int(number_with_year[1]) == int(cached))
+
     def _editais_rows(self, candidates, cache_snapshots) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for position, candidate in enumerate(candidates, start=1):
@@ -870,6 +881,10 @@ class WorkspaceBrowserCases(_ScopedCases):
                     )
                     for key, value in self._ata_fields(entity).items():
                         if value is not None and value != "":
+                            if key == "numero_ata" and self._prefer_discovery_ata_number(
+                                row.get(key), value
+                            ):
+                                continue
                             row[key] = value
                     row["resource_state"] = resource_state
                     row["metadata_source"] = "cache"

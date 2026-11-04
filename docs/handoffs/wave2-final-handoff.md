@@ -1,24 +1,43 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-03
+`updated`: 2026-11-04
 
-## #178 — abrir o detalhe da contratação vinculada à ata — 2026-11-03
+## #178 — contratação vinculada à ata e títulos estáveis — 2026-11-04
 
-Correção isolada em `codex/issue-178-parent-detail`, baseada na main remota
-`45475fe`. Após localizar/carregar a página do edital, `navigateToParent` abre
-o Dossier pelo mesmo `openCandidateDetail` do card. O estado antigo expandia
-somente os itens legados e deixava o painel fechado ou com outro edital.
-O destino agora fica selecionado e com detalhes abertos, inclusive durante o
-carregamento; a tabela legada não é aberta em duplicidade. Preparo da base,
-filtros temporários, rolagem, erros e proteção contra navegação obsoleta seguem
-os caminhos existentes.
+Correção isolada em `codex/issue-178-parent-detail`, PR #181, baseada na main
+remota `45475fe`. `navigateToParent` abre o Dossier da contratação localizada
+por `openCandidateDetail`, sem abrir em duplicidade a tabela legada de itens.
 
-Os três novos testes de regressão falharam antes da correção e passaram depois.
-Seis E2Es verificam o clique real na contratação vinculada: Normal/CleanPNCP,
-abaixo/lateral em desktop e abaixo em celular, com APIs interceptadas.
-Coordenação com `atualiza pncp (2)`: integrar por PR para a main remota, sem
-alterar o worktree ativo de `codex/issue-180-home-preparation`, os worktrees
-anteriores de UX ou os serviços compartilhados. Sem deploy Railway.
+A validação do usuário encontrou regressões adicionais no workspace de garrafas
+d'água. O diagnóstico confirmou quatro causas no caminho existente:
+
+- O destino de rolagem era consumido antes de o cartão existir; a animação de
+  rolagem também competia com o layout do detalhe. A lista agora é posicionada
+  no layout, com o destino montado, sem esconder as abas durante essa navegação.
+- Respostas atrasadas da atualização automática de Atas podiam substituir a
+  página de Editais já selecionada. A sequência de requests invalida páginas
+  antigas no início e na conclusão da navegação, inclusive respostas de erro.
+- O detalhe lateral do edital anterior continuava montado em Atas e interceptava
+  cliques. O painel de contratação agora pertence visualmente apenas a Editais;
+  sua seleção é preservada ao alternar as projeções.
+- O cache substituía `Ata nº 00464/2026` pelo número cru `00464`. A projeção mantém
+  o título descoberto quando o cache só repete o mesmo número, preservando zeros
+  e ano. Outros números e demais campos continuam recebendo os dados do cache.
+
+Validação: 95 testes frontend focados, 16 testes backend do browser e 10 E2Es
+passaram, além de build, lint dos arquivos alterados e diff-check. Dois testes
+novos reproduziram a resposta atrasada devolvendo a tela a Atas antes da correção;
+o E2E sequencial lateral também capturou a sobreposição antes da correção.
+Os E2Es cobrem as posições 15/29/47/56/57, duas páginas, Normal/CleanPNCP,
+abaixo/lateral e celular. O banco local indicado pelo usuário foi usado para
+repetir as cinco atas reais: 00464, 00003, 00001, 219 e 180/Vinhedo.
+
+App local: frontend em `http://127.0.0.1:5173`, backend na porta 8000 a partir
+deste worktree, com `sqlite:///C:/Users/gusta/.codex/worktrees/home-intake-docs-statistics/inteligencia_licitacoes_ia/data/local.db`.
+Um worker antigo de backend que continuava atendendo na mesma porta foi encerrado.
+Coordenação: alterações limitadas a este worktree/PR, preservando os trabalhos de
+`atualiza pncp (2)` e `atualiza PNCP 4`. Integração em main segue pela PR; nenhum
+deploy Railway foi feito.
 
 ## UI dos anexos por entidade — 2026-11-02 (pendente de revisão/commit)
 

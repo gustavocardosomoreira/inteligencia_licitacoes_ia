@@ -102,6 +102,27 @@ describe('WorkspaceBrowser Stage 3 shell', () => {
     expect(first.nextElementSibling.nextElementSibling.dataset.candidateId).toBe('8');
   });
 
+  it('removes the previous procurement panel from Atas so its lateral files and parent link remain accessible', () => {
+    useWorkspaceStore.setState(baseState({
+      workspaceDetailPlacement: 'side',
+      selectedCandidateDetail: { candidate: { id: 7 } },
+      isPreviewOpen: true,
+    }));
+    const { container } = render(<CandidateQueue />);
+    expect(screen.getByTestId('browser-preview')).toBeDefined();
+
+    act(() => useWorkspaceStore.setState({
+      browserView: 'atas',
+      browserRows: [{ kind: 'ata', candidate_id: 7, ata_pncp_id: 'ata-7', numero_ata: 'Ata 7' }],
+    }));
+    expect(screen.queryByTestId('browser-preview')).toBeNull();
+    expect(container.querySelector('.workspace-browser-body').classList.contains('has-detail')).toBe(false);
+
+    act(() => useWorkspaceStore.setState({ browserView: 'editais' }));
+    expect(screen.getByTestId('browser-preview')).toBeDefined();
+    expect(container.querySelector('.workspace-browser-body').classList.contains('has-detail')).toBe(true);
+  });
+
   it('routes Maestro reveal events through the same off-page resolver', () => {
     const revealCandidate = vi.fn();
     useWorkspaceStore.setState(baseState({ revealCandidate }));

@@ -496,7 +496,19 @@ def test_empty_candidate_discovery_releases_sqlite_write_transaction(tmp_path):
             assert result[0]["new_candidate"] is True
 
 
-def test_browser_cases_are_local_deduplicate_atas_and_locate_targets_across_population():
+@pytest.mark.parametrize(
+    ("cached_number", "expected_number"),
+    [
+        ("1", "Ata nº 0001/2026"),
+        ("0001", "Ata nº 0001/2026"),
+        ("2", "2"),
+        ("2026", "2026"),
+        ("ARP 9/2026", "ARP 9/2026"),
+    ],
+)
+def test_browser_cases_are_local_deduplicate_atas_and_locate_targets_across_population(
+    cached_number, expected_number
+):
     factory = _session_factory()
     transport = _NoNetworkTransport()
     procurement = ProcurementAcquisition(transport)
@@ -532,7 +544,7 @@ def test_browser_cases_are_local_deduplicate_atas_and_locate_targets_across_popu
                     edital_parent.id,
                     ata_a,
                     {
-                        "numero_ata": "ARP 1/2026",
+                        "numero_ata": "Ata nº 0001/2026",
                         "ata_pncp_id": ata_a,
                         "data_atualizacao": "2026-01-02",
                         "orgao_nome": "Órgão Snapshot",
@@ -568,7 +580,7 @@ def test_browser_cases_are_local_deduplicate_atas_and_locate_targets_across_popu
                 {
                     "numeroControlePNCPAta": ata_a,
                     "numeroControlePncpCompra": edital_parent.numero_controle_pncp,
-                    "numeroAtaRegistroPreco": "ARP 1/2026",
+                    "numeroAtaRegistroPreco": cached_number,
                     "dataAtualizacao": "2026-03-03",
                     "orgaoEntidade": {"razaoSocial": "Órgão Cache"},
                     "unidadeOrgao": {"municipioNome": "Niterói", "ufSigla": "RJ"},
@@ -641,6 +653,7 @@ def test_browser_cases_are_local_deduplicate_atas_and_locate_targets_across_popu
             ata_b,
         ]
         first = atas["rows"][0]
+        assert first["numero_ata"] == expected_number
         assert first["orgao_nome"] == "Órgão Cache"
         assert first["objeto"] == "Objeto atualizado no cache"
         assert first["permite_adesao"] is True

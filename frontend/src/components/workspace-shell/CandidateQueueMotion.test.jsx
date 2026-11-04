@@ -99,4 +99,45 @@ afterEach(() => {
     expect(list.dataset.viewTransition).toBe('false');
     rerender(<CandidateQueue />);
   });
+
+  it('waits for the target card, including reveals that do not open a detail', () => {
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const consumeBrowserScrollTarget = vi.fn();
+    useWorkspaceStore.setState({
+      browserScrollTarget: 2,
+      consumeBrowserScrollTarget,
+      candidates: [{ id: 1, title: 'Edital 1' }],
+      browserTotals: { editais: 2, atas: 0, filtered: 2 },
+      isPreviewOpen: false,
+      selectedCandidateDetail: null,
+    });
+
+    try {
+      const { container } = render(<CandidateQueue />);
+      const list = container.querySelector('.workspace-browser-list');
+      Object.defineProperty(list, 'clientHeight', { value: 600 });
+      list.getBoundingClientRect = () => ({ top: 100 });
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(consumeBrowserScrollTarget).not.toHaveBeenCalled();
+
+      const bounds = vi.spyOn(Element.prototype, 'getBoundingClientRect')
+        .mockReturnValue({ top: 1400, height: 200 });
+      try {
+        act(() => useWorkspaceStore.setState({
+          candidates: [{ id: 1, title: 'Edital 1' }, { id: 2, title: 'Edital 2' }],
+        }));
+        expect(list.scrollTop).toBe(1100);
+        fireEvent.scroll(list);
+        expect(container.querySelector('.candidate-queue-toolbar').dataset.scrollHidden).toBe('false');
+      } finally {
+        bounds.mockRestore();
+      }
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(consumeBrowserScrollTarget).toHaveBeenCalledTimes(1);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });
