@@ -20,7 +20,7 @@ const proposal = {
 };
 const snapshot = { preparation_id: 'prep-1', version: 1, state: 'ready', sources: [], proposal: null };
 function json(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } }); }
-function preparationTransport({ confirm, prepared = proposal, turnResults = [], uploadedSources = [], retrySource, uploadFailures = {} } = {}) {
+function preparationTransport({ confirm, prepared = proposal, turnResults = [], uploadedSources = [], retrySource, uploadFailures = {}, proposalError } = {}) {
   const requests = [];
   let turnIndex = 0;
   let sessionVersion = 1;
@@ -69,7 +69,9 @@ function preparationTransport({ confirm, prepared = proposal, turnResults = [], 
         `event: proposal\r\ndata: ${JSON.stringify({ preparation_id: 'prep-1', version: result.version, proposal: { ...result.proposal, version: result.version } })}\r\n\r\nevent: terminal\r\ndata: ${JSON.stringify({ status: 'completed', version: result.version })}\r\n\r\n`,
         { headers: { 'Content-Type': 'text/event-stream' } });
     }
-    if (String(url).endsWith('/proposal')) return json({ ...snapshot, version: 3, proposal: body.proposal });
+    if (String(url).endsWith('/proposal')) return proposalError
+      ? json({ detail: proposalError }, 422)
+      : json({ ...snapshot, version: 3, proposal: body.proposal });
     if (String(url).endsWith('/confirm')) return confirm ? confirm(requests) : json({ workspace_id: 81, discovery_status: 'pending' }, 201);
     if (String(url).endsWith('/prep-1')) return json({ ...snapshot, version: 2, proposal: prepared });
     throw new Error(`Unexpected request ${url}`);
@@ -82,6 +84,85 @@ async function enter(mode = 'Pesquisa de Preços') {
   fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
   await screen.findByRole('heading', { name: /Confirme/ });
 }
+
+it('reinterprets an edited object even when unchanged search terms prevent saving it', async () => {
+  const editedObject = 'Notebooks com 32 GB de memória para a equipe';
+  const revised = { ...proposal, objeto: editedObject, termos_busca: ['notebook 32 GB'] };
+  const requests = preparationTransport({
+    proposalError: {
+      code: 'stale_search_terms',
+      message: 'A alteração material do objeto exige nova interpretação ou revisão explícita dos termos de busca.',
+    },
+    turnResults: [{ proposal, version: 2 }, { proposal: revised, version: 3 }],
+  });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Notebooks para a equipe', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(next => ({ ...next, objeto: editedObject }));
+
+  await preparation.iterate('Atualize os itens e os termos conforme o objeto editado');
+
+  expect(preparation.getSnapshot().error).toBeNull();
+  expect(preparation.getSnapshot().draft.objeto).toBe(editedObject);
+  expect(preparation.getSnapshot().draft.termos_busca).toEqual(['notebook 32 GB']);
+  const turns = requests.filter(request => request.url.endsWith('/turns'));
+  expect(turns).toHaveLength(2);
+  expect(turns[1].body.proposal.objeto).toBe(editedObject);
+});
+
+it('offers reinterpretation of edited objects without requiring an extra instruction', async () => {
+  const editedObject = 'Notebooks com 32 GB de memória para a equipe';
+  const revised = { ...proposal, objeto: editedObject, termos_busca: ['notebook 32 GB'] };
+  const requests = preparationTransport({ turnResults: [
+    { proposal, version: 2 }, { proposal: revised, version: 3 },
+  ], proposalError: { code: 'stale_search_terms', message: 'Revise os termos após alterar o objeto.' } });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+  fireEvent.click(screen.getByRole('button', { name: 'Editar', exact: true }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Objeto', exact: true }), {
+    target: { value: editedObject },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Concluir edição' }));
+  expect(screen.getByRole('textbox', { name: 'Pedir um ajuste à preparação (opcional)' }).value).toBe('');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
+  await screen.findByText('Revise os termos após alterar o objeto.');
+  expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(false);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reinterpretar alterações' }));
+
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Reinterpretar alterações' })).toBeNull());
+  expect(screen.getByText(editedObject)).toBeTruthy();
+  const turns = requests.filter(request => request.url.endsWith('/turns'));
+  expect(turns).toHaveLength(2);
+  expect(turns[1].body.proposal.objeto).toBe(editedObject);
+});
+
+it('keeps edits and the adjustment instruction after failure and can retry without confirming stale terms', async () => {
+  const editedObject = 'Notebooks com 32 GB de memória para a equipe';
+  const instruction = 'Atualize também os termos de busca';
+  const revised = { ...proposal, objeto: editedObject, termos_busca: ['notebook 32 GB'] };
+  const requests = preparationTransport({
+    proposalError: { code: 'stale_search_terms', message: 'Termos precisam de revisão.' },
+    turnResults: [{ proposal, version: 2 }, { error: 'Agente temporariamente indisponível' },
+      { proposal: revised, version: 3 }],
+  });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Notebooks', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(next => ({ ...next, objeto: editedObject }));
+  await preparation.iterate(instruction);
+  expect(preparation.getSnapshot()).toMatchObject({
+    phase: 'review', dirty: true, iterationMessage: instruction,
+    error: 'Agente temporariamente indisponível', draft: { objeto: editedObject },
+  });
+  expect(await preparation.confirm()).toBeNull();
+  expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(false);
+  await preparation.iterate(instruction);
+  expect(preparation.getSnapshot()).toMatchObject({
+    phase: 'review', dirty: false, error: null, draft: { objeto: editedObject },
+  });
+});
 
 it('interprets with #174 and confirms actual nullable quantities before opening the returned Workspace', async () => {
   const requests = preparationTransport();

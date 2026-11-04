@@ -2564,6 +2564,82 @@ def test_agent_cannot_authorize_official_basis_exception_but_human_put_can(tmp_p
         store.close()
 
 
+def test_turn_receives_human_edited_proposal_without_confirming_stale_search_terms(client):
+    created = _create(client)
+    initial = _price_proposal()
+    edited = json.loads(json.dumps(initial))
+    edited["objeto"] = "Aquisição de água mineral em garrafas de 500 ml."
+    revised = {**edited, "termos_busca": ["água mineral 500 ml"]}
+
+    class _EditedProposalAgent(_SequencedPublishingAgent):
+        async def run_resume(self, preparation, publish_proposal, *, message=""):
+            self.received_proposal = json.loads(json.dumps(preparation.proposal))
+            self.received_conversation = preparation.sdk_conversation_id
+            return await super().run_resume(preparation, publish_proposal, message=message)
+
+    agent = _EditedProposalAgent(initial, revised)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    try:
+        first = client.post(url + "/turns", headers=headers,
+                            json={"expected_version": created["version"]})
+        version = next(payload["version"] for event, payload in _sse_events(first)
+                       if event == "proposal")
+        response = client.post(url + "/turns", headers=headers, json={
+            "expected_version": version,
+            "mensagem": "Atualize os itens e os termos conforme o objeto editado.",
+            "proposal": edited,
+        })
+        assert response.status_code == 200
+        assert _sse_events(response)[-1][1]["status"] == "completed"
+        assert agent.received_proposal == edited
+        assert agent.received_conversation == "s" * 32
+        current = client.get(url, headers=headers).json()
+        assert current["proposal"]["objeto"] == edited["objeto"]
+        assert current["proposal"]["termos_busca"] == ["água mineral 500 ml"]
+        assert current["proposal_confirmable"] is True
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+
+def test_failed_turn_with_human_edits_preserves_current_proposal_and_terms_guard(client):
+    created = _create(client)
+    initial = _price_proposal()
+    edited = {**initial, "objeto": "Aquisição de água mineral em garrafas de 500 ml."}
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: _PublishingAgent(initial)
+    try:
+        first = client.post(url + "/turns", headers=headers,
+                            json={"expected_version": created["version"]})
+        version = next(payload["version"] for event, payload in _sse_events(first)
+                       if event == "proposal")
+        app.dependency_overrides[get_entry_preparation_agent] = lambda: _NoResumePublicationAgent()
+        failed = client.post(url + "/turns", headers=headers, json={
+            "expected_version": version, "proposal": edited,
+        })
+        assert _sse_events(failed)[-1][1]["status"] == "failed"
+        current = client.get(url, headers=headers).json()
+        assert current["version"] == version
+        assert current["proposal"]["objeto"] == initial["objeto"]
+        assert current["proposal_confirmable"] is False
+
+        # A failed interpretation cannot silently approve the old search terms.
+        rejected = client.put(url + "/proposal", headers=headers, json={
+            "expected_version": version, "proposal": edited,
+        })
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"]["code"] == "stale_search_terms"
+        reviewed = client.put(url + "/proposal", headers=headers, json={
+            "expected_version": version, "proposal": edited, "termos_busca_revisados": True,
+        })
+        assert reviewed.status_code == 200
+        assert reviewed.json()["proposal_confirmable"] is True
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+
 def test_human_material_object_edit_requires_revised_search_terms(client):
     created = _create(client)
     first_proposal = _price_proposal()

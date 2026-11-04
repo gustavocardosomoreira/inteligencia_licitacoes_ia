@@ -1,6 +1,49 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-02
+`updated`: 2026-11-03
+
+## #180: editar objeto e reinterpretar — 2026-11-03
+
+Branch local `codex/issue-180-home-preparation`, baseada em `origin/main`
+`45475fe5f2eae60e32a9fca42595d9414c0e46f4`. Worktree:
+`C:/Users/gusta/.codex/worktrees/issue-180-home-preparation/inteligencia_licitacoes_ia`.
+Preservados o app aberto e todos os diffs de `home-intake-docs-statistics`.
+
+Reprodução RED: pedir ajuste chamava o PUT humano antes do turno; a alteração do
+objeto com os mesmos termos recebia `stale_search_terms`, impedindo a interpretação.
+Um segundo teste RED comprovou que a rota de turno ignorava o JSON editado e o
+agente recebia o objeto anterior. A hipótese de versão incorreta não explica esse
+422; o retry conserva a versão até a publicação válida.
+
+A rota de turno passa a aceitar a proposta humana como input transitório,
+validado por Entry Preparation Cases. Uma cópia de leitura para o agente contém
+as edições; a preparação original continua responsável pelo claim, tarefa,
+cancelamento e publicação. A proposta atual só muda ao sucesso. Isso mantém a
+conversa AGY e evita salvar antecipadamente termos desatualizados. Ao falhar, o
+JSON anterior fica não confirmável e a UI conserva o que foi digitado para retry.
+O PUT humano continua exigindo termos alterados ou revisão explícita quando o
+objeto muda. Nenhuma migração ou alteração no Maestro/leitor compartilhado.
+
+A Home oferece **Reinterpretar alterações**, além do campo opcional **Pedir
+ajuste**. Ambos entregam as edições ao agente. O botão novo usa o tema existente
+e evita exigir que o usuário adivinhe uma instrução para sair do bloqueio.
+
+Validação: 116 testes backend (90 de preparação/autorização/races e 26 de
+criação/descoberta), suíte frontend completa com 395 testes, 2 E2Es interceptados
+(320/1440 px), build, lint dos arquivos alterados e compileall passaram.
+As revisões cumulativas sequenciais do snapshot `fb540ac`, contra a base acima,
+terminaram: Spec (Zeno) **0 apontamentos**; Standards (Ptolemy) **0 apontamentos**,
+incluindo padrões documentados e baseline de smells. Ambos os resultados foram
+consumidos e os revisores fechados; nenhuma correção adicional foi necessária.
+O diff-check também passou.
+
+Testes usam SQLite/fixtures e agente falso, sem provider pago, PNCP real ou
+alteração no banco do usuário. Não houve validação desta correção com PostgreSQL
+ou AGY real. Publicação, merge, deploy e fechamento da issue não fazem parte
+deste checkpoint; o app aberto em outro worktree não foi atualizado.
+Validação visual do usuário pendente: editar o objeto na revisão, reinterpretar
+com e sem instrução adicional e confirmar a proposta atualizada; em falha,
+conferir que edição e instrução continuam disponíveis para nova tentativa.
 
 ## UI dos anexos por entidade — 2026-11-02 (pendente de revisão/commit)
 

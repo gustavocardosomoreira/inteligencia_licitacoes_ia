@@ -2,7 +2,16 @@
 
 `status`: Início com arquivos, estatísticas e correções do Workspace reunidos em codex/ux-integration-172; aceite visual continua pendente
 
-`atualizado_em`: 2026-11-01
+`atualizado_em`: 2026-11-03
+
+**#180 — correção local do percurso de revisão da Início (2026-11-03):** após
+editar o objeto, **Reinterpretar alterações** oferece uma ação explícita sem
+exigir texto adicional. **Pedir ajuste** também envia a proposta editada no turno
+AGY, sem o salvamento prévio que bloqueava os termos antigos. A proposta só é
+substituída ao sucesso; falhas conservam edições/instrução e a proteção da
+confirmação permanece. Branch `codex/issue-180-home-preparation`; ver checkpoint
+e validações no handoff canônico. Isso corrige T04, sem marcar como aprovados
+todos os efeitos da Início nem absorver a fidelidade documental da #177.
 
 **Exceção explícita para CleanPNCP — 2026-11-01:** por novo pedido do usuário,
 compartilhar somente o tema das quatro abas de detalhes do Normal (fundo, nomes e
