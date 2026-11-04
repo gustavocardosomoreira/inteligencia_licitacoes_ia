@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import logging
 from typing import Any, BinaryIO
@@ -52,6 +52,7 @@ class EntryPreparationCaseError(ValueError):
 @dataclass(frozen=True)
 class EntryPreparationTurnClaim:
     preparation: EntryPreparation
+    agent_preparation: EntryPreparation
     preserved_exception_confirmations: frozenset[ExceptionConfirmationKey]
 
 
@@ -346,6 +347,7 @@ class EntryPreparationCases:
         *,
         expected_version: int,
         message: str,
+        proposal: dict[str, Any] | None = None,
     ) -> EntryPreparationTurnClaim:
         preparation = self.get(
             context,
@@ -362,14 +364,31 @@ class EntryPreparationCases:
         try:
             preparation = self._store.get(preparation_id, token)
             self._require_editable(preparation, expected_version=expected_version)
+            edited_proposal = None
+            if proposal is not None:
+                try:
+                    edited_proposal = validate_entry_proposal(
+                        preparation, proposal, allow_exception_confirmation=True,
+                    )
+                except EntryProposalValidationError as exc:
+                    raise EntryPreparationCaseError(
+                        "invalid_proposal", str(exc), field_errors=exc.field_errors,
+                    ) from exc
             preparation.state = "running"
             preparation.updated_at = datetime.now(timezone.utc)
-            if preparation.proposal is not None and str(message or "").strip():
+            if preparation.proposal is not None and (edited_proposal is not None or str(message or "").strip()):
                 preparation.proposal_confirmable = False
+            # A turn may consume human edits with stale search terms. Keep that
+            # input separate from the current proposal until publication succeeds.
+            agent_preparation = (
+                replace(preparation, proposal=edited_proposal)
+                if edited_proposal is not None else preparation
+            )
             return EntryPreparationTurnClaim(
                 preparation=preparation,
+                agent_preparation=agent_preparation,
                 preserved_exception_confirmations=exception_confirmation_keys(
-                    preparation.proposal
+                    agent_preparation.proposal
                 ),
             )
         finally:

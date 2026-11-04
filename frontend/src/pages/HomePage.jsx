@@ -554,7 +554,12 @@ export function HomePage({ preparation = homePreparation }) {
             {state.mode === benchmarkMode
               ? <BenchmarkReview state={{ ...state, objectEditing }} preparation={preparation} setObjectEditing={setObjectEditing} />
               : <PriceReview state={{ ...state, objectEditing }} preparation={preparation} setObjectEditing={setObjectEditing} />}
-            {state.dirty && <div className="home-unsaved-note" role="status">Suas alterações serão validadas e salvas antes da confirmação.</div>}
+            {state.dirty && <div className="home-unsaved-note" role="status">
+              <span>Suas alterações serão validadas antes da confirmação. Se alterou o objeto, reinterprete as alterações ou revise os termos de busca.</span>
+              <button type="button" className="home-text-action" disabled={isBusy} onClick={() => preparation.iterate(
+                state.iterationMessage.trim() || 'Reinterprete a proposta editada e atualize os termos de busca conforme o objeto.',
+              )}>Reinterpretar alterações</button>
+            </div>}
             <div className="home-iteration">
               <label htmlFor="home-iteration-message">Pedir um ajuste à preparação (opcional)</label>
               <div className="home-iteration-controls">

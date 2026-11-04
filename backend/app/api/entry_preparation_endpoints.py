@@ -68,6 +68,7 @@ class CreateEntryPreparationRequest(BaseModel):
 class EntryPreparationTurnRequest(BaseModel):
     expected_version: int
     mensagem: str = ""
+    proposal: dict | None = None
 
 
 class UpdateEntryPreparationRequest(BaseModel):
@@ -399,6 +400,7 @@ async def run_entry_preparation_turn(
             preparation_token,
             expected_version=request.expected_version,
             message=request.mensagem,
+            proposal=request.proposal,
         )
     except (AuthorizationDenied, EntryPreparationCaseError) as exc:
         _raise_entry_application_error(exc)
@@ -440,13 +442,13 @@ async def run_entry_preparation_turn(
             )
             if preparation.sdk_conversation_id is None:
                 conversation_id = await agent.run_initial(
-                    preparation,
+                    claim.agent_preparation,
                     publish_proposal,
                     message=request.mensagem,
                 )
             else:
                 conversation_id = await agent.run_resume(
-                    preparation,
+                    claim.agent_preparation,
                     publish_proposal,
                     message=request.mensagem,
                 )

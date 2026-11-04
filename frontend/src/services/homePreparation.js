@@ -97,11 +97,12 @@ export function createHomePreparation() {
     state = { ...state, ...patch };
     listeners.forEach(listener => listener());
   };
-  const publishTurn = async (session, message) => {
+  const publishTurn = async (session, message, proposal) => {
     const response = await request(`/${session.preparation_id}/turns`, {
       session,
       method: 'POST',
-      body: { expected_version: session.version, mensagem: message },
+      body: { expected_version: session.version, mensagem: message,
+        ...(proposal === undefined ? {} : { proposal }) },
     });
     return readTurn(response);
   };
@@ -360,8 +361,9 @@ export function createHomePreparation() {
       busy = true;
       set({ phase: 'iterating', error: null, fieldErrors: [], iterationMessage: instruction });
       try {
-        await persistDraft();
-        const result = await publishTurn(state.session, instruction);
+        const editedProposal = state.dirty ? clone(state.draft) : undefined;
+        if (editedProposal) delete editedProposal.version;
+        const result = await publishTurn(state.session, instruction, editedProposal);
         set({ session: { ...state.session, version: result.version }, draft: result.proposal,
           phase: 'review', dirty: false, iterationMessage: '', termsReviewed: false });
         idempotencyKey = null;
