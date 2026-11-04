@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { AgentChatWindow, activityForAssistantMessage } from './AgentChatWindow';
 
 describe('activityForAssistantMessage', () => {
@@ -74,7 +74,6 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
       checkpointData: null,
       showThinking: false,
       defaultChatLayout: 'floating',
-      chatLayoutOverride: null,
       respondCheckpoint: vi.fn(),
       cancelDeepAnalysis: vi.fn(),
       pendingMaestroIntent: null,
@@ -361,19 +360,16 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     }
   });
 
-  it('toggles between floating window and drawer modes on desktop', () => {
+  it('follows Settings on desktop without a local layout override button', () => {
     render(<AgentChatWindow isOpen={true} />);
 
     // Expand
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
-    const dockBtn = screen.getByTitle('Fixar no Painel Lateral (Drawer)');
-    expect(dockBtn).toBeDefined();
-
-    fireEvent.click(dockBtn);
-
-    // After toggle, title should update to unpin
-    expect(screen.getByTitle('Desafixar para Janela Central')).toBeDefined();
+    expect(screen.queryByTitle('Fixar no Painel Lateral (Drawer)')).toBeNull();
+    act(() => useWorkspaceStore.getState().setDefaultChatLayout('drawer'));
+    expect(screen.getByTestId('active-chat-window').dataset.layout).toBe('drawer');
+    expect(screen.queryByTitle('Desafixar para Janela Central')).toBeNull();
   });
 
   it('provides an accessible floating-panel resize handle with sensible desktop bounds', () => {
@@ -452,7 +448,7 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
   });
 
   it('supports keyboard resizing without coupling the floating and drawer layouts', () => {
-    render(<AgentChatWindow isOpen={true} displayMode="drawer" />);
+    const { rerender } = render(<AgentChatWindow isOpen={true} displayMode="drawer" />);
     fireEvent.click(screen.getByTestId('resting-chat-pill'));
 
     const drawerHandle = screen.getByTestId('agent-resize-handle');
@@ -465,10 +461,10 @@ describe('AgentChatWindow Component (Ticket 1 / Issue #77 Comprehensive QA Suite
     fireEvent.keyDown(drawerHandle, { key: 'Home' });
     expect(screen.getByTestId('active-chat-window').style.width).toBe('360px');
 
-    fireEvent.click(screen.getByTitle('Desafixar para Janela Central'));
+    rerender(<AgentChatWindow isOpen={true} displayMode="floating" />);
     expect(screen.getByTestId('active-chat-window').style.width).toBe('620px');
 
-    fireEvent.click(screen.getByTitle('Fixar no Painel Lateral (Drawer)'));
+    rerender(<AgentChatWindow isOpen={true} displayMode="drawer" />);
     expect(screen.getByTestId('active-chat-window').style.width).toBe('360px');
   });
 

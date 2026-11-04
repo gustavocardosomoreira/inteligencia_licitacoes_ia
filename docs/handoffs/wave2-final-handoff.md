@@ -2,6 +2,32 @@
 
 `updated`: 2026-11-04
 
+## #172 — painel de itens, abertura do chat e consolidação — 2026-11-04
+
+Worktree `C:/Users/gusta/.codex/worktrees/ux-finalization-172/inteligencia_licitacoes_ia`,
+branch `codex/issue-172-ux-finalization`, derivada do HEAD publicado `d5d0a9c` de
+`codex/home-intake-docs-statistics` e rebaseada na main `4ca282e`. O único conflito
+foi este handoff: preservados os relatos de #178/#181, #180 e indicador visual.
+Os diffs ainda sem commit dos outros worktrees não foram movidos.
+
+O painel esquerdo de Preços agora consome o endpoint existente `entry-reference`
+da revisão ativa: itens, unidades/quantidades/especificações, itens fora da
+pesquisa e termos de apoio. Disclosure nativo permite inspeção sem filtrar a fila.
+Workspaces legados sem base mostram aviso honesto; falhas permitem retry e
+respostas antigas são canceladas/ignoradas. O código usa a projeção confirmada,
+não os critérios ainda em edição. Nenhum preço por item é inferido.
+
+Por decisão do usuário, Configurações conserva `Abertura do chat`; o menu do
+Workspace e o cabeçalho do chat perdem seus controles temporários de layout.
+O layout salvo segue válido na navegação/reload, com bottom sheet no mobile.
+O usuário aprovou as transições entre telas (T08); os demais aceites continuam
+individualizados. As verificações reais restantes podem ser feitas no Railway DEV
+quando o usuário selecionar a branch publicada. Não houve deploy nesta rodada.
+
+Validação: 407 testes frontend, 9 E2Es de Configurações/painel de itens em
+1440/320 px e Normal/CleanPNCP, build e lint passaram; avisos preexistentes de
+lint/bundle grande permanecem. E2Es desta rodada interceptam todas as APIs.
+
 ## #178 — contratação vinculada à ata e títulos estáveis — 2026-11-04
 
 Correção isolada em `codex/issue-178-parent-detail`, PR #181, baseada na main

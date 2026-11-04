@@ -48,7 +48,7 @@ describe('Workspace chat layout preference', () => {
     useWorkspaceStore.setState({
       currentWorkspace: { id: 'ws-1', descricao_necessidade: 'Pesquisa', total_candidates: 0 },
       browserView: 'editais', browserRows: [], isLoadingBrowser: false,
-      defaultChatLayout: 'floating', chatLayoutOverride: null,
+      defaultChatLayout: 'floating',
       threads: [], activeThreadId: 'default', analysisStatus: 'idle',
       analysisProgress: { atual: 0, total: 0 }, checkpointData: null,
       pendingMaestroIntent: null,
@@ -97,7 +97,7 @@ describe('Workspace chat layout preference', () => {
 
     const first = screen.getByRole('menuitem', { name: 'Mostrar filtros' });
     const second = screen.getByRole('menuitem', { name: 'Atualizar fila' });
-    const last = screen.getByRole('menuitemradio', { name: 'Maestro lateral' });
+    const last = screen.getByRole('menuitem', { name: 'Baixar Anexos ZIP' });
     expect(document.activeElement).toBe(first);
 
     fireEvent.keyDown(first, { key: 'ArrowDown' });
@@ -128,62 +128,53 @@ describe('Workspace chat layout preference', () => {
   });
 
   it.each([
-    ['drawer', 'Desafixar para Janela Central'],
-    ['floating', 'Fixar no Painel Lateral (Drawer)'],
-  ])('opens the actual chat using the saved %s default', (layout, toggleTitle) => {
+    ['drawer'],
+    ['floating'],
+  ])('opens the actual chat using the saved %s default', (layout) => {
     useWorkspaceStore.getState().setDefaultChatLayout(layout);
     render(<WorkspacePage />);
-    openChat();
-    expect(screen.getByTitle(toggleTitle)).toBeDefined();
+    expect(openChat().dataset.layout).toBe(layout);
     expect(localStorage.getItem('maestro_default_chat_layout')).toBe(layout);
   });
 
-  it('keeps toolbar and chat choices through rerenders and navigation without replacing the saved default', () => {
+  it('keeps the Settings layout through rerenders and navigation without a duplicate Workspace control', () => {
     useWorkspaceStore.getState().setDefaultChatLayout('drawer');
     const view = render(<WorkspacePage />);
     openChat();
-    fireEvent.click(screen.getByTitle('Desafixar para Janela Central'));
     view.rerender(<WorkspacePage />);
-    expect(screen.getByTitle('Fixar no Painel Lateral (Drawer)')).toBeDefined();
+    expect(screen.getByTestId('active-chat-window').dataset.layout).toBe('drawer');
     openWorkspaceActions();
-    expect(screen.getByRole('menuitemradio', { name: 'Maestro flutuante' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('menuitemradio')).toBeNull();
+    expect(screen.queryByTitle('Desafixar para Janela Central')).toBeNull();
 
     view.unmount();
     render(<WorkspacePage />);
-    openChat();
-    expect(screen.getByTitle('Fixar no Painel Lateral (Drawer)')).toBeDefined();
-    openWorkspaceActions();
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Maestro lateral' }));
-    expect(screen.getByTitle('Desafixar para Janela Central')).toBeDefined();
+    expect(openChat().dataset.layout).toBe('drawer');
     expect(localStorage.getItem('maestro_default_chat_layout')).toBe('drawer');
   });
 
   it('uses a newly selected Settings default when returning to the Workspace', () => {
+    useWorkspaceStore.getState().setDefaultChatLayout('drawer');
     const view = render(<WorkspacePage />);
-    openWorkspaceActions();
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Maestro lateral' }));
     view.unmount();
     act(() => useWorkspaceStore.getState().setDefaultChatLayout('floating'));
     render(<WorkspacePage />);
-    openChat();
-    expect(screen.getByTitle('Fixar no Painel Lateral (Drawer)')).toBeDefined();
+    expect(openChat().dataset.layout).toBe('floating');
   });
 
   it('opens the actual chat using the saved floating default', () => {
     useWorkspaceStore.getState().setDefaultChatLayout('floating');
     render(<WorkspacePage />);
-    openChat();
-    expect(screen.getByTitle('Fixar no Painel Lateral (Drawer)')).toBeDefined();
+    expect(openChat().dataset.layout).toBe('floating');
     expect(localStorage.getItem('maestro_default_chat_layout')).toBe('floating');
   });
 
   it('keeps the chosen layout when the active Workspace changes without unmounting', () => {
+    useWorkspaceStore.getState().setDefaultChatLayout('drawer');
     render(<WorkspacePage />);
     openChat();
-    openWorkspaceActions();
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Maestro lateral' }));
     act(() => useWorkspaceStore.setState({ currentWorkspace: { id: 'ws-2' } }));
-    expect(screen.getByTitle('Desafixar para Janela Central')).toBeDefined();
+    expect(screen.getByTestId('active-chat-window').dataset.layout).toBe('drawer');
   });
 
   it('keeps the mobile sheet and restores the desktop drawer after resizing', () => {
@@ -193,7 +184,7 @@ describe('Workspace chat layout preference', () => {
     expect(openChat().style.width).toBe('100%');
     window.innerWidth = 1280;
     fireEvent(window, new Event('resize'));
-    expect(screen.getByTitle('Desafixar para Janela Central')).toBeDefined();
+    expect(screen.getByTestId('active-chat-window').dataset.layout).toBe('drawer');
     expect(screen.getByTestId('active-chat-window').style.width).not.toBe('100%');
   });
 
@@ -208,8 +199,7 @@ describe('Workspace chat layout preference', () => {
     expect(screen.getByRole('menuitem', { name: 'Atualizar fila' })).toBeDefined();
     expect(screen.getByRole('menuitem', { name: 'Análise profunda' })).toBeDefined();
     expect(screen.getByRole('menuitem', { name: 'Relatório Art. 23' })).toBeDefined();
-    expect(screen.getByRole('menuitemradio', { name: 'Maestro flutuante' })).toBeDefined();
-    expect(screen.getByRole('menuitemradio', { name: 'Maestro lateral' })).toBeDefined();
+    expect(screen.queryByRole('menuitemradio')).toBeNull();
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
@@ -238,7 +228,6 @@ describe('Workspace capability shell', () => {
       isSwitchingWorkspaceCapability: false,
       workspaceCapabilityError: null,
       defaultChatLayout: 'floating',
-      chatLayoutOverride: null,
       threads: [],
       analysisStatus: 'idle',
       analysisProgress: { atual: 0, total: 0 },
