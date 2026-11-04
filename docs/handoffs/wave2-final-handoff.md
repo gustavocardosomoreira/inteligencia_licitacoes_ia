@@ -2,6 +2,25 @@
 
 `updated`: 2026-11-04
 
+## AGY probe — correção local de timezone — 2026-11-04
+
+Correção criada na branch isolada `codex/fix-agy-probe-datetime`, baseada em
+`f8ca987`, e incorporada por solicitação do usuário em
+`codex/issue-172-ux-finalization`. Ainda não publicada/deployada nesta rodada.
+O POST real `/api/config/llm/11/agy-probe` reproduziu HTTP 502 com
+`can't subtract offset-naive and offset-aware datetimes`. A consulta de status
+também falhou, com traceback real em `CircuitBreaker.should_allow_request`.
+Um teste pelo serviço real do probe reproduziu a mesma exceção na checagem
+anterior à inferência; a correção faz o bloqueio retornar resultado inconclusivo.
+`should_allow_request` e `record_failure` agora usam UTC aware e o helper
+existente `as_utc`, preservando timestamps naive devolvidos pelo SQLite.
+Validação: 66 testes de circuit breaker, probe, rate limit e retry passaram;
+casos incluem UTC, UTC-3, naive, cooldown e janela de falhas, sem provider real.
+Não alterar sincronização de cache por hipótese: a leitura do banco DEV mostrou
+ambos os providers fechados, mas o estado do processo vivo não foi inspecionado.
+A compatibilidade AGY real de DeepSeek/Nemotron após a correção ainda requer
+publicação e reteste autorizado no DEV. Nenhum dado/configuração foi alterado.
+
 ## #172 — painel de itens, abertura do chat e consolidação — 2026-11-04
 
 Worktree `C:/Users/gusta/.codex/worktrees/ux-finalization-172/inteligencia_licitacoes_ia`,
