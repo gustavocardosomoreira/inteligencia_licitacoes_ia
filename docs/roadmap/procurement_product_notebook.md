@@ -1,5 +1,32 @@
 # Caderno de produto e prática de licitações
 
+## 2026-11-05 — fidelidade dos itens e consulta às fontes referenciais
+
+- **DECIDIDO** — conservar os dois campos existentes: descrição é identificação
+  curta; especificação é continuação técnica; juntos descrevem o item completo.
+  Não adicionar nome curto, Contexto do item ou Complementos da descrição.
+- **PRÁTICA** — em Pesquisa de Preços, a descrição técnica geralmente já está pronta
+  numa relação de itens. Respeitar redação/características e remissões explícitas;
+  não ampliar cada item com todos os parágrafos do TR. Nomes iguais não fundem itens.
+- **DECIDIDO** — repetição natural da fonte é preferível a uma reescrita para caber
+  nos campos. Evitar duplicação artificial, requisitos inventados e cortes de características.
+- **DECIDIDO** — preservar originais e texto referencial no Workspace e permitir
+  leitura pelo Maestro com origem, escopo e cobertura; guardar arquivo não comprova
+  acesso agêntico ou leitura integral. Reutilizar o leitor atual, sem absorver RAG/NotebookLM.
+- **DECIDIDO** — exibir lacunas em Pontos para conferir na revisão existente, sem
+  tela adicional; usuário edita ambos os campos ou pede ajuste à IA na mesma jornada.
+- **DECIDIDO** — corrigir a divergência Nginx/backend de upload, mantendo 25 MiB por
+  arquivo, 100 MiB/20 arquivos por sessão e os limites documentais atuais.
+- **DECIDIDO** — alterações localizadas nos prompts da preparação e, quando preciso,
+  nas instruções do Maestro para conhecer/ler referenciais. Configuração de modelos,
+  providers e ativação/desativação de thinking/effort NÃO fazem parte desta spec.
+- **DECIDIDO** — testes mecânicos verificam contratos; simulações aprovadas não
+  substituem avaliar propostas reais dos documentos. Não afirmar fidelidade de LLM
+  apenas porque um fake publica um JSON válido.
+- **PENDENTE** — implementar e avaliar a entrega, tracker [#183](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/183). Spec:
+  [Início: fidelidade e fontes referenciais](../architecture/home_item_fidelity_reference_documents_spec.md).
+  Registro somente documental nesta branch; nenhum app, dado ou configuração foi alterado.
+
 **2026-11-02 — DECIDIDO / arquivos no painel da contratação:** Documentos exibe
 somente arquivos da contratação principal; anexos de atas e contratos aparecem
 junto à respectiva entidade. Atas usam uma linha com número/ano e vigência;

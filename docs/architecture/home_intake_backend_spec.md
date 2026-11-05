@@ -1,5 +1,11 @@
 # Backend da Início — agente preparatório e confirmação
 
+> Evolução especificada em 2026-11-05, ainda não implementada por esta documentação:
+> [fidelidade dos itens e fontes referenciais](home_item_fidelity_reference_documents_spec.md).
+> Ela esclarece o preenchimento de descrição/especificação, ajusta proxy/revisão e
+> conecta as fontes ao Maestro como entrega posterior à #174. As demais invariantes
+> abaixo permanecem. Não confundir a ampliação de escopo com o limite histórico da #174.
+
 `status`: IMPLEMENTED — PR #176 merged to `main`; Railway DEV deployment validated
 `updated`: 2026-11-03
 `tracking`: #174, filha nativa da #172

@@ -267,6 +267,20 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 > need. Its iterations are not Research Referential revisions.
 > _Avoid_: confirmed referential, preparatory rev-01/rev-02, candidate Investigation.
 
+> **`domain:referenceItemDescription`** — Short identification of an item in the
+> research need; together with its technical specification, it forms the complete
+> item description. It is not by itself the full basis for comparability.
+> _Avoid_: independent aesthetic alias, complete specification by title alone.
+
+> **`domain:referenceItemSpecification`** — Technical content that complements an
+> item's short identification, preserving a source description when already defined.
+> General reference-document content is not automatically part of every item's specification.
+> _Avoid_: all remaining TR paragraphs, automatic reformulation of the original.
+
+> **`domain:referentialSource`** — Original user-supplied text or document associated
+> with a confirmed Research Referential, distinct from a candidate's procurement documents.
+> _Avoid_: candidate document, discarded preparatory transcript, copied item specification.
+
 > **`domain:preparationAgent`** — Agent dedicated to entry preparation, with its own
 > conversational history for reading, cross-checking and revising the supplied material.
 > It is distinct from the Maestro that conducts research in a created Workspace.

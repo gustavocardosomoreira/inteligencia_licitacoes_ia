@@ -1,6 +1,28 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-04
+`updated`: 2026-11-05
+
+## Planejamento #183 — itens, proxy e fontes referenciais — 2026-11-05
+
+Spec consolidada e publicada como [#183](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/183),
+ready-for-agent, em conversa paralela sem implementação. Cópia local:
+`docs/architecture/home_item_fidelity_reference_documents_spec.md`.
+Branch somente documental `codex/spec-home-item-fidelity`, baseada em `fa5a5fc`
+de `codex/issue-172-ux-finalization`; não integrada nem publicada como branch.
+
+Escopo acordado: descrição curta + especificação técnica nos dois campos existentes,
+alteração localizada do prompt atual e das instruções do Maestro quando necessárias,
+Pontos para conferir na revisão existente, correção do limite multipart no Nginx e
+consulta de texto/documentos referenciais pelo Maestro usando o pipeline atual.
+Não adicionar Contexto do item/nome curto, não ativar/desativar thinking e não mudar
+modelos, providers ou seus parâmetros. RAG/NotebookLM e ampliação da leitura fora.
+As simulações foram aprovadas como intenção, não como inferências reais validadas.
+Testes de contrato não demonstram qualidade semântica; avaliar documentos reais
+separadamente, sem usar o banco do usuário nos testes mecânicos.
+
+Somente documentação nesta entrega; sem subagentes, alteração do app, Git remoto,
+Railway, providers ou dados. Não continuar a implementação automaticamente a partir
+deste registro; executar a #183 apenas na conversa/branch de implementação autorizada.
 
 ## AGY probe — correção local de timezone — 2026-11-04
 
