@@ -21,6 +21,11 @@ nem publicar proposta parcial. A solicitação é saída normal da preparação.
 A tela inicial tem campo específico e opcional para tabela .xlsx/.csv, com indicação
 da necessidade acima de 15 itens. A solicitação da LLM retorna à mesma tela,
 conserva texto e documentos já enviados e destaca o campo da tabela.
+O controle aparece em faixa azul suave, com ícone, título, benefício curto,
+“Obrigatória para mais de 15 itens”, botão “Importar planilha” e formato recolhível.
+Quando exigida, a mesma faixa fica amarela e pede a importação para continuar,
+sem acrescentar outro bloco. As telas de entrada e revisão são preservadas,
+sem rótulos numerados de etapa.
 Benchmarking continua sem exigir itens/tabela.
 
 Quando há tabela válida, ela prevalece independentemente da quantidade. A aplicação

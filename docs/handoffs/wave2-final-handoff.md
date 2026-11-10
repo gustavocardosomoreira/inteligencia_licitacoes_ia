@@ -2,6 +2,18 @@
 
 `updated`: 2026-11-10
 
+## #183 — hierarquia visual da tabela na Home — 2026-11-10
+
+Mockup aprovado pelo usuário: faixa azul suave com ícone, benefício curto,
+regra explícita de obrigatoriedade acima de 15 itens, botão “Importar planilha”
+e ajuda recolhível. A mesma faixa fica amarela quando a tabela é exigida;
+entrada e revisão mantidas, sem nomes numerados de etapa. Implementação somente
+visual na worktree `issue-183-redesign`, sem mudanças de prompt/backend/providers.
+Validação: 38 testes da Home, build e lint focado passaram; dois E2Es com APIs
+interceptadas e servidor próprio conferiram o fluxo em 320/1440 px, incluindo
+formato expansível, importação e revisão. Capturas inspecionadas em
+`frontend/test-results/issue183/`. Sem merge/deploy.
+
 ## #183 — correção pontual da nova tentativa de publicação — 2026-11-10
 
 A reconstrução descrita abaixo foi salva no checkpoint local `b65c890`, sem merge,

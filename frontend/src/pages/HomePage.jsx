@@ -167,29 +167,37 @@ function ReviewGaps({ gaps = [] }) {
 
 function ItemTableField({ state, preparation, isBusy }) {
   const table = state.files.find(file => file.role === 'items');
+  const [showFormat, setShowFormat] = useState(false);
   const fieldRef = useRef(null);
   useEffect(() => {
     if (state.tableRequired) fieldRef.current?.focus();
   }, [state.tableRequired]);
   return <section className={`home-item-table ${state.tableRequired ? 'is-required' : ''}`} aria-label="Tabela de itens">
-    {state.tableRequired && <div className="home-item-table-required" role="status">
-      <strong>Tabela de itens necessária</strong>
-      <span>Foram identificados mais de 15 itens. Importe a tabela para continuar.</span>
-    </div>}
     <div className="home-item-table-row">
-      <label className={`home-attach-action home-item-table-action ${isBusy ? 'is-disabled' : ''}`}>
-        <input ref={fieldRef} id="home-item-table" type="file" accept=".xlsx,.csv" disabled={isBusy}
-          aria-label="Importar tabela de itens"
-          aria-describedby={state.tableError ? 'home-item-table-help home-item-table-error' : 'home-item-table-help'} aria-invalid={Boolean(state.tableError)}
-          onChange={event => { preparation.setItemTable(event.target.files?.[0]); event.target.value = ''; }} />
-        <FileSpreadsheet size={15} aria-hidden="true" /> {table ? 'Trocar tabela de itens' : 'Importar tabela de itens'}
-      </label>
-      <span className="home-item-table-filetype">XLSX ou CSV</span>
-      <details className="home-item-table-help-disclosure">
-        <summary>Ver formato</summary>
-        <p id="home-item-table-help">Use as colunas Item | Descrição | Unidade | Quantidade. No Excel, os dados devem estar na primeira aba.</p>
-      </details>
+      <FileSpreadsheet className="home-item-table-icon" size={26} aria-hidden="true" />
+      <div className="home-item-table-copy" role={state.tableRequired ? 'status' : undefined}>
+        <strong>{state.tableRequired ? 'Tabela de itens necessária' : 'Tabela de itens'}</strong>
+        <p id="home-item-table-description">{state.tableRequired
+          ? 'Foram identificados mais de 15 itens. Importe a tabela para continuar.'
+          : 'Importe as descrições, unidades e quantidades da sua lista.'}</p>
+        {!state.tableRequired && <small>Obrigatória para mais de 15 itens.</small>}
+      </div>
+      <div className="home-item-table-controls">
+        <label className={`home-attach-action home-item-table-action ${isBusy ? 'is-disabled' : ''}`}>
+          <input ref={fieldRef} id="home-item-table" type="file" accept=".xlsx,.csv" disabled={isBusy}
+            aria-label="Importar tabela de itens"
+            aria-describedby={`home-item-table-description${showFormat ? ' home-item-table-help' : ''}${state.tableError ? ' home-item-table-error' : ''}`} aria-invalid={Boolean(state.tableError)}
+            onChange={event => { preparation.setItemTable(event.target.files?.[0]); event.target.value = ''; }} />
+          {table ? 'Trocar planilha' : 'Importar planilha'}
+        </label>
+        <div className="home-item-table-meta">
+          <span>XLSX ou CSV ·</span>
+          <button type="button" className="home-text-action" aria-expanded={showFormat}
+            aria-controls="home-item-table-help" onClick={() => setShowFormat(!showFormat)}>Ver formato</button>
+        </div>
+      </div>
     </div>
+    <p id="home-item-table-help" className="home-item-table-help" hidden={!showFormat}>Use as colunas Item | Descrição | Unidade | Quantidade. No Excel, os dados devem estar na primeira aba.</p>
     {table && <div className="home-item-table-file">
       <FileSpreadsheet size={15} aria-hidden="true" />
       <span>{table.name}</span>

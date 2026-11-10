@@ -422,6 +422,12 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-11-10 — DECIDIDO / #183** — manter entrada e revisão em duas telas,
+  sem rótulos de etapa. Dar importância visual à importação por faixa azul suave,
+  ícone de planilha, benefício curto e regra explícita “Obrigatória para mais de
+  15 itens”. Formato recolhível; quando exigida, a mesma faixa fica amarela e
+  pede a tabela para continuar. Mockup aprovado na conversa da implementação.
+
 - **2026-11-09 — DECIDIDO / #183** — reconstruir seletivamente sobre badf72f,
   preservando a branch anterior como evidência. Conservar upload/Nginx e fontes
   referenciais; descartar a estratégia de lotes, auditorias semânticas automáticas

@@ -40,10 +40,17 @@ for (const width of [320, 1440]) {
     await page.goto('/');
     await page.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).fill('Relação extensa');
     await page.getByRole('radio', { name: 'Pesquisa de Preços' }).check();
+    await expect(page.getByText('Obrigatória para mais de 15 itens.')).toBeVisible();
+    await page.getByRole('button', { name: 'Ver formato' }).click();
+    await expect(page.getByText(/Use as colunas Item/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByRole('button', { name: 'Ver formato' }).click();
+    await page.screenshot({ path: `test-results/issue183/entry-${width}.png`, fullPage: true });
     await page.getByRole('button', { name: 'Criar Workspace' }).click();
-    await expect(page.getByText(/Envie a tabela para continuar/)).toBeVisible();
+    await expect(page.getByText(/Importe a tabela para continuar/)).toBeVisible();
+    await page.screenshot({ path: `test-results/issue183/required-${width}.png`, fullPage: true });
     await expect(page.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' })).toHaveValue('Relação extensa');
-    await page.getByLabel('Tabela de itens (.xlsx ou .csv)').setInputFiles({
+    await page.getByLabel('Importar tabela de itens').setInputFiles({
       name: 'itens.csv', mimeType: 'text/csv',
       buffer: Buffer.from('Item;Descrição;Unidade;Quantidade\n1.10;Mesa de aço;UN;1'),
     });
