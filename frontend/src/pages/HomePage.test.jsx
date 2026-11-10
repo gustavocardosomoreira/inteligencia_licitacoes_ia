@@ -99,12 +99,12 @@ it('requests a table normally, keeps ready documents and resumes from the same e
   preparation.addFiles([new File(['pdf'], 'origem.pdf')]);
   render(<HomePage preparation={preparation} />);
   fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
-  await screen.findByText(/Envie a tabela para continuar/);
+  await screen.findByText(/Importe a tabela para continuar/);
   expect(preparation.getSnapshot().phase).toBe('entry');
   expect(preparation.getSnapshot().error).toBeNull();
   expect(preparation.getSnapshot().files[0].state).toBe('ready');
   expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe('Relação extensa');
-  fireEvent.change(screen.getByLabelText('Tabela de itens (.xlsx ou .csv)'), {
+  fireEvent.change(screen.getByLabelText('Importar tabela de itens'), {
     target: { files: [new File(['csv'], 'itens.csv')] },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
@@ -127,7 +127,7 @@ it('shows invalid table errors beside its field and does not invoke interpretati
   fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
   await screen.findByText('Corrija a linha 2.');
   expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
-  expect(screen.getByLabelText('Tabela de itens (.xlsx ou .csv)').getAttribute('aria-invalid')).toBe('true');
+  expect(screen.getByLabelText('Importar tabela de itens').getAttribute('aria-invalid')).toBe('true');
 });
 
 it('uses the same review surface for the single full description and table alerts', async () => {

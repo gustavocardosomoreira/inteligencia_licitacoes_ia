@@ -577,10 +577,20 @@
   font-weight: 600;
 }
 .home-quantity-input { text-align: left; }
-.home-item-table { margin-top: 16px; padding: 12px; border: 1px solid #cdd6df; border-radius: 4px; overflow-wrap: anywhere; }
-.home-item-table p { margin: 6px 0 10px; font-size: 13px; line-height: 1.5; }
-.home-item-table input { max-width: 100%; }
-.home-item-table [role="status"] { padding: 8px; background: #fff9ea; color: #674a1c; }
+.home-item-table { margin-top: 10px; overflow-wrap: anywhere; }
+.home-item-table-row { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.home-item-table-action:has(input:focus-visible) { outline: 2px solid #2583d5; outline-offset: 2px; }
+.home-item-table-filetype { color: var(--color-text-muted); font-size: 10.5px; }
+.home-item-table-help-disclosure { position: relative; color: #476783; font-size: 10.5px; }
+.home-item-table-help-disclosure summary { cursor: pointer; font-weight: 600; }
+.home-item-table-help-disclosure p { width: min(430px, calc(100vw - 48px)); margin: 7px 0 0; padding: 8px 9px; border: 1px solid #dbe3eb; border-radius: 4px; background: #f8fafc; color: var(--color-text-secondary); font-size: 11px; line-height: 1.45; }
+.home-item-table-file { width: fit-content; max-width: 100%; min-height: 32px; display: flex; align-items: center; gap: 7px; margin-top: 7px; padding: 4px 7px; border: 1px solid #dbe3ea; border-radius: 4px; background: #f8fafc; color: #334155; font-size: 11px; }
+.home-item-table-file span { min-width: 0; max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.home-item-table-file > svg { flex: 0 0 auto; }
+.home-item-table-required { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; padding: 8px 9px; border: 1px solid #ead8a8; border-radius: 4px; background: #fffbeb; color: #725b1c; font-size: 11px; line-height: 1.4; }
+.home-item-table-required strong { flex: 0 0 auto; }
+.home-item-table.is-required .home-item-table-action { border-color: #c7a95a; background: #fffdf7; }
+.home-item-table > .home-field-error { margin-top: 8px; }
 .home-review-gaps { padding: 12px; border: 1px solid #d7c69d; border-radius: 4px; background: #fff9ea; color: #674a1c; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .home-review-gaps h2 { margin: 0 0 6px; font-size: 14px; }
 .home-review-gaps ul { margin: 0; padding-left: 20px; }

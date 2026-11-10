@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ArrowRight, Check, ChevronDown, FileText, Folder, LoaderCircle, Plus, Trash2,
+  ArrowRight, Check, ChevronDown, FileSpreadsheet, FileText, Folder, LoaderCircle, Plus, Trash2,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { homePreparation } from '../services/homePreparation';
@@ -171,16 +171,32 @@ function ItemTableField({ state, preparation, isBusy }) {
   useEffect(() => {
     if (state.tableRequired) fieldRef.current?.focus();
   }, [state.tableRequired]);
-  return <section className="home-item-table" aria-label="Tabela de itens">
-    <label htmlFor="home-item-table">Tabela de itens (.xlsx ou .csv)</label>
-    <p id="home-item-table-help">Necessária para relações com mais de 15 itens.
-      Use Item | Descrição | Unidade | Quantidade. No Excel, os dados devem estar na primeira aba.</p>
-    {state.tableRequired && <p role="status">Esta relação tem mais de 15 itens. Envie a tabela para continuar.</p>}
-    <input ref={fieldRef} id="home-item-table" type="file" accept=".xlsx,.csv" disabled={isBusy}
-      aria-describedby={state.tableError ? 'home-item-table-help home-item-table-error' : 'home-item-table-help'} aria-invalid={Boolean(state.tableError)}
-      onChange={event => { preparation.setItemTable(event.target.files?.[0]); event.target.value = ''; }} />
-    {table && <div><span>{table.name}</span> <button type="button" className="home-text-action"
-      disabled={isBusy} onClick={() => preparation.removeFile(table.client_id)}>Remover tabela</button></div>}
+  return <section className={`home-item-table ${state.tableRequired ? 'is-required' : ''}`} aria-label="Tabela de itens">
+    {state.tableRequired && <div className="home-item-table-required" role="status">
+      <strong>Tabela de itens necessária</strong>
+      <span>Foram identificados mais de 15 itens. Importe a tabela para continuar.</span>
+    </div>}
+    <div className="home-item-table-row">
+      <label className={`home-attach-action home-item-table-action ${isBusy ? 'is-disabled' : ''}`}>
+        <input ref={fieldRef} id="home-item-table" type="file" accept=".xlsx,.csv" disabled={isBusy}
+          aria-label="Importar tabela de itens"
+          aria-describedby={state.tableError ? 'home-item-table-help home-item-table-error' : 'home-item-table-help'} aria-invalid={Boolean(state.tableError)}
+          onChange={event => { preparation.setItemTable(event.target.files?.[0]); event.target.value = ''; }} />
+        <FileSpreadsheet size={15} aria-hidden="true" /> {table ? 'Trocar tabela de itens' : 'Importar tabela de itens'}
+      </label>
+      <span className="home-item-table-filetype">XLSX ou CSV</span>
+      <details className="home-item-table-help-disclosure">
+        <summary>Ver formato</summary>
+        <p id="home-item-table-help">Use as colunas Item | Descrição | Unidade | Quantidade. No Excel, os dados devem estar na primeira aba.</p>
+      </details>
+    </div>
+    {table && <div className="home-item-table-file">
+      <FileSpreadsheet size={15} aria-hidden="true" />
+      <span>{table.name}</span>
+      {table.state === 'ready' && <Check size={15} aria-label="Tabela carregada" />}
+      <button type="button" className="home-text-action" disabled={isBusy}
+        onClick={() => preparation.removeFile(table.client_id)}>Remover</button>
+    </div>}
     {state.tableError && <div id="home-item-table-error" role="alert" className="home-field-error">
       <p>{state.tableError}</p>
       <ul>{(state.tableFieldErrors || []).map((error, index) =>
