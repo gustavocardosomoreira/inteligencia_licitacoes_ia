@@ -185,7 +185,10 @@ export function CandidateCard({ candidate, isHighlighted = false, variant: _vari
     return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
   };
 
-  const formatValorHomologado = (val) => {
+  const formatValorHomologado = (val, isSigiloso) => {
+    if (isSigiloso) {
+      return <span style={{ color: '#d97706', fontWeight: '700' }}>Sigiloso</span>;
+    }
     if (val === null || val === undefined) {
       return <span style={{ color: '#64748b', fontStyle: 'italic' }}>Não capturado</span>;
     }
@@ -234,6 +237,7 @@ export function CandidateCard({ candidate, isHighlighted = false, variant: _vari
   const pncpUrl = getPncpEditalUrl(candidate);
   const sourceUrl = getSourceSystemUrl(candidate);
   const modalidade = candidate.modalidade_nome || 'Não informada';
+  const srp = candidate.srp === true ? 'Sim' : candidate.srp === false ? 'Não' : 'Não informado';
   const dataAtualizacao = formatDateOnly(candidate.data_publicacao);
   const orgao = candidate.orgao_nome || 'Órgão não informado';
   const local = candidate.local || [candidate.municipio, candidate.uf].filter(Boolean).join('/') || 'Não informado';
@@ -405,12 +409,13 @@ export function CandidateCard({ candidate, isHighlighted = false, variant: _vari
           <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong style={{ fontWeight: '700' }}>Id contratação PNCP:</strong> {pncpId}</span>
             <span><strong style={{ fontWeight: '700' }}>Valor Estimado:</strong> {formatValorEstimado(candidate.valor_estimado, candidate.sigiloso)}</span>
-            <span><strong style={{ fontWeight: '700' }}>Valor Homologado:</strong> {formatValorHomologado(candidate.valor_homologado)}</span>
+            <span><strong style={{ fontWeight: '700' }}>Valor Homologado:</strong> {formatValorHomologado(candidate.valor_homologado, candidate.sigiloso)}</span>
           </div>
 
-          {/* Line 3 (L3): Modalidade da Contratação + Última Atualização */}
+          {/* Line 3 (L3): Modalidade da Contratação + SRP + Última Atualização */}
           <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong style={{ fontWeight: '700' }}>Modalidade da Contratação:</strong> {modalidade}</span>
+            <span><strong style={{ fontWeight: '700' }}>SRP:</strong> {srp}</span>
             <span><strong style={{ fontWeight: '700' }}>Última Atualização:</strong> {dataAtualizacao}</span>
           </div>
 
@@ -421,8 +426,8 @@ export function CandidateCard({ candidate, isHighlighted = false, variant: _vari
           </div>
 
           <div className={styles.mobileSummary}>
-            <div>{[modalidade, orgao, local, dataAtualizacao].join(' · ')}</div>
-            <div className={styles.mobileValues}>Est. {formatValorEstimado(candidate.valor_estimado, candidate.sigiloso)} · Homol. {formatValorHomologado(candidate.valor_homologado)}</div>
+            <div>{[modalidade, `SRP: ${srp}`, orgao, local, dataAtualizacao].join(' · ')}</div>
+            <div className={styles.mobileValues}>Est. {formatValorEstimado(candidate.valor_estimado, candidate.sigiloso)} · Homol. {formatValorHomologado(candidate.valor_homologado, candidate.sigiloso)}</div>
           </div>
           <div id={`candidate-object-${candidate.id}`} className={styles.object}
             data-expanded={isObjectExpanded ? 'true' : 'false'}>

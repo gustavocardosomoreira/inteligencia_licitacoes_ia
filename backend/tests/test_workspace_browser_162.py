@@ -72,6 +72,7 @@ class _AtaOnlyIngestion:
                 valor_estimado=999999.0,
                 valor_homologado=888888.0,
                 orgao_nome="Órgão da Ata",
+                modalidade_nome="Pregão - Eletrônico",
                 uf="RJ",
                 municipio="Maricá",
                 permite_adesao=True,
@@ -323,6 +324,7 @@ def test_ata_only_workspace_creation_exposes_parent_and_ata_before_any_hydration
         assert atas["rows"][0]["ata_pncp_id"] == ingestion.ata_id
         assert atas["rows"][0]["numero_ata"] == "ARP 41/2026"
         assert atas["rows"][0]["objeto"] == "Registro de preços de equipamentos"
+        assert atas["rows"][0]["modalidade"] == "Pregão - Eletrônico"
         assert atas["rows"][0]["local"] == "Maricá/RJ"
         assert atas["rows"][0]["permite_adesao"] is True
         assert transport.calls == []
@@ -754,6 +756,74 @@ def test_browser_partial_metadata_keeps_values_from_contracting_source():
         assert page["rows"][0]["valor_estimado"] == 250000.0
         assert page["rows"][0]["valor_homologado"] == 240000.0
         assert page["rows"][0]["sigiloso"] is True
+        assert transport.calls == []
+
+
+def test_browser_edital_uses_search_snapshot_fields_without_metadata_hydration():
+    factory = _session_factory()
+    transport = _NoNetworkTransport()
+    procurement = ProcurementAcquisition(transport)
+    with factory() as db:
+        workspace = Workspace(
+            id="ws-search-summary",
+            descricao_necessidade="equipamentos",
+            criterios_json="{}",
+        )
+        candidate = WorkspaceCandidate(
+            workspace_id=workspace.id,
+            numero_controle_pncp="00394411000109-1-000032/2026",
+            title="Pregão 32/2026",
+            description="Compra de notebooks",
+            valor_estimado=250000.0,
+            valor_homologado=240000.0,
+            sigiloso=False,
+            orgao_nome="Órgão da contratação",
+            uf="RJ",
+            es_rank=1,
+        )
+        db.add_all([workspace, candidate])
+        db.flush()
+        db.add(
+            CandidateDiscoveryOccurrence(
+                workspace_id=workspace.id,
+                candidate_id=candidate.id,
+                source_type="edital",
+                source_entity_id=candidate.numero_controle_pncp,
+                query_text="equipamentos",
+                source_rank=1,
+                criteria_json="{}",
+                payload_json=json.dumps(
+                    {
+                        "modalidade": "Pregão - Eletrônico",
+                        "srp": True,
+                        "data_atualizacao": "2026-10-02T13:00:00",
+                        "local": "Maricá/RJ",
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        )
+        db.commit()
+
+        browser = WorkspaceBrowserCases(
+            WorkspaceCoreService(),
+            PermitAllAuthorizationPolicy(),
+            procurement,
+        )
+        page = browser.page(
+            db,
+            ExecutionContext.http(workspace_id=workspace.id),
+            workspace.id,
+            view="editais",
+        )
+
+        row = page["rows"][0]
+        assert row["modalidade"] == "Pregão - Eletrônico"
+        assert row["srp"] is True
+        assert row["data_atualizacao"] == "2026-10-02T13:00:00"
+        assert row["local"] == "Maricá/RJ"
+        assert row["valor_estimado"] == 250000.0
+        assert row["valor_homologado"] == 240000.0
         assert transport.calls == []
 
 

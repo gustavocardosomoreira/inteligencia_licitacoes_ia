@@ -322,6 +322,81 @@ def test_ata_only_candidate_without_result_remains_eligible_on_scheduler_wake(se
     assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
 
 
+def test_rich_edital_search_snapshot_skips_redundant_initial_metadata_fetch(sessions):
+    parent = "00394411000109-1-000050/2026"
+    workspace_id = "ws-rich-edital-search"
+    candidate_id = _candidate(sessions, workspace_id, parent, rank=1)
+    with sessions() as db:
+        db.add(
+            CandidateDiscoveryOccurrence(
+                workspace_id=workspace_id,
+                candidate_id=candidate_id,
+                source_type="edital",
+                source_entity_id=parent,
+                query_text="equipamentos",
+                source_rank=1,
+                criteria_json='{"document_type":"edital"}',
+                payload_json=(
+                    '{"local":"Maricá/RJ","modalidade":"Pregão - Eletrônico",'
+                    '"srp":true,"data_atualizacao":"2026-11-10T10:00:00",'
+                    '"valor_estimado":250000.0,"valor_homologado":240000.0,'
+                    '"sigiloso":false}'
+                ),
+            )
+        )
+        db.commit()
+
+    transport = FakeTransport()
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(transport),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    coordinator.wake(reason="candidate_committed", active_workspace_id=workspace_id)
+
+    assert coordinator.wait_for_idle(timeout=2)
+    assert [key for _ncp, key in transport.calls] == [
+        "items",
+        "contratacao_files",
+        "ata_entities",
+        "contrato_entities",
+    ]
+    assert coordinator.snapshot().state is HydrationLifecycle.IDLE_COMPLETE
+
+
+def test_sparse_legacy_edital_snapshot_still_fetches_metadata(sessions):
+    parent = "00394411000109-1-000051/2026"
+    workspace_id = "ws-legacy-edital-search"
+    candidate_id = _candidate(sessions, workspace_id, parent, rank=1)
+    with sessions() as db:
+        db.add(
+            CandidateDiscoveryOccurrence(
+                workspace_id=workspace_id,
+                candidate_id=candidate_id,
+                source_type="edital",
+                source_entity_id=parent,
+                query_text="equipamentos",
+                source_rank=1,
+                criteria_json='{"document_type":"edital"}',
+                payload_json='{"objeto":"snapshot antigo"}',
+            )
+        )
+        db.commit()
+
+    transport = FakeTransport()
+    coordinator = HydrationCoordinator(
+        procurement_acquisition=ProcurementAcquisition(transport),
+        session_factory=sessions,
+        sleep_fn=lambda _seconds: None,
+    )
+
+    coordinator.wake(reason="candidate_committed", active_workspace_id=workspace_id)
+
+    assert coordinator.wait_for_idle(timeout=2)
+    assert transport.calls[0] == (parent, "metadata")
+
+
 def test_weighted_selector_is_deterministic_and_corrects_imbalance():
     assert choose_weighted_track(
         {"metadata": 0, "atas": 0, "contratos": 0},

@@ -244,6 +244,22 @@ Maestro real aguardam smoke no DEV. T08 está aprovado, sem aceite genérico de
 todos os microefeitos. O auditor foi consumido/fechado; não iniciar nova rodada
 completa de revisão para contradizer seu status final.
 
+## PNCP: metadados ricos da busca e redução de hidratação — 2026-11-10
+
+Trabalho em `codex/pncp-search-metadata`, baseado em `origin/main` `4ca282e`.
+O parser da busca atual do PNCP passa a preservar modalidade, município/local,
+SRP, atualização, valores estimado/homologado e sigilo de Editais, além da modalidade
+e atualização das Atas. O browser usa o snapshot persistido da descoberta para esses
+resumos, sem exigir METADATA por linha; cards de Editais exibem SRP e sigilo nos dois
+valores, e cards de Atas exibem modalidade com Órgão + Local na mesma linha.
+
+O scheduler distingue ocorrências de Edital com o schema rico atual. Nesses candidatos,
+METADATA ainda `UNATTEMPTED` deixa de gerar uma chamada remota redundante; itens,
+documentos, atas e contratos continuam sendo aquecidos, e pais somente de Ata,
+snapshots legados/incompletos e METADATA stale/failed preservam o comportamento anterior.
+Detalhes completos continuam usando Procurement para os recursos que a busca não fornece.
+
+Integração em main e deploy não fazem parte deste checkpoint.
 ## #178 — contratação vinculada à ata e títulos estáveis — 2026-11-04
 
 Correção isolada em `codex/issue-178-parent-detail`, PR #181, baseada na main
@@ -1246,3 +1262,4 @@ When this area is changed again, tests should cover HATEOAS `itens`, actual item
 - #112 — preserve independently expandable reasoning spans interleaved with tool calls and reload.
 
 Wave 2 itself is complete and merged. Future work should start from current `main`, not from the historical Wave 2 worktrees or deleted case handoffs.
+
