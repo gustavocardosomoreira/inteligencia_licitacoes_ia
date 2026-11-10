@@ -201,7 +201,7 @@ function ItemTableField({ state, preparation, isBusy }) {
           <button type="button" className="home-item-table-format-trigger" aria-label="Ver formato da tabela de itens"
             aria-describedby="home-item-table-help"
             onClick={() => setShowFormat(!showFormat)}><CircleHelp size={16} aria-hidden="true" /></button>
-          <p id="home-item-table-help" role="tooltip" className="home-item-table-help">Use as colunas Item | Descrição | Unidade | Quantidade. A coluna opcional Pesquisar aceita Sim ou Não; ausente ou vazia, significa Sim. No Excel, os dados devem estar na primeira aba.</p>
+          <p id="home-item-table-help" role="tooltip" className="home-item-table-help">Anexe uma planilha com as colunas Item | Descrição | Unidade | Quantidade. Por padrão, todos os itens serão pesquisados. Caso não deseje pesquisar algum item, adicione a coluna Pesquisar e informe Sim ou Não. No Excel, os dados devem estar na primeira aba.</p>
         </div>
       </div>
     </div>

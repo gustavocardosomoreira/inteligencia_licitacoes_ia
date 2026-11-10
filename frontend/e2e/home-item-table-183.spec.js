@@ -50,8 +50,8 @@ for (const width of [320, 1440]) {
     await page.mouse.move(0, 0);
     await expect(page.getByRole('tooltip')).toBeHidden();
     await formatHelp.click();
-    await expect(page.getByText(/Use as colunas Item/)).toBeVisible();
-    await expect(page.getByText(/A coluna opcional Pesquisar aceita Sim ou Não/)).toBeVisible();
+    await expect(page.getByText(/Anexe uma planilha com as colunas Item/)).toBeVisible();
+    await expect(page.getByText(/adicione a coluna Pesquisar e informe Sim ou Não/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await formatHelp.click();
     await page.mouse.move(0, 0);

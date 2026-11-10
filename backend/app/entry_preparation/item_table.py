@@ -59,8 +59,7 @@ def _columns(row: list[Any]) -> dict[str, int]:
     normalized = [_text(cell).casefold() for cell in row]
     if any(normalized.count(column) != 1 for column in COLUMNS):
         raise ItemTableError(
-            "A primeira linha preenchida deve conter uma única coluna Item, Descrição, "
-            "Unidade e Quantidade."
+            "A tabela deve conter as colunas Item, Descrição, Unidade e Quantidade."
         )
     if normalized.count(SEARCH_COLUMN) > 1:
         raise ItemTableError("A coluna opcional Pesquisar não pode se repetir.")
