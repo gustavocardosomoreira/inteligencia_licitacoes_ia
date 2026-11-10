@@ -1,7 +1,7 @@
 # Início — itens simples, tabela do usuário e fontes referenciais (#183)
 
 `status`: implementação local, aguardando revisão e validação semântica
-`date`: 2026-11-09
+`date`: 2026-11-10
 `tracking`: #183
 `baseline`: badf72f
 
@@ -76,6 +76,12 @@ Não existem registrar_itens, lotes de 20, staging, acumulação de lacunas_reso
 rodadas semânticas automáticas após publicação válida. Turnos adicionais da preparação
 servem a reparos estruturais e pedidos do usuário. O limite de 15 não é um limite da
 proposta humana nem da tabela importada.
+
+Ao rejeitar referências a documentos, a validação informa o campo exato (inclusive
+o índice da referência), o valor desconhecido e os `source_id` válidos desta
+preparação. Na nova tentativa, o agente deve corrigir exclusivamente os campos
+indicados nos erros e preservar literalmente os demais valores ao reenviar a
+proposta completa. Não há correção semântica automática após publicação válida.
 
 CATMAT/CATSER não são base_oficial e não excluem o item da pesquisa. Isso não altera
 as políticas de descoberta positiva dos candidatos PNCP da ADR-013.

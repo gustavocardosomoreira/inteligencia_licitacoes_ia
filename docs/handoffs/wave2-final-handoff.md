@@ -1,6 +1,40 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-09
+`updated`: 2026-11-10
+
+## #183 — correção pontual da nova tentativa de publicação — 2026-11-10
+
+A reconstrução descrita abaixo foi salva no checkpoint local `b65c890`, sem merge,
+push ou deploy. O diagnóstico posterior com o PDF da Marinha identificou referências
+inválidas seguidas de reescrita de descrição durante a correção. O usuário aprovou
+manter o ciclo existente: erros agora informam campo exato, valor rejeitado e IDs
+válidos; a instrução pede corrigir exclusivamente os campos indicados, preservando
+literalmente os demais valores. Alterações de prompt registradas na revisão
+participativa e incorporadas à spec consolidada. Sem novas ferramentas ou travas.
+
+Validação mecânica: quatro testes reproduziram o feedback incorreto antes da
+correção; depois, os 131 testes de preparação, tabela, API e feedback passaram.
+Avaliação real do PDF delegada ao subagente Luna, sem subdelegação, em ambiente
+isolado e com os providers DEV existentes, mantendo modelos/thinking/effort.
+Resultado real: três execuções naturais concluíram com um item, UN, quantidade 1
+e a mesma descrição completa, preservando corano, preto, 95 cm, 45 cm, galvanizado,
+aço e 150 kg. Uma delas deixou `source_refs` do item vazio, conservando a fonte
+geral da proposta. Isso é uma amostra limitada de um único PDF, via API real da Home.
+
+No cenário controlado, duas tentativas não exercitaram a correção por erro de
+assinatura no adaptador temporário do teste; não são falhas atribuíveis ao app.
+Após corrigir somente esse adaptador, a rejeição real apontou
+`itens.0.source_refs.0`, o valor inválido e o ID válido. A LLM corrigiu a referência,
+mas também reescreveu descrição, identidade do item, termos e título. A quantidade
+continuou numericamente 1 (JSON 1 para 1.0). A descrição perdeu a expressão explícita
+da quantidade de bancos, embora a quantidade estruturada permanecesse correta.
+Conclusão: o defeito de feedback foi corrigido; a instrução pontual não garantiu
+preservação literal dos outros campos. Não ampliar o prompt ou adicionar travas
+automaticamente; a próxima solução requer decisão do usuário. Evidência redigida
+e trajetórias conservadas em `.scratch/retry183-luna/`, com `report.json` e
+`controlled-retry-3-capture.json`. Processos próprios encerrados. O agente concluiu
+o relatório antes do aviso de falha de metadados da plataforma de subagentes.
+Testes mecânicos não atestam fidelidade da interpretação. Sem merge/deploy.
 
 ## #183 — reconstrução seletiva autorizada em 2026-11-09
 

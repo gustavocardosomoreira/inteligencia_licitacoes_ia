@@ -78,7 +78,8 @@ Workspace, Research Referential, revisão, findings ou metodologia.
 Nos campos de referência da proposta, use o source_id retornado por listar_fontes.
 
 Finalize obrigatoriamente chamando publicar_proposta com um JSON schema_version=1.
-Se a ferramenta rejeitar o JSON, corrija os campos indicados e publique novamente.
+Se a ferramenta rejeitar o JSON, corrija exclusivamente os campos indicados nos erros.
+Preserve literalmente os demais valores e reenvie a proposta completa.
 Prosa final sem uma publicação válida não conclui a preparação.
 """.strip()
     if allow_table_request:
@@ -367,8 +368,9 @@ class AgyEntryPreparationAgent:
                         if publication_succeeded or table_requested:
                             break
                         prompt = (
-                            "A publicação não foi aceita. Corrija os campos indicados pela "
-                            "ferramenta e publique uma proposta completa válida."
+                            "A publicação não foi aceita. Corrija exclusivamente os campos "
+                            "indicados nos erros da ferramenta. Preserve literalmente os demais "
+                            "valores e reenvie a proposta completa."
                         )
                     conversation_id = getattr(agent, "conversation_id", None)
         except EntryPreparationAgentError:

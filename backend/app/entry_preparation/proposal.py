@@ -249,22 +249,32 @@ def validate_entry_proposal(
         )
 
     known_sources = {source.source_id: source for source in preparation.sources}
-    referenced = set(proposal.fontes)
-    for item in proposal.itens:
-        referenced.update(item.source_refs)
+    references = [
+        (f"fontes.{index}", source_id)
+        for index, source_id in enumerate(proposal.fontes)
+    ]
+    for index, item in enumerate(proposal.itens):
+        references.extend(
+            (f"itens.{index}.source_refs.{ref_index}", source_id)
+            for ref_index, source_id in enumerate(item.source_refs)
+        )
         if item.base_oficial is not None:
-            referenced.add(item.base_oficial.source_ref)
-    foreign = sorted(referenced - set(known_sources))
-    if foreign:
+            references.append(
+                (f"itens.{index}.base_oficial.source_ref", item.base_oficial.source_ref)
+            )
+    valid_ids = ", ".join(known_sources) or "nenhum"
+    source_errors = [
+        {
+            "field": field,
+            "message": f"source_ref desconhecido: {source_id}; source_ids válidos: {valid_ids}",
+        }
+        for field, source_id in references
+        if source_id not in known_sources
+    ]
+    if source_errors:
         raise EntryProposalValidationError(
             "A proposta referencia fonte fora desta preparação.",
-            field_errors=[
-                {
-                    "field": "fontes",
-                    "message": f"source_ref desconhecido: {source_id}",
-                }
-                for source_id in foreign
-            ],
+            field_errors=source_errors,
         )
 
     if proposal.modo_operacao == "benchmarking" and proposal.itens:

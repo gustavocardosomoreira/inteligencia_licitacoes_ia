@@ -972,3 +972,24 @@ Não incorpore automaticamente a cada item condições gerais que não sejam esp
 Isso evita contaminar a descrição de um item com exigências gerais ou próprias de outro,
 sem especializar o prompt em um caso concreto.
 Redação registrada para consolidação futura; nenhum prompt executável foi alterado.
+
+## Nova tentativa de publicação — ajuste aprovado em 2026-11-10
+
+Após o diagnóstico real com o PDF da Marinha, o usuário aprovou manter o ciclo de
+validação e correção, com erro preciso e alteração pontual da instrução. Uma
+referência incorreta ao documento podia provocar uma nova publicação que também
+reescrevia a descrição correta. A rejeição apontava genericamente `fontes`, mesmo
+quando o problema estava em `itens.0.source_refs.0`.
+
+Redação executável aprovada:
+
+```text
+Se a ferramenta rejeitar o JSON, corrija exclusivamente os campos indicados nos erros.
+Preserve literalmente os demais valores e reenvie a proposta completa.
+```
+
+A orientação adicional enviada quando o turno termina sem concluir a preparação
+usa a mesma regra. O validador informa campo, valor rejeitado e IDs válidos.
+Não foram criadas ferramentas de edição parcial, travas de campos ou rodadas
+semânticas após publicação válida. A instrução é uma orientação à LLM; sua
+obediência precisa ser avaliada separadamente dos testes determinísticos.

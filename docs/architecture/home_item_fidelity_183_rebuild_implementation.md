@@ -81,6 +81,19 @@ original pelo caso referencial real, com SQLite/armazenamento descartáveis.
 
 ## Limites e próximo passo
 
+### Atualização de diagnóstico e correção — 2026-11-10
+
+Os registros abaixo de ausência de inferência/commit descrevem o checkpoint de
+2026-11-09. A reconstrução foi salva em `b65c890`; a correção pontual posterior do
+feedback de referências e da instrução de nova tentativa fica em commit separado.
+Os 131 testes afetados passaram. A avaliação real por Luna e as limitações estão
+no [handoff atual](../handoffs/wave2-final-handoff.md): três execuções naturais do
+PDF da Marinha preservaram a descrição; no cenário de rejeição induzida, a referência
+foi corrigida, mas outros campos também foram reescritos. A instrução de preservação
+literal é insuficiente como garantia. Duas tentativas controladas anteriores foram
+inválidas por erro no adaptador temporário, não por falha do app.
+Não houve merge, push, deploy ou alteração de modelos/providers/thinking/effort.
+
 ### Correções selecionadas da revisão — 2026-11-09
 
 As duas revisões independentes terminaram sem subdelegação. O usuário selecionou
