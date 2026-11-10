@@ -597,11 +597,11 @@
 .home-item-table-file > svg { flex: 0 0 auto; }
 .home-item-table-file .home-text-action { flex-shrink: 0; white-space: nowrap; }
 .home-item-table-file.is-failed { color: #9b2c2c; }
-.home-item-table.is-ready { padding: 7px 12px; }
-.home-item-table.is-ready .home-item-table-copy { padding-left: 10px; }
-.home-item-table.is-ready .home-item-table-copy strong { font-size: 12px; }
-.home-item-table.is-ready .home-item-table-controls { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 6px; }
-.home-item-table.is-ready .home-item-table-file { margin-top: 0; padding: 0; border: 0; background: transparent; }
+.home-item-table.is-selected { padding: 7px 12px; }
+.home-item-table.is-selected .home-item-table-copy { padding-left: 10px; }
+.home-item-table.is-selected .home-item-table-copy strong { font-size: 12px; }
+.home-item-table.is-selected .home-item-table-controls { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 6px; }
+.home-item-table.is-selected .home-item-table-file { margin-top: 0; padding: 0; border: 0; background: transparent; }
 .home-item-table.is-required { border-color: #ead8a8; background: #fffbeb; color: #725b1c; }
 .home-item-table.is-required .home-item-table-copy { border-color: #ead8a8; }
 .home-item-table.is-required .home-item-table-copy p { color: #725b1c; }

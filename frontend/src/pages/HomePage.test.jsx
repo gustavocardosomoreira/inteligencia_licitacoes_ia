@@ -132,6 +132,9 @@ it('shows invalid table errors beside its field and does not invoke interpretati
   await screen.findByText('Corrija a linha 2.');
   expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
   expect(screen.getByLabelText('Importar tabela de itens').getAttribute('aria-invalid')).toBe('true');
+  expect(screen.getByText('Falha na validação')).toBeTruthy();
+  expect(screen.queryByText('Importe as descrições, unidades e quantidades da sua lista.')).toBeNull();
+  expect(screen.queryByText('Arraste uma planilha XLSX ou CSV ·')).toBeNull();
 });
 
 it('uses the same review surface for the single full description and table alerts', async () => {
