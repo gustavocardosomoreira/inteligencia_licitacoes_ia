@@ -36,6 +36,9 @@ Após sucesso, a orientação de importação e a regra de obrigatoriedade são 
 permanecem o título, arquivo validado e controles de troca/remoção. Arquivo rejeitado
 recebe o mesmo fundo/borda de falha dos anexos, com identificação textual e a
 explicação detalhada do erro preservada.
+O estado validado tem altura reduzida, com o arquivo junto do título e controles
+compactos. Na revisão, a tabela importada não aparece em “Arquivos considerados”:
+seu resultado é a relação de itens apresentada para validação.
 Benchmarking continua sem exigir itens/tabela.
 
 Quando há tabela válida, ela prevalece independentemente da quantidade. A aplicação
@@ -118,12 +121,17 @@ Os originais e o texto livre são copiados na confirmação; manifest e hashes p
 à revisão confirmada. O Maestro tem índice compacto e ferramentas
 listar_fontes_referenciais/ler_fonte_referencial, também disponíveis na análise profunda.
 Escopo do Workspace, revisão, integridade e caminhos são validados.
-As trajetórias conservam a revisão que as originou.
+As trajetórias conservam a revisão que as originou. A tabela é um insumo de importação,
+não um documento referencial do Maestro: fica fora do índice, da projeção de arquivos
+e das ferramentas de leitura referencial, inclusive por ID direto. O original e
+seus hashes permanecem no registro interno de proveniência; os itens confirmados
+e revisados são a base de trabalho do Maestro.
 
 Os documentos usam o extrator e a seleção da baseline: no máximo 100 páginas/100 mil
 caracteres e cobertura explícita. Não foram reaplicadas as heurísticas de priorização
 de detalhes de item ou alternância de início/fim. Fontes não cobertas permanecem
-desconhecidas. A tabela original também pode ser lida depois do descarte da preparação.
+desconhecidas. Esta decisão substitui a disponibilidade anterior de leitura da tabela
+original pelo Maestro após o descarte da preparação.
 Conteúdo documental é dado não confiável.
 
 ## Validação e limites desta entrega

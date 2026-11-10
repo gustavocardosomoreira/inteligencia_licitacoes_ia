@@ -44,6 +44,7 @@ for (const width of [320, 1440]) {
     await page.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).fill('Relação extensa');
     await page.getByRole('radio', { name: 'Pesquisa de Preços' }).check();
     await expect(page.getByText('Obrigatória para mais de 15 itens.')).toBeVisible();
+    const initialTableHeight = (await page.getByRole('region', { name: 'Tabela de itens', exact: true }).boundingBox()).height;
     await page.getByRole('button', { name: 'Ver formato' }).click();
     await expect(page.getByText(/Use as colunas Item/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -76,9 +77,12 @@ for (const width of [320, 1440]) {
         buffer: Buffer.from('Item;Descrição;Unidade;Quantidade\n1.10;Mesa de aço;UN;1'),
       });
     await expect(page.getByText('Tabela validada')).toBeVisible();
+    expect((await page.getByRole('region', { name: 'Tabela de itens', exact: true }).boundingBox()).height).toBeLessThan(initialTableHeight);
+    await page.screenshot({ path: `test-results/issue183/imported-${width}.png`, fullPage: true });
     expect(turns).toBe(1);
     await page.getByRole('button', { name: 'Tentar interpretar novamente' }).click();
     await expect(page.getByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Arquivos considerados' })).toHaveCount(0);
     await expect(page.getByRole('region', { name: 'Pontos para conferir' })).toContainText('conferir quantidade');
     await expect(page.getByRole('cell', { name: '1.10', exact: true })).toBeVisible();
     await expect(page.getByText('Mesa de aço preto, 95 cm, com garantia de cinco anos.')).toBeVisible();

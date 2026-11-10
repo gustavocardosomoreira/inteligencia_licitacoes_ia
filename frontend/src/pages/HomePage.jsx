@@ -43,7 +43,7 @@ function sourceStatus(file) {
 
 function PreparationFiles({ state, preparation, isBusy, allowAdd = false }) {
   const [dropActive, setDropActive] = useState(false);
-  if (allowAdd) state = { ...state, files: state.files.filter(file => file.role !== 'items') };
+  state = { ...state, files: state.files.filter(file => file.role !== 'items') };
   const failed = state.files.filter(file => file.state === 'failed');
   if (!allowAdd && state.files.length === 0) return null;
   const handleDragEnter = event => {
@@ -174,7 +174,15 @@ function ItemTableField({ state, preparation, isBusy }) {
   useEffect(() => {
     if (state.tableRequired) fieldRef.current?.focus();
   }, [state.tableRequired]);
-  return <section className={`home-item-table ${state.tableRequired ? 'is-required' : ''} ${dropActive && !isBusy ? 'is-drop-active' : ''}`}
+  const tableFile = table && <div id="home-item-table-selection" className={`home-item-table-file home-file-row is-${table.state}`}>
+    {!hasValidTable && <FileSpreadsheet size={15} aria-hidden="true" />}
+    <span>{table.name}</span>
+    {hasValidTable && <><Check size={15} aria-hidden="true" /><small>Tabela validada</small></>}
+    {table.state === 'failed' && <small>Falha na validação</small>}
+    <button type="button" className="home-text-action" disabled={isBusy}
+      onClick={() => preparation.removeFile(table.client_id)}>Remover</button>
+  </div>;
+  return <section className={`home-item-table ${hasValidTable ? 'is-ready' : ''} ${state.tableRequired ? 'is-required' : ''} ${dropActive && !isBusy ? 'is-drop-active' : ''}`}
     aria-label="Tabela de itens" aria-busy={Boolean(state.tableUploadingName)}
     onDragEnter={event => { event.preventDefault(); if (!isBusy) setDropActive(true); }}
     onDragOver={event => { event.preventDefault(); if (!isBusy) { event.dataTransfer.dropEffect = 'copy'; setDropActive(true); } }}
@@ -192,6 +200,7 @@ function ItemTableField({ state, preparation, isBusy }) {
           ? 'Foram identificados mais de 15 itens. Importe a tabela para continuar.'
           : 'Importe as descrições, unidades e quantidades da sua lista.'}</p>}
         {!hasValidTable && !state.tableRequired && <small>Obrigatória para mais de 15 itens.</small>}
+        {hasValidTable && tableFile}
       </div>
       <div className="home-item-table-controls">
         <label className={`home-attach-action home-item-table-action ${isBusy ? 'is-disabled' : ''}`}>
@@ -202,7 +211,7 @@ function ItemTableField({ state, preparation, isBusy }) {
           {table ? 'Trocar planilha' : 'Importar planilha'}
         </label>
         <div className="home-item-table-meta">
-          <span>{hasValidTable ? 'XLSX ou CSV ·' : 'Arraste uma planilha XLSX ou CSV ·'}</span>
+          {!hasValidTable && <span>Arraste uma planilha XLSX ou CSV ·</span>}
           <button type="button" className="home-text-action" aria-expanded={showFormat}
             aria-controls="home-item-table-help" onClick={() => setShowFormat(!showFormat)}>Ver formato</button>
         </div>
@@ -212,14 +221,7 @@ function ItemTableField({ state, preparation, isBusy }) {
     {state.tableUploadingName && <span className="home-item-table-progress" role="status">
       <LoaderCircle className="home-file-spinner" size={15} aria-hidden="true" /> Validando {state.tableUploadingName}…
     </span>}
-    {table && <div id="home-item-table-selection" className={`home-item-table-file home-file-row is-${table.state}`}>
-      <FileSpreadsheet size={15} aria-hidden="true" />
-      <span>{table.name}</span>
-      {table.state === 'ready' && <><Check size={15} aria-hidden="true" /><small>Tabela validada</small></>}
-      {table.state === 'failed' && <small>Falha na validação</small>}
-      <button type="button" className="home-text-action" disabled={isBusy}
-        onClick={() => preparation.removeFile(table.client_id)}>Remover</button>
-    </div>}
+    {!hasValidTable && tableFile}
     {state.tableError && <div id="home-item-table-error" role="alert" className="home-field-error">
       <p>{state.tableError}</p>
       {table?.state === 'ready' && <p>A tabela anterior foi mantida.</p>}

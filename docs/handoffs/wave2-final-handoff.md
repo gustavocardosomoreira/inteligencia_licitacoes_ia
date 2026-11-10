@@ -2,6 +2,19 @@
 
 `updated`: 2026-11-10
 
+## #183 — importação de itens separada de documentos referenciais — 2026-11-10
+
+Decisão atual do usuário substitui a leitura original da tabela pelo Maestro:
+a planilha é insumo de importação, não fonte referencial. A revisão deixa de
+incluí-la em “Arquivos considerados”; a faixa validada tem arquivo junto do título
+e altura reduzida. O backend filtra `role=items` da projeção/índice referencial e
+rejeita leitura direta por ID, incluindo manifests legados sem `source_hashes`.
+Os originais/hash permanecem na proveniência interna; itens e edições confirmadas
+continuam disponíveis. Sem alteração de prompt/providers nem migração de dados.
+Passaram 55 testes backend, 42 da Home, build e lint focado. E2Es isolados em
+320/1440 px verificam redução de altura e ausência da tabela nos anexos da revisão.
+Sem merge/deploy.
+
 ## #183 — estados visuais da tabela — 2026-11-10
 
 Após a validação bem-sucedida, a faixa recolhe a orientação de importação e a

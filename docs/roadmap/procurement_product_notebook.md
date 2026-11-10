@@ -422,6 +422,11 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-11-10 — DECIDIDO / #183** — a planilha é insumo de importação dos itens,
+  não documento referencial do Maestro. Retirar de “Arquivos considerados” na revisão
+  e do índice/leitura de fontes referenciais. Conservar proveniência interna e os
+  itens confirmados, que constituem a base de trabalho. Faixa validada mais baixa.
+
 - **2026-11-10 — DECIDIDO / #183** — a faixa de tabela aceita seleção ou
   arrastar/soltar de um único CSV/XLSX, com envio e validação de colunas imediatos,
   sem esperar a ação principal e sem acionar a LLM. Vários arquivos são rejeitados;

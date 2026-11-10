@@ -118,6 +118,7 @@ class EntryReferenceService:
     def revision_sources(
         self, db: Session, workspace_id: str, revision_id: str | None = None,
     ) -> tuple[str | None, list[dict[str, Any]]]:
+        """Consultable sources only; item imports remain in the audit manifest."""
         workspace = db.query(Workspace).filter_by(id=workspace_id).first()
         if workspace is None:
             raise LookupError("Workspace não encontrado.")
@@ -149,14 +150,15 @@ class EntryReferenceService:
             if hashes is None:
                 if revision_id != receipt.referential_revision:
                     raise ReferentialSourceError("source_revision_unavailable", "Esta revisão não possui vínculo verificável às fontes de entrada.")
-                return revision_id, manifest
+                return revision_id, [entry for entry in manifest if entry.get("role") != "items"]
             if not isinstance(hashes, dict):
                 raise ValueError()
             by_id = {item["source_id"]: item for item in manifest}
             if any(source_id not in by_id or by_id[source_id].get("sha256") != digest
                    for source_id, digest in hashes.items()):
                 raise ValueError()
-            return revision_id, [by_id[source_id] for source_id in hashes]
+            return revision_id, [by_id[source_id] for source_id in hashes
+                                 if by_id[source_id].get("role") != "items"]
         except ReferentialSourceError:
             raise
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -205,11 +207,6 @@ class ReferentialSourceCases:
         try:
             if entry.get("type") == "text":
                 extraction = {"texto": path.read_text(encoding="utf-8"), "metodo": "texto_original"}
-            elif entry.get("role") == "items":
-                from app.entry_preparation.item_table import read_item_table
-                table = read_item_table(path, entry["name"])
-                extraction = {"texto": json.dumps(table["items"], ensure_ascii=False),
-                              "metodo": "tabela_original"}
             else:
                 if detectar_formato(str(path)) == "desconhecido":
                     raise ReferentialSourceError("source_unsupported_format", "Formato da fonte não suportado pelo leitor atual.")
@@ -225,7 +222,7 @@ class ReferentialSourceCases:
             pages, 100_000,
         )
         coverage = _document_coverage(extraction, pages, selected, pending, rendered, 100_000)
-        if entry.get("type") == "text" or entry.get("role") == "items":
+        if entry.get("type") == "text":
             coverage["completa"] = not pending
         if not selected:
             raise ReferentialSourceError("source_context_unavailable", "Nenhum trecho coube no orçamento de leitura; a fonte não foi considerada lida.")

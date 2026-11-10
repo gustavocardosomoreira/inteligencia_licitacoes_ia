@@ -110,6 +110,9 @@ it('requests a table normally, keeps ready documents and resumes from the same e
   await screen.findByText('Tabela validada');
   fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
   await screen.findByRole('heading', { name: /Confirme/ });
+  const referenceFiles = screen.getByRole('region', { name: 'Arquivos considerados' });
+  expect(within(referenceFiles).getByText('origem.pdf')).toBeTruthy();
+  expect(within(referenceFiles).queryByText('itens.csv')).toBeNull();
   const uploads = requests.filter(request => request.url.endsWith('/files'));
   expect(uploads.map(request => request.body.get('files').name)).toEqual(['origem.pdf', 'itens.csv']);
   expect(uploads[1].body.get('role')).toBe('items');
@@ -235,6 +238,8 @@ it('accepts a table before choosing a mode and sends later input changes before 
   expect(requests.filter(request => request.url.endsWith('/entry-preparations'))).toHaveLength(1);
   expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
   expect(preparation.getSnapshot().phase).toBe('review');
+  render(<HomePage preparation={preparation} />);
+  expect(screen.queryByRole('region', { name: 'Arquivos considerados' })).toBeNull();
 });
 
 it('explains a non-JSON proxy 413 without losing other files or supplied text', async () => {

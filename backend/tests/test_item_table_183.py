@@ -347,15 +347,19 @@ def test_human_corrections_survive_resume_and_update_import_alerts(tmp_path, inp
     store.close()
 
 
-def test_confirmed_table_remains_readable_after_preparation_cleanup(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_documents", [False, True])
+@pytest.mark.parametrize("legacy_hashes", [False, True])
+def test_confirmed_items_survive_cleanup_without_exposing_import_as_referential_source(tmp_path, monkeypatch, with_documents, legacy_hashes):
+    import json
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
     from app.db.models import Base
+    from app.db.workspace_models import ResearchReferentialRevision
     from app.entry_preparation.confirmation import EntryConfirmationService
     from app.services.candidate_decision_service import CandidateDecisionService
     from app.workspace_core import ReferentialRevisionService, WorkspaceCoreService
-    from app.workspace_core.referential_sources import ReferentialSourceCases
+    from app.workspace_core.referential_sources import EntryReferenceService, ReferentialSourceCases, ReferentialSourceNotFound
 
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
@@ -366,7 +370,9 @@ def test_confirmed_table_remains_readable_after_preparation_cleanup(tmp_path, mo
     policy = PermitAllAuthorizationPolicy()
     cases = EntryPreparationCases(store, policy)
     context = ExecutionContext.system(None, subject="test")
-    preparation, token = cases.create(context, mode="pesquisa_precos", text="Necessidade original")
+    preparation, token = cases.create(context, mode="pesquisa_precos", text="Necessidade original" if with_documents else "")
+    if with_documents:
+        store.add_file(preparation, filename="TR.pdf", fileobj=BytesIO(_pdf_bytes("Requisitos adicionais")))
     table = store.add_file(preparation, filename="itens.csv", role="items",
                            fileobj=BytesIO((HEADER + "\n1.1;Mesa de aço\n").encode()))
     # Fix the intentionally incomplete imported row through the ordinary human review.
@@ -384,14 +390,25 @@ def test_confirmed_table_remains_readable_after_preparation_cleanup(tmp_path, mo
     with sessions() as db:
         result = service.confirm(db, preparation, token=token, idempotency_key="confirm-table-183-test",
                                   expected_version=preparation.version, search_scope="ampla")
+        if legacy_hashes:
+            revision = db.query(ResearchReferentialRevision).filter_by(workspace_id=result.workspace_id).one()
+            criteria = json.loads(revision.criterios_json)
+            criteria["entry_reference"].pop("source_hashes")
+            revision.criterios_json = json.dumps(criteria)
+            db.commit()
     source_id = table.source_id
     store.close()
     reader = ReferentialSourceCases(policy)
     with sessions() as db:
         sources = reader.list_sources(db, ExecutionContext.http(result.workspace_id), result.workspace_id)
-        assert len(sources["sources"]) == 2  # Original text and original CSV.
-        read = reader.read_source(db, ExecutionContext.http(result.workspace_id), result.workspace_id, source_id)
-        assert read["status"] == "sucesso"
-        assert read["cobertura"]["completa"] is True
-        assert "Mesa de aço" in read["texto"]
+        assert {entry["type"] for entry in sources["sources"]} == ({"text", "pdf"} if with_documents else set())
+        with pytest.raises(ReferentialSourceNotFound):
+            reader.read_source(db, ExecutionContext.http(result.workspace_id), result.workspace_id, source_id)
+        projection = EntryReferenceService(storage_root=storage).projection(db, result.workspace_id)
+        assert all(entry["source_id"] != source_id for entry in projection["sources"])
+        item = projection["entry_reference"]["itens"][0]
+        assert item["descricao"] == "Mesa de aço"
+        assert item["quantidade"] == 2
+        assert item["source_refs"] == [source_id]
+    assert len(list((storage / result.workspace_id).glob("*.csv"))) == 1
     engine.dispose()

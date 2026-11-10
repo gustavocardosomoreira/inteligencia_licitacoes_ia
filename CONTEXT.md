@@ -273,7 +273,11 @@ doc = TipoDocumentoId(11)  # Ata de Registro de Preço
 
 > **`domain:referentialSource`** — Original user-supplied text or document associated
 > with a confirmed Research Referential, distinct from a candidate's procurement documents.
-> _Avoid_: candidate document, discarded preparatory transcript, copied item specification.
+> _Avoid_: candidate document, item import table, discarded preparatory transcript, copied item specification.
+
+> **`domain:itemImportTable`** — User-supplied structured list used to populate the
+> items of the research need. The confirmed items are authoritative; the import
+> file is not a document for the Maestro's referential consultation.
 
 > **`domain:preparationAgent`** — Agent dedicated to entry preparation, with its own
 > conversational history for reading, cross-checking and revising the supplied material.
