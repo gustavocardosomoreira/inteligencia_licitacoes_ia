@@ -107,6 +107,7 @@ it('requests a table normally, keeps ready documents and resumes from the same e
   fireEvent.change(screen.getByLabelText('Importar tabela de itens'), {
     target: { files: [new File(['csv'], 'itens.csv')] },
   });
+  await screen.findByText('Tabela validada');
   fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
   await screen.findByRole('heading', { name: /Confirme/ });
   const uploads = requests.filter(request => request.url.endsWith('/files'));
@@ -122,7 +123,7 @@ it('shows invalid table errors beside its field and does not invoke interpretati
   } });
   const preparation = createHomePreparation();
   preparation.update({ mode: 'pesquisa_precos', text: 'Objeto' });
-  preparation.setItemTable(new File(['invalid'], 'itens.csv'));
+  await preparation.setItemTable(new File(['invalid'], 'itens.csv'));
   render(<HomePage preparation={preparation} />);
   fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
   await screen.findByText('Corrija a linha 2.');
@@ -143,23 +144,97 @@ it('uses the same review surface for the single full description and table alert
   expect(screen.queryByLabelText(/Especificação/)).toBeNull();
 });
 
-it('removes the previous server table when an invalid replacement is discarded', async () => {
+it('keeps the valid table and reviewed rows when a replacement fails validation', async () => {
   const requests = preparationTransport({ uploadFailures: {
     'invalida.csv': { status: 422, message: 'Tabela inválida', retryable: false },
   } });
   const preparation = createHomePreparation();
   preparation.update({ mode: 'pesquisa_precos', text: 'Objeto' });
-  preparation.setItemTable(new File(['valid'], 'original.csv'));
+  await preparation.setItemTable(new File(['valid'], 'original.csv'));
   await preparation.interpret();
-  const previousSourceId = preparation.getSnapshot().files[0].source_id;
-  preparation.setItemTable(new File(['invalid'], 'invalida.csv'));
-  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: 'Objeto revisado' }));
+  const before = preparation.getSnapshot();
+  expect(await preparation.setItemTable(new File(['invalid'], 'invalida.csv'))).toBe(false);
+  expect(preparation.getSnapshot().files).toBe(before.files);
+  expect(preparation.getSnapshot().draft).toBe(before.draft);
+  expect(preparation.getSnapshot().dirty).toBe(true);
+  expect(preparation.getSnapshot().session).toEqual(before.session);
+  expect(requests.filter(request => request.url.endsWith('/turns'))).toHaveLength(1);
   const file = preparation.getSnapshot().files[0];
-  expect(file.previous_source_id).toBe(previousSourceId);
   await preparation.removeFile(file.client_id);
   expect(requests.some(request => request.method === 'DELETE'
-    && request.url.endsWith('/files/' + previousSourceId))).toBe(true);
+    && request.url.endsWith('/files/' + file.source_id))).toBe(true);
   expect(preparation.getSnapshot().tableError).toBeNull();
+});
+
+it('validates a dropped table immediately without interpreting or sending queued PDFs', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
+  preparation.addFiles([new File(['pdf'], 'referencia.pdf')]);
+  render(<HomePage preparation={preparation} />);
+  fireEvent.drop(screen.getByRole('region', { name: 'Tabela de itens' }), {
+    dataTransfer: { files: [new File(['csv'], 'itens.CSV')] },
+  });
+  await screen.findByText('Tabela validada');
+  expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
+  expect(requests.find(request => request.url.endsWith('/files')).body.get('role')).toBe('items');
+  expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
+  expect(preparation.getSnapshot().files[0]).toMatchObject({ name: 'referencia.pdf', state: 'queued' });
+  expect(screen.getByRole('button', { name: 'Criar Workspace' }).disabled).toBe(false);
+});
+
+it('rejects multiple dropped tables and unsupported formats before any request', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  render(<HomePage preparation={preparation} />);
+  const drop = files => fireEvent.drop(screen.getByRole('region', { name: 'Tabela de itens' }), {
+    dataTransfer: { files },
+  });
+  drop([new File(['csv'], 'a.csv'), new File(['csv'], 'b.csv')]);
+  expect(screen.getByText('Envie uma única tabela de itens por vez.')).toBeTruthy();
+  drop([new File(['pdf'], 'a.pdf')]);
+  expect(screen.getByText('Envie a tabela de itens em .xlsx ou .csv.')).toBeTruthy();
+  expect(requests.some(request => request.url.includes('/entry-preparations'))).toBe(false);
+  expect(preparation.getSnapshot().files).toEqual([]);
+});
+
+it('blocks interpretation while a table upload is pending and preserves the previous table until success', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  preparation.update({ mode: 'pesquisa_precos', text: 'Objeto' });
+  await preparation.setItemTable(new File(['csv'], 'anterior.csv'));
+  const previous = preparation.getSnapshot().files[0];
+  const transport = fetch;
+  let finishUpload;
+  const gate = new Promise(resolve => { finishUpload = resolve; });
+  vi.stubGlobal('fetch', async (...args) => { await gate; return transport(...args); });
+  const pending = preparation.setItemTable(new File(['csv'], 'nova.csv'));
+  expect(preparation.getSnapshot().fileBusy).toBe(true);
+  expect(preparation.getSnapshot().tableUploadingName).toBe('nova.csv');
+  expect(preparation.getSnapshot().files[0]).toBe(previous);
+  await preparation.interpret();
+  expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
+  finishUpload();
+  expect(await pending).toBe(true);
+  expect(preparation.getSnapshot().fileBusy).toBe(false);
+  expect(preparation.getSnapshot().files).toHaveLength(1);
+  expect(preparation.getSnapshot().files[0]).toMatchObject({ name: 'nova.csv', state: 'ready' });
+});
+
+it('accepts a table before choosing a mode and sends later input changes before interpreting', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  await preparation.setItemTable(new File(['csv'], 'itens.csv'));
+  expect(preparation.getSnapshot().mode).toBe('');
+  expect(preparation.getSnapshot().interpretationAttempted).toBe(false);
+  preparation.update({ mode: 'pesquisa_precos', text: 'Necessidade informada depois' });
+  await preparation.interpret();
+  const patch = requests.find(request => request.method === 'PATCH');
+  expect(patch.body).toMatchObject({ texto: 'Necessidade informada depois', modo_operacao: 'pesquisa_precos' });
+  expect(requests.filter(request => request.url.endsWith('/entry-preparations'))).toHaveLength(1);
+  expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
+  expect(preparation.getSnapshot().phase).toBe('review');
 });
 
 it('explains a non-JSON proxy 413 without losing other files or supplied text', async () => {
@@ -487,7 +562,7 @@ it.each(['text', 'document', 'text and document'])('preserves reviewed table row
   ] });
   const preparation = createHomePreparation();
   preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
-  preparation.setItemTable(new File(['csv'], 'itens.csv'));
+  await preparation.setItemTable(new File(['csv'], 'itens.csv'));
   await preparation.interpret();
   preparation.updateDraft(draft => ({ ...draft, itens: [{ ...draft.itens[0],
     descricao: 'Descrição corrigida pelo usuário', quantidade: 7,

@@ -168,11 +168,21 @@ function ReviewGaps({ gaps = [] }) {
 function ItemTableField({ state, preparation, isBusy }) {
   const table = state.files.find(file => file.role === 'items');
   const [showFormat, setShowFormat] = useState(false);
+  const [dropActive, setDropActive] = useState(false);
   const fieldRef = useRef(null);
   useEffect(() => {
     if (state.tableRequired) fieldRef.current?.focus();
   }, [state.tableRequired]);
-  return <section className={`home-item-table ${state.tableRequired ? 'is-required' : ''}`} aria-label="Tabela de itens">
+  return <section className={`home-item-table ${state.tableRequired ? 'is-required' : ''} ${dropActive && !isBusy ? 'is-drop-active' : ''}`}
+    aria-label="Tabela de itens" aria-busy={Boolean(state.tableUploadingName)}
+    onDragEnter={event => { event.preventDefault(); if (!isBusy) setDropActive(true); }}
+    onDragOver={event => { event.preventDefault(); if (!isBusy) { event.dataTransfer.dropEffect = 'copy'; setDropActive(true); } }}
+    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDropActive(false); }}
+    onDrop={event => {
+      event.preventDefault();
+      setDropActive(false);
+      if (!isBusy) preparation.setItemTable(event.dataTransfer?.files);
+    }}>
     <div className="home-item-table-row">
       <FileSpreadsheet className="home-item-table-icon" size={26} aria-hidden="true" />
       <div className="home-item-table-copy" role={state.tableRequired ? 'status' : undefined}>
@@ -187,26 +197,30 @@ function ItemTableField({ state, preparation, isBusy }) {
           <input ref={fieldRef} id="home-item-table" type="file" accept=".xlsx,.csv" disabled={isBusy}
             aria-label="Importar tabela de itens"
             aria-describedby={`home-item-table-description${showFormat ? ' home-item-table-help' : ''}${state.tableError ? ' home-item-table-error' : ''}`} aria-invalid={Boolean(state.tableError)}
-            onChange={event => { preparation.setItemTable(event.target.files?.[0]); event.target.value = ''; }} />
+            onChange={event => { preparation.setItemTable(event.target.files); event.target.value = ''; }} />
           {table ? 'Trocar planilha' : 'Importar planilha'}
         </label>
         <div className="home-item-table-meta">
-          <span>XLSX ou CSV ·</span>
+          <span>Arraste uma planilha XLSX ou CSV ·</span>
           <button type="button" className="home-text-action" aria-expanded={showFormat}
             aria-controls="home-item-table-help" onClick={() => setShowFormat(!showFormat)}>Ver formato</button>
         </div>
       </div>
     </div>
     <p id="home-item-table-help" className="home-item-table-help" hidden={!showFormat}>Use as colunas Item | Descrição | Unidade | Quantidade. No Excel, os dados devem estar na primeira aba.</p>
+    {state.tableUploadingName && <span className="home-item-table-progress" role="status">
+      <LoaderCircle className="home-file-spinner" size={15} aria-hidden="true" /> Validando {state.tableUploadingName}…
+    </span>}
     {table && <div className="home-item-table-file">
       <FileSpreadsheet size={15} aria-hidden="true" />
       <span>{table.name}</span>
-      {table.state === 'ready' && <Check size={15} aria-label="Tabela carregada" />}
+      {table.state === 'ready' && <><Check size={15} aria-hidden="true" /><small>Tabela validada</small></>}
       <button type="button" className="home-text-action" disabled={isBusy}
         onClick={() => preparation.removeFile(table.client_id)}>Remover</button>
     </div>}
     {state.tableError && <div id="home-item-table-error" role="alert" className="home-field-error">
       <p>{state.tableError}</p>
+      {table?.state === 'ready' && <p>A tabela anterior foi mantida.</p>}
       <ul>{(state.tableFieldErrors || []).map((error, index) =>
         <li key={index}>{error.field}: {error.message}</li>)}</ul>
     </div>}
@@ -645,12 +659,12 @@ export function HomePage({ preparation = homePreparation }) {
               <label><input type="radio" name="home-mode" value={benchmarkMode} checked={state.mode === benchmarkMode} onChange={() => preparation.update({ mode: benchmarkMode })} /><span>Benchmarking</span></label>
             </fieldset>
             <button className="home-primary-button" type="button" disabled={!hasEntryInput || !state.mode || isBusy} onClick={() => state.session && state.draft && !state.inputDirty ? preparation.update({ phase: 'review' }) : preparation.interpret()}>
-              {state.phase === 'interpreting' ? <><LoaderCircle size={16} /> Interpretando…</> : state.session ? state.draft && !state.inputDirty ? 'Voltar à revisão' : state.draft ? 'Reinterpretar entrada' : 'Tentar interpretar novamente' : <>Criar Workspace <ArrowRight size={16} /></>}
+              {state.phase === 'interpreting' ? <><LoaderCircle size={16} /> Interpretando…</> : state.draft ? !state.inputDirty ? 'Voltar à revisão' : 'Reinterpretar entrada' : state.interpretationAttempted ? 'Tentar interpretar novamente' : <>Criar Workspace <ArrowRight size={16} /></>}
             </button>
           </div>
           {!isBusy && state.files.some(file => file.state === 'queued') && (
             <p className="home-attachment-next-step" role="status">
-              {`${state.mode ? 'Clique' : 'Escolha o tipo de pesquisa e clique'} em “${state.session ? 'Tentar interpretar novamente' : 'Criar Workspace'}” para enviar e interpretar os arquivos.`}
+              {`${state.mode ? 'Clique' : 'Escolha o tipo de pesquisa e clique'} em “${state.interpretationAttempted ? 'Tentar interpretar novamente' : 'Criar Workspace'}” para enviar e interpretar os arquivos.`}
             </p>
           )}
           {state.phase === 'interpreting' && <Activity label="Interpretando sua entrada…" />}

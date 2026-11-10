@@ -579,6 +579,8 @@
 .home-quantity-input { text-align: left; }
 .home-item-table { margin-top: 12px; padding: 12px 14px; border: 1px solid #c4dbef; border-radius: 4px; background: #eff7fd; color: #174b78; overflow-wrap: anywhere; }
 .home-item-table-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; }
+.home-item-table.is-drop-active { outline: 2px dashed #2583d5; outline-offset: 3px; }
+.home-item-table-progress { display: flex; align-items: center; gap: 7px; margin-top: 8px; font-size: 12px; }
 .home-item-table-icon { flex: 0 0 auto; }
 .home-item-table-copy { min-width: 0; padding-left: 14px; border-left: 1px solid #c4dbef; }
 .home-item-table-copy strong { font-size: 14px; }

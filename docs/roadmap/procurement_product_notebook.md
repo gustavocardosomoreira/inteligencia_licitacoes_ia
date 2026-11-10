@@ -422,6 +422,11 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-11-10 — DECIDIDO / #183** — a faixa de tabela aceita seleção ou
+  arrastar/soltar de um único CSV/XLSX, com envio e validação de colunas imediatos,
+  sem esperar a ação principal e sem acionar a LLM. Vários arquivos são rejeitados;
+  a tabela válida anterior só é substituída após validar a nova.
+
 - **2026-11-10 — DECIDIDO / #183** — manter entrada e revisão em duas telas,
   sem rótulos de etapa. Dar importância visual à importação por faixa azul suave,
   ícone de planilha, benefício curto e regra explícita “Obrigatória para mais de

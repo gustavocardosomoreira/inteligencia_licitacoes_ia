@@ -26,6 +26,12 @@ O controle aparece em faixa azul suave, com ícone, título, benefício curto,
 Quando exigida, a mesma faixa fica amarela e pede a importação para continuar,
 sem acrescentar outro bloco. As telas de entrada e revisão são preservadas,
 sem rótulos numerados de etapa.
+Seleção e arrastar/soltar aceitam uma única tabela por vez. Extensão e limite de
+25 MiB são conferidos no frontend; o envio ocorre imediatamente para validar
+leitura, colunas e linhas no backend existente, antes de qualquer interpretação.
+A faixa informa validação em andamento, sucesso ou erro. A tabela válida anterior
+e suas edições permanecem até a substituta passar; múltiplos arquivos são rejeitados
+sem escolher um. Documentos comuns continuam aguardando a ação principal.
 Benchmarking continua sem exigir itens/tabela.
 
 Quando há tabela válida, ela prevalece independentemente da quantidade. A aplicação

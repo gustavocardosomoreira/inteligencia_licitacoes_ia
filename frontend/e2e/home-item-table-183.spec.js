@@ -14,6 +14,9 @@ for (const width of [320, 1440]) {
       const body = route.request().postData();
       expect(body).toContain('name="role"');
       expect(body).toContain('items');
+      if (body.includes('invalida.csv')) return route.fulfill({ status: 422, json: {
+        detail: { message: 'A planilha precisa das quatro colunas.', retryable: false },
+      } });
       return route.fulfill({ status: 201, json: { version: 3, sources: [{
         source_id: 'table-source', role: 'items', name: 'itens.csv', state: 'ready',
       }] } });
@@ -50,16 +53,36 @@ for (const width of [320, 1440]) {
     await expect(page.getByText(/Importe a tabela para continuar/)).toBeVisible();
     await page.screenshot({ path: `test-results/issue183/required-${width}.png`, fullPage: true });
     await expect(page.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' })).toHaveValue('Relação extensa');
-    await page.getByLabel('Importar tabela de itens').setInputFiles({
-      name: 'itens.csv', mimeType: 'text/csv',
-      buffer: Buffer.from('Item;Descrição;Unidade;Quantidade\n1.10;Mesa de aço;UN;1'),
-    });
+    const dropTable = async names => {
+      const transfer = await page.evaluateHandle(names => {
+        const transfer = new DataTransfer();
+        for (const name of names) transfer.items.add(new File([
+          'Item;Descrição;Unidade;Quantidade\n1.10;Mesa de aço;UN;1',
+        ], name, { type: 'text/csv' }));
+        return transfer;
+      }, names);
+      await page.getByRole('region', { name: 'Tabela de itens', exact: true }).dispatchEvent('drop', { dataTransfer: transfer });
+      await transfer.dispose();
+    };
+    await dropTable(['a.csv', 'b.csv']);
+    await expect(page.getByText('Envie uma única tabela de itens por vez.')).toBeVisible();
+    expect(uploads).toBe(0);
+    await dropTable(['invalida.csv']);
+    await expect(page.getByText('A planilha precisa das quatro colunas.')).toBeVisible();
+    expect(turns).toBe(1);
+    if (width === 1440) await dropTable(['itens.csv']);
+    else await page.getByLabel('Importar tabela de itens').setInputFiles({
+        name: 'itens.csv', mimeType: 'text/csv',
+        buffer: Buffer.from('Item;Descrição;Unidade;Quantidade\n1.10;Mesa de aço;UN;1'),
+      });
+    await expect(page.getByText('Tabela validada')).toBeVisible();
+    expect(turns).toBe(1);
     await page.getByRole('button', { name: 'Tentar interpretar novamente' }).click();
     await expect(page.getByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Pontos para conferir' })).toContainText('conferir quantidade');
     await expect(page.getByRole('cell', { name: '1.10', exact: true })).toBeVisible();
     await expect(page.getByText('Mesa de aço preto, 95 cm, com garantia de cinco anos.')).toBeVisible();
-    expect(uploads).toBe(1);
+    expect(uploads).toBe(2);
     expect(turns).toBe(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: `test-results/issue183/review-${width}.png`, fullPage: true });

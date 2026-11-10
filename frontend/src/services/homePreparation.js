@@ -91,7 +91,8 @@ export function createHomePreparation() {
     text: '', mode: '', phase: 'entry', session: null, draft: null, error: null,
     fieldErrors: [], scope: 'ampla', confirmed: null, dirty: false,
     inputDirty: false, termsReviewed: false, iterationMessage: '', files: [], fileBusy: false,
-    tableRequired: false, tableError: null, tableFieldErrors: [],
+    tableRequired: false, tableError: null, tableFieldErrors: [], tableUploadingName: null,
+    interpretationAttempted: false,
   };
   const listeners = new Set();
   let busy = false;
@@ -102,6 +103,16 @@ export function createHomePreparation() {
   const set = patch => {
     state = { ...state, ...patch };
     listeners.forEach(listener => listener());
+  };
+  const ensureSession = async () => {
+    if (state.session) return state.session;
+    const response = await request('', {
+      method: 'POST',
+      body: { texto: state.text.trim(), modo_operacao: state.mode || 'pesquisa_precos' },
+    });
+    const session = await response.json();
+    set({ session, inputDirty: false });
+    return session;
   };
   const publishTurn = async (session, message, proposal) => {
     const response = await request(`/${session.preparation_id}/turns`, {
@@ -233,20 +244,58 @@ export function createHomePreparation() {
         fieldErrors: [],
       });
     },
-    setItemTable(file) {
-      if (busy || !file) return;
-      tableDraft = null;
+    async setItemTable(selection) {
+      if (busy || !selection) return false;
+      const files = selection instanceof File ? [selection] : Array.from(selection);
+      if (!files.length) return false;
+      const file = files[0];
+      const validationError = files.length !== 1 ? 'Envie uma única tabela de itens por vez.'
+        : !/\.(xlsx|csv)$/i.test(file.name) ? 'Envie a tabela de itens em .xlsx ou .csv.'
+          : file.size > 25 * 1024 * 1024 ? 'Envie um arquivo de até 25 MiB.' : null;
+      if (validationError) {
+        set({ tableError: validationError, tableFieldErrors: [] });
+        return false;
+      }
       const previous = state.files.find(item => item.role === 'items');
-      idempotencyKey = null;
-      set({
-        files: [...state.files.filter(item => item.role !== 'items'), {
-          client_id: `local-${++fileSequence}`, file, name: file.name, size_bytes: file.size,
-          role: 'items', state: 'queued', source_id: null, error: null,
-          previous_source_id: previous?.source_id || previous?.previous_source_id || null,
-        }],
-        phase: 'entry', draft: null, dirty: false, termsReviewed: false,
-        error: null, tableError: null, tableFieldErrors: [],
-      });
+      busy = true;
+      set({ fileBusy: true, tableUploadingName: file.name, tableError: null, tableFieldErrors: [] });
+      const candidate = {
+        client_id: `local-${++fileSequence}`, file, name: file.name, size_bytes: file.size,
+        role: 'items', source_id: null,
+      };
+      try {
+        const session = await ensureSession();
+        const form = new FormData();
+        form.append('files', file, file.name);
+        form.append('role', 'items');
+        const response = await request(`/${session.preparation_id}/files`, {
+          session, method: 'POST', body: form,
+        });
+        const payload = await response.json();
+        const source = payload.sources?.[0];
+        if (!source?.source_id || source.state !== 'ready') {
+          throw new Error(source?.error || 'Não foi possível validar a tabela de itens. Tente novamente.');
+        }
+        tableDraft = null;
+        idempotencyKey = null;
+        set({
+          session: { ...session, version: payload.version },
+          files: [...state.files.filter(item => item.role !== 'items'), { ...candidate, ...source, state: 'ready', error: null }],
+          phase: 'entry', draft: null, dirty: false, termsReviewed: false,
+          error: null, tableRequired: false,
+        });
+        return true;
+      } catch (error) {
+        set({
+          tableError: error.message, tableFieldErrors: error.fields || [],
+          ...(previous?.state !== 'ready' ? { files: [...state.files.filter(item => item.role !== 'items'),
+            { ...candidate, state: 'failed', error: error.message, retryable: false }] } : {}),
+        });
+        return false;
+      } finally {
+        busy = false;
+        set({ fileBusy: false, tableUploadingName: null });
+      }
     },
     async removeFile(clientId) {
       if (busy) return false;
@@ -352,17 +401,10 @@ export function createHomePreparation() {
     async interpret() {
       if (busy || (!state.text.trim() && !state.files.some(item => item.state !== 'failed')) || !state.mode) return;
       busy = true;
-      set({ phase: 'interpreting', error: null, fieldErrors: [] });
+      set({ phase: 'interpreting', interpretationAttempted: true, error: null, fieldErrors: [] });
       try {
-        let session = state.session;
-        if (!session) {
-          const response = await request('', {
-            method: 'POST',
-            body: { texto: state.text.trim(), modo_operacao: state.mode },
-          });
-          session = await response.json();
-          set({ session, inputDirty: false });
-        } else if (state.inputDirty) {
+        let session = await ensureSession();
+        if (state.inputDirty) {
           const response = await request(`/${session.preparation_id}`, {
             session,
             method: 'PATCH',
@@ -463,7 +505,8 @@ export function createHomePreparation() {
       set({ text: '', mode: '', phase: 'entry', session: null, draft: null, error: null,
         fieldErrors: [], scope: 'ampla', confirmed: null, dirty: false, inputDirty: false,
         termsReviewed: false, iterationMessage: '', files: [], fileBusy: false });
-      set({ tableRequired: false, tableError: null, tableFieldErrors: [] });
+      set({ tableRequired: false, tableError: null, tableFieldErrors: [], tableUploadingName: null,
+        interpretationAttempted: false });
     },
   };
 }

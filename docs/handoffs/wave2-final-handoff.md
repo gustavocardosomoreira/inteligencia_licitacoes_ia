@@ -2,6 +2,19 @@
 
 `updated`: 2026-11-10
 
+## #183 — upload imediato da tabela — 2026-11-10
+
+Por solicitação do usuário, a faixa aceita um arquivo por seleção ou arrastar/soltar,
+rejeita múltiplos/formatos incompatíveis e envia imediatamente ao endpoint existente
+para validar leitura, colunas e linhas. Mostra progresso e sucesso/erros; conserva a
+tabela válida e as edições anteriores quando a substituta falha. A sessão pode ser
+criada antes da interpretação; o botão principal conserva o estado inicial até o
+usuário iniciar a LLM. Nenhum upload imediato dos documentos comuns. Validação de
+navegador isolada em 320/1440 px cobre seleção/drop, múltiplos, erro e retomada;
+testes de estado verificam preservação e bloqueio durante o envio. Sem merge/deploy.
+Passaram 42 testes da Home, dois E2Es isolados, build e lint focado. Os E2Es
+interceptam a API; a validação de colunas continua pertencendo ao backend existente.
+
 ## #183 — hierarquia visual da tabela na Home — 2026-11-10
 
 Mockup aprovado pelo usuário: faixa azul suave com ícone, benefício curto,
