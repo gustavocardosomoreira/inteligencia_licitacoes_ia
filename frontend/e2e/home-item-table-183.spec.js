@@ -87,7 +87,7 @@ for (const width of [320, 1440]) {
     expect(uploads).toBe(0);
     await dropTable(['invalida.csv']);
     await expect(page.getByText('A planilha precisa das quatro colunas.')).toBeVisible();
-    await expect(page.getByText('Falha na validação')).toBeVisible();
+    await expect(page.getByLabel('Falha na validação')).toBeVisible();
     await page.screenshot({ path: `test-results/issue183/failed-${width}.png`, fullPage: true });
     expect(turns).toBe(1);
     if (width === 1440) await dropTable(['itens.csv']);
@@ -95,7 +95,7 @@ for (const width of [320, 1440]) {
         name: 'itens.csv', mimeType: 'text/csv',
         buffer: Buffer.from('Item;Descrição;Unidade;Quantidade\n1.10;Mesa de aço;UN;1'),
       });
-    await expect(page.getByText('Tabela validada')).toBeVisible();
+    await expect(page.getByLabel('Tabela validada')).toBeVisible();
     await page.screenshot({ path: `test-results/issue183/imported-${width}.png`, fullPage: true });
     expect(turns).toBe(1);
     await page.getByRole('button', { name: 'Tentar interpretar novamente' }).click();

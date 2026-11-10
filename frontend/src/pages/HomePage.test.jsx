@@ -107,7 +107,7 @@ it('requests a table normally, keeps ready documents and resumes from the same e
   fireEvent.change(screen.getByLabelText('Importar tabela de itens'), {
     target: { files: [new File(['csv'], 'itens.csv')] },
   });
-  await screen.findByText('Tabela validada');
+  await screen.findByLabelText('Tabela validada');
   fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
   await screen.findByRole('heading', { name: /Confirme/ });
   const referenceFiles = screen.getByRole('region', { name: 'Arquivos considerados' });
@@ -132,7 +132,7 @@ it('shows invalid table errors beside its field and does not invoke interpretati
   await screen.findByText('Corrija a linha 2.');
   expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
   expect(screen.getByLabelText('Importar tabela de itens').getAttribute('aria-invalid')).toBe('true');
-  expect(screen.getByText('Falha na validação')).toBeTruthy();
+  expect(screen.getByLabelText('Falha na validação')).toBeTruthy();
   expect(screen.queryByText('Importe as descrições, unidades e quantidades da sua lista.')).toBeNull();
   expect(screen.queryByText('Arraste uma planilha XLSX ou CSV ·')).toBeNull();
 });
@@ -206,7 +206,7 @@ it('validates a dropped table immediately without interpreting or sending queued
   fireEvent.drop(screen.getByRole('group', { name: 'Área para soltar tabela de itens' }), {
     dataTransfer: { files: [new File(['csv'], 'itens.CSV')] },
   });
-  await screen.findByText('Tabela validada');
+  await screen.findByLabelText('Tabela validada');
   expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
   expect(requests.find(request => request.url.endsWith('/files')).body.get('role')).toBe('items');
   expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);

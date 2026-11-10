@@ -178,11 +178,12 @@ function ItemTableField({ state, preparation, isBusy }) {
     aria-label="Tabela de itens" aria-busy={Boolean(state.tableUploadingName)}>
     <div className="home-item-table-row">
       {table && <div id="home-item-table-selection" className={`home-item-table-file is-${table.state}`}>
-        {hasValidTable ? <Check size={15} aria-hidden="true" /> : table.state === 'failed' ? <X size={15} aria-hidden="true" /> : <FileSpreadsheet size={15} aria-hidden="true" />}
+        <FileSpreadsheet size={15} aria-hidden="true" />
         <span>{table.name}</span>
-        <small>{hasValidTable ? 'Tabela validada' : table.state === 'failed' ? 'Falha na validação' : 'Validando tabela'}</small>
-        <button type="button" className="home-text-action" disabled={isBusy}
-          onClick={() => preparation.removeFile(table.client_id)}>Remover</button>
+        {hasValidTable ? <Check className="home-item-table-status" size={15} aria-label="Tabela validada" />
+          : table.state === 'failed' ? <X className="home-item-table-status" size={15} aria-label="Falha na validação" /> : null}
+        <button type="button" className="home-file-remove" disabled={isBusy}
+          aria-label={`Remover ${table.name}`} onClick={() => preparation.removeFile(table.client_id)}><Trash2 size={14} aria-hidden="true" /></button>
       </div>}
       <div className="home-item-table-drop" role="group" aria-label="Área para soltar tabela de itens"
         onDragEnter={event => { event.preventDefault(); if (!isBusy) setDropActive(true); }}
@@ -198,16 +199,17 @@ function ItemTableField({ state, preparation, isBusy }) {
             aria-label="Importar tabela de itens"
             aria-describedby={`${table ? 'home-item-table-selection ' : ''}${state.tableRequired && !state.tableError ? 'home-item-table-required ' : ''}${state.tableError ? 'home-item-table-error' : ''}`.trim() || undefined} aria-invalid={Boolean(state.tableError)}
             onChange={event => { preparation.setItemTable(event.target.files); event.target.value = ''; }} />
-          {dropActive ? 'Solte CSV ou XLSX aqui' : table ? 'Trocar planilha' : 'Importar tabela de itens'}
+          <FileSpreadsheet size={15} aria-hidden="true" />
+          {dropActive ? 'Solte CSV ou XLSX aqui' : table ? 'Trocar' : 'Importar tabela de itens'}
         </label>
-      </div>
-      <div className={`home-item-table-format ${showFormat ? 'is-open' : ''}`}
-        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setShowFormat(false); }}
-        onKeyDown={event => { if (event.key === 'Escape') setShowFormat(false); }}>
-        <button type="button" className="home-item-table-format-trigger" aria-label="Ver formato da tabela de itens"
-          aria-describedby="home-item-table-help"
-          onClick={() => setShowFormat(!showFormat)}><CircleHelp size={16} aria-hidden="true" /></button>
-        <p id="home-item-table-help" role="tooltip" className="home-item-table-help">Use as colunas Item | Descrição | Unidade | Quantidade. A coluna opcional Pesquisar aceita Sim ou Não; ausente ou vazia, significa Sim. No Excel, os dados devem estar na primeira aba.</p>
+        <div className={`home-item-table-format ${showFormat ? 'is-open' : ''}`}
+          onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setShowFormat(false); }}
+          onKeyDown={event => { if (event.key === 'Escape') setShowFormat(false); }}>
+          <button type="button" className="home-item-table-format-trigger" aria-label="Ver formato da tabela de itens"
+            aria-describedby="home-item-table-help"
+            onClick={() => setShowFormat(!showFormat)}><CircleHelp size={16} aria-hidden="true" /></button>
+          <p id="home-item-table-help" role="tooltip" className="home-item-table-help">Use as colunas Item | Descrição | Unidade | Quantidade. A coluna opcional Pesquisar aceita Sim ou Não; ausente ou vazia, significa Sim. No Excel, os dados devem estar na primeira aba.</p>
+        </div>
       </div>
     </div>
   </section>;
