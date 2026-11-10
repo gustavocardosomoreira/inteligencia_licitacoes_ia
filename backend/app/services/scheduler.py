@@ -377,6 +377,15 @@ class HydrationCoordinator:
         return self._select_for_workspace(db, group) if group else None
 
     def _satisfied_in_session(self, candidate, resource, result) -> bool:
+        if (
+            resource is ResourceKind.METADATA
+            and getattr(candidate, "edital_search_summary_complete", False)
+            and result.state is ResourceState.UNATTEMPTED
+        ):
+            # Current Editais search hits already establish the base summary
+            # used by the browser/navigation path. Keep detail resources eager,
+            # but avoid a redundant first metadata request for that candidate.
+            return True
         return result.state in _SATISFIED_STATES or (
             candidate.workspace_id, candidate.id, resource
         ) in self._completed_resources

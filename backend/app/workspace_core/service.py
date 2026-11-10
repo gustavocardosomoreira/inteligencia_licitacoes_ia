@@ -43,6 +43,17 @@ class WorkspaceCoreService:
 
     CONVERSATION_TITLE_MAX_LENGTH = 120
     _CANDIDATE_WRITE_MAX_ATTEMPTS = 3
+    _EDITAL_SEARCH_SUMMARY_KEYS = frozenset(
+        {
+            "local",
+            "modalidade",
+            "srp",
+            "data_atualizacao",
+            "valor_estimado",
+            "valor_homologado",
+            "sigiloso",
+        }
+    )
     _LEGACY_ANALYSIS_FIELDS = (
         "potencial_aprofundamento",
         "analise_profunda_json",
@@ -832,7 +843,7 @@ class WorkspaceCoreService:
             # A workspace-scoped read must never silently widen into a global
             # query. The scheduler may request a separately authorized global
             # fallback when the active workspace has no eligible candidates.
-            return [self._background_candidate_payload(row) for row in active]
+            return self._background_candidate_payloads(db, active)
         rows = (
             db.query(WorkspaceCandidate)
             .join(Workspace, WorkspaceCandidate.workspace_id == Workspace.id)
@@ -844,14 +855,51 @@ class WorkspaceCoreService:
             )
             .all()
         )
-        return [self._background_candidate_payload(row) for row in rows]
+        return self._background_candidate_payloads(db, rows)
+
+    def _background_candidate_payloads(
+        self,
+        db: Session,
+        candidates: Sequence[WorkspaceCandidate],
+    ) -> List[Dict[str, Any]]:
+        candidate_ids = [candidate.id for candidate in candidates]
+        rich_edital_ids: set[int] = set()
+        if candidate_ids:
+            occurrences = (
+                db.query(
+                    CandidateDiscoveryOccurrence.candidate_id,
+                    CandidateDiscoveryOccurrence.payload_json,
+                )
+                .filter(
+                    CandidateDiscoveryOccurrence.candidate_id.in_(candidate_ids),
+                    CandidateDiscoveryOccurrence.source_type == "edital",
+                )
+                .all()
+            )
+            for candidate_id, payload_json in occurrences:
+                payload = self._json_dict(payload_json)
+                if self._EDITAL_SEARCH_SUMMARY_KEYS.issubset(payload):
+                    rich_edital_ids.add(int(candidate_id))
+
+        return [
+            self._background_candidate_payload(
+                candidate,
+                edital_search_summary_complete=candidate.id in rich_edital_ids,
+            )
+            for candidate in candidates
+        ]
 
     @staticmethod
-    def _background_candidate_payload(candidate: WorkspaceCandidate) -> Dict[str, Any]:
+    def _background_candidate_payload(
+        candidate: WorkspaceCandidate,
+        *,
+        edital_search_summary_complete: bool = False,
+    ) -> Dict[str, Any]:
         return {
             "id": candidate.id,
             "workspace_id": candidate.workspace_id,
             "numero_controle_pncp": candidate.numero_controle_pncp,
+            "edital_search_summary_complete": edital_search_summary_complete,
         }
 
     def apply_procurement_hydration(

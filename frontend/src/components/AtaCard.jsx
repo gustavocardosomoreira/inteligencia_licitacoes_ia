@@ -178,16 +178,17 @@ export function AtaCard({ ata, appearance = 'clean', detailPlacement = 'below' }
             <span><strong>Última Atualização:</strong> {formatDate(ata.data_atualizacao)}</span>
           </div>
           <div className={`candidate-card-meta-row ${styles.metaRow}`}>
-            <span><strong>Órgão:</strong> {ata.orgao_nome || 'Não informado'}</span>
+            <span><strong>Modalidade da Contratação:</strong> {ata.modalidade || 'Não informada'}</span>
           </div>
           <div className={`candidate-card-meta-row ${styles.metaRow}`}>
+            <span><strong>Órgão:</strong> {ata.orgao_nome || 'Não informado'}</span>
             <span><strong>Local:</strong> {ata.local || 'Não informado'}</span>
           </div>
           <div className={`candidate-card-meta-row ${styles.metaRow}`}>
             <span><strong>Permite Adesão:</strong> {adhesionLabel(ata.permite_adesao)}</span>
           </div>
           <div className={styles.mobileSummary}>
-            <div>{[ata.orgao_nome || 'Não informado', ata.local || 'Não informado', formatDate(ata.data_atualizacao)].join(' · ')}</div>
+            <div>{[ata.modalidade || 'Modalidade não informada', ata.orgao_nome || 'Não informado', ata.local || 'Não informado', formatDate(ata.data_atualizacao)].join(' · ')}</div>
           </div>
           <div className={`candidate-object ${styles.object}`}>
             <strong>Objeto:</strong> {ata.objeto || 'Objeto não informado.'}

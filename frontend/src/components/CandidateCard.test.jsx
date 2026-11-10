@@ -103,6 +103,22 @@ describe('CandidateCard Component - Scope Isolation TDD', () => {
       .toBe('https://pncp.gov.br/app/editais/29138550000105/2026/12');
   });
 
+  it('shows SRP in the summary and applies secrecy to both procurement values', () => {
+    render(<CandidateCard candidate={{
+      ...dummyCandidateA,
+      modalidade_nome: 'Pregão - Eletrônico',
+      srp: true,
+      sigiloso: true,
+      valor_estimado: null,
+      valor_homologado: null,
+      data_publicacao: '2026-10-02T13:00:00',
+    }} />);
+
+    expect(screen.getByText('SRP:').parentElement.textContent).toContain('Sim');
+    expect(screen.getByText('Valor Estimado:').parentElement.textContent).toContain('Sigiloso');
+    expect(screen.getByText('Valor Homologado:').parentElement.textContent).toContain('Sigiloso');
+  });
+
   it.each([
     ['neutral', 'Excluir', 'excluded', 'Excluído pelo usuário da fila automática e da amostra padrão'],
     ['prioritized', 'Excluir', 'excluded', 'Excluído pelo usuário da fila automática e da amostra padrão'],

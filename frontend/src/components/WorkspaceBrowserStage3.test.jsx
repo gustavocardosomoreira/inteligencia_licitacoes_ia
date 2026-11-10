@@ -188,6 +188,7 @@ describe('ATA card Stage 3 projection', () => {
     numero_controle_pncp: '00394411000109-1-000042/2026',
     numero_ata: 'Ata 17/2026',
     data_atualizacao: '2026-09-21T12:00:00',
+    modalidade: 'Pregão - Eletrônico',
     orgao_nome: 'Município de Maricá',
     local: 'Maricá/RJ',
     permite_adesao: true,
@@ -215,8 +216,12 @@ describe('ATA card Stage 3 projection', () => {
     expect(screen.getByText('Ata 17/2026')).toBeDefined();
     expect(screen.getByText(/Id ata PNCP:/)).toBeDefined();
     expect(screen.getAllByText(/21\/09\/2026/)[0]).toBeDefined();
+    expect(screen.getByText(/Modalidade da Contratação:/).parentElement.textContent).toContain('Pregão - Eletrônico');
     expect(screen.getAllByText(/Município de Maricá/)[0]).toBeDefined();
     expect(screen.getAllByText(/Maricá\/RJ/)[0]).toBeDefined();
+    const orgaoRow = screen.getByText('Órgão:').closest('.candidate-card-meta-row');
+    const localRow = screen.getByText('Local:').closest('.candidate-card-meta-row');
+    expect(orgaoRow).toBe(localRow);
     expect(screen.getByText(/Permite Adesão:/)).toBeDefined();
     expect(screen.getByText(/Registro de preços para equipamentos/)).toBeDefined();
 

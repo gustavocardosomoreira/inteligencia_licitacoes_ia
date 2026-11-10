@@ -9,21 +9,29 @@ def test_parse_current_edital_search_payload_preserves_zero_and_false():
         {
             "numero_controle_pncp": "24779565000187-1-000025/2025",
             "modalidade_licitacao_id": 0,
+            "modalidade_licitacao_nome": "Pregão - Eletrônico",
             "valor_total_estimado": 0,
             "valor_total_homologado": 0,
             "orgao_nome": "Órgão atual",
             "unidade_nome": "Unidade atual",
             "esfera_nome": "Federal",
+            "municipio_nome": "Brasília",
             "uf": "DF",
             "title": "Aquisição atual",
             "data_publicacao_pncp": "2025-05-20T12:00:00",
+            "data_atualizacao_pncp": "2025-05-21T13:00:00",
+            "srp": True,
             "tem_resultado": False,
-            "sigilo": False,
+            "indicador_orcamento_sigiloso": False,
             "situacao_nome": "Divulgada no PNCP",
         }
     )
 
     assert parsed.modalidade_id == 0
+    assert parsed.modalidade_nome == "Pregão - Eletrônico"
+    assert parsed.municipio == "Brasília"
+    assert parsed.data_atualizacao_pncp == "2025-05-21T13:00:00"
+    assert parsed.srp is True
     assert parsed.valorTotalEstimado == 0
     assert parsed.valorTotalHomologado == 0
     assert parsed.existe_resultado is False
@@ -39,8 +47,10 @@ def test_parse_current_ata_search_payload_exposes_parent_purchase():
             "numero_sequencial_compra_ata": "4720",
             "orgao_cnpj": "63025530000104",
             "orgao_nome": "Órgão da ata",
+            "modalidade_licitacao_nome": "Pregão - Eletrônico",
             "description": "Registro de preços de computadores",
             "data_assinatura": "2025-07-01",
+            "data_atualizacao_pncp": "2025-07-03T09:00:00",
             "data_inicio_vigencia": "2025-07-02",
             "data_fim_vigencia": "2026-07-02",
             "permite_adesao": False,
@@ -54,6 +64,8 @@ def test_parse_current_ata_search_payload_exposes_parent_purchase():
     assert parsed.numero_controle_pncp_compra == "63025530000104-1-004720/2025"
     assert parsed.sequencial_compra == 4720
     assert parsed.sequencial_ata == 1
+    assert parsed.modalidade_nome == "Pregão - Eletrônico"
+    assert parsed.data_atualizacao == "2025-07-03T09:00:00"
     assert parsed.permite_adesao is False
     assert parsed.cancelado is False
 

@@ -129,8 +129,10 @@ número/título, Id ata PNCP, atualização, órgão, município/UF, adesão e o
 Não inferir número do pregão a partir do sequencial de seu ID PNCP. Não fabricar
 valor estimado/homologado; valores nulos/sigilosos são estados válidos.
 
-Ao hidratar METADATA, normalizar o título/objeto/órgão/local/modalidade e os valores
-da contratação a partir da fonte própria e projetá-los na leitura do candidato.
+O snapshot atual da busca de Editais já normaliza título/objeto/órgão/local/modalidade,
+SRP, valores estimado/homologado, sigilo e data de atualização para a leitura leve do
+browser. Quando METADATA existir em cache, seus fatos utilizáveis continuam tendo
+precedência. A ausência de METADATA não obriga uma chamada remota para montar a lista.
 O título Ata herdado de um hit inicial não pode permanecer como título definitivo
 de Editais. Número do pregão vem do campo da fonte, não do sequencial PNCP. Dado-base
 autoritativo mais novo atualiza os campos também quando o valor anterior não era
@@ -157,9 +159,10 @@ e fonte de metadados continuam identificáveis. Não ocultar uma ata descoberta 
 a hidratação de ATA_ENTITIES falhou; não associar uma ata a outro pai por conveniência.
 
 DTO de linha Editais: candidate_id, numero_controle_pncp, título de contratação,
-objeto, órgão/local, modalidade, valores nullable, atualização, posição, URL PNCP e
-saúde do dado-base. DTO de linha Atas: candidate_id, numero_controle_pncp pai, ata_pncp_id,
-sete campos da ata, parent_summary leve, posição e estados próprios. ata_pncp_id é
+objeto, órgão/local, modalidade, SRP, valores nullable, sigilo, atualização, posição,
+URL PNCP e saúde do dado-base. DTO de linha Atas: candidate_id,
+numero_controle_pncp pai, ata_pncp_id, número, atualização, modalidade da contratação,
+órgão/local, adesão, objeto, parent_summary leve, posição e estados próprios. ata_pncp_id é
 identificador relacionado, nunca candidate_id.
 
 Estados internos preservam fresh/stale/empty/failed/deferred/not_available.
@@ -212,10 +215,13 @@ do pacing de prefetch, com os mesmos limites de transporte, timeout e cooldown P
 Não adicionar broker, Redis, fila durável ou operação/polling de jobs para este caso.
 
 No coordenador entregue por #170/#171, aquecer METADATA de candidatos cujo dado-base
-falta antes de gastar essa visita em famílias complementares. Preservar wake–drain–idle,
+falta antes de gastar essa visita em famílias complementares. Um snapshot de descoberta
+de Edital com o schema rico atual já satisfaz esse dado-base enquanto METADATA estiver
+`UNATTEMPTED`, evitando a chamada redundante; ocorrências antigas/incompletas e pais
+descobertos somente por Ata continuam elegíveis para METADATA. Preservar wake–drain–idle,
 admissão foreground, deferimento por sessão e seleção determinística; não reintroduzir
-o daemon periódico nem outra infraestrutura de prioridade. Candidatos de origem Atas e sem tem_resultado continuam
-elegíveis. O scheduler não baixa bytes nem processa arquivos/LLM.
+o daemon periódico nem outra infraestrutura de prioridade. O scheduler não baixa bytes
+nem processa arquivos/LLM.
 
 Para METADATA, unificar single-flight pela identidade remota da contratação e recurso,
 sem execution_class na chave física. Cada caller mantém sua autorização, classe de

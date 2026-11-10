@@ -1,6 +1,23 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-04
+`updated`: 2026-11-10
+
+## PNCP: metadados ricos da busca e redução de hidratação — 2026-11-10
+
+Trabalho em `codex/pncp-search-metadata`, baseado em `origin/main` `4ca282e`.
+O parser da busca atual do PNCP passa a preservar modalidade, município/local,
+SRP, atualização, valores estimado/homologado e sigilo de Editais, além da modalidade
+e atualização das Atas. O browser usa o snapshot persistido da descoberta para esses
+resumos, sem exigir METADATA por linha; cards de Editais exibem SRP e sigilo nos dois
+valores, e cards de Atas exibem modalidade com Órgão + Local na mesma linha.
+
+O scheduler distingue ocorrências de Edital com o schema rico atual. Nesses candidatos,
+METADATA ainda `UNATTEMPTED` deixa de gerar uma chamada remota redundante; itens,
+documentos, atas e contratos continuam sendo aquecidos, e pais somente de Ata,
+snapshots legados/incompletos e METADATA stale/failed preservam o comportamento anterior.
+Detalhes completos continuam usando Procurement para os recursos que a busca não fornece.
+
+Integração em main e deploy não fazem parte deste checkpoint.
 
 ## #178 — contratação vinculada à ata e títulos estáveis — 2026-11-04
 

@@ -93,6 +93,26 @@ General wakes retain their existing semantics: an active drain reuses its sessio
 without resetting deferrals; a new drain clears session bookkeeping. This amendment
 supersedes active-Workspace-only ordering in Decision 3 and the drain amendment above.
 
+## 2026-11-10 PNCP search-summary amendment
+
+The current PNCP Editais search response already carries the lightweight base summary
+used by the Workspace browser: contratação identity/title/object, órgão/local,
+modalidade, SRP, publication/update dates, estimated and homologated values, and the
+budget-secrecy indicator. A normalized Edital discovery occurrence whose payload
+contains that current summary schema satisfies the scheduler's first `METADATA`
+opportunity while the Procurement metadata resource is still `UNATTEMPTED`.
+
+The coordinator therefore skips that one redundant initial `METADATA` request and
+continues warming independent resources such as items, contratação file metadata,
+atas and contratos. Ata-only parents and legacy/sparse Edital occurrences still
+hydrate `METADATA` as before. Existing `STALE`/`FAILED` metadata keeps the established
+refresh/retry semantics, and focused Candidate Dossier/detail reads may still request
+`METADATA` through Procurement when they need the authoritative detail resource.
+
+This is a source-capability optimization, not a new cache authority: the search
+snapshot remains discovery provenance, while Procurement continues to own detailed
+resource acquisition, freshness and retry behavior.
+
 ## Consequences
 
 - **Positive:** Workspace data continues warming automatically while the backend is awake, with active-Workspace priority and reconstructible progress from canonical Workspace and Procurement state. The 3-stage pacing logic remains centralized in the coordinator, and idle owns no scheduler polling loop or timer.
