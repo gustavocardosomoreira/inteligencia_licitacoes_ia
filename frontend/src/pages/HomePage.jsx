@@ -167,6 +167,7 @@ function ReviewGaps({ gaps = [] }) {
 
 function ItemTableField({ state, preparation, isBusy }) {
   const table = state.files.find(file => file.role === 'items');
+  const hasValidTable = table?.state === 'ready';
   const [showFormat, setShowFormat] = useState(false);
   const [dropActive, setDropActive] = useState(false);
   const fieldRef = useRef(null);
@@ -187,21 +188,21 @@ function ItemTableField({ state, preparation, isBusy }) {
       <FileSpreadsheet className="home-item-table-icon" size={26} aria-hidden="true" />
       <div className="home-item-table-copy" role={state.tableRequired ? 'status' : undefined}>
         <strong>{state.tableRequired ? 'Tabela de itens necessária' : 'Tabela de itens'}</strong>
-        <p id="home-item-table-description">{state.tableRequired
+        {!hasValidTable && <p id="home-item-table-description">{state.tableRequired
           ? 'Foram identificados mais de 15 itens. Importe a tabela para continuar.'
-          : 'Importe as descrições, unidades e quantidades da sua lista.'}</p>
-        {!state.tableRequired && <small>Obrigatória para mais de 15 itens.</small>}
+          : 'Importe as descrições, unidades e quantidades da sua lista.'}</p>}
+        {!hasValidTable && !state.tableRequired && <small>Obrigatória para mais de 15 itens.</small>}
       </div>
       <div className="home-item-table-controls">
         <label className={`home-attach-action home-item-table-action ${isBusy ? 'is-disabled' : ''}`}>
           <input ref={fieldRef} id="home-item-table" type="file" accept=".xlsx,.csv" disabled={isBusy}
             aria-label="Importar tabela de itens"
-            aria-describedby={`home-item-table-description${showFormat ? ' home-item-table-help' : ''}${state.tableError ? ' home-item-table-error' : ''}`} aria-invalid={Boolean(state.tableError)}
+            aria-describedby={`${hasValidTable ? 'home-item-table-selection' : 'home-item-table-description'}${showFormat ? ' home-item-table-help' : ''}${state.tableError ? ' home-item-table-error' : ''}`} aria-invalid={Boolean(state.tableError)}
             onChange={event => { preparation.setItemTable(event.target.files); event.target.value = ''; }} />
           {table ? 'Trocar planilha' : 'Importar planilha'}
         </label>
         <div className="home-item-table-meta">
-          <span>Arraste uma planilha XLSX ou CSV ·</span>
+          <span>{hasValidTable ? 'XLSX ou CSV ·' : 'Arraste uma planilha XLSX ou CSV ·'}</span>
           <button type="button" className="home-text-action" aria-expanded={showFormat}
             aria-controls="home-item-table-help" onClick={() => setShowFormat(!showFormat)}>Ver formato</button>
         </div>
@@ -211,10 +212,11 @@ function ItemTableField({ state, preparation, isBusy }) {
     {state.tableUploadingName && <span className="home-item-table-progress" role="status">
       <LoaderCircle className="home-file-spinner" size={15} aria-hidden="true" /> Validando {state.tableUploadingName}…
     </span>}
-    {table && <div className="home-item-table-file">
+    {table && <div id="home-item-table-selection" className={`home-item-table-file home-file-row is-${table.state}`}>
       <FileSpreadsheet size={15} aria-hidden="true" />
       <span>{table.name}</span>
       {table.state === 'ready' && <><Check size={15} aria-hidden="true" /><small>Tabela validada</small></>}
+      {table.state === 'failed' && <small>Falha na validação</small>}
       <button type="button" className="home-text-action" disabled={isBusy}
         onClick={() => preparation.removeFile(table.client_id)}>Remover</button>
     </div>}

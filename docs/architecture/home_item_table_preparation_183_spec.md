@@ -32,6 +32,10 @@ leitura, colunas e linhas no backend existente, antes de qualquer interpretaçã
 A faixa informa validação em andamento, sucesso ou erro. A tabela válida anterior
 e suas edições permanecem até a substituta passar; múltiplos arquivos são rejeitados
 sem escolher um. Documentos comuns continuam aguardando a ação principal.
+Após sucesso, a orientação de importação e a regra de obrigatoriedade são recolhidas;
+permanecem o título, arquivo validado e controles de troca/remoção. Arquivo rejeitado
+recebe o mesmo fundo/borda de falha dos anexos, com identificação textual e a
+explicação detalhada do erro preservada.
 Benchmarking continua sem exigir itens/tabela.
 
 Quando há tabela válida, ela prevalece independentemente da quantidade. A aplicação

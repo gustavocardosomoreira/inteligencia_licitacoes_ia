@@ -2,6 +2,13 @@
 
 `updated`: 2026-11-10
 
+## #183 — estados visuais da tabela — 2026-11-10
+
+Após a validação bem-sucedida, a faixa recolhe a orientação de importação e a
+regra dos 15 itens. O arquivo rejeitado reutiliza o fundo/borda de falha dos anexos,
+com texto “Falha na validação”; a explicação detalhada continua visível. Remover
+a tabela válida restaura as orientações. Sem mudanças na validação ou backend.
+
 ## #183 — upload imediato da tabela — 2026-11-10
 
 Por solicitação do usuário, a faixa aceita um arquivo por seleção ou arrastar/soltar,
