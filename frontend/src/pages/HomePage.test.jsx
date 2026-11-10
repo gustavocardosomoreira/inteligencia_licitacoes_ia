@@ -46,6 +46,7 @@ function preparationTransport({ confirm, prepared = proposal, turnResults = [], 
       uploadAttempts.set(file.name, attempt);
       const failure = uploadFailures[file.name];
       if (failure && attempt <= (failure.attempts || 1)) {
+        if (failure.html) return new Response('<html>413 Request Entity Too Large</html>', { status: 413 });
         return json({ detail: { message: failure.message, retryable: failure.retryable !== false } }, failure.status || 503);
       }
       const source = uploadedSources[uploadIndex++] || {
@@ -65,6 +66,10 @@ function preparationTransport({ confirm, prepared = proposal, turnResults = [], 
       const result = turnResults[turnIndex++] || { proposal: prepared, version: sessionVersion + 1 };
       if (result.error) return json({ detail: result.error }, 503);
       sessionVersion = result.version;
+      if (result.tableRequired) return new Response(
+        `event: table_required\ndata: ${JSON.stringify({ version: result.version })}\n\nevent: terminal\ndata: ${JSON.stringify({ status: 'completed', version: result.version })}\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      );
       return new Response(
         `event: proposal\r\ndata: ${JSON.stringify({ preparation_id: 'prep-1', version: result.version, proposal: { ...result.proposal, version: result.version } })}\r\n\r\nevent: terminal\r\ndata: ${JSON.stringify({ status: 'completed', version: result.version })}\r\n\r\n`,
         { headers: { 'Content-Type': 'text/event-stream' } });
@@ -84,6 +89,104 @@ async function enter(mode = 'Pesquisa de Preços') {
   fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
   await screen.findByRole('heading', { name: /Confirme/ });
 }
+
+it('requests a table normally, keeps ready documents and resumes from the same entry', async () => {
+  const requests = preparationTransport({ turnResults: [
+    { tableRequired: true, version: 3 }, { proposal, version: 5 },
+  ] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Relação extensa', mode: 'pesquisa_precos' });
+  preparation.addFiles([new File(['pdf'], 'origem.pdf')]);
+  render(<HomePage preparation={preparation} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+  await screen.findByText(/Envie a tabela para continuar/);
+  expect(preparation.getSnapshot().phase).toBe('entry');
+  expect(preparation.getSnapshot().error).toBeNull();
+  expect(preparation.getSnapshot().files[0].state).toBe('ready');
+  expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe('Relação extensa');
+  fireEvent.change(screen.getByLabelText('Tabela de itens (.xlsx ou .csv)'), {
+    target: { files: [new File(['csv'], 'itens.csv')] },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
+  await screen.findByRole('heading', { name: /Confirme/ });
+  const uploads = requests.filter(request => request.url.endsWith('/files'));
+  expect(uploads.map(request => request.body.get('files').name)).toEqual(['origem.pdf', 'itens.csv']);
+  expect(uploads[1].body.get('role')).toBe('items');
+  expect(requests.filter(request => request.url.endsWith('/entry-preparations'))).toHaveLength(1);
+  expect(requests.filter(request => request.url.endsWith('/turns'))[1].body.expected_version).toBe(4);
+});
+
+it('shows invalid table errors beside its field and does not invoke interpretation', async () => {
+  const requests = preparationTransport({ uploadFailures: {
+    'itens.csv': { status: 422, message: 'Corrija a linha 2.', retryable: false },
+  } });
+  const preparation = createHomePreparation();
+  preparation.update({ mode: 'pesquisa_precos', text: 'Objeto' });
+  preparation.setItemTable(new File(['invalid'], 'itens.csv'));
+  render(<HomePage preparation={preparation} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+  await screen.findByText('Corrija a linha 2.');
+  expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
+  expect(screen.getByLabelText('Tabela de itens (.xlsx ou .csv)').getAttribute('aria-invalid')).toBe('true');
+});
+
+it('uses the same review surface for the single full description and table alerts', async () => {
+  const prepared = { ...proposal, lacunas: ['Item 1 repetido'], itens: [{
+    ...proposal.itens[0], numero: '1.10', descricao: 'Mesa de aço preto, 95 cm; garantia de 5 anos.',
+  }] };
+  preparationTransport({ prepared });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+  expect(screen.getByRole('region', { name: 'Pontos para conferir' }).textContent).toContain('Item 1 repetido');
+  expect(screen.getByText('1.10')).toBeTruthy();
+  expect(screen.getByText('Mesa de aço preto, 95 cm; garantia de 5 anos.')).toBeTruthy();
+  expect(screen.queryByLabelText(/Especificação/)).toBeNull();
+});
+
+it('removes the previous server table when an invalid replacement is discarded', async () => {
+  const requests = preparationTransport({ uploadFailures: {
+    'invalida.csv': { status: 422, message: 'Tabela inválida', retryable: false },
+  } });
+  const preparation = createHomePreparation();
+  preparation.update({ mode: 'pesquisa_precos', text: 'Objeto' });
+  preparation.setItemTable(new File(['valid'], 'original.csv'));
+  await preparation.interpret();
+  const previousSourceId = preparation.getSnapshot().files[0].source_id;
+  preparation.setItemTable(new File(['invalid'], 'invalida.csv'));
+  await preparation.interpret();
+  const file = preparation.getSnapshot().files[0];
+  expect(file.previous_source_id).toBe(previousSourceId);
+  await preparation.removeFile(file.client_id);
+  expect(requests.some(request => request.method === 'DELETE'
+    && request.url.endsWith('/files/' + previousSourceId))).toBe(true);
+  expect(preparation.getSnapshot().tableError).toBeNull();
+});
+
+it('explains a non-JSON proxy 413 without losing other files or supplied text', async () => {
+  const requests = preparationTransport({ uploadFailures: { 'large.pdf': { html: true } } });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Meu objeto original', mode: 'pesquisa_precos' });
+  preparation.addFiles([new File(['large'], 'large.pdf'), new File(['valid'], 'valid.pdf')]);
+  await preparation.interpret();
+  const state = preparation.getSnapshot();
+  expect(state.text).toBe('Meu objeto original');
+  expect(state.files).toHaveLength(2);
+  expect(state.files[0].error).toContain('25 MiB');
+  expect(state.files[1].state).toBe('ready');
+  expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(2);
+});
+
+it.each(['Limite de 20 arquivos atingido.', 'Limite total de 100 MiB atingido.'])(
+  'preserves the specific backend upload rejection: %s', async message => {
+    preparationTransport({ uploadFailures: { 'small.pdf': { status: 413, message } } });
+    const preparation = createHomePreparation();
+    preparation.update({ text: 'Objeto original', mode: 'pesquisa_precos' });
+    preparation.addFiles([new File(['small'], 'small.pdf')]);
+    await preparation.interpret();
+    expect(preparation.getSnapshot().files[0].error).toBe(message);
+    expect(preparation.getSnapshot().text).toBe('Objeto original');
+  },
+);
 
 it('reinterprets an edited object even when unchanged search terms prevent saving it', async () => {
   const editedObject = 'Notebooks com 32 GB de memória para a equipe';
@@ -374,6 +477,35 @@ it('returns to entry without rendering a stale proposal when re-interpretation f
   expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe('Notebooks atualizados para a equipe');
   expect(screen.queryByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeNull();
   expect(requests.filter(request => request.url.endsWith('/turns'))).toHaveLength(2);
+});
+
+it.each(['text', 'document', 'text and document'])('preserves reviewed table rows after changing %s and retrying interpretation', async change => {
+  const requests = preparationTransport({ turnResults: [
+    { proposal, version: 3 },
+    { error: 'Falha temporária da interpretação' },
+    { proposal, version: 6 },
+  ] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
+  preparation.setItemTable(new File(['csv'], 'itens.csv'));
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, itens: [{ ...draft.itens[0],
+    descricao: 'Descrição corrigida pelo usuário', quantidade: 7,
+  }] }));
+  if (change.includes('text')) preparation.update({ text: 'Objeto esclarecido' });
+  if (change.includes('document')) preparation.addFiles([new File(['pdf'], 'complemento.pdf')]);
+  await preparation.interpret();
+  expect(preparation.getSnapshot().error).toBe('Falha temporária da interpretação');
+  await preparation.interpret();
+  const turns = requests.filter(request => request.url.endsWith('/turns'));
+  expect(turns).toHaveLength(3);
+  for (const turn of turns.slice(1)) {
+    expect(turn.body.proposal.itens[0]).toMatchObject({
+      descricao: 'Descrição corrigida pelo usuário', quantidade: 7,
+    });
+    expect(turn.body.proposal.version).toBeUndefined();
+  }
+  expect(preparation.getSnapshot().phase).toBe('review');
 });
 
 it('allows Benchmarking confirmation with an optional question left empty', async () => {

@@ -1,6 +1,14 @@
 # Início: fidelidade dos itens, upload coerente e documentos referenciais para o Maestro
 
-`status`: READY FOR AGENT — especificada; não implementada por esta documentação
+**Status atualizado em 2026-11-09: substituição parcial em consolidação.** O usuário
+aprovou descrição única e o fluxo simples/complexo com tabela determinística acima
+de 15 itens aparentes. As seções abaixo sobre dois campos e transcrição de relações
+extensas pela LLM são históricas; não orientam a reconstrução atual. As redações e
+decisões aprovadas constam da [revisão participativa](home_item_fidelity_183_prompt_review.md),
+e o [handoff](../handoffs/wave2-final-handoff.md) contém o estado de implementação.
+Os recortes independentes de upload e fontes referenciais continuam aplicáveis.
+
+`status`: HISTORICAL / SUPERSEDED — comportamento consolidado em [spec do novo fluxo](home_item_table_preparation_183_spec.md)
 `date`: 2026-11-05
 `tracking`: [#183](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/183)
 `relates_to`: #172, #174, #177, #98; ADR-001/008/009/010/013/014

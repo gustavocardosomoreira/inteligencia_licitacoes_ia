@@ -43,6 +43,7 @@ function sourceStatus(file) {
 
 function PreparationFiles({ state, preparation, isBusy, allowAdd = false }) {
   const [dropActive, setDropActive] = useState(false);
+  if (allowAdd) state = { ...state, files: state.files.filter(file => file.role !== 'items') };
   const failed = state.files.filter(file => file.state === 'failed');
   if (!allowAdd && state.files.length === 0) return null;
   const handleDragEnter = event => {
@@ -156,6 +157,38 @@ function SearchTerms({ terms, onChange, onAdd, onRemove, termsReviewed, onReview
   </details>;
 }
 
+function ReviewGaps({ gaps = [] }) {
+  if (!gaps.length) return null;
+  return <section className="home-review-gaps" aria-labelledby="home-review-gaps-title">
+    <h2 id="home-review-gaps-title">Pontos para conferir</h2>
+    <ul>{gaps.map((gap, index) => <li key={index}>{gap}</li>)}</ul>
+  </section>;
+}
+
+function ItemTableField({ state, preparation, isBusy }) {
+  const table = state.files.find(file => file.role === 'items');
+  const fieldRef = useRef(null);
+  useEffect(() => {
+    if (state.tableRequired) fieldRef.current?.focus();
+  }, [state.tableRequired]);
+  return <section className="home-item-table" aria-label="Tabela de itens">
+    <label htmlFor="home-item-table">Tabela de itens (.xlsx ou .csv)</label>
+    <p id="home-item-table-help">Necessária para relações com mais de 15 itens.
+      Use Item | Descrição | Unidade | Quantidade. No Excel, os dados devem estar na primeira aba.</p>
+    {state.tableRequired && <p role="status">Esta relação tem mais de 15 itens. Envie a tabela para continuar.</p>}
+    <input ref={fieldRef} id="home-item-table" type="file" accept=".xlsx,.csv" disabled={isBusy}
+      aria-describedby={state.tableError ? 'home-item-table-help home-item-table-error' : 'home-item-table-help'} aria-invalid={Boolean(state.tableError)}
+      onChange={event => { preparation.setItemTable(event.target.files?.[0]); event.target.value = ''; }} />
+    {table && <div><span>{table.name}</span> <button type="button" className="home-text-action"
+      disabled={isBusy} onClick={() => preparation.removeFile(table.client_id)}>Remover tabela</button></div>}
+    {state.tableError && <div id="home-item-table-error" role="alert" className="home-field-error">
+      <p>{state.tableError}</p>
+      <ul>{(state.tableFieldErrors || []).map((error, index) =>
+        <li key={index}>{error.field}: {error.message}</li>)}</ul>
+    </div>}
+  </section>;
+}
+
 function PriceReview({ state, preparation, setObjectEditing }) {
   const [newItem, setNewItem] = useState(null);
   const [newItemQuantityError, setNewItemQuantityError] = useState(null);
@@ -226,11 +259,10 @@ function PriceReview({ state, preparation, setObjectEditing }) {
     preparation.updateDraft(next => {
       next.itens.push({
         item_key: `manual-${crypto.randomUUID()}`,
-        numero: Math.max(0, ...next.itens.map(item => Number(item.numero) || 0)) + 1,
+        numero: String(Math.max(0, ...next.itens.map(item => Number.parseInt(item.numero, 10) || 0)) + 1),
         descricao: description,
         unidade: newItem.unidade.trim(),
         quantidade: quantityResult.value,
-        especificacao: null,
         source_refs: [],
         base_oficial: null,
         incluir_na_pesquisa: true,
@@ -294,24 +326,24 @@ function PriceReview({ state, preparation, setObjectEditing }) {
       onEdit={() => setObjectEditing(!state.objectEditing)}
       onObjectChange={value => preparation.updateDraft(next => { next.objeto = value; return next; }, { termsReviewed: false })}
     />
+    <ReviewGaps gaps={draft.lacunas} />
     <section className="home-items-section" aria-labelledby="home-price-items-title">
       <div className="home-section-heading"><h2 id="home-price-items-title">Itens da pesquisa</h2><span>{items.filter(item => item.incluir_na_pesquisa).length} incluído(s)</span></div>
       <div className="home-price-table-scroll">
         <table className="home-price-table">
-          <thead><tr><th scope="col">Nº</th><th scope="col">Item</th><th scope="col">Unidade</th><th scope="col">Quantidade</th><th scope="col">Tratamento</th></tr></thead>
+          <thead><tr><th scope="col">Item</th><th scope="col">Descrição</th><th scope="col">Unidade</th><th scope="col">Quantidade</th><th scope="col">Tratamento</th></tr></thead>
           <tbody>
             {items.map((item, index) => {
               const excluded = !item.incluir_na_pesquisa;
               const official = item.base_oficial;
               const isEditing = editingItem?.itemKey === item.item_key;
               return <tr key={item.item_key} className={excluded ? 'is-excluded' : ''}>
-                <td className="home-item-number">{String(item.numero).padStart(2, '0')}</td>
+                <td className="home-item-number">{item.numero}</td>
                 <td>
                   {isEditing ? <>
                     <label className="home-visually-hidden" htmlFor={`home-item-description-${item.item_key}`}>Descrição do item {item.numero}</label>
                     <textarea id={`home-item-description-${item.item_key}`} className="home-table-input home-item-description" rows={2} value={editingItem.descricao} onChange={event => setEditingItem({ ...editingItem, descricao: event.target.value })} />
                   </> : <span>{item.descricao}</span>}
-                  {item.especificacao && <small className="home-item-specification">{item.especificacao}</small>}
                   {official && <small className="home-official-code">{official.sistema} {official.codigo}</small>}
                 </td>
                 <td>{isEditing ? <><label className="home-visually-hidden" htmlFor={`home-item-unit-${item.item_key}`}>Unidade do item {item.numero}</label><input id={`home-item-unit-${item.item_key}`} className="home-table-input" value={editingItem.unidade} onChange={event => setEditingItem({ ...editingItem, unidade: event.target.value })} placeholder="Unidade" /></> : (item.unidade || '—')}</td>
@@ -444,6 +476,7 @@ function BenchmarkReview({ state, preparation, setObjectEditing }) {
       onEdit={() => setObjectEditing(!state.objectEditing)}
       onObjectChange={value => preparation.updateDraft(next => { next.objeto = value; return next; }, { termsReviewed: false })}
     />
+    <ReviewGaps gaps={draft.lacunas} />
     <section className="home-benchmark-question" aria-labelledby="home-benchmark-question-title">
       <h2 id="home-benchmark-question-title">O que você quer descobrir?</h2>
       {focusEditor ? <div className={intent ? 'home-benchmark-intent' : 'home-optional-intent'}>
@@ -580,6 +613,7 @@ export function HomePage({ preparation = homePreparation }) {
           <label htmlFor="home-text">Objeto ou necessidade da contratação</label>
           <textarea id="home-text" rows={5} value={state.text} onChange={event => preparation.update({ text: event.target.value })} placeholder="Descreva o que precisa pesquisar ou cole aqui o conteúdo relevante…" disabled={isBusy} />
           <PreparationFiles state={state} preparation={preparation} isBusy={isBusy} allowAdd />
+          {state.mode !== benchmarkMode && <ItemTableField state={state} preparation={preparation} isBusy={isBusy} />}
           <div className="home-entry-actions">
             <fieldset className="home-mode-fieldset" disabled={isBusy}>
               <legend>O que você quer fazer?</legend>

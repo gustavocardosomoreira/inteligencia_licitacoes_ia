@@ -1,10 +1,10 @@
 # Backend da Início — agente preparatório e confirmação
 
-> Evolução especificada em 2026-11-05, ainda não implementada por esta documentação:
-> [fidelidade dos itens e fontes referenciais](home_item_fidelity_reference_documents_spec.md).
-> Ela esclarece o preenchimento de descrição/especificação, ajusta proxy/revisão e
-> conecta as fontes ao Maestro como entrega posterior à #174. As demais invariantes
-> abaixo permanecem. Não confundir a ampliação de escopo com o limite histórico da #174.
+> Evolução #183 consolidada em 2026-11-09, implementada localmente:
+> [itens simples, tabela do usuário e fontes referenciais](home_item_table_preparation_183_spec.md).
+> Substitui prospectivamente o contrato descricao/especificacao abaixo por descrição única
+> e numeração ordinal textual, adiciona tabela determinística, saída table_required,
+> proxy coerente e acesso referencial do Maestro. As demais invariantes da #174 permanecem.
 
 `status`: IMPLEMENTED — PR #176 merged to `main`; Railway DEV deployment validated
 `updated`: 2026-11-03

@@ -1,8 +1,60 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-05
+`updated`: 2026-11-09
 
-## Planejamento #183 — itens, proxy e fontes referenciais — 2026-11-05
+## #183 — reconstrução seletiva autorizada em 2026-11-09
+
+O usuário aprovou reconstruir a #183 a partir de `badf72f`, na branch
+`codex/issue-183-redesign`, worktree
+`C:/Users/gusta/.codex/worktrees/issue-183-redesign/inteligencia_licitacoes_ia`.
+A branch anterior `codex/issue-183-item-fidelity` permanece como referência histórica,
+incluindo os três commits e suas alterações locais anteriores. Não fazer rebase,
+reset ou cherry-pick integral dos commits mistos; reaplicar somente os hunks pertinentes.
+
+As decisões de prompt P01–P17 e do novo fluxo N01–N25 estão registradas em
+[revisão participativa](../architecture/home_item_fidelity_183_prompt_review.md).
+Esse registro e a instrução atual do usuário substituem prospectivamente o plano
+original abaixo nos pontos conflitantes: descrição técnica em campo único; até 15
+itens aparentes interpretados pela LLM; relações de 16 ou mais exigem tabela do
+usuário `Item | Descrição | Unidade | Quantidade`, importada deterministicamente.
+Upload/Nginx e acesso do Maestro às fontes referenciais permanecem no escopo.
+Não transportar lotes, revisão semântica automática ou acumulação de lacunas da
+arquitetura abandonada. Aplicar apenas as redações de prompt aprovadas.
+
+Estado deste checkpoint: reaplicados os hunks de Nginx/upload e erro 413, com
+31 testes frontend passando. Extraído o leitor compartilhado com o comportamento
+da baseline, sem heurísticas `prefer_breadth`/`prefer_item_details`; os 79 testes de
+preparação passaram. O teste real Nginx → API passou em 127,39 s: PDF de 1.104.735
+bytes e arquivo de 25 MiB com envelope aceitos; rejeições de arquivo acima de 25 MiB,
+corpo acima de 26 MiB e corpo grande fora da rota de upload; limites de 100 MiB e 20
+arquivos preservados. API, armazenamento e contêiner foram isolados do app da #172.
+Atualização da composição: fontes referenciais/Maestro, importador CSV/XLSX, descrição
+única e fluxo simples/complexo estão implementados localmente. Contrato atual:
+[spec consolidada](../architecture/home_item_table_preparation_183_spec.md).
+[Inventário dos hunks, validação e limites](../architecture/home_item_fidelity_183_rebuild_implementation.md).
+Frontend: 413 na suíte completa e 35 da Home após acrescentar um teste (414 distintos);
+2 E2Es isolados em 320/1440 px; build/lint aprovados. Backend completo: 1.384 passaram,
+11 skips e uma falha de compatibilidade do referencial legado; corrigida a dependência
+do schema de escrita, 168 testes afetados passaram. Nginx real passou novamente
+na composição atual. Nenhum aceite semântico decorre desses testes; não houve nova
+inferência real. A próxima fase é a revisão orientada pelo usuário e posterior
+avaliação semântica do novo prompt/fluxo, preservando os originais e dados legados.
+
+Revisão independente concluída nos eixos Standards e Spec, sem subdelegação. O usuário
+selecionou Standards P3 (glossário) e os dois primeiros Spec P2 (edições da tabela
+perdidas após mudar entrada/anexos; limite de 15 aplicado a itens humanos) para correção.
+As correções locais preservam as linhas revisadas durante a reinterpretação e permitem
+conservar propostas ampliadas pelo usuário. A definição de especificação foi removida
+do glossário por instrução atual. Permanecem pendentes os achados de revisão sucessora
+legada sem `source_hashes` e de formas adicionais de CATMAT/CATSER.
+Validação das correções selecionadas: 126 testes backend e 38 da Home passaram;
+build, lint e diff-check aprovados. Não houve inferência real nesta rodada.
+
+Preservar dados legados e app/banco/processos da validação #172. Não alterar modelos,
+providers, thinking ou reasoning effort. Sem merge ou deploy autorizado. Reviews
+adicionais aguardam orientações do usuário.
+
+## Planejamento original #183 — histórico de 2026-11-05
 
 Spec consolidada e publicada como [#183](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/183),
 ready-for-agent, em conversa paralela sem implementação. Cópia local:

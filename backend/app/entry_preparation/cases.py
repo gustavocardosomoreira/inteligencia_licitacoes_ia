@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from copy import deepcopy
 from datetime import datetime, timezone
 import logging
 from typing import Any, BinaryIO
@@ -164,6 +165,7 @@ class EntryPreparationCases:
         token: str,
         *,
         files: list[tuple[str | None, BinaryIO]],
+        role: str = "document",
     ) -> tuple[EntryPreparation, list[Any]]:
         preparation = self.get(
             context,
@@ -174,7 +176,7 @@ class EntryPreparationCases:
         with preparation.mutation_lock:
             preparation = self._store.get(preparation_id, token)
             self._require_editable(preparation)
-            sources = self._store.add_files(preparation, files=files)
+            sources = self._store.add_files(preparation, files=files, role=role)
             return preparation, sources
 
     def remove_source(
@@ -334,6 +336,8 @@ class EntryPreparationCases:
                     )
 
             preparation.proposal = validated
+            if preparation.item_table is not None:
+                preparation.item_table.reviewed_items = deepcopy(validated["itens"])
             preparation.proposal_confirmable = True
             preparation.version += 1
             preparation.updated_at = datetime.now(timezone.utc)
@@ -409,6 +413,32 @@ class EntryPreparationCases:
         claim: EntryPreparationTurnClaim,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            return validate_entry_proposal(claim.preparation, payload)
+        table = claim.agent_preparation.item_table
+        if table is not None:
+            # The model publishes metadata only. The application owns the rows.
+            payload = dict(payload)
+            payload["itens"] = deepcopy(claim.agent_preparation.table_items)
+            if isinstance(payload.get("fontes", []), list):
+                payload["fontes"] = [*payload.get("fontes", []), table.source_id]
+                # Keep malformed source entries for the schema validator to report.
+                if all(isinstance(source_id, str) for source_id in payload["fontes"]):
+                    payload["fontes"] = list(dict.fromkeys(payload["fontes"]))
+        elif (claim.preparation.mode == "pesquisa_precos"
+              and isinstance(payload.get("itens"), list) and len(payload["itens"]) > 15):
+            current = claim.agent_preparation.proposal or {}
+            current_keys = {item["item_key"] for item in current.get("itens", [])}
+            if any(
+                not isinstance(item, dict)
+                or not isinstance(item.get("item_key"), str)
+                or item["item_key"] not in current_keys
+                for item in payload["itens"]
+            ):
+                raise EntryProposalValidationError(
+                    "Relações com mais de 15 itens precisam da tabela do usuário.",
+                    field_errors=[{"field": "itens", "message": "solicite a tabela de itens"}],
+                )
         return validate_entry_proposal(
             claim.preparation,
             payload,
@@ -429,11 +459,27 @@ class EntryPreparationCases:
                 return preparation.public_snapshot()
             preparation.sdk_conversation_id = conversation_id
             preparation.proposal = validated
+            if preparation.item_table is not None:
+                preparation.item_table.reviewed_items = deepcopy(validated["itens"])
             preparation.proposal_confirmable = True
             preparation.version += 1
             preparation.state = "ready"
             preparation.updated_at = datetime.now(timezone.utc)
             return preparation.public_snapshot()
+
+    @staticmethod
+    def require_item_table(claim: EntryPreparationTurnClaim, conversation_id: str) -> None:
+        preparation = claim.preparation
+        with preparation.mutation_lock:
+            if preparation.state == "discarded":
+                return
+            preparation.sdk_conversation_id = conversation_id
+            preparation.table_required = True
+            preparation.proposal = None
+            preparation.proposal_confirmable = False
+            preparation.version += 1
+            preparation.state = "ready"
+            preparation.updated_at = datetime.now(timezone.utc)
 
     @staticmethod
     def record_turn_conversation(

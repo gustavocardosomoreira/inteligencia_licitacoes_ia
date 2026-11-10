@@ -422,6 +422,20 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-11-09 — DECIDIDO / #183** — reconstruir seletivamente sobre badf72f,
+  preservando a branch anterior como evidência. Conservar upload/Nginx e fontes
+  referenciais; descartar a estratégia de lotes, auditorias semânticas automáticas
+  e acumulação de lacunas. Implementação em codex/issue-183-redesign.
+- **2026-11-09 — DECIDIDO / #183** — até 15 itens aparentes segue interpretação
+  simples; 16+ exige tabela do usuário. Tabela fornecida prevalece em qualquer tamanho
+  e é importada sem retranscrição/conferência semântica da LLM, com
+  Item | Descrição | Unidade | Quantidade e descrição única.
+  CSV/XLSX, primeira aba, colunas extras permitidas, cabeçalhos sem distinção de caixa
+  e espaços nas extremidades. Numeração hierárquica e duplicada preservada.
+  Especificações legadas permanecem legíveis; referências CATMAT/CATSER não entram nas
+  novas descrições e não constituem base oficial. Detalhes e aprovações individuais:
+  [P01–P17 e N01–N25](../architecture/home_item_fidelity_183_prompt_review.md).
+
 - **2026-11-04 — DECIDIDO / #172** — manter `Abertura do chat` em Configurações como preferência persistida; retirar os seletores temporários de layout do Workspace (menu e cabeçalho do chat). A adaptação mobile continua automática. O usuário confirmou o aceite das transições entre telas; ainda não validou expansão do Workspace, revisão sucessora do Research Referential, troca Preços/Benchmarking nem início direto em Benchmarking. A lista de itens no painel de Preços deve mostrar a base confirmada ativa da Home, incluindo unidade/quantidade/especificação e itens fora da pesquisa; inspecionar não filtra candidatos nem fabrica preços por item. Estatísticas auditáveis por item e o conteúdo de Benchmarking conservam seus trackers de domínio.
 
 - **2026-10-09 — DECIDIDO / #161** — a identidade canônica do candidato é a contratação. Edital e ata são ocorrências de descoberta com origem, entidade, query e posição preservadas; uma ata encontrada resolve sua contratação-pai e não cria um segundo candidato. O orçamento inicial de descoberta é independente por fonte (até 200 editais e até 200 atas antes da deduplicação canônica). O enriquecimento mantém metadados, itens e arquivos da contratação, entidades/arquivos/partes/contratos das atas e entidades/arquivos dos contratos, com estados explícitos de disponibilidade. Candidatos históricos identificados como ata são migrados de forma aditiva: canonicalização em lugar quando não há conflito ou alias preservado quando já existe a contratação, sem apagar análises e decisões. A UX de Atas permanece na etapa seguinte; esta evolução fecha primeiro o contrato de dados e proveniência.

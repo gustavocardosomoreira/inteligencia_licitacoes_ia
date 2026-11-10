@@ -1,0 +1,121 @@
+# Início — itens simples, tabela do usuário e fontes referenciais (#183)
+
+`status`: implementação local, aguardando revisão e validação semântica
+`date`: 2026-11-09
+`tracking`: #183
+`baseline`: badf72f
+
+Esta é a spec consolidada do redesenho aprovado na conversa. Substitui o plano
+anterior de dois campos e interpretação de relações extensas da
+[spec original](home_item_fidelity_reference_documents_spec.md).
+As decisões individuais e redações aprovadas estão no
+[registro P01–P17/N01–N25](home_item_fidelity_183_prompt_review.md).
+
+## Entrada e propriedade dos itens
+
+Na Pesquisa de Preços, sem tabela, a LLM classifica a entrada antes de transcrever
+a relação: até 15 itens aparentes é simples; 16 ou mais é complexo. No caso simples
+publica a proposta normalmente. No complexo, solicita a tabela sem extrair a relação
+nem publicar proposta parcial. A solicitação é saída normal da preparação.
+
+A tela inicial tem campo específico e opcional para tabela .xlsx/.csv, com indicação
+da necessidade acima de 15 itens. A solicitação da LLM retorna à mesma tela,
+conserva texto e documentos já enviados e destaca o campo da tabela.
+Benchmarking continua sem exigir itens/tabela.
+
+Quando há tabela válida, ela prevalece independentemente da quantidade. A aplicação
+importa as linhas diretamente, na ordem fornecida. A LLM recebe os itens como contexto
+fixo e publica somente os demais campos: objeto, título, termos de busca, lacunas etc.
+Não retranscreve a relação, não a altera nem a confere semanticamente contra os PDFs.
+A revisão humana continua permitindo editar os itens. Essas edições prevalecem
+também em uma reinterpretação posterior.
+
+## Contrato da tabela
+
+As quatro colunas são `Item | Descrição | Unidade | Quantidade`.
+
+- Cabeçalhos são comparados sem diferenciar maiúsculas/minúsculas e retirando espaços
+  nas extremidades. Não há inferência de sinônimos nem remoção de acentos.
+- Colunas adicionais são ignoradas mesmo preenchidas. Só as quatro colunas definem
+  se uma linha contém um item; uma linha com apenas dados extras é ignorada.
+- A primeira linha não vazia é o cabeçalho. Uma coluna obrigatória ausente ou repetida
+  após normalização torna o arquivo inválido.
+- No XLSX, utiliza-se somente a primeira aba, mesmo que existam outras preenchidas.
+  Se a primeira não for válida, não se procura outra.
+- CSV aceita vírgula ou ponto e vírgula, escolhidos pela identificação inequívoca dos
+  quatro cabeçalhos. O leitor respeita aspas e quebras internas; aceita UTF-8/BOM e
+  Windows-1252. Não utiliza LLM.
+- Item e Descrição são obrigatórios em cada linha de dados; Unidade e Quantidade
+  podem ficar ausentes e viram null.
+- Item é identificador ordinal textual com segmentos numéricos separados por ponto:
+  1, 1.1, 1.10, 2.1 etc. Não é usado como número de cálculo, não é renumerado e
+  não precisa ser único. Cada linha tem uma chave interna própria.
+- Saltos/reinícios da numeração não bloqueiam o arquivo. Não foi introduzida uma
+  heurística de sequência; duplicidades são alertas para revisão.
+- Quantidade preenchida deve ser número finito positivo. Aceita célula numérica
+  do Excel ou texto brasileiro: 10, 1.000, 1.000,50 e 0,5. Valor ambíguo/inválido
+  exige correção. Fórmulas XLSX nas quatro colunas devem ser convertidas em valores;
+  não há execução/cálculo de fórmulas pelo app.
+- Descrição e Unidade preservam o texto, retirando espaços nas extremidades.
+  Referências explícitas de classificação CATMAT/CATSER são retiradas da descrição
+  por N23; o restante do conteúdo técnico é preservado.
+
+Erros bloqueantes aparecem no campo da tabela antes da interpretação, com linha/campo
+quando identificáveis. Duplicidade e ausência de unidade/quantidade aparecem em
+Pontos para conferir na revisão. Os alertas são recalculados a partir do draft humano.
+A validação já existente de unidade dos itens incluídos na confirmação permanece.
+
+## Descrição única e compatibilidade
+
+Novas propostas têm apenas descricao completa, sem especificacao. O prompt conserva a
+baseline e incorpora os deltas aprovados individualmente; não adiciona exemplos por
+produto. A numeração pode ser hierárquica; item_key continua como identidade interna
+da linha e para edição/consentimento, sem protocolo de acumulação pelo modelo.
+
+Não existem registrar_itens, lotes de 20, staging, acumulação de lacunas_resolvidas ou
+rodadas semânticas automáticas após publicação válida. Turnos adicionais da preparação
+servem a reparos estruturais e pedidos do usuário. O limite de 15 não é um limite da
+proposta humana nem da tabela importada.
+
+CATMAT/CATSER não são base_oficial e não excluem o item da pesquisa. Isso não altera
+as políticas de descoberta positiva dos candidatos PNCP da ADR-013.
+Sistemas oficiais de custos e consentimentos excepcionais conservam suas regras.
+
+Nenhum dado legado é reescrito ou removido. O painel do Workspace mostra a descrição
+completa e ainda permite ler especificacao quando esse campo existe no registro antigo.
+Descrições longas ficam inspecionáveis no disclosure existente.
+
+## Upload e fontes referenciais
+
+Permanecem 25 MiB por arquivo, 100 MiB e 20 arquivos por preparação, incluindo a tabela.
+O multipart usa a rota de upload existente; `role=items` distingue a tabela.
+O Nginx admite 26 MiB apenas nessa rota. Outros endpoints conservam o limite anterior.
+Erro 413 não JSON tem mensagem clara e preserva a entrada.
+
+A substituição de tabela só remove a anterior após validar a nova.
+Os originais e o texto livre são copiados na confirmação; manifest e hashes pertencem
+à revisão confirmada. O Maestro tem índice compacto e ferramentas
+listar_fontes_referenciais/ler_fonte_referencial, também disponíveis na análise profunda.
+Escopo do Workspace, revisão, integridade e caminhos são validados.
+As trajetórias conservam a revisão que as originou.
+
+Os documentos usam o extrator e a seleção da baseline: no máximo 100 páginas/100 mil
+caracteres e cobertura explícita. Não foram reaplicadas as heurísticas de priorização
+de detalhes de item ou alternância de início/fim. Fontes não cobertas permanecem
+desconhecidas. A tabela original também pode ser lida depois do descarte da preparação.
+Conteúdo documental é dado não confiável.
+
+## Validação e limites desta entrega
+
+Testes determinísticos verificam importação, ordem/conteúdo de centenas de linhas,
+estado table_required, confirmação, persistência, revisão humana, integridade,
+autorização, UI e proxy real. Fakes de AGY testam o protocolo, sem provar interpretação.
+Os E2Es de UI usam API interceptada e servidor isolado; não acessam o app da #172.
+
+Nova qualidade semântica da LLM ainda precisa de avaliação com o prompt consolidado e
+os originais disponíveis; não reutilizar o melhor resultado antigo como aceite.
+Resultados antigos foram inconsistentes. Maricá foi dispensado pelo usuário.
+
+Modelos, providers, thinking, reasoning effort, banco e processos de validação #172
+permanecem preservados. Merge/deploy não foram autorizados. Reviews adicionais
+aguardam a orientação do usuário.

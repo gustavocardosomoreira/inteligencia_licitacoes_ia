@@ -577,6 +577,14 @@
   font-weight: 600;
 }
 .home-quantity-input { text-align: left; }
+.home-item-table { margin-top: 16px; padding: 12px; border: 1px solid #cdd6df; border-radius: 4px; overflow-wrap: anywhere; }
+.home-item-table p { margin: 6px 0 10px; font-size: 13px; line-height: 1.5; }
+.home-item-table input { max-width: 100%; }
+.home-item-table [role="status"] { padding: 8px; background: #fff9ea; color: #674a1c; }
+.home-review-gaps { padding: 12px; border: 1px solid #d7c69d; border-radius: 4px; background: #fff9ea; color: #674a1c; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.home-review-gaps h2 { margin: 0 0 6px; font-size: 14px; }
+.home-review-gaps ul { margin: 0; padding-left: 20px; }
+.home-price-table tbody td:nth-child(2) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .home-item-specification,
 .home-official-code { display: block; color: #657789; font-size: 11px; line-height: 1.35; }
 .home-official-code { color: #657789; font-weight: 600; }

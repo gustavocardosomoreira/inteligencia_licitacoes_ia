@@ -20,10 +20,12 @@ async function request(path, { session, method = 'GET', body, key } = {}) {
     const detail = payload.detail;
     const error = new Error(typeof detail === 'string'
       ? detail
-      : detail?.message || 'Não foi possível concluir a operação. Tente novamente.');
+      : detail?.message || (response.status === 413
+        ? 'O arquivo ou a requisição excede o limite de tamanho. Envie um arquivo de até 25 MiB por vez.'
+        : 'Não foi possível concluir a operação. Tente novamente.'));
     Object.assign(error, {
       status: response.status,
-      code: detail?.code,
+      code: detail?.code || (response.status === 413 ? 'file_too_large' : undefined),
       fields: detail?.field_errors || [],
       retryable: detail?.retryable !== false,
     });
@@ -42,6 +44,7 @@ async function readTurn(response) {
   let version;
   let terminal;
   let failure;
+  let tableRequired = false;
 
   const consume = frame => {
     const normalized = frame.replace(/\r\n/g, '\n');
@@ -55,6 +58,7 @@ async function readTurn(response) {
     if (event === 'proposal') { proposal = payload.proposal; version = payload.version; }
     if (event === 'error') failure = payload.message;
     if (event === 'terminal') terminal = payload.status;
+    if (event === 'table_required') { tableRequired = true; version = payload.version; }
   };
 
   try {
@@ -73,10 +77,10 @@ async function readTurn(response) {
     reader.releaseLock();
   }
 
-  if (terminal !== 'completed' || !proposal || !Number.isInteger(version)) {
+  if (terminal !== 'completed' || (!proposal && !tableRequired) || !Number.isInteger(version)) {
     throw new Error(failure || 'A interpretação foi interrompida. Sua entrada foi preservada. Tente novamente.');
   }
-  return { proposal, version };
+  return { proposal, version, tableRequired };
 }
 
 const clone = value => structuredClone(value);
@@ -87,11 +91,13 @@ export function createHomePreparation() {
     text: '', mode: '', phase: 'entry', session: null, draft: null, error: null,
     fieldErrors: [], scope: 'ampla', confirmed: null, dirty: false,
     inputDirty: false, termsReviewed: false, iterationMessage: '', files: [], fileBusy: false,
+    tableRequired: false, tableError: null, tableFieldErrors: [],
   };
   const listeners = new Set();
   let busy = false;
   let idempotencyKey = null;
   let fileSequence = 0;
+  let tableDraft = null;
 
   const set = patch => {
     state = { ...state, ...patch };
@@ -116,6 +122,7 @@ export function createHomePreparation() {
       try {
         const form = new FormData();
         form.append('files', queued.file, queued.name);
+        if (queued.role === 'items') form.append('role', 'items');
         const response = await request(`/${session.preparation_id}/files`, {
           session,
           method: 'POST',
@@ -132,6 +139,7 @@ export function createHomePreparation() {
             source_id: source?.source_id || null,
             state: source?.state || 'failed',
             error: source?.error || null,
+            previous_source_id: null,
           } : item),
           draft: null,
           dirty: false,
@@ -139,6 +147,7 @@ export function createHomePreparation() {
         });
       } catch (error) {
         set({
+          ...(queued.role === 'items' ? { tableError: error.message, tableFieldErrors: error.fields || [] } : {}),
           files: state.files.map(item => item.client_id === clientId ? {
             ...item,
             state: 'failed',
@@ -182,6 +191,7 @@ export function createHomePreparation() {
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     update(patch) {
       if (busy) return;
+      if (Object.hasOwn(patch, 'mode') && patch.mode !== state.mode) tableDraft = null;
       const inputChanged = Object.hasOwn(patch, 'text') || Object.hasOwn(patch, 'mode');
       idempotencyKey = inputChanged ? null : idempotencyKey;
       set({
@@ -194,6 +204,9 @@ export function createHomePreparation() {
     updateDraft(updater, { termsReviewed = state.termsReviewed } = {}) {
       if (busy || !state.draft) return;
       const next = typeof updater === 'function' ? updater(clone(state.draft)) : updater;
+      if (state.mode === 'pesquisa_precos' && state.files.some(file => file.role === 'items')) {
+        tableDraft = clone(next);
+      }
       idempotencyKey = null;
       set({ draft: next, dirty: true, termsReviewed, error: null, fieldErrors: [] });
     },
@@ -220,23 +233,42 @@ export function createHomePreparation() {
         fieldErrors: [],
       });
     },
+    setItemTable(file) {
+      if (busy || !file) return;
+      tableDraft = null;
+      const previous = state.files.find(item => item.role === 'items');
+      idempotencyKey = null;
+      set({
+        files: [...state.files.filter(item => item.role !== 'items'), {
+          client_id: `local-${++fileSequence}`, file, name: file.name, size_bytes: file.size,
+          role: 'items', state: 'queued', source_id: null, error: null,
+          previous_source_id: previous?.source_id || previous?.previous_source_id || null,
+        }],
+        phase: 'entry', draft: null, dirty: false, termsReviewed: false,
+        error: null, tableError: null, tableFieldErrors: [],
+      });
+    },
     async removeFile(clientId) {
       if (busy) return false;
       const file = state.files.find(item => item.client_id === clientId);
       if (!file) return false;
-      if (!file.source_id) {
-        set({ files: state.files.filter(item => item.client_id !== clientId), error: null, fieldErrors: [] });
+      const sourceId = file.source_id || file.previous_source_id;
+      if (!sourceId) {
+        if (file.role === 'items') tableDraft = null;
+        set({ files: state.files.filter(item => item.client_id !== clientId), error: null, fieldErrors: [],
+          ...(file.role === 'items' ? { tableError: null, tableFieldErrors: [] } : {}) });
         return true;
       }
       if (!state.session) return false;
       busy = true;
       set({ fileBusy: true, error: null, fieldErrors: [] });
       try {
-        const response = await request(`/${state.session.preparation_id}/files/${file.source_id}`, {
+        const response = await request(`/${state.session.preparation_id}/files/${sourceId}`, {
           session: state.session,
           method: 'DELETE',
         });
         const snapshot = await response.json();
+        if (file.role === 'items') tableDraft = null;
         const serverSources = new Map((snapshot.sources || []).map(source => [source.source_id, source]));
         const files = state.files
           .filter(item => item.client_id !== clientId)
@@ -252,6 +284,7 @@ export function createHomePreparation() {
           phase: proposalInvalidated ? 'entry' : state.phase,
           error: null,
           fieldErrors: [],
+          ...(file.role === 'items' ? { tableError: null, tableFieldErrors: [] } : {}),
         });
         idempotencyKey = null;
         return true;
@@ -339,14 +372,23 @@ export function createHomePreparation() {
           set({ session, draft: null, dirty: false, inputDirty: false });
         }
         session = await uploadQueuedFiles(session);
+        if (state.mode === 'pesquisa_precos' && state.files.some(item => item.role === 'items' && item.state !== 'ready')) {
+          set({ phase: 'entry' });
+          return;
+        }
         const usableFile = state.files.some(item => item.state === 'ready');
         if (!state.text.trim() && !usableFile) {
           throw new Error('Nenhum documento pôde ser usado na interpretação. Remova o arquivo com falha ou tente novamente.');
         }
-        const result = await publishTurn(session, state.iterationMessage);
+        const editedProposal = tableDraft ? clone(tableDraft) : undefined;
+        if (editedProposal) delete editedProposal.version;
+        const result = await publishTurn(session, state.iterationMessage, editedProposal);
+        tableDraft = null;
         const nextSession = { ...session, version: result.version };
         set({ session: nextSession, draft: result.proposal, phase: 'review', dirty: false,
-          inputDirty: false, iterationMessage: '', termsReviewed: false, error: null, fieldErrors: [] });
+          inputDirty: false, iterationMessage: '', termsReviewed: false, error: null, fieldErrors: [],
+          tableRequired: false, tableError: null, tableFieldErrors: [] });
+        if (result.tableRequired) set({ phase: 'entry', draft: null, tableRequired: true });
         idempotencyKey = null;
       } catch (error) {
         set({ phase: state.draft && !state.inputDirty ? 'review' : 'entry', error: error.message, fieldErrors: error.fields || [] });
@@ -364,8 +406,10 @@ export function createHomePreparation() {
         const editedProposal = state.dirty ? clone(state.draft) : undefined;
         if (editedProposal) delete editedProposal.version;
         const result = await publishTurn(state.session, instruction, editedProposal);
+        tableDraft = null;
         set({ session: { ...state.session, version: result.version }, draft: result.proposal,
           phase: 'review', dirty: false, iterationMessage: '', termsReviewed: false });
+        if (result.tableRequired) set({ phase: 'entry', draft: null, tableRequired: true });
         idempotencyKey = null;
       } catch (error) {
         set({ phase: 'review', error: error.message, fieldErrors: error.fields || [], iterationMessage: instruction });
@@ -414,10 +458,12 @@ export function createHomePreparation() {
     setError(message) { set({ error: message, phase: 'confirmed' }); },
     reset() {
       if (busy) return;
+      tableDraft = null;
       idempotencyKey = null;
       set({ text: '', mode: '', phase: 'entry', session: null, draft: null, error: null,
         fieldErrors: [], scope: 'ampla', confirmed: null, dirty: false, inputDirty: false,
         termsReviewed: false, iterationMessage: '', files: [], fileBusy: false });
+      set({ tableRequired: false, tableError: null, tableFieldErrors: [] });
     },
   };
 }

@@ -29,6 +29,11 @@ http {
     root /usr/share/nginx/html;
     index index.html;
 
+    # Shared by the API prefix and its scoped upload location. Keeping the
+    # variable at server scope ensures the nested upload location receives a
+    # populated runtime target as well.
+    set $backend_upstream "${BACKEND_URL}:${BACKEND_PORT}";
+
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
@@ -43,7 +48,6 @@ http {
     # ${BACKEND_URL}, ${BACKEND_PORT}, and ${DNS_RESOLVER} are substituted at
     # container startup. The variable proxy target triggers runtime DNS lookups.
     location /api/ {
-        set $backend_upstream "${BACKEND_URL}:${BACKEND_PORT}";
         proxy_pass http://$backend_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -60,6 +64,13 @@ http {
         # Required for SSE keep-alive
         proxy_set_header Connection '';
         chunked_transfer_encoding off;
+
+        # One file per multipart request: 25 MiB file + bounded envelope.
+        # Keep every other API endpoint at its existing body limit.
+        location ~ ^/api/entry-preparations/[A-Za-z0-9_-]+/files$ {
+            client_max_body_size 26m;
+            proxy_pass http://$backend_upstream;
+        }
     }
 
     # SPA fallback — serve index.html for all non-file routes

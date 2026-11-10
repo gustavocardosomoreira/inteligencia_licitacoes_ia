@@ -76,7 +76,7 @@ export function WorkspaceResearchPanel({ workspace, browserQuery }) {
                 </span>
               </summary>
               <div className="workspace-research-item-details">
-                <p>{item.especificacao || 'Sem especificação adicional.'}</p>
+                {item.especificacao && <p>{item.especificacao}</p>}
                 {item.base_oficial?.sistema && <p>Base oficial: {item.base_oficial.sistema} · {item.base_oficial.codigo}</p>}
               </div>
             </details>

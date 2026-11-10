@@ -547,6 +547,66 @@ def test_domain_tool_invocations_use_independent_database_sessions(monkeypatch):
     assert all(session.closed for session in created_sessions)
 
 
+def test_domain_tools_prefer_pinned_referential_revision(monkeypatch):
+    captured = []
+
+    class FakeSession:
+        def close(self):
+            pass
+
+    def session_factory():
+        return FakeSession()
+
+    def fake_create_domain_tools(db=None, **kwargs):
+        captured.append(kwargs.get("referential_revision"))
+
+        def noop():
+            return {"status": "sucesso"}
+
+        return [noop]
+
+    monkeypatch.setattr("app.domain.tools.create_domain_tools", fake_create_domain_tools)
+    context = AgentInputContext(
+        workspace_id="revision-scoped-tools",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="continue",
+        metadata={
+            "active_referential_revision": "rev-2",
+            "referential_revision": "rev-1",
+        },
+    )
+
+    MaestroAgentService(MagicMock())._create_isolated_domain_tools(
+        session_factory,
+        context,
+        ExecutionContext.system(
+            "revision-scoped-tools",
+            subject="test-maestro",
+            origin=ExecutionOrigin.SYSTEM,
+        ),
+    )
+
+    assert captured == ["rev-1"]
+
+
+def test_source_index_from_active_revision_is_not_shown_for_a_pinned_older_analysis():
+    context = AgentInputContext(
+        workspace_id="historical-analysis", workspace_type="pesquisa_precos",
+        descricao_necessidade="Objeto", criterios={}, maestro_instructions="",
+        user_message="continue",
+        metadata={"referential_revision": "rev-1", "referential_sources": {
+            "referential_revision": "rev-2", "sources": [{"source_id": "wrong-source-rev2"}],
+        }},
+    )
+    service = MaestroAgentService(MagicMock())
+    assert "wrong-source-rev2" not in service.build_system_prompt(context)
+    context.metadata["referential_sources"]["referential_revision"] = "rev-1"
+    assert "wrong-source-rev2" in service.build_system_prompt(context)
+
+
 def test_system_prompt_keeps_trivial_chat_off_domain_tools():
     context = AgentInputContext(
         workspace_id="direct-chat",

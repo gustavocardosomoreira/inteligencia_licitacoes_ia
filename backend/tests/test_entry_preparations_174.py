@@ -382,11 +382,10 @@ def _price_proposal(*, source_ids=()):
         "itens": [
             {
                 "item_key": "agua-20l",
-                "numero": 1,
+                "numero": "1",
                 "descricao": "Água mineral em galão de 20 litros",
                 "unidade": "galão de 20 litros",
                 "quantidade": None,
-                "especificacao": None,
                 "source_refs": list(source_ids),
                 "base_oficial": None,
                 "incluir_na_pesquisa": True,
@@ -469,17 +468,17 @@ def test_catalog_code_is_rejected_as_official_cost_basis(tmp_path, catalog):
         for error in exc_info.value.field_errors
     )
 
-    # A catalog reference is retained separately from the physical description;
-    # it does not require an exceptional confirmation to research the item.
+    # Classification references are removed from the description, without exclusion.
     item.update({
         "base_oficial": None,
-        "especificacao": "CATMAT 616604",
+        "descricao": "Banco estofado de 95 cm CATMAT 616604",
         "incluir_na_pesquisa": True,
     })
     result = validate_entry_proposal(preparation, proposal)
     assert result["itens"][0]["base_oficial"] is None
     assert result["itens"][0]["incluir_na_pesquisa"] is True
     assert result["itens"][0]["quantidade"] == 1
+    assert result["itens"][0]["descricao"] == "Banco estofado de 95 cm"
 
 
 def _official_basis_proposal(source_id: str, *, include: bool, confirmed: bool):
@@ -1192,7 +1191,7 @@ class _RepairingCatalogAgyAgent(_RecordingAgyAgent):
         self.publication_results.append(tools["publicar_proposta"](proposta=proposal))
         item.update({
             "base_oficial": None,
-            "especificacao": "CATMAT 616604",
+            "descricao": "Banco estofado de 95 cm CATMAT 616604",
             "incluir_na_pesquisa": True,
         })
         self.publication_results.append(tools["publicar_proposta"](proposta=proposal))
@@ -1236,7 +1235,8 @@ def test_agy_repairs_catalog_cost_confusion_in_the_same_turn(client):
     assert item["confirmacao_excepcional"] is False
     assert item["base_oficial"] is None
     assert item["quantidade"] == 1
-    assert item["especificacao"] == "CATMAT 616604"
+    assert item["descricao"] == "Banco estofado de 95 cm"
+    assert "especificacao" not in item
 
 
 class _ResumingRecordingAgyAgent(_RecordingAgyAgent):
@@ -1319,6 +1319,7 @@ async def test_agy_entry_agent_is_create_only_and_separate_from_maestro(tmp_path
         "listar_fontes",
         "ler_fonte",
         "publicar_proposta",
+        "solicitar_tabela_itens",
     }
     proposal_tool = next(tool for tool in config.tools if tool.__name__ == "publicar_proposta")
     list_sources_tool = next(tool for tool in config.tools if tool.__name__ == "listar_fontes")
@@ -2102,8 +2103,10 @@ def test_confirmation_copies_source_and_preserves_manifest_metadata(tmp_path):
         manifest = json.loads(receipt.source_manifest_json)
 
     assert result.created is True
-    assert len(manifest) == 1
-    entry = manifest[0]
+    assert len(manifest) == 2
+    text_entry = next(entry for entry in manifest if entry["type"] == "text")
+    assert (storage_root / text_entry["relative_path"]).read_text(encoding="utf-8") == preparation.text
+    entry = next(entry for entry in manifest if entry["source_id"] == source.source_id)
     assert entry["source_id"] == source.source_id
     assert entry["name"] == source.name
     assert entry["sha256"] == source.sha256

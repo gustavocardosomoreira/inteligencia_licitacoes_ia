@@ -5,7 +5,7 @@ import re
 from typing import List, Dict, Any, Optional, AsyncGenerator, Literal, Sequence
 from datetime import datetime
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session, sessionmaker
 from sse_starlette.sse import EventSourceResponse
 from starlette.responses import FileResponse
@@ -41,7 +41,6 @@ from app.entry_preparation.confirmation import (
     ENTRY_REFERENCE_STORAGE_ROOT,
     EntryReferenceService,
 )
-from app.entry_preparation.proposal import EntryProposalItem
 from app.procurement import ProcurementAcquisition, get_procurement_acquisition
 from app.services.candidate_decision_service import CandidateDecisionService
 from app.services.ingestion import IngestionService
@@ -316,9 +315,29 @@ class EntrySourceManifestSchema(BaseModel):
     relative_path: str
 
 
+class EntryReferenceItemSchema(BaseModel):
+    """Read confirmed rows without applying the rules of today's proposal writer."""
+    model_config = ConfigDict(extra="forbid")
+
+    item_key: str
+    numero: int | str
+    descricao: str
+    unidade: str | None = None
+    quantidade: float | None = None
+    source_refs: List[str] = Field(default_factory=list)
+    base_oficial: Dict[str, str] | None = None
+    incluir_na_pesquisa: bool = True
+    confirmacao_excepcional: bool = False
+
+
+class LegacyEntryReferenceItemSchema(EntryReferenceItemSchema):
+    # Required here so only persisted rows carrying this field use the legacy shape.
+    especificacao: str | None
+
+
 class EntryReferenceBaseSchema(BaseModel):
     schema_version: Literal[1]
-    itens: List[EntryProposalItem]
+    itens: List[LegacyEntryReferenceItemSchema | EntryReferenceItemSchema]
     fonte_ids: List[str]
     intencao_inicial: str | None = None
 
@@ -1992,6 +2011,7 @@ def _workspace_turn_context(
     autonomous_candidate_id: Optional[int] = None,
     investigation_id: Optional[str] = None,
     referenced_candidate_ids: Optional[Sequence[int]] = None,
+    authorization_policy: Optional[AuthorizationPolicy] = None,
 ):
     from app.domain.agent_contract import AgentInputContext
 
@@ -2000,6 +2020,23 @@ def _workspace_turn_context(
     except (TypeError, json.JSONDecodeError):
         criterios = {}
     metadata = {"conversation_id": conversation.id} if conversation else {}
+    revision_id = getattr(ws, "active_referential_revision", None)
+    if revision_id:
+        metadata["active_referential_revision"] = revision_id
+    if db is not None:
+        from app.workspace_core.referential_sources import ReferentialSourceCases, ReferentialSourceError
+
+        try:
+            source_index = ReferentialSourceCases(authorization_policy or get_authorization_policy()).list_sources(
+                db, execution_context or ExecutionContext.http(ws.id), ws.id, revision_id,
+            )
+            metadata["referential_sources"] = {
+                "referential_revision": source_index["referential_revision"],
+                "sources": [{key: source.get(key) for key in ("source_id", "name", "type", "size_bytes", "warning")}
+                            for source in source_index["sources"]],
+            }
+        except (LookupError, ReferentialSourceError) as exc:
+            metadata["referential_sources"] = {"status": "erro", "code": getattr(exc, "code", "source_not_found")}
     if candidate_id is not None:
         metadata["focused_candidate_id"] = int(candidate_id)
     if investigation_id:
@@ -2153,6 +2190,7 @@ async def workspace_chat(
         autonomous_candidate_id=req.autonomous_candidate_id,
         investigation_id=req.investigation_id,
         referenced_candidate_ids=canonical_reference_ids,
+        authorization_policy=authorization_policy,
     )
     if db.in_transaction():
         db.rollback()
@@ -2310,6 +2348,7 @@ async def workspace_chat_stream(
         autonomous_candidate_id=req.autonomous_candidate_id,
         investigation_id=req.investigation_id,
         referenced_candidate_ids=canonical_reference_ids,
+        authorization_policy=authorization_policy,
     )
     if db.in_transaction():
         db.rollback()
