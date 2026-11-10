@@ -422,6 +422,15 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 
 ## 8. Registro de evolução
 
+- **2026-11-10 — DECIDIDO / #183** — com planilha, não solicitar `lacunas` à LLM:
+  somente avisos de tabela/leitura gerados pelo código alimentam Pontos para conferir.
+  Sem planilha, permanecem as lacunas da interpretação. Aceitar a coluna opcional
+  `Pesquisar` com Sim/Não (ausente/vazia = Sim), mantendo itens Não na revisão e
+  permitindo mudar sua participação sem apagá-los. Escolhas sobrevivem à reinterpretação.
+  Não classificar sistemas oficiais de custos por LLM na planilha nem inferir
+  `base_oficial` a partir dessa escolha. Substitui a orientação anterior de pedir
+  lacunas à LLM mesmo com tabela e a regra de ignorar também essa coluna opcional.
+
 - **2026-11-10 — DECIDIDO / #183** — a planilha é insumo de importação dos itens,
   não documento referencial do Maestro. Retirar de “Arquivos considerados” na revisão
   e do índice/leitura de fontes referenciais. Conservar proveniência interna e os

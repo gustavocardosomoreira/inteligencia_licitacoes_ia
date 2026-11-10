@@ -29,9 +29,9 @@ for (const width of [320, 1440]) {
           objeto: 'Aquisição de mobiliário', fontes: ['table-source'],
           itens: [{ item_key: 'table-source-1', numero: '1.10',
             descricao: 'Mesa de aço preto, 95 cm, com garantia de cinco anos.',
-            unidade: 'UN', quantidade: 1, incluir_na_pesquisa: true,
+            unidade: 'UN', quantidade: null, incluir_na_pesquisa: true,
             base_oficial: null, confirmacao_excepcional: false, source_refs: ['table-source'] }],
-          termos_busca: ['mesa de aço'], lacunas: ['Item 1.10: conferir quantidade.'],
+          termos_busca: ['mesa de aço'], lacunas: ['Tabela, posição 1, item 1.10: quantidade não informada.'],
           intencao_inicial: null,
         },
       };
@@ -47,6 +47,7 @@ for (const width of [320, 1440]) {
     const initialTableHeight = (await page.getByRole('region', { name: 'Tabela de itens', exact: true }).boundingBox()).height;
     await page.getByRole('button', { name: 'Ver formato' }).click();
     await expect(page.getByText(/Use as colunas Item/)).toBeVisible();
+    await expect(page.getByText(/A coluna opcional Pesquisar aceita Sim ou Não/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByRole('button', { name: 'Ver formato' }).click();
     await page.screenshot({ path: `test-results/issue183/entry-${width}.png`, fullPage: true });
@@ -83,9 +84,15 @@ for (const width of [320, 1440]) {
     await page.getByRole('button', { name: 'Tentar interpretar novamente' }).click();
     await expect(page.getByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Arquivos considerados' })).toHaveCount(0);
-    await expect(page.getByRole('region', { name: 'Pontos para conferir' })).toContainText('conferir quantidade');
+    await expect(page.getByRole('region', { name: 'Pontos para conferir' })).toContainText('quantidade não informada');
     await expect(page.getByRole('cell', { name: '1.10', exact: true })).toBeVisible();
     await expect(page.getByText('Mesa de aço preto, 95 cm, com garantia de cinco anos.')).toBeVisible();
+    const itemRow = page.getByRole('row').filter({ hasText: 'Mesa de aço preto' });
+    await itemRow.getByRole('button', { name: 'Retirar da pesquisa' }).click();
+    await expect(itemRow.getByText('Fora da pesquisa')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Confirmar pesquisa ampla' })).toBeDisabled();
+    await itemRow.getByRole('button', { name: 'Incluir na pesquisa' }).click();
+    await expect(itemRow.getByText('Pesquisar no PNCP')).toBeVisible();
     expect(uploads).toBe(2);
     expect(turns).toBe(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

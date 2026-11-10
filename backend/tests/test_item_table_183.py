@@ -36,10 +36,52 @@ def test_csv_preserves_rows_hierarchy_multiline_text_and_ignores_extra_columns(t
         text = text.replace(";", ",")
     result = csv_table(tmp_path, text)
     assert result["items"] == [
-        {"numero": "1.10", "descricao": "Aço, preto\n95 cm", "unidade": "UN", "quantidade": 1000.5},
-        {"numero": "1.10", "descricao": "Mesa", "unidade": None, "quantidade": None},
+        {"numero": "1.10", "descricao": "Aço, preto\n95 cm", "unidade": "UN", "quantidade": 1000.5, "incluir_na_pesquisa": True},
+        {"numero": "1.10", "descricao": "Mesa", "unidade": None, "quantidade": None, "incluir_na_pesquisa": True},
     ]
     assert len(result["warnings"]) == 3
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_optional_search_column_controls_inclusion_without_inferring_official_basis(tmp_path, suffix):
+    rows = [
+        ["Item", "Descrição", "Unidade", "Quantidade", " PeSqUiSaR ", "Extra"],
+        ["1", "Serviço SINAPI 12345", "UN", 1, " NÃO ", "ignorar"],
+        ["2", "Mesa", "UN", 2, " sIM ", "ignorar"],
+        ["3", "Cadeira", "UN", 3, "", "ignorar"],
+        ["", "", "", "", "Não", "somente extra"],
+    ]
+    path = tmp_path / f"itens.{suffix}"
+    if suffix == "csv":
+        path.write_text("\n".join(";".join(map(str, row)) for row in rows), encoding="utf-8")
+    else:
+        workbook = Workbook()
+        for row in rows:
+            workbook.active.append(row)
+        workbook.save(path)
+    items = read_item_table(path, path.name)["items"]
+    assert [item["incluir_na_pesquisa"] for item in items] == [False, True, True]
+    assert items[0]["descricao"] == "Serviço SINAPI 12345"
+
+
+def test_invalid_search_value_and_duplicate_header_are_rejected(tmp_path):
+    with pytest.raises(ItemTableError) as info:
+        csv_table(tmp_path, HEADER + ";Pesquisar\n1;Mesa;UN;1;Talvez")
+    assert info.value.field_errors == [{
+        "field": "linha.2.Pesquisar", "message": "use Sim ou Não; vazio significa Sim",
+    }]
+    with pytest.raises(ItemTableError):
+        csv_table(tmp_path, HEADER + ";Pesquisar; PESQUISAR \n1;Mesa;UN;1;Sim;Não")
+
+
+def test_xlsx_search_formulas_are_not_evaluated(tmp_path):
+    workbook = Workbook()
+    workbook.active.append(["Item", "Descrição", "Unidade", "Quantidade", "Pesquisar"])
+    workbook.active.append(["1", "Mesa", "UN", 1, '=IF(1=1,"Sim","Não")'])
+    path = tmp_path / "itens.xlsx"
+    workbook.save(path)
+    with pytest.raises(ItemTableError, match="fórmulas"):
+        read_item_table(path, path.name)
 
 
 @pytest.mark.parametrize("quantity,expected", [
@@ -82,7 +124,7 @@ def test_xlsx_uses_first_sheet_and_keeps_numeric_quantity_and_formatted_item(tmp
     workbook.save(path)
     result = read_item_table(path, path.name)
     assert result["items"][0] == {
-        "numero": "1.10", "descricao": "Texto completo\n95 cm", "unidade": "UN", "quantidade": 1.5,
+        "numero": "1.10", "descricao": "Texto completo\n95 cm", "unidade": "UN", "quantidade": 1.5, "incluir_na_pesquisa": True,
     }
     first["B3"] = "=1+1"
     workbook.save(path)
@@ -124,9 +166,11 @@ class MetadataAgent(_RecordingAgyAgent):
         tools = {tool.__name__: tool for tool in self.config.tools}
         assert "solicitar_tabela_itens" not in tools
         schema = _proposal_tool_input_schema(imported_items=True)
-        assert "itens" not in schema["properties"]["proposta"]["properties"]
+        assert not {"itens", "lacunas"} & schema["properties"]["proposta"]["properties"].keys()
+        assert "não publique lacunas" in self.config.system_instructions
         proposal = _price_proposal()
         proposal.pop("itens")
+        proposal.pop("lacunas")
         assert tools["publicar_proposta"](proposta=proposal)["status"] == "ok"
         return SimpleNamespace(chunks=_EmptyChunks())
 
@@ -155,6 +199,7 @@ def test_public_api_imports_220_rows_without_model_retranscription(client):
         assert item["descricao"] == f"Descrição completa {index}"
         assert item["quantidade"] == index
         assert "especificacao" not in item
+    assert proposal["lacunas"] == []
 
 
 class ComplexAgent(_RecordingAgyAgent):
@@ -238,6 +283,25 @@ def test_schema_has_single_description_and_retains_runtime_row_identity():
     fields = EntryProposal.model_json_schema()["$defs"]["EntryProposalItem"]["properties"]
     assert "especificacao" not in fields
     assert "item_key" in fields
+    assert "lacunas" in _proposal_tool_input_schema()["properties"]["proposta"]["properties"]
+
+
+def test_table_discards_model_gaps_but_preserves_source_reading_warnings(tmp_path):
+    store = EntryPreparationStore(root_dir=tmp_path / "store")
+    cases = EntryPreparationCases(store, PermitAllAuthorizationPolicy())
+    context = ExecutionContext.system(None, subject="test")
+    preparation, token = cases.create(context, mode="pesquisa_precos", text="")
+    store.add_file(preparation, filename="itens.csv", role="items",
+                   fileobj=BytesIO((HEADER + "\n1;Mesa;UN;1").encode()))
+    source = store.add_file(preparation, filename="TR.pdf", fileobj=BytesIO(_pdf_bytes("Objeto")))
+    source.warning = "Leitura parcial do documento."
+    claim = cases.claim_turn(context, preparation.preparation_id, token,
+                             expected_version=preparation.version, message="")
+    payload = _price_proposal()
+    payload["lacunas"] = ["Não há marca ou modelo padronizado."]
+    result = cases.validate_turn_proposal(claim, payload)
+    assert result["lacunas"] == ["Fonte TR.pdf: Leitura parcial do documento."]
+    store.close()
 
 
 def test_confirmed_read_schema_preserves_legacy_text_and_does_not_add_specification_to_new_rows():
@@ -303,15 +367,18 @@ def test_human_corrections_survive_resume_and_update_import_alerts(tmp_path, inp
     context = ExecutionContext.system(None, subject="test")
     preparation, token = cases.create(context, mode="pesquisa_precos", text="")
     table = store.add_file(preparation, filename="itens.csv", role="items",
-                           fileobj=BytesIO((HEADER + "\n1;Mesa;;\n1;Cadeira;UN;2").encode()))
+                           fileobj=BytesIO((HEADER + ";Pesquisar\n1;Mesa;;;Sim\n1;Cadeira;UN;2;Não").encode()))
     claim = cases.claim_turn(context, preparation.preparation_id, token,
                              expected_version=preparation.version, message="")
     published = cases.validate_turn_proposal(claim, _price_proposal())
     assert len(published["lacunas"]) >= 3
+    assert published["itens"][1]["incluir_na_pesquisa"] is False
+    assert published["itens"][1]["base_oficial"] is None
     cases.complete_turn(claim, conversation_id="test-conversation", proposal=published)
     edited = dict(preparation.proposal)
     edited["itens"] = [dict(item) for item in edited["itens"]]
-    edited["itens"][0].update(descricao="Mesa corrigida pelo usuário", unidade="UN", quantidade=3)
+    edited["itens"][0].update(descricao="Mesa corrigida pelo usuário", unidade="UN", quantidade=3,
+                             incluir_na_pesquisa=False)
     edited["itens"][1]["numero"] = "2"
     cases.edit_proposal(context, preparation.preparation_id, token,
                         expected_version=preparation.version, proposal=edited,
@@ -332,11 +399,18 @@ def test_human_corrections_survive_resume_and_update_import_alerts(tmp_path, inp
                              expected_version=preparation.version, message="Rever objeto")
     malicious = _price_proposal()
     malicious["itens"][0]["descricao"] = "Texto reescrito pelo modelo"
+    malicious["lacunas"] = ["base_oficial não informada para o item (null)"]
     result = cases.validate_turn_proposal(claim, malicious)
     assert result["itens"][0]["descricao"] == "Mesa corrigida pelo usuário"
     assert result["itens"][0]["quantidade"] == 3
     assert result["itens"][1]["numero"] == "2"
     assert result["itens"][0]["source_refs"] == [table.source_id]
+    assert result["itens"][0]["incluir_na_pesquisa"] is False
+    assert result["itens"][1]["incluir_na_pesquisa"] is False
+    assert result["lacunas"] == [
+        f"Fonte {source.name}: {source.warning}"
+        for source in preparation.sources if source.warning
+    ]
     cases.complete_turn(claim, conversation_id="resumed", proposal=malicious)
     replacement = store.add_file(preparation, filename="substituta.csv", role="items",
                                  fileobj=BytesIO((HEADER + "\n1;Armário;UN;5").encode()))
@@ -374,14 +448,14 @@ def test_confirmed_items_survive_cleanup_without_exposing_import_as_referential_
     if with_documents:
         store.add_file(preparation, filename="TR.pdf", fileobj=BytesIO(_pdf_bytes("Requisitos adicionais")))
     table = store.add_file(preparation, filename="itens.csv", role="items",
-                           fileobj=BytesIO((HEADER + "\n1.1;Mesa de aço\n").encode()))
+                           fileobj=BytesIO((HEADER + ";Pesquisar\n1.1;Mesa de aço;;;Sim\n2;Serviço SINAPI 12345;UN;1;Não").encode()))
     # Fix the intentionally incomplete imported row through the ordinary human review.
     claim = cases.claim_turn(context, preparation.preparation_id, token,
                              expected_version=preparation.version, message="")
     proposal = cases.validate_turn_proposal(claim, _price_proposal())
     cases.complete_turn(claim, conversation_id="test", proposal=proposal)
     edited = dict(preparation.proposal)
-    edited["itens"] = [dict(edited["itens"][0], unidade="UN", quantidade=2)]
+    edited["itens"] = [dict(edited["itens"][0], unidade="UN", quantidade=2), edited["itens"][1]]
     cases.edit_proposal(context, preparation.preparation_id, token,
                         expected_version=preparation.version, proposal=edited, search_terms_reviewed=True)
     decisions = CandidateDecisionService()
@@ -410,5 +484,9 @@ def test_confirmed_items_survive_cleanup_without_exposing_import_as_referential_
         assert item["descricao"] == "Mesa de aço"
         assert item["quantidade"] == 2
         assert item["source_refs"] == [source_id]
+        excluded = projection["entry_reference"]["itens"][1]
+        assert excluded["descricao"] == "Serviço SINAPI 12345"
+        assert excluded["incluir_na_pesquisa"] is False
+        assert excluded["base_oficial"] is None
     assert len(list((storage / result.workspace_id).glob("*.csv"))) == 1
     engine.dispose()

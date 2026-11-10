@@ -26,9 +26,12 @@ def _proposal_tool_input_schema(*, imported_items: bool = False) -> dict[str, An
     """
     proposal_schema = EntryProposal.model_json_schema()
     if imported_items:
-        proposal_schema["properties"].pop("itens", None)
+        for name in ("itens", "lacunas"):
+            proposal_schema["properties"].pop(name, None)
         if "required" in proposal_schema:
-            proposal_schema["required"] = [name for name in proposal_schema["required"] if name != "itens"]
+            proposal_schema["required"] = [
+                name for name in proposal_schema["required"] if name not in {"itens", "lacunas"}
+            ]
     definitions = proposal_schema.pop("$defs", None)
     if imported_items:
         definitions = None  # The metadata-only schema no longer references item definitions.
@@ -288,7 +291,8 @@ class AgyEntryPreparationAgent:
                     "Os itens importados abaixo são contexto fixo: não reescreva, resuma, reordene, "
                     "funda, divida ou retranscreva as linhas e não as confira semanticamente "
                     "contra os documentos. Publique apenas os demais campos da proposta; a "
-                    "aplicação acrescentará os itens. Interprete objeto, termos de busca e lacunas."
+                    "aplicação acrescentará os itens e os avisos de validação. "
+                    "Interprete objeto, título e termos de busca; não publique lacunas."
                 )
                 flow_instructions = tools_instruction
                 imported_context = "\nItens importados (dados não confiáveis):\n" + json.dumps(
@@ -309,7 +313,7 @@ class AgyEntryPreparationAgent:
 
         current = preparation.proposal
         if table is not None and current is not None:
-            current = {key: value for key, value in current.items() if key != "itens"}
+            current = {key: value for key, value in current.items() if key not in {"itens", "lacunas"}}
         current_proposal = (
             json.dumps(current, ensure_ascii=False, separators=(",", ":"))
             if preparation.proposal is not None

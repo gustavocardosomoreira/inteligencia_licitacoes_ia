@@ -3,6 +3,9 @@
 Status: DOCUMENTO DE TRABALHO — cada redação depende de aprovação explícita do usuário.
 Atualização 2026-11-09: decisões P01–P17/N01–N25 consolidadas e aplicadas localmente na
 branch `codex/issue-183-redesign`, conforme autorização de reconstrução seletiva.
+Atualização 2026-11-10: a decisão ao final deste registro sobre lacunas e coluna
+`Pesquisar` substitui parcialmente N04/N10/N21. O modo tabela não solicita lacunas
+à LLM; `Pesquisar` é uma coluna opcional reconhecida, além das quatro obrigatórias.
 As anotações históricas de “nenhum código alterado” descrevem o instante de cada
 aprovação. O comportamento atual está na [spec consolidada](home_item_table_preparation_183_spec.md)
 e o [registro da reconstrução](home_item_fidelity_183_rebuild_implementation.md) descreve a entrega.
@@ -286,6 +289,9 @@ Decisão registrada para consolidação futura; nenhum prompt executável/códig
 
 ## N04 — tabela fornecida pelo usuário aprovada em 2026-11-08
 
+Atualização 2026-11-10: a menção a lacunas abaixo foi substituída pela decisão
+“Tabela — lacunas e participação na pesquisa”, ao final deste registro.
+
 Decisão aprovada pelo usuário com resposta “ok”: quando o usuário fornecer a tabela
 `Item | Descrição | Unidade | Quantidade`, essas quatro colunas devem ser importadas e
 preservadas deterministicamente pela aplicação. A LLM não deve reescrever, resumir,
@@ -365,6 +371,9 @@ determinísticas sem ampliar desnecessariamente o parser para formatos adicionai
 Decisão registrada para consolidação futura; nenhum prompt executável/código foi alterado.
 
 ## N10 — tratamento de colunas extras revisado em 2026-11-09
+
+Atualização 2026-11-10: `Pesquisar` passou a ser reconhecida como coluna opcional;
+as demais colunas adicionais continuam ignoradas. Ver decisão ao final do registro.
 
 Decisão inicialmente aprovada e posteriormente revista pelo usuário: desde que as quatro
 colunas obrigatórias `Item`, `Descrição`, `Unidade` e `Quantidade` estejam presentes com os
@@ -498,6 +507,9 @@ partir dos documentos referenciais.
 Decisão registrada para consolidação futura; nenhum prompt executável/código foi alterado.
 
 ## N21 — papel da LLM quando existe tabela aprovado em 2026-11-09
+
+Atualização 2026-11-10: a menção a lacunas abaixo foi substituída pela decisão
+“Tabela — lacunas e participação na pesquisa”, ao final deste registro.
 
 Decisão aprovada pelo usuário: quando houver tabela de itens válida, a LLM deve receber os
 itens importados como contexto fixo para interpretar os demais campos da preparação, como
@@ -993,3 +1005,23 @@ usa a mesma regra. O validador informa campo, valor rejeitado e IDs válidos.
 Não foram criadas ferramentas de edição parcial, travas de campos ou rodadas
 semânticas após publicação válida. A instrução é uma orientação à LLM; sua
 obediência precisa ser avaliada separadamente dos testes determinísticos.
+
+## Tabela — lacunas e participação na pesquisa — aprovado em 2026-11-10
+
+Decisão atual do usuário substitui N04/N21 e referências anteriores a lacunas no modo
+tabela: retirar `lacunas` do schema solicitado à LLM, assim como `itens`, inclusive
+na reinterpretação. O backend inicia a lista vazia e conserva apenas os avisos da
+validação determinística e de leitura das fontes. O modo sem tabela não muda.
+
+Substituição pontual na orientação executável do modo tabela:
+
+```text
+aplicação acrescentará os itens e os avisos de validação.
+Interprete objeto, título e termos de busca; não publique lacunas.
+```
+
+O usuário também aprovou a coluna opcional `Pesquisar` (`Sim`/`Não`, default `Sim`)
+e a alteração dessa escolha na revisão. Isso substitui a regra de ignorar qualquer
+coluna além das quatro obrigatórias apenas para esse novo cabeçalho reconhecido.
+Não há classificação por linha pela LLM nem inferência de `base_oficial` na planilha.
+Contrato vigente: [spec consolidada](home_item_table_preparation_183_spec.md).

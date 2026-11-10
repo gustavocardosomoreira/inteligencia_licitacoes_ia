@@ -13,6 +13,7 @@ from openpyxl import load_workbook
 
 
 COLUMNS = ("item", "descrição", "unidade", "quantidade")
+SEARCH_COLUMN = "pesquisar"
 ITEM_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 QUANTITY_PATTERN = re.compile(r"(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)(?:,[0-9]+)?")
 CATALOG_REFERENCE = re.compile(
@@ -61,7 +62,21 @@ def _columns(row: list[Any]) -> dict[str, int]:
             "A primeira linha preenchida deve conter uma única coluna Item, Descrição, "
             "Unidade e Quantidade."
         )
-    return {column: normalized.index(column) for column in COLUMNS}
+    if normalized.count(SEARCH_COLUMN) > 1:
+        raise ItemTableError("A coluna opcional Pesquisar não pode se repetir.")
+    return {
+        column: normalized.index(column)
+        for column in (*COLUMNS, SEARCH_COLUMN) if column in normalized
+    }
+
+
+def _include_in_search(value: Any) -> bool:
+    text = _text(value).casefold()
+    if text in {"", "sim"}:
+        return True
+    if text == "não":
+        return False
+    raise ValueError("use Sim ou Não; vazio significa Sim")
 
 
 def _quantity(value: Any) -> float | None:
@@ -119,7 +134,7 @@ def _xlsx_rows(path: Path) -> list[list[Any]]:
                     value = cell.value
                     if columns is not None and index in columns.values() and cell.data_type == "f":
                         raise ItemTableError(
-                            f"Linha {cell.row}: substitua fórmulas nas quatro colunas por valores."
+                            f"Linha {cell.row}: substitua fórmulas nas colunas importadas por valores."
                         )
                     # Preserve simple ordinal formatting such as 001 or 1.10.
                     if (columns is not None and index == columns["item"]
@@ -163,7 +178,7 @@ def read_item_table(path: Path, filename: str) -> dict[str, Any]:
         values = {
             key: row[index] if index < len(row) else None for key, index in columns.items()
         }
-        if not any(_text(value) for value in values.values()):
+        if not any(_text(values[key]) for key in COLUMNS):
             continue
         number, description = _text(values["item"]), _text(values["descrição"])
         description = without_catalog_reference(description)
@@ -177,7 +192,15 @@ def read_item_table(path: Path, filename: str) -> dict[str, Any]:
         except (ValueError, OverflowError) as exc:
             errors.append({"field": f"linha.{line}.Quantidade", "message": str(exc)})
             quantity = None
-        items.append({"numero": number, "descricao": description, "unidade": unit, "quantidade": quantity})
+        try:
+            include = _include_in_search(values.get(SEARCH_COLUMN))
+        except ValueError as exc:
+            errors.append({"field": f"linha.{line}.Pesquisar", "message": str(exc)})
+            include = True
+        items.append({
+            "numero": number, "descricao": description, "unidade": unit,
+            "quantidade": quantity, "incluir_na_pesquisa": include,
+        })
     if errors:
         raise ItemTableError("Corrija as linhas indicadas na tabela de itens.", errors)
     if not items:

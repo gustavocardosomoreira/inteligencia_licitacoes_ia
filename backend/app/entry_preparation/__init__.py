@@ -433,7 +433,7 @@ class EntryPreparationStore:
                 extraction = read_item_table(path, self._safe_name(filename))
                 for index, item in enumerate(extraction["items"]):
                     item.update(item_key=f"{source_id}-{index + 1}", source_refs=[source_id],
-                                base_oficial=None, incluir_na_pesquisa=True, confirmacao_excepcional=False)
+                                base_oficial=None, confirmacao_excepcional=False)
                 source = PreparationSource(
                     source_id=source_id, name=self._safe_name(filename), sha256=digest.hexdigest(),
                     type=Path(filename or "").suffix.lower().lstrip("."), role="items",

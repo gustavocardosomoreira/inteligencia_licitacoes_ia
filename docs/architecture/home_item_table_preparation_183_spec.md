@@ -43,7 +43,11 @@ Benchmarking continua sem exigir itens/tabela.
 
 Quando há tabela válida, ela prevalece independentemente da quantidade. A aplicação
 importa as linhas diretamente, na ordem fornecida. A LLM recebe os itens como contexto
-fixo e publica somente os demais campos: objeto, título, termos de busca, lacunas etc.
+fixo e publica os metadados, como objeto, título e termos de busca. `itens` e
+`lacunas` não fazem parte do schema solicitado à LLM nesse cenário, inclusive na
+reinterpretação. A aplicação inicia `lacunas` vazia e acrescenta somente os avisos
+determinísticos da tabela e de leitura das fontes; descarta lacunas não solicitadas
+que o modelo eventualmente publique. Sem tabela, o comportamento de lacunas permanece.
 Não retranscreve a relação, não a altera nem a confere semanticamente contra os PDFs.
 A revisão humana continua permitindo editar os itens. Essas edições prevalecem
 também em uma reinterpretação posterior.
@@ -51,13 +55,19 @@ também em uma reinterpretação posterior.
 ## Contrato da tabela
 
 As quatro colunas são `Item | Descrição | Unidade | Quantidade`.
+É aceita também a coluna opcional `Pesquisar`: `Sim` inclui o item e `Não` o mantém
+fora da pesquisa, visível na revisão. Ausente ou vazia significa `Sim`. Os valores
+ignoram caixa e espaços nas extremidades; outros valores são rejeitados com linha/campo.
+A revisão permite incluir/retirar o item sem apagá-lo, e a escolha humana sobrevive à
+reinterpretação. A coluna controla `incluir_na_pesquisa`, não identifica nem valida
+sistemas oficiais de custos e não preenche `base_oficial`.
 
 - Cabeçalhos são comparados sem diferenciar maiúsculas/minúsculas e retirando espaços
   nas extremidades. Não há inferência de sinônimos nem remoção de acentos.
-- Colunas adicionais são ignoradas mesmo preenchidas. Só as quatro colunas definem
+- Demais colunas adicionais são ignoradas mesmo preenchidas. Só as quatro obrigatórias definem
   se uma linha contém um item; uma linha com apenas dados extras é ignorada.
 - A primeira linha não vazia é o cabeçalho. Uma coluna obrigatória ausente ou repetida
-  após normalização torna o arquivo inválido.
+  após normalização torna o arquivo inválido. `Pesquisar` repetida também é inválida.
 - No XLSX, utiliza-se somente a primeira aba, mesmo que existam outras preenchidas.
   Se a primeira não for válida, não se procura outra.
 - CSV aceita vírgula ou ponto e vírgula, escolhidos pela identificação inequívoca dos
@@ -72,7 +82,7 @@ As quatro colunas são `Item | Descrição | Unidade | Quantidade`.
   heurística de sequência; duplicidades são alertas para revisão.
 - Quantidade preenchida deve ser número finito positivo. Aceita célula numérica
   do Excel ou texto brasileiro: 10, 1.000, 1.000,50 e 0,5. Valor ambíguo/inválido
-  exige correção. Fórmulas XLSX nas quatro colunas devem ser convertidas em valores;
+  exige correção. Fórmulas XLSX nas colunas importadas, inclusive `Pesquisar`, devem ser convertidas em valores;
   não há execução/cálculo de fórmulas pelo app.
 - Descrição e Unidade preservam o texto, retirando espaços nas extremidades.
   Referências explícitas de classificação CATMAT/CATSER são retiradas da descrição
@@ -103,7 +113,10 @@ proposta completa. Não há correção semântica automática após publicação
 
 CATMAT/CATSER não são base_oficial e não excluem o item da pesquisa. Isso não altera
 as políticas de descoberta positiva dos candidatos PNCP da ADR-013.
-Sistemas oficiais de custos e consentimentos excepcionais conservam suas regras.
+Sem tabela, sistemas oficiais de custos e consentimentos excepcionais conservam suas
+regras. Com tabela, não há detecção automática desses sistemas: o usuário define a
+participação por `Pesquisar` ou na revisão. A aplicação não atribui base oficial por
+essa escolha, nem exige confirmação excepcional de um item simplesmente marcado `Não`.
 
 Nenhum dado legado é reescrito ou removido. O painel do Workspace mostra a descrição
 completa e ainda permite ler especificacao quando esse campo existe no registro antigo.

@@ -170,6 +170,30 @@ it('keeps the valid table and reviewed rows when a replacement fails validation'
   expect(preparation.getSnapshot().tableError).toBeNull();
 });
 
+it('preserves excluded rows and allows changing participation before confirmation', async () => {
+  const prepared = { ...proposal, lacunas: [], itens: [{
+    ...proposal.itens[0], incluir_na_pesquisa: false, quantidade: 1,
+  }] };
+  const requests = preparationTransport({ prepared });
+  render(<HomePage />);
+  await enter();
+  const row = screen.getByText('Notebook corporativo').closest('tr');
+  expect(within(row).getByText('Fora da pesquisa')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(true);
+  fireEvent.click(within(row).getByRole('button', { name: 'Incluir na pesquisa' }));
+  expect(within(row).getByText('Pesquisar no PNCP')).toBeTruthy();
+  fireEvent.click(within(row).getByRole('button', { name: 'Retirar da pesquisa' }));
+  expect(within(row).getByText('Fora da pesquisa')).toBeTruthy();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  fireEvent.click(within(row).getByRole('button', { name: 'Incluir na pesquisa' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
+  await waitFor(() => expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(true));
+  const saved = requests.find(request => request.url.endsWith('/proposal')).body.proposal.itens;
+  expect(saved).toHaveLength(1);
+  expect(saved[0].incluir_na_pesquisa).toBe(true);
+  expect(saved[0].base_oficial).toBeNull();
+});
+
 it('validates a dropped table immediately without interpreting or sending queued PDFs', async () => {
   const requests = preparationTransport();
   const preparation = createHomePreparation();

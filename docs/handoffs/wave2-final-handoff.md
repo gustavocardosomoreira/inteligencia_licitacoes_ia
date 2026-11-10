@@ -2,6 +2,26 @@
 
 `updated`: 2026-11-10
 
+## #183 — tabela sem lacunas da LLM e coluna Pesquisar — 2026-11-10
+
+Usuário aprovou retirar `lacunas` da saída solicitada à LLM quando há tabela,
+inclusive em reinterpretação. Schema/contexto não incluem esse campo; publicação
+inicia a lista vazia e conserva avisos determinísticos de tabela e leitura.
+Sem tabela, a interpretação mantém o comportamento existente.
+Coluna opcional `Pesquisar` aceita Sim/Não (ausente/vazia = Sim), com validação
+de valor, duplicidade de cabeçalho e fórmulas. Demais colunas extras seguem ignoradas.
+Itens Não ficam na revisão, com controles de incluir/retirar e preservação da escolha
+humana na reinterpretação. Essa escolha não identifica base oficial nem exige
+consentimento excepcional. Detecção por LLM de SINAPI/SICRO/EMOP continua somente
+sem tabela. Spec consolidada e revisão participativa registram a supersessão.
+Validação isolada: 131 testes backend distintos aprovados (47 da tabela na rodada
+final e 84 de preparação/feedback na rodada anterior); 43 da Home, build e lint
+passaram. Dois E2Es em 320/1440 px conferem ajuda da coluna, participação reversível
+e bloqueio sem itens incluídos, com APIs interceptadas e Vite próprio; capturas
+inspecionadas. Não houve inferência real; a retirada das lacunas da LLM é garantida
+pelo contrato e pela montagem da proposta, sem alegar qualidade semântica por mocks.
+Sem merge/deploy.
+
 ## #183 — importação de itens separada de documentos referenciais — 2026-11-10
 
 Decisão atual do usuário substitui a leitura original da tabela pelo Maestro:

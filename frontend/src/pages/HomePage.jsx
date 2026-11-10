@@ -217,7 +217,7 @@ function ItemTableField({ state, preparation, isBusy }) {
         </div>
       </div>
     </div>
-    <p id="home-item-table-help" className="home-item-table-help" hidden={!showFormat}>Use as colunas Item | Descrição | Unidade | Quantidade. No Excel, os dados devem estar na primeira aba.</p>
+    <p id="home-item-table-help" className="home-item-table-help" hidden={!showFormat}>Use as colunas Item | Descrição | Unidade | Quantidade. A coluna opcional Pesquisar aceita Sim ou Não; ausente ou vazia, significa Sim. No Excel, os dados devem estar na primeira aba.</p>
     {state.tableUploadingName && <span className="home-item-table-progress" role="status">
       <LoaderCircle className="home-file-spinner" size={15} aria-hidden="true" /> Validando {state.tableUploadingName}…
     </span>}
@@ -394,8 +394,8 @@ function PriceReview({ state, preparation, setObjectEditing }) {
                   {isEditing ? <div>
                     <button type="button" className="home-text-action" aria-label={`Cancelar edição do item ${item.numero}`} onClick={() => { setEditingItemQuantityError(null); setEditingItem(null); }}>Cancelar</button>
                     <button type="button" className="home-text-action" aria-label={`Salvar alterações do item ${item.numero}`} onClick={saveItemEdit}>Salvar item</button>
-                  </div> : excluded ? <div className="home-excluded-treatment"><span>Fora da pesquisa</span><button type="button" className="home-text-action" aria-label={`Editar item ${item.numero}`} onClick={() => beginItemEdit(item)}>Editar</button>{official && <button type="button" onClick={() => requestOfficialInclusion(item)}>Incluir na cesta</button>}</div>
-                    : <div className="home-included-treatment"><span>{item.confirmacao_excepcional ? 'Incluído excepcionalmente' : 'Pesquisar no PNCP'}</span><button type="button" className="home-text-action" aria-label={`Editar item ${item.numero}`} onClick={() => beginItemEdit(item)}>Editar</button><button type="button" className="home-icon-action" aria-label={`Remover item ${item.numero}`} onClick={() => preparation.updateDraft(next => { next.itens.splice(index, 1); return next; })}><Trash2 size={15} /></button></div>}
+                  </div> : excluded ? <div className="home-excluded-treatment"><span>Fora da pesquisa</span><button type="button" className="home-text-action" aria-label={`Editar item ${item.numero}`} onClick={() => beginItemEdit(item)}>Editar</button>{official ? <button type="button" onClick={() => requestOfficialInclusion(item)}>Incluir na cesta</button> : <button type="button" className="home-text-action" onClick={() => updateItem(index, { incluir_na_pesquisa: true })}>Incluir na pesquisa</button>}</div>
+                    : <div className="home-included-treatment"><span>{item.confirmacao_excepcional ? 'Incluído excepcionalmente' : 'Pesquisar no PNCP'}</span><button type="button" className="home-text-action" aria-label={`Editar item ${item.numero}`} onClick={() => beginItemEdit(item)}>Editar</button>{!official && <button type="button" className="home-text-action" onClick={() => updateItem(index, { incluir_na_pesquisa: false })}>Retirar da pesquisa</button>}<button type="button" className="home-icon-action" aria-label={`Remover item ${item.numero}`} onClick={() => preparation.updateDraft(next => { next.itens.splice(index, 1); return next; })}><Trash2 size={15} /></button></div>}
                 </td>
               </tr>;
             })}
