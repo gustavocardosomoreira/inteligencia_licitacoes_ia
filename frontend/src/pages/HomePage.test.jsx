@@ -104,10 +104,10 @@ it('requests a table normally, keeps ready documents and resumes from the same e
   expect(preparation.getSnapshot().error).toBeNull();
   expect(preparation.getSnapshot().files[0].state).toBe('ready');
   expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe('Relação extensa');
-  fireEvent.change(screen.getByLabelText('Importar tabela de itens'), {
+  fireEvent.change(screen.getByLabelText('Anexar tabela de itens'), {
     target: { files: [new File(['csv'], 'itens.csv')] },
   });
-  await screen.findByLabelText('Tabela validada');
+  await screen.findByText('itens.csv');
   fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
   await screen.findByRole('heading', { name: /Confirme/ });
   const referenceFiles = screen.getByRole('region', { name: 'Arquivos considerados' });
@@ -131,8 +131,7 @@ it('shows invalid table errors beside its field and does not invoke interpretati
   fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
   await screen.findByText('Corrija a linha 2.');
   expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
-  expect(screen.getByLabelText('Importar tabela de itens').getAttribute('aria-invalid')).toBe('true');
-  expect(screen.getByLabelText('Falha na validação')).toBeTruthy();
+  expect(screen.getByLabelText('Anexar tabela de itens').getAttribute('aria-invalid')).toBe('true');
   expect(screen.queryByText('Importe as descrições, unidades e quantidades da sua lista.')).toBeNull();
   expect(screen.queryByText('Arraste uma planilha XLSX ou CSV ·')).toBeNull();
 });
@@ -206,7 +205,7 @@ it('validates a dropped table immediately without interpreting or sending queued
   fireEvent.drop(screen.getByRole('group', { name: 'Área para soltar tabela de itens' }), {
     dataTransfer: { files: [new File(['csv'], 'itens.CSV')] },
   });
-  await screen.findByLabelText('Tabela validada');
+  await screen.findByText('itens.CSV');
   expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
   expect(requests.find(request => request.url.endsWith('/files')).body.get('role')).toBe('items');
   expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);

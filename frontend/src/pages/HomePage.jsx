@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ArrowRight, Check, ChevronDown, CircleHelp, FileSpreadsheet, FileText, Folder, LoaderCircle, Plus, Trash2, X,
+  ArrowRight, Check, ChevronDown, CircleHelp, FileSpreadsheet, FileText, Folder, LoaderCircle, Plus, Trash2,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { homePreparation } from '../services/homePreparation';
@@ -167,7 +167,6 @@ function ReviewGaps({ gaps = [] }) {
 
 function ItemTableField({ state, preparation, isBusy }) {
   const table = state.files.find(file => file.role === 'items');
-  const hasValidTable = table?.state === 'ready';
   const [showFormat, setShowFormat] = useState(false);
   const [dropActive, setDropActive] = useState(false);
   const fieldRef = useRef(null);
@@ -177,14 +176,6 @@ function ItemTableField({ state, preparation, isBusy }) {
   return <section className={`home-item-table ${state.tableRequired ? 'is-required' : ''} ${dropActive && !isBusy ? 'is-drop-active' : ''}`}
     aria-label="Tabela de itens" aria-busy={Boolean(state.tableUploadingName)}>
     <div className="home-item-table-row">
-      {table && <div id="home-item-table-selection" className={`home-item-table-file is-${table.state}`}>
-        <FileSpreadsheet size={15} aria-hidden="true" />
-        <span>{table.name}</span>
-        {hasValidTable ? <Check className="home-item-table-status" size={15} aria-label="Tabela validada" />
-          : table.state === 'failed' ? <X className="home-item-table-status" size={15} aria-label="Falha na validação" /> : null}
-        <button type="button" className="home-file-remove" disabled={isBusy}
-          aria-label={`Remover ${table.name}`} onClick={() => preparation.removeFile(table.client_id)}><Trash2 size={14} aria-hidden="true" /></button>
-      </div>}
       <div className="home-item-table-drop" role="group" aria-label="Área para soltar tabela de itens"
         onDragEnter={event => { event.preventDefault(); if (!isBusy) setDropActive(true); }}
         onDragOver={event => { event.preventDefault(); if (!isBusy) { event.dataTransfer.dropEffect = 'copy'; setDropActive(true); } }}
@@ -196,12 +187,19 @@ function ItemTableField({ state, preparation, isBusy }) {
         }}>
         <label className={`home-attach-action home-item-table-action ${isBusy ? 'is-disabled' : ''}`}>
           <input ref={fieldRef} id="home-item-table" type="file" accept=".xlsx,.csv" disabled={isBusy}
-            aria-label="Importar tabela de itens"
+            aria-label="Anexar tabela de itens"
             aria-describedby={`${table ? 'home-item-table-selection ' : ''}${state.tableRequired && !state.tableError ? 'home-item-table-required ' : ''}${state.tableError ? 'home-item-table-error' : ''}`.trim() || undefined} aria-invalid={Boolean(state.tableError)}
             onChange={event => { preparation.setItemTable(event.target.files); event.target.value = ''; }} />
           <FileSpreadsheet size={15} aria-hidden="true" />
-          {dropActive ? 'Solte CSV ou XLSX aqui' : table ? 'Trocar' : 'Importar tabela de itens'}
+          {dropActive ? 'Solte CSV ou XLSX aqui' : table ? <span id="home-item-table-selection" className={`home-item-table-file is-${table.state}`}>{table.name}</span> : 'Anexar tabela de itens'}
         </label>
+        {table && <label className={`home-item-table-replace ${isBusy ? 'is-disabled' : ''}`}>
+          <input type="file" accept=".xlsx,.csv" disabled={isBusy} aria-label={`Trocar ${table.name}`}
+            onChange={event => { preparation.setItemTable(event.target.files); event.target.value = ''; }} />
+          Trocar
+        </label>}
+        {table && <button type="button" className="home-item-table-remove" disabled={isBusy}
+          aria-label={`Remover ${table.name}`} onClick={() => preparation.removeFile(table.client_id)}><Trash2 size={14} aria-hidden="true" /></button>}
         <div className={`home-item-table-format ${showFormat ? 'is-open' : ''}`}
           onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setShowFormat(false); }}
           onKeyDown={event => { if (event.key === 'Escape') setShowFormat(false); }}>
