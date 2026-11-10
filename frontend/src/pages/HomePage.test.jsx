@@ -131,7 +131,7 @@ it('shows invalid table errors beside its field and does not invoke interpretati
   fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
   await screen.findByText('Corrija a linha 2.');
   expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
-  expect(screen.getByLabelText('Anexar tabela de itens').getAttribute('aria-invalid')).toBe('true');
+  expect(screen.getByLabelText('Trocar itens.csv').getAttribute('aria-invalid')).toBe('true');
   expect(screen.queryByText('Importe as descrições, unidades e quantidades da sua lista.')).toBeNull();
   expect(screen.queryByText('Arraste uma planilha XLSX ou CSV ·')).toBeNull();
 });

@@ -586,10 +586,6 @@
 .home-item-table-drop:hover { border-color: #9eb7cc; }
 .home-item-table.is-drop-active .home-item-table-drop { border-color: #2583d5; background: #e9f4ff; }
 .home-item-table-action { justify-content: center; border: 0; border-radius: 3px 0 0 3px; background: transparent; color: #174b78; }
-.home-item-table-replace { min-height: 32px; display: inline-flex; align-items: center; padding: 5px 10px; border-left: 1px solid #d7e0e8; background: transparent; color: #174b78; font-size: 12px; font-weight: 700; cursor: pointer; }
-.home-item-table-replace:hover { background: #f6f9fc; }
-.home-item-table-replace input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.home-item-table-replace.is-disabled { opacity: .58; cursor: not-allowed; }
 .home-item-table-remove { width: 32px; min-height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-left: 1px solid #d7e0e8; background: transparent; color: #a43333; cursor: pointer; }
 .home-item-table-remove:hover:not(:disabled) { background: #fff0f0; color: #7e1e1e; }
 .home-item-table-remove:disabled { opacity: .5; cursor: not-allowed; }

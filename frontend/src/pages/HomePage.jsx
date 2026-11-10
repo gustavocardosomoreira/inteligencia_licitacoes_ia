@@ -187,17 +187,12 @@ function ItemTableField({ state, preparation, isBusy }) {
         }}>
         <label className={`home-attach-action home-item-table-action ${isBusy ? 'is-disabled' : ''}`}>
           <input ref={fieldRef} id="home-item-table" type="file" accept=".xlsx,.csv" disabled={isBusy}
-            aria-label="Anexar tabela de itens"
+            aria-label={table ? `Trocar ${table.name}` : 'Anexar tabela de itens'}
             aria-describedby={`${table ? 'home-item-table-selection ' : ''}${state.tableRequired && !state.tableError ? 'home-item-table-required ' : ''}${state.tableError ? 'home-item-table-error' : ''}`.trim() || undefined} aria-invalid={Boolean(state.tableError)}
             onChange={event => { preparation.setItemTable(event.target.files); event.target.value = ''; }} />
           <FileSpreadsheet size={15} aria-hidden="true" />
           {dropActive ? 'Solte CSV ou XLSX aqui' : table ? <span id="home-item-table-selection" className={`home-item-table-file is-${table.state}`}>{table.name}</span> : 'Anexar tabela de itens'}
         </label>
-        {table && <label className={`home-item-table-replace ${isBusy ? 'is-disabled' : ''}`}>
-          <input type="file" accept=".xlsx,.csv" disabled={isBusy} aria-label={`Trocar ${table.name}`}
-            onChange={event => { preparation.setItemTable(event.target.files); event.target.value = ''; }} />
-          Trocar
-        </label>}
         {table && <button type="button" className="home-item-table-remove" disabled={isBusy}
           aria-label={`Remover ${table.name}`} onClick={() => preparation.removeFile(table.client_id)}><Trash2 size={14} aria-hidden="true" /></button>}
         <div className={`home-item-table-format ${showFormat ? 'is-open' : ''}`}
