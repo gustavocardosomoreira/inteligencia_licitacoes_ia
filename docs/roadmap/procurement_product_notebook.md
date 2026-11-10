@@ -434,14 +434,24 @@ Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustav
 - **2026-11-10 — DECIDIDO / #183** — a planilha é insumo de importação dos itens,
   não documento referencial do Maestro. Retirar de “Arquivos considerados” na revisão
   e do índice/leitura de fontes referenciais. Conservar proveniência interna e os
-  itens confirmados, que constituem a base de trabalho. Faixa validada mais baixa.
+  itens confirmados, que constituem a base de trabalho. A apresentação visual
+  daquela data foi substituída pela decisão de integrar o controle ao campo de texto.
 
-- **2026-11-10 — DECIDIDO / #183** — a faixa de tabela aceita seleção ou
+- **2026-11-10 — DECIDIDO / #183** — o controle da tabela aceita seleção ou
   arrastar/soltar de um único CSV/XLSX, com envio e validação de colunas imediatos,
   sem esperar a ação principal e sem acionar a LLM. Vários arquivos são rejeitados;
   a tabela válida anterior só é substituída após validar a nova.
 
-- **2026-11-10 — DECIDIDO / #183** — manter entrada e revisão em duas telas,
+- **2026-11-10 — DECIDIDO / #183** — substituir a faixa de tabela da tela inicial
+  por um controle dentro do campo “Objeto ou necessidade”, no canto inferior direito.
+  A planilha permanece opcional com até 15 itens e necessária acima desse limite.
+  Nome e estado ficam junto do controle; erro específico aparece abaixo do campo.
+  O formato abre por mouse, teclado ou toque no ícone de ajuda. Arrastar CSV/XLSX
+  funciona somente no alvo ao redor do botão, mesmo ao trocar uma tabela; PDF
+  solto ali recebe orientação para usar “Anexar”. O campo de texto continua
+  redimensionável. Substitui a decisão de faixa azul/amarela abaixo.
+
+- **2026-11-10 — DECIDIDO / #183 (substituído pela decisão acima)** — manter entrada e revisão em duas telas,
   sem rótulos de etapa. Dar importância visual à importação por faixa azul suave,
   ícone de planilha, benefício curto e regra explícita “Obrigatória para mais de
   15 itens”. Formato recolhível; quando exigida, a mesma faixa fica amarela e

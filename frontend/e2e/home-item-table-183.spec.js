@@ -43,13 +43,29 @@ for (const width of [320, 1440]) {
     await page.goto('/');
     await page.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).fill('Relação extensa');
     await page.getByRole('radio', { name: 'Pesquisa de Preços' }).check();
-    await expect(page.getByText('Obrigatória para mais de 15 itens.')).toBeVisible();
-    const initialTableHeight = (await page.getByRole('region', { name: 'Tabela de itens', exact: true }).boundingBox()).height;
-    await page.getByRole('button', { name: 'Ver formato' }).click();
+    await expect(page.getByRole('group', { name: 'Área para soltar tabela de itens' })).toBeVisible();
+    const formatHelp = page.getByRole('button', { name: 'Ver formato da tabela de itens' });
+    await formatHelp.hover();
+    await expect(page.getByRole('tooltip')).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole('tooltip')).toBeHidden();
+    await formatHelp.click();
     await expect(page.getByText(/Use as colunas Item/)).toBeVisible();
     await expect(page.getByText(/A coluna opcional Pesquisar aceita Sim ou Não/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await page.getByRole('button', { name: 'Ver formato' }).click();
+    await formatHelp.click();
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole('tooltip')).toBeHidden();
+    if (width === 1440) {
+      const textarea = page.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' });
+      const dropZone = page.getByRole('group', { name: 'Área para soltar tabela de itens' });
+      const beforeText = await textarea.boundingBox();
+      const beforeDrop = await dropZone.boundingBox();
+      await textarea.evaluate(element => { element.style.height = `${element.getBoundingClientRect().height + 80}px`; });
+      const afterText = await textarea.boundingBox();
+      const afterDrop = await dropZone.boundingBox();
+      expect(Math.abs((beforeText.y + beforeText.height - beforeDrop.y) - (afterText.y + afterText.height - afterDrop.y))).toBeLessThan(2);
+    }
     await page.screenshot({ path: `test-results/issue183/entry-${width}.png`, fullPage: true });
     await page.getByRole('button', { name: 'Criar Workspace' }).click();
     await expect(page.getByText(/Importe a tabela para continuar/)).toBeVisible();
@@ -63,7 +79,7 @@ for (const width of [320, 1440]) {
         ], name, { type: 'text/csv' }));
         return transfer;
       }, names);
-      await page.getByRole('region', { name: 'Tabela de itens', exact: true }).dispatchEvent('drop', { dataTransfer: transfer });
+      await page.getByRole('group', { name: 'Área para soltar tabela de itens' }).dispatchEvent('drop', { dataTransfer: transfer });
       await transfer.dispose();
     };
     await dropTable(['a.csv', 'b.csv']);
@@ -71,6 +87,8 @@ for (const width of [320, 1440]) {
     expect(uploads).toBe(0);
     await dropTable(['invalida.csv']);
     await expect(page.getByText('A planilha precisa das quatro colunas.')).toBeVisible();
+    await expect(page.getByText('Falha na validação')).toBeVisible();
+    await page.screenshot({ path: `test-results/issue183/failed-${width}.png`, fullPage: true });
     expect(turns).toBe(1);
     if (width === 1440) await dropTable(['itens.csv']);
     else await page.getByLabel('Importar tabela de itens').setInputFiles({
@@ -78,7 +96,6 @@ for (const width of [320, 1440]) {
         buffer: Buffer.from('Item;Descrição;Unidade;Quantidade\n1.10;Mesa de aço;UN;1'),
       });
     await expect(page.getByText('Tabela validada')).toBeVisible();
-    expect((await page.getByRole('region', { name: 'Tabela de itens', exact: true }).boundingBox()).height).toBeLessThan(initialTableHeight);
     await page.screenshot({ path: `test-results/issue183/imported-${width}.png`, fullPage: true });
     expect(turns).toBe(1);
     await page.getByRole('button', { name: 'Tentar interpretar novamente' }).click();

@@ -2,6 +2,18 @@
 
 `updated`: 2026-11-10
 
+## #183 — planilha integrada ao campo de necessidade — 2026-11-10
+
+Decisão de UX atual substitui a faixa azul/amarela descrita abaixo e na spec
+anterior: importação no canto inferior direito do campo de texto, nome/estado
+da tabela no mesmo canto, erro específico abaixo, formato em ajuda por mouse,
+teclado ou toque. Arrastar/soltar fica restrito ao alvo ao redor do botão;
+PDF solto ali orienta a usar “Anexar”. O textarea continua redimensionável.
+A regra de 15 itens aparece quando a tabela é necessária. A spec consolidada
+e o notebook registram a substituição. Na worktree isolada da #183, passaram
+43 testes da Home, dois E2Es em 320/1440 px, build e lint; capturas de erro,
+exigência e sucesso inspecionadas. Sem merge/deploy.
+
 ## #183 — tabela sem lacunas da LLM e coluna Pesquisar — 2026-11-10
 
 Usuário aprovou retirar `lacunas` da saída solicitada à LLM quando há tabela,
@@ -26,8 +38,8 @@ Sem merge/deploy.
 
 Decisão atual do usuário substitui a leitura original da tabela pelo Maestro:
 a planilha é insumo de importação, não fonte referencial. A revisão deixa de
-incluí-la em “Arquivos considerados”; a faixa validada tem arquivo junto do título
-e altura reduzida. O backend filtra `role=items` da projeção/índice referencial e
+incluí-la em “Arquivos considerados”; a apresentação visual daquela data foi
+substituída pela decisão acima. O backend filtra `role=items` da projeção/índice referencial e
 rejeita leitura direta por ID, incluindo manifests legados sem `source_hashes`.
 Os originais/hash permanecem na proveniência interna; itens e edições confirmadas
 continuam disponíveis. Sem alteração de prompt/providers nem migração de dados.
@@ -35,7 +47,7 @@ Passaram 55 testes backend, 42 da Home, build e lint focado. E2Es isolados em
 320/1440 px verificam redução de altura e ausência da tabela nos anexos da revisão.
 Sem merge/deploy.
 
-## #183 — estados visuais da tabela — 2026-11-10
+## #183 — estados visuais da tabela (substituídos pela decisão acima) — 2026-11-10
 
 Após a validação bem-sucedida, a faixa recolhe a orientação de importação e a
 regra dos 15 itens. O arquivo rejeitado reutiliza o fundo/borda de falha dos anexos,
@@ -55,7 +67,7 @@ testes de estado verificam preservação e bloqueio durante o envio. Sem merge/d
 Passaram 42 testes da Home, dois E2Es isolados, build e lint focado. Os E2Es
 interceptam a API; a validação de colunas continua pertencendo ao backend existente.
 
-## #183 — hierarquia visual da tabela na Home — 2026-11-10
+## #183 — hierarquia visual da tabela na Home (substituída pela decisão acima) — 2026-11-10
 
 Mockup aprovado pelo usuário: faixa azul suave com ícone, benefício curto,
 regra explícita de obrigatoriedade acima de 15 itens, botão “Importar planilha”

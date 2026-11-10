@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ArrowRight, Check, ChevronDown, FileSpreadsheet, FileText, Folder, LoaderCircle, Plus, Trash2,
+  ArrowRight, Check, ChevronDown, CircleHelp, FileSpreadsheet, FileText, Folder, LoaderCircle, Plus, Trash2, X,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { homePreparation } from '../services/homePreparation';
@@ -174,61 +174,60 @@ function ItemTableField({ state, preparation, isBusy }) {
   useEffect(() => {
     if (state.tableRequired) fieldRef.current?.focus();
   }, [state.tableRequired]);
-  const hasSelectedTable = Boolean(table);
-  const tableFile = table && <div id="home-item-table-selection" className={`home-item-table-file home-file-row is-${table.state}`}>
-    {!hasValidTable && <FileSpreadsheet size={15} aria-hidden="true" />}
-    <span>{table.name}</span>
-    {hasValidTable && <><Check size={15} aria-hidden="true" /><small>Tabela validada</small></>}
-    {table.state === 'failed' && <small>Falha na validação</small>}
-    <button type="button" className="home-text-action" disabled={isBusy}
-      onClick={() => preparation.removeFile(table.client_id)}>Remover</button>
-  </div>;
-  return <section className={`home-item-table ${hasSelectedTable ? 'is-selected' : ''} ${hasValidTable ? 'is-ready' : ''} ${state.tableRequired ? 'is-required' : ''} ${dropActive && !isBusy ? 'is-drop-active' : ''}`}
-    aria-label="Tabela de itens" aria-busy={Boolean(state.tableUploadingName)}
-    onDragEnter={event => { event.preventDefault(); if (!isBusy) setDropActive(true); }}
-    onDragOver={event => { event.preventDefault(); if (!isBusy) { event.dataTransfer.dropEffect = 'copy'; setDropActive(true); } }}
-    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDropActive(false); }}
-    onDrop={event => {
-      event.preventDefault();
-      setDropActive(false);
-      if (!isBusy) preparation.setItemTable(event.dataTransfer?.files);
-    }}>
+  return <section className={`home-item-table ${state.tableRequired ? 'is-required' : ''} ${dropActive && !isBusy ? 'is-drop-active' : ''}`}
+    aria-label="Tabela de itens" aria-busy={Boolean(state.tableUploadingName)}>
     <div className="home-item-table-row">
-      <FileSpreadsheet className="home-item-table-icon" size={26} aria-hidden="true" />
-      <div className="home-item-table-copy" role={state.tableRequired ? 'status' : undefined}>
-        <strong>{state.tableRequired ? 'Tabela de itens necessária' : 'Tabela de itens'}</strong>
-        {!hasSelectedTable && <p id="home-item-table-description">{state.tableRequired
-          ? 'Foram identificados mais de 15 itens. Importe a tabela para continuar.'
-          : 'Importe as descrições, unidades e quantidades da sua lista.'}</p>}
-        {!hasSelectedTable && !state.tableRequired && <small>Obrigatória para mais de 15 itens.</small>}
-        {hasSelectedTable && tableFile}
-      </div>
-      <div className="home-item-table-controls">
+      {table && <div id="home-item-table-selection" className={`home-item-table-file is-${table.state}`}>
+        {hasValidTable ? <Check size={15} aria-hidden="true" /> : table.state === 'failed' ? <X size={15} aria-hidden="true" /> : <FileSpreadsheet size={15} aria-hidden="true" />}
+        <span>{table.name}</span>
+        <small>{hasValidTable ? 'Tabela validada' : table.state === 'failed' ? 'Falha na validação' : 'Validando tabela'}</small>
+        <button type="button" className="home-text-action" disabled={isBusy}
+          onClick={() => preparation.removeFile(table.client_id)}>Remover</button>
+      </div>}
+      <div className="home-item-table-drop" role="group" aria-label="Área para soltar tabela de itens"
+        onDragEnter={event => { event.preventDefault(); if (!isBusy) setDropActive(true); }}
+        onDragOver={event => { event.preventDefault(); if (!isBusy) { event.dataTransfer.dropEffect = 'copy'; setDropActive(true); } }}
+        onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setDropActive(false); }}
+        onDrop={event => {
+          event.preventDefault();
+          setDropActive(false);
+          if (!isBusy) preparation.setItemTable(event.dataTransfer?.files);
+        }}>
         <label className={`home-attach-action home-item-table-action ${isBusy ? 'is-disabled' : ''}`}>
           <input ref={fieldRef} id="home-item-table" type="file" accept=".xlsx,.csv" disabled={isBusy}
             aria-label="Importar tabela de itens"
-            aria-describedby={`${hasSelectedTable ? 'home-item-table-selection' : 'home-item-table-description'}${showFormat ? ' home-item-table-help' : ''}${state.tableError ? ' home-item-table-error' : ''}`} aria-invalid={Boolean(state.tableError)}
+            aria-describedby={`${table ? 'home-item-table-selection ' : ''}${state.tableRequired && !state.tableError ? 'home-item-table-required ' : ''}${state.tableError ? 'home-item-table-error' : ''}`.trim() || undefined} aria-invalid={Boolean(state.tableError)}
             onChange={event => { preparation.setItemTable(event.target.files); event.target.value = ''; }} />
-          {table ? 'Trocar planilha' : 'Importar planilha'}
+          {dropActive ? 'Solte CSV ou XLSX aqui' : table ? 'Trocar planilha' : 'Importar tabela de itens'}
         </label>
-        <div className="home-item-table-meta">
-          {!hasSelectedTable && <span>Arraste uma planilha XLSX ou CSV ·</span>}
-          <button type="button" className="home-text-action" aria-expanded={showFormat}
-            aria-controls="home-item-table-help" onClick={() => setShowFormat(!showFormat)}>Ver formato</button>
-        </div>
+      </div>
+      <div className={`home-item-table-format ${showFormat ? 'is-open' : ''}`}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setShowFormat(false); }}
+        onKeyDown={event => { if (event.key === 'Escape') setShowFormat(false); }}>
+        <button type="button" className="home-item-table-format-trigger" aria-label="Ver formato da tabela de itens"
+          aria-describedby="home-item-table-help"
+          onClick={() => setShowFormat(!showFormat)}><CircleHelp size={16} aria-hidden="true" /></button>
+        <p id="home-item-table-help" role="tooltip" className="home-item-table-help">Use as colunas Item | Descrição | Unidade | Quantidade. A coluna opcional Pesquisar aceita Sim ou Não; ausente ou vazia, significa Sim. No Excel, os dados devem estar na primeira aba.</p>
       </div>
     </div>
-    <p id="home-item-table-help" className="home-item-table-help" hidden={!showFormat}>Use as colunas Item | Descrição | Unidade | Quantidade. A coluna opcional Pesquisar aceita Sim ou Não; ausente ou vazia, significa Sim. No Excel, os dados devem estar na primeira aba.</p>
+  </section>;
+}
+
+function ItemTableFeedback({ state }) {
+  const table = state.files.find(file => file.role === 'items');
+  if (!state.tableUploadingName && !state.tableRequired && !state.tableError) return null;
+  return <div className="home-item-table-feedback">
     {state.tableUploadingName && <span className="home-item-table-progress" role="status">
       <LoaderCircle className="home-file-spinner" size={15} aria-hidden="true" /> Validando {state.tableUploadingName}…
     </span>}
+    {state.tableRequired && !state.tableError && <p id="home-item-table-required" className="home-item-table-required" role="status">Foram identificados mais de 15 itens. Importe a tabela para continuar.</p>}
     {state.tableError && <div id="home-item-table-error" role="alert" className="home-field-error">
       <p>{state.tableError}</p>
       {table?.state === 'ready' && <p>A tabela anterior foi mantida.</p>}
       <ul>{(state.tableFieldErrors || []).map((error, index) =>
         <li key={index}>{error.field}: {error.message}</li>)}</ul>
     </div>}
-  </section>;
+  </div>;
 }
 
 function PriceReview({ state, preparation, setObjectEditing }) {
@@ -653,9 +652,12 @@ export function HomePage({ preparation = homePreparation }) {
         </header>
         <div className="home-entry-panel">
           <label htmlFor="home-text">Objeto ou necessidade da contratação</label>
-          <textarea id="home-text" rows={5} value={state.text} onChange={event => preparation.update({ text: event.target.value })} placeholder="Descreva o que precisa pesquisar ou cole aqui o conteúdo relevante…" disabled={isBusy} />
+          <div className={`home-entry-text-control ${state.mode !== benchmarkMode ? 'has-item-table' : ''}`}>
+            <textarea id="home-text" rows={5} value={state.text} onChange={event => preparation.update({ text: event.target.value })} placeholder="Descreva o que precisa pesquisar ou cole aqui o conteúdo relevante…" disabled={isBusy} />
+            {state.mode !== benchmarkMode && <ItemTableField state={state} preparation={preparation} isBusy={isBusy} />}
+          </div>
+          {state.mode !== benchmarkMode && <ItemTableFeedback state={state} />}
           <PreparationFiles state={state} preparation={preparation} isBusy={isBusy} allowAdd />
-          {state.mode !== benchmarkMode && <ItemTableField state={state} preparation={preparation} isBusy={isBusy} />}
           <div className="home-entry-actions">
             <fieldset className="home-mode-fieldset" disabled={isBusy}>
               <legend>O que você quer fazer?</legend>

@@ -250,7 +250,7 @@ export function createHomePreparation() {
       if (!files.length) return false;
       const file = files[0];
       const validationError = files.length !== 1 ? 'Envie uma única tabela de itens por vez.'
-        : !/\.(xlsx|csv)$/i.test(file.name) ? 'Envie a tabela de itens em .xlsx ou .csv.'
+        : !/\.(xlsx|csv)$/i.test(file.name) ? 'Este espaço aceita CSV ou XLSX. Para PDF, use Anexar.'
           : file.size > 25 * 1024 * 1024 ? 'Envie um arquivo de até 25 MiB.' : null;
       if (validationError) {
         set({ tableError: validationError, tableFieldErrors: [] });

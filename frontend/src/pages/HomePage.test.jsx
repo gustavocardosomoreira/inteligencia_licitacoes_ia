@@ -203,7 +203,7 @@ it('validates a dropped table immediately without interpreting or sending queued
   preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
   preparation.addFiles([new File(['pdf'], 'referencia.pdf')]);
   render(<HomePage preparation={preparation} />);
-  fireEvent.drop(screen.getByRole('region', { name: 'Tabela de itens' }), {
+  fireEvent.drop(screen.getByRole('group', { name: 'Área para soltar tabela de itens' }), {
     dataTransfer: { files: [new File(['csv'], 'itens.CSV')] },
   });
   await screen.findByText('Tabela validada');
@@ -218,13 +218,17 @@ it('rejects multiple dropped tables and unsupported formats before any request',
   const requests = preparationTransport();
   const preparation = createHomePreparation();
   render(<HomePage preparation={preparation} />);
-  const drop = files => fireEvent.drop(screen.getByRole('region', { name: 'Tabela de itens' }), {
+  const drop = files => fireEvent.drop(screen.getByRole('group', { name: 'Área para soltar tabela de itens' }), {
     dataTransfer: { files },
   });
+  fireEvent.drop(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }), {
+    dataTransfer: { files: [new File(['pdf'], 'fora-do-alvo.pdf')] },
+  });
+  expect(preparation.getSnapshot().tableError).toBeNull();
   drop([new File(['csv'], 'a.csv'), new File(['csv'], 'b.csv')]);
   expect(screen.getByText('Envie uma única tabela de itens por vez.')).toBeTruthy();
   drop([new File(['pdf'], 'a.pdf')]);
-  expect(screen.getByText('Envie a tabela de itens em .xlsx ou .csv.')).toBeTruthy();
+  expect(screen.getByText('Este espaço aceita CSV ou XLSX. Para PDF, use Anexar.')).toBeTruthy();
   expect(requests.some(request => request.url.includes('/entry-preparations'))).toBe(false);
   expect(preparation.getSnapshot().files).toEqual([]);
 });

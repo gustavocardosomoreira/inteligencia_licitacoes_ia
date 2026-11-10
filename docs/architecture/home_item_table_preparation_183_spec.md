@@ -18,26 +18,25 @@ a relação: até 15 itens aparentes é simples; 16 ou mais é complexo. No caso
 publica a proposta normalmente. No complexo, solicita a tabela sem extrair a relação
 nem publicar proposta parcial. A solicitação é saída normal da preparação.
 
-A tela inicial tem campo específico e opcional para tabela .xlsx/.csv, com indicação
-da necessidade acima de 15 itens. A solicitação da LLM retorna à mesma tela,
-conserva texto e documentos já enviados e destaca o campo da tabela.
-O controle aparece em faixa azul suave, com ícone, título, benefício curto,
-“Obrigatória para mais de 15 itens”, botão “Importar planilha” e formato recolhível.
-Quando exigida, a mesma faixa fica amarela e pede a importação para continuar,
-sem acrescentar outro bloco. As telas de entrada e revisão são preservadas,
-sem rótulos numerados de etapa.
-Seleção e arrastar/soltar aceitam uma única tabela por vez. Extensão e limite de
+A tela inicial oferece importação opcional de tabela .xlsx/.csv dentro do campo
+“Objeto ou necessidade da contratação”, disponível também para 15 itens ou menos.
+A solicitação da LLM retorna à mesma tela e conserva texto e documentos já enviados.
+O botão fica no canto inferior direito do campo; o formato é explicado por ajuda
+ao passar o mouse, focar com teclado ou clicar/tocar no ícone. Quando a tabela é
+exigida, botão e aviso discreto destacam a necessidade de importação para continuar.
+As telas de entrada e revisão são preservadas, sem rótulos numerados de etapa.
+Seleção e arrastar/soltar aceitam uma única tabela por vez. A soltura ocorre
+somente no alvo ao redor do botão, inclusive para substituir tabela válida ou
+inválida; o restante do campo continua editável e redimensionável. PDF solto no
+alvo da tabela recebe orientação para usar “Anexar”. Extensão e limite de
 25 MiB são conferidos no frontend; o envio ocorre imediatamente para validar
 leitura, colunas e linhas no backend existente, antes de qualquer interpretação.
-A faixa informa validação em andamento, sucesso ou erro. A tabela válida anterior
+A entrada informa validação em andamento, sucesso ou erro. A tabela válida anterior
 e suas edições permanecem até a substituta passar; múltiplos arquivos são rejeitados
 sem escolher um. Documentos comuns continuam aguardando a ação principal.
-Após sucesso, a orientação de importação e a regra de obrigatoriedade são recolhidas;
-permanecem o título, arquivo validado e controles de troca/remoção. Arquivo rejeitado
-recebe o mesmo fundo/borda de falha dos anexos, com identificação textual e a
-explicação detalhada do erro preservada.
-O estado validado tem altura reduzida, com o arquivo junto do título e controles
-compactos. Na revisão, a tabela importada não aparece em “Arquivos considerados”:
+Nome, estado (✓ ou ×), troca e remoção ficam no canto inferior direito do campo
+em sucesso e falha. A explicação específica da falha aparece logo abaixo do campo.
+Na revisão, a tabela importada não aparece em “Arquivos considerados”:
 seu resultado é a relação de itens apresentada para validação.
 Benchmarking continua sem exigir itens/tabela.
 
