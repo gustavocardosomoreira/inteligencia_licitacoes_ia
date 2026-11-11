@@ -228,7 +228,7 @@ function ItemTableFeedback({ state }) {
 function PriceReview({ state, preparation, setObjectEditing }) {
   const [newItem, setNewItem] = useState(null);
   const [newItemQuantityError, setNewItemQuantityError] = useState(null);
-  const [editingItem, setEditingItem] = useState(null);
+  const [editingCell, setEditingCell] = useState(null);
   const [editingItemQuantityError, setEditingItemQuantityError] = useState(null);
   const [pendingOfficialItem, setPendingOfficialItem] = useState(null);
   const [isOfficialDialogClosing, setIsOfficialDialogClosing] = useState(false);
@@ -239,13 +239,14 @@ function PriceReview({ state, preparation, setObjectEditing }) {
     next.itens[index] = { ...next.itens[index], ...patch };
     return next;
   });
-  const beginItemEdit = item => {
+  const beginCellEdit = (item, field) => {
     setEditingItemQuantityError(null);
-    setEditingItem({
+    setEditingCell({
       itemKey: item.item_key,
-      descricao: item.descricao || '',
-      unidade: item.unidade || '',
-      quantidade: item.quantidade == null ? '' : String(item.quantidade),
+      field,
+      value: field === 'quantidade'
+        ? (item.quantidade == null ? '' : String(item.quantidade))
+        : (item[field] || ''),
     });
   };
   const parseQuantity = rawValue => {
@@ -260,28 +261,29 @@ function PriceReview({ state, preparation, setObjectEditing }) {
     }
     return { value, error: null };
   };
-  const saveItemEdit = () => {
-    if (!editingItem) return;
-    const itemIndex = items.findIndex(item => item.item_key === editingItem.itemKey);
+  const saveCellEdit = () => {
+    if (!editingCell) return true;
+    const itemIndex = items.findIndex(item => item.item_key === editingCell.itemKey);
     if (itemIndex < 0) {
-      setEditingItem(null);
-      return;
+      setEditingCell(null);
+      return true;
     }
-    const quantityResult = parseQuantity(editingItem.quantidade);
-    if (quantityResult.error) {
-      setEditingItemQuantityError(quantityResult.error);
-      return;
+    if (editingCell.field === 'quantidade') {
+      const quantityResult = parseQuantity(editingCell.value);
+      if (quantityResult.error) {
+        setEditingItemQuantityError(quantityResult.error);
+        return false;
+      }
+      updateItem(itemIndex, { quantidade: quantityResult.value });
+    } else {
+      updateItem(itemIndex, { [editingCell.field]: editingCell.value });
     }
-    updateItem(itemIndex, {
-      descricao: editingItem.descricao,
-      unidade: editingItem.unidade,
-      quantidade: quantityResult.value,
-    });
     setEditingItemQuantityError(null);
-    setEditingItem(null);
+    setEditingCell(null);
+    return true;
   };
   useEffect(() => {
-    setEditingItem(null);
+    setEditingCell(null);
   }, [state.session?.version]);
   const addItem = event => {
     event.preventDefault();
@@ -367,33 +369,40 @@ function PriceReview({ state, preparation, setObjectEditing }) {
       <div className="home-section-heading"><h2 id="home-price-items-title">Itens da pesquisa</h2><span>{items.filter(item => item.incluir_na_pesquisa).length} incluído(s)</span></div>
       <div className="home-price-table-scroll">
         <table className="home-price-table">
-          <thead><tr><th scope="col">Item</th><th scope="col">Descrição</th><th scope="col">Unidade</th><th scope="col">Quantidade</th><th scope="col">Tratamento</th></tr></thead>
+          <thead><tr><th scope="col">Item</th><th scope="col">Descrição</th><th scope="col">Unidade</th><th scope="col">Quantidade</th><th scope="col">Pesquisar no PNCP</th><th scope="col" aria-label="Ações">Ações</th></tr></thead>
           <tbody>
             {items.map((item, index) => {
               const excluded = !item.incluir_na_pesquisa;
               const official = item.base_oficial;
-              const isEditing = editingItem?.itemKey === item.item_key;
               return <tr key={item.item_key} className={excluded ? 'is-excluded' : ''}>
                 <td className="home-item-number">{item.numero}</td>
-                <td>
-                  {isEditing ? <>
+                <td className="home-editable-cell">
+                  {editingCell?.itemKey === item.item_key && editingCell.field === 'descricao' ? <>
                     <label className="home-visually-hidden" htmlFor={`home-item-description-${item.item_key}`}>Descrição do item {item.numero}</label>
-                    <textarea id={`home-item-description-${item.item_key}`} className="home-table-input home-item-description" rows={2} value={editingItem.descricao} onChange={event => setEditingItem({ ...editingItem, descricao: event.target.value })} />
-                  </> : <span>{item.descricao}</span>}
+                    <textarea autoFocus id={`home-item-description-${item.item_key}`} className="home-table-input home-item-description" rows={2} value={editingCell.value}
+                      onChange={event => setEditingCell({ ...editingCell, value: event.target.value })}
+                      onBlur={() => saveCellEdit()}
+                      onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setEditingCell(null); } }} />
+                  </> : <button type="button" className="home-cell-display home-description-display" aria-label={`Editar descrição do item ${item.numero}`} onClick={() => beginCellEdit(item, 'descricao')}>{item.descricao}</button>}
                   {official && <small className="home-official-code">{official.sistema} {official.codigo}</small>}
                 </td>
-                <td>{isEditing ? <><label className="home-visually-hidden" htmlFor={`home-item-unit-${item.item_key}`}>Unidade do item {item.numero}</label><input id={`home-item-unit-${item.item_key}`} className="home-table-input" value={editingItem.unidade} onChange={event => setEditingItem({ ...editingItem, unidade: event.target.value })} placeholder="Unidade" /></> : (item.unidade || '—')}</td>
-                <td>{isEditing ? <><label className="home-visually-hidden" htmlFor={`home-item-quantity-${item.item_key}`}>Quantidade do item {item.numero}</label><input id={`home-item-quantity-${item.item_key}`} className="home-table-input home-quantity-input" inputMode="decimal" value={editingItem.quantidade} aria-invalid={editingItemQuantityError ? 'true' : undefined} aria-describedby={editingItemQuantityError ? `home-item-quantity-error-${item.item_key}` : undefined} onChange={event => { setEditingItem({ ...editingItem, quantidade: event.target.value }); setEditingItemQuantityError(null); }} placeholder="Não informada" />{editingItemQuantityError && <span id={`home-item-quantity-error-${item.item_key}`} role="alert" className="home-field-error">{editingItemQuantityError}</span>}</> : (item.quantidade ?? 'Não informada')}</td>
-                <td className="home-item-treatment">
-                  {isEditing ? <div>
-                    <button type="button" className="home-text-action" aria-label={`Cancelar edição do item ${item.numero}`} onClick={() => { setEditingItemQuantityError(null); setEditingItem(null); }}>Cancelar</button>
-                    <button type="button" className="home-text-action" aria-label={`Salvar alterações do item ${item.numero}`} onClick={saveItemEdit}>Salvar item</button>
-                  </div> : excluded ? <div className="home-excluded-treatment"><span>Fora da pesquisa</span><button type="button" className="home-text-action" aria-label={`Editar item ${item.numero}`} onClick={() => beginItemEdit(item)}>Editar</button>{official ? <button type="button" onClick={() => requestOfficialInclusion(item)}>Incluir na cesta</button> : <button type="button" className="home-text-action" onClick={() => updateItem(index, { incluir_na_pesquisa: true })}>Incluir na pesquisa</button>}</div>
-                    : <div className="home-included-treatment"><span>{item.confirmacao_excepcional ? 'Incluído excepcionalmente' : 'Pesquisar no PNCP'}</span><button type="button" className="home-text-action" aria-label={`Editar item ${item.numero}`} onClick={() => beginItemEdit(item)}>Editar</button>{!official && <button type="button" className="home-text-action" onClick={() => updateItem(index, { incluir_na_pesquisa: false })}>Retirar da pesquisa</button>}<button type="button" className="home-icon-action" aria-label={`Remover item ${item.numero}`} onClick={() => preparation.updateDraft(next => { next.itens.splice(index, 1); return next; })}><Trash2 size={15} /></button></div>}
+                <td className="home-editable-cell">{editingCell?.itemKey === item.item_key && editingCell.field === 'unidade' ? <><label className="home-visually-hidden" htmlFor={`home-item-unit-${item.item_key}`}>Unidade do item {item.numero}</label><input autoFocus id={`home-item-unit-${item.item_key}`} className="home-table-input" value={editingCell.value} onChange={event => setEditingCell({ ...editingCell, value: event.target.value })} onBlur={() => saveCellEdit()} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } else if (event.key === 'Escape') { event.preventDefault(); setEditingCell(null); } }} placeholder="Unidade" /></> : <button type="button" className="home-cell-display" aria-label={`Editar unidade do item ${item.numero}`} onClick={() => beginCellEdit(item, 'unidade')}>{item.unidade || '—'}</button>}</td>
+                <td className="home-editable-cell">{editingCell?.itemKey === item.item_key && editingCell.field === 'quantidade' ? <><label className="home-visually-hidden" htmlFor={`home-item-quantity-${item.item_key}`}>Quantidade do item {item.numero}</label><input autoFocus id={`home-item-quantity-${item.item_key}`} className="home-table-input home-quantity-input" inputMode="decimal" value={editingCell.value} aria-invalid={editingItemQuantityError ? 'true' : undefined} aria-describedby={editingItemQuantityError ? `home-item-quantity-error-${item.item_key}` : undefined} onChange={event => { setEditingCell({ ...editingCell, value: event.target.value }); setEditingItemQuantityError(null); }} onBlur={() => saveCellEdit()} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } else if (event.key === 'Escape') { event.preventDefault(); setEditingItemQuantityError(null); setEditingCell(null); } }} placeholder="Não informada" />{editingItemQuantityError && <span id={`home-item-quantity-error-${item.item_key}`} role="alert" className="home-field-error">{editingItemQuantityError}</span>}</> : <button type="button" className="home-cell-display" aria-label={`Editar quantidade do item ${item.numero}`} onClick={() => beginCellEdit(item, 'quantidade')}>{item.quantidade ?? 'Não informada'}</button>}</td>
+                <td className="home-item-search-toggle">
+                  <label className="home-search-toggle-label">
+                    <input type="checkbox" checked={!excluded} onChange={() => {
+                      if (excluded && official) requestOfficialInclusion(item);
+                      else updateItem(index, { incluir_na_pesquisa: excluded, confirmacao_excepcional: excluded ? item.confirmacao_excepcional : false });
+                    }} />
+                    <span>{item.confirmacao_excepcional && !excluded ? 'Incluído excepcionalmente' : 'Pesquisar no PNCP'}</span>
+                  </label>
+                </td>
+                <td className="home-item-actions">
+                  <button type="button" className="home-icon-action" aria-label={`Remover item ${item.numero}`} onClick={() => preparation.updateDraft(next => { next.itens.splice(index, 1); return next; })}><Trash2 size={15} /></button>
                 </td>
               </tr>;
             })}
-            {items.length === 0 && <tr><td colSpan="5" className="home-empty-items">Nenhum item foi identificado. Adicione os itens que deseja pesquisar.</td></tr>}
+            {items.length === 0 && <tr><td colSpan="6" className="home-empty-items">Nenhum item foi identificado. Adicione os itens que deseja pesquisar.</td></tr>}
           </tbody>
         </table>
       </div>

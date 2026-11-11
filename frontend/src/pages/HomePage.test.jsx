@@ -180,14 +180,15 @@ it('preserves excluded rows and allows changing participation before confirmatio
   render(<HomePage />);
   await enter();
   const row = screen.getByText('Notebook corporativo').closest('tr');
-  expect(within(row).getByText('Fora da pesquisa')).toBeTruthy();
+  const searchToggle = within(row).getByRole('checkbox', { name: 'Pesquisar no PNCP' });
+  expect(searchToggle.checked).toBe(false);
   expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(true);
-  fireEvent.click(within(row).getByRole('button', { name: 'Incluir na pesquisa' }));
-  expect(within(row).getByText('Pesquisar no PNCP')).toBeTruthy();
-  fireEvent.click(within(row).getByRole('button', { name: 'Retirar da pesquisa' }));
-  expect(within(row).getByText('Fora da pesquisa')).toBeTruthy();
+  fireEvent.click(searchToggle);
+  expect(searchToggle.checked).toBe(true);
+  fireEvent.click(searchToggle);
+  expect(searchToggle.checked).toBe(false);
   expect(screen.queryByRole('alertdialog')).toBeNull();
-  fireEvent.click(within(row).getByRole('button', { name: 'Incluir na pesquisa' }));
+  fireEvent.click(searchToggle);
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
   await waitFor(() => expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(true));
   const saved = requests.find(request => request.url.endsWith('/proposal')).body.proposal.itens;
@@ -394,28 +395,29 @@ it('interprets with #174 and confirms actual nullable quantities before opening 
   expect(confirmation.headers['Idempotency-Key']).toBeTruthy();
 });
 
-it('edits a Price item through an explicit local editor with save and cancel', async () => {
+it('edits Price item cells in place and allows Escape to cancel', async () => {
   preparationTransport();
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
   expect(screen.getByText('Notebook corporativo')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Editar descrição do item 1' }));
   const description = screen.getByRole('textbox', { name: 'Descrição do item 1' });
   expect(description.tagName).toBe('TEXTAREA');
   expect(description.value).toBe('Notebook corporativo');
   expect(description.rows).toBeGreaterThanOrEqual(2);
 
   fireEvent.change(description, { target: { value: 'Rascunho descartado' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição do item 1' }));
+  fireEvent.keyDown(description, { key: 'Escape' });
   expect(screen.getByText('Notebook corporativo')).toBeTruthy();
   expect(screen.queryByText('Rascunho descartado')).toBeNull();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), {
+  fireEvent.click(screen.getByRole('button', { name: 'Editar descrição do item 1' }));
+  const savedDescription = screen.getByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.change(savedDescription, {
     target: { value: 'Notebook corporativo salvo' },
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Salvar alterações do item 1' }));
+  fireEvent.blur(savedDescription);
   expect(screen.getByText('Notebook corporativo salvo')).toBeTruthy();
 });
 
@@ -462,28 +464,30 @@ it('shows quantity validation instead of silently ignoring an invalid Price item
   expect(screen.queryByText('Licença inválida')).toBeNull();
 });
 
-it('does not submit an unsaved Price item edit during final confirmation', async () => {
+it('commits an in-place Price item edit before final confirmation', async () => {
   const requests = preparationTransport();
   const loadWorkspace = vi.fn(async id => useWorkspaceStore.setState({ currentWorkspace: { id } }));
   useWorkspaceStore.setState({ loadWorkspace });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), {
-    target: { value: 'Rascunho que não deve ser confirmado' },
+  fireEvent.click(screen.getByRole('button', { name: 'Editar descrição do item 1' }));
+  const description = screen.getByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.change(description, {
+    target: { value: 'Notebook confirmado após edição' },
   });
+  fireEvent.blur(description);
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
 
   await waitFor(() => expect(loadWorkspace).toHaveBeenCalledWith(81));
-  expect(requests.some(request => request.url.endsWith('/proposal'))).toBe(false);
+  expect(requests.find(request => request.url.endsWith('/proposal')).body.proposal.itens[0].descricao).toBe('Notebook confirmado após edição');
   expect(requests.find(request => request.url.endsWith('/confirm')).body).toEqual({
-    expected_version: 2,
+    expected_version: 3,
     escopo_pesquisa: 'ampla',
   });
 });
 
-it('does not submit an unsaved Price item edit when asking the preparation for an adjustment', async () => {
+it('commits an in-place Price item edit before asking the preparation for an adjustment', async () => {
   const revised = {
     ...proposal,
     itens: [{ ...proposal.itens[0], descricao: 'Notebook reinterpretado pelo agente' }],
@@ -495,20 +499,23 @@ it('does not submit an unsaved Price item edit when asking the preparation for a
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), {
-    target: { value: 'Rascunho que não deve ir ao agente' },
+  fireEvent.click(screen.getByRole('button', { name: 'Editar descrição do item 1' }));
+  const description = screen.getByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.change(description, {
+    target: { value: 'Notebook revisado pelo usuário' },
   });
+  fireEvent.blur(description);
   fireEvent.change(screen.getByRole('textbox', { name: 'Pedir um ajuste à preparação (opcional)' }), {
     target: { value: 'Ajuste apenas a especificação' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste' }));
 
   await waitFor(() => expect(screen.getByText('Notebook reinterpretado pelo agente')).toBeTruthy());
-  expect(requests.some(request => request.url.endsWith('/proposal'))).toBe(false);
   const turns = requests.filter(request => request.url.endsWith('/turns'));
   expect(turns).toHaveLength(2);
-  expect(turns[1].body).toEqual({ expected_version: 2, mensagem: 'Ajuste apenas a especificação' });
+  expect(turns[1].body.expected_version).toBe(2);
+  expect(turns[1].body.mensagem).toBe('Ajuste apenas a especificação');
+  expect(turns[1].body.proposal.itens[0].descricao).toBe('Notebook revisado pelo usuário');
 });
 
 it('keeps retry available after an open failure and resets Home only after the Workspace opens', async () => {
@@ -728,14 +735,15 @@ it('asks before re-including an official-cost item and preserves the selected ec
   await enter();
   expect(screen.getByText('SINAPI 100015')).toBeTruthy();
   const officialRow = screen.getByText('SINAPI 100015').closest('tr');
-  fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
+  const officialToggle = within(officialRow).getByRole('checkbox', { name: 'Pesquisar no PNCP' });
+  fireEvent.click(officialToggle);
   let dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   expect(within(dialog).getByText(/art\. 23, § 2º da Lei nº 14\.133\/2021/)).toBeTruthy();
   fireEvent.keyDown(dialog, { key: 'Escape' });
   expect(dialog.dataset.phase).toBe('exiting');
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-  expect(within(officialRow).getByText('Fora da pesquisa')).toBeTruthy();
-  fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
+  expect(officialToggle.checked).toBe(false);
+  fireEvent.click(officialToggle);
   dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Incluir na cesta' }));
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
@@ -759,7 +767,7 @@ it('keeps the official-cost confirmation mounted for its closing transition', as
   await enter();
 
   const officialRow = screen.getByText('SINAPI 100015').closest('tr');
-  fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
+  fireEvent.click(within(officialRow).getByRole('checkbox', { name: 'Pesquisar no PNCP' }));
   const dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Manter fora da cesta' }));
 
@@ -779,12 +787,13 @@ it('closes the official-cost confirmation immediately when reduced motion is req
   await enter();
 
   const officialRow = screen.getByText('SINAPI 100015').closest('tr');
-  fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
+  const officialToggle = within(officialRow).getByRole('checkbox', { name: 'Pesquisar no PNCP' });
+  fireEvent.click(officialToggle);
   const dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Manter fora da cesta' }));
 
   expect(screen.queryByRole('alertdialog')).toBeNull();
-  expect(within(officialRow).getByText('Fora da pesquisa')).toBeTruthy();
+  expect(officialToggle.checked).toBe(false);
 });
 
 it('explains how to start sending an attached file instead of suggesting a running upload', async () => {
