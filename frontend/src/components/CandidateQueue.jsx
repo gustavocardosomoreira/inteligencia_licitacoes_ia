@@ -88,6 +88,7 @@ export function CandidateQueue({
   const detailIndex = browserView === 'editais'
     ? rows.findIndex((candidate) => String(candidate.id) === String(selectedCandidateDetail?.candidate?.id))
     : -1;
+  const hasCandidateDetail = browserView === 'editais' && isPreviewOpen;
 
   useEffect(() => {
     if (browserView !== 'editais' || !onVisibleCandidateIdsChange) return;
@@ -126,7 +127,7 @@ export function CandidateQueue({
     };
   }, [browserView, isLoadingBrowser]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     lastScrollTopRef.current = useWorkspaceStore.getState().browserScrollPositions?.[browserView] || 0;
     setIsToolbarHidden(false);
   }, [browserView]);
@@ -136,17 +137,39 @@ export function CandidateQueue({
     listContainerRef.current.scrollTop = browserScrollPositions?.[browserView] || 0;
   }, [browserView, browserScrollPositions]);
 
-  useEffect(() => {
-    if (!browserScrollTarget || browserView !== 'editais' || !listContainerRef.current) return;
+  useLayoutEffect(() => {
+    if (browserScrollTarget === null || browserScrollTarget === undefined
+      || browserView !== 'editais' || !listContainerRef.current) return;
+    if (isLoadingBrowser) return;
     const target = Array.from(
       listContainerRef.current.querySelectorAll('[data-candidate-id]'),
     ).find((element) => (
       element.getAttribute('data-candidate-id') === String(browserScrollTarget)
     ));
-    target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    if (!target) return;
+    const list = listContainerRef.current;
+    const listRect = list.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const centeredScrollTop = (
+      list.scrollTop
+      + (targetRect.top - listRect.top)
+      - ((list.clientHeight - targetRect.height) / 2)
+    );
+    // Keep programmatic navigation from hiding the tabs as if the user scrolled.
+    lastScrollTopRef.current = Math.max(0, centeredScrollTop);
+    list.scrollTop = lastScrollTopRef.current;
+    setIsToolbarHidden(false);
     setHighlightedCandidateId(String(browserScrollTarget));
     consumeBrowserScrollTarget();
-  }, [browserScrollTarget, browserView, consumeBrowserScrollTarget]);
+  }, [
+    browserScrollTarget,
+    browserView,
+    candidates,
+    consumeBrowserScrollTarget,
+    isPreviewOpen,
+    isLoadingBrowser,
+    selectedCandidateDetail?.candidate?.id,
+  ]);
 
   useEffect(() => {
     const handleFilter = (event) => {
@@ -354,7 +377,7 @@ export function CandidateQueue({
         </div>
       )}
 
-      <div className={`workspace-browser-body detail-preference-${workspaceDetailPlacement} ${isPreviewOpen ? 'has-detail' : ''}`}>
+      <div className={`workspace-browser-body detail-preference-${workspaceDetailPlacement} ${hasCandidateDetail ? 'has-detail' : ''}`}>
         <div
           ref={listContainerRef}
           className="candidate-list workspace-browser-list"
@@ -399,7 +422,7 @@ export function CandidateQueue({
               ] : []),
             ])
           )}
-          {(detailIndex < 0 || isLoadingBrowser) && (
+          {browserView === 'editais' && (detailIndex < 0 || isLoadingBrowser) && (
             <div className="workspace-inline-preview" key="candidate-preview"><PreviewPanel embedded /></div>
           )}
         </div>

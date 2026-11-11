@@ -8,6 +8,7 @@ const WORKSPACE_BROWSER_APPEARANCE_KEY = 'workspace_browser_appearance';
 const WORKSPACE_DETAIL_PLACEMENT_KEY = 'workspace_detail_placement';
 
 let browserNavigationController = null;
+let browserPageRequestSequence = 0;
 let workspaceCapabilityRequestSequence = 0;
 let workspaceLoadRequestSequence = 0;
 
@@ -728,6 +729,7 @@ export const useWorkspaceStore = create((set, get) => ({
 
   loadBrowserPage: async (workspaceId = get().currentWorkspace?.id, options = {}) => {
     if (!workspaceId) return null;
+    const pageRequestId = options.apply === false ? null : ++browserPageRequestSequence;
     const state = get();
     const view = options.view || state.browserView || 'editais';
     const query = options.query !== undefined
@@ -746,6 +748,7 @@ export const useWorkspaceStore = create((set, get) => ({
         targetAtaPncpId: options.targetAtaPncpId,
       }, options.signal);
       if (options.apply === false) return data;
+      if (pageRequestId !== browserPageRequestSequence) return data;
       if (options.isCurrentRequest && !options.isCurrentRequest()) return data;
       set((current) => ({
         browserView: view,
@@ -765,6 +768,7 @@ export const useWorkspaceStore = create((set, get) => ({
       return data;
     } catch (err) {
       if (err?.name === 'AbortError') return null;
+      if (options.apply !== false && pageRequestId !== browserPageRequestSequence) return null;
       if (options.isCurrentRequest && !options.isCurrentRequest()) return null;
       if (options.apply !== false) {
         set({ isLoadingBrowser: false, error: err.message });
@@ -775,6 +779,7 @@ export const useWorkspaceStore = create((set, get) => ({
   },
 
   cancelBrowserNavigation: () => {
+    browserPageRequestSequence += 1;
     if (browserNavigationController) {
       browserNavigationController.abort();
       browserNavigationController = null;
@@ -782,6 +787,7 @@ export const useWorkspaceStore = create((set, get) => ({
     set((state) => ({
       browserNavigationRequestId: state.browserNavigationRequestId + 1,
       pendingNavigation: null,
+      browserScrollTarget: null,
     }));
   },
 
@@ -845,6 +851,7 @@ export const useWorkspaceStore = create((set, get) => ({
   navigateToParent: async (candidateId) => {
     const workspaceId = get().currentWorkspace?.id;
     if (!workspaceId || candidateId === null || candidateId === undefined) return false;
+    browserPageRequestSequence += 1;
     if (browserNavigationController) browserNavigationController.abort();
     const controller = new AbortController();
     browserNavigationController = controller;
@@ -920,6 +927,8 @@ export const useWorkspaceStore = create((set, get) => ({
         throw new Error('contratacao_nao_encontrada_no_workspace');
       }
 
+      // Discard background page refreshes started while preparing this destination.
+      browserPageRequestSequence += 1;
       set((current) => ({
         browserView: 'editais',
         browserRows: Array.isArray(destination.rows) ? destination.rows : [],
@@ -932,12 +941,15 @@ export const useWorkspaceStore = create((set, get) => ({
         },
         browserRevealLens: revealLens,
         candidates: editalRowsAsCandidates(destination.rows, current.candidates),
-        expandedCandidateId: candidateId,
+        expandedCandidateId: null,
         browserScrollTarget: candidateId,
         pendingNavigation: null,
         isLoadingBrowser: false,
       }));
       browserNavigationController = null;
+      // Open the Dossier, just like the card's detail action. Expanding legacy
+      // inline items does not select or open the actual detail panel.
+      get().openCandidateDetail(candidateId);
       return true;
     } catch (err) {
       if (err?.name === 'AbortError' || get().browserNavigationRequestId !== requestId) return false;
@@ -969,6 +981,7 @@ export const useWorkspaceStore = create((set, get) => ({
   revealCandidate: async (candidateId, { expandItems = true } = {}) => {
     const workspaceId = get().currentWorkspace?.id;
     if (!workspaceId || candidateId === null || candidateId === undefined) return false;
+    browserPageRequestSequence += 1;
     if (browserNavigationController) browserNavigationController.abort();
     const controller = new AbortController();
     browserNavigationController = controller;
@@ -997,6 +1010,7 @@ export const useWorkspaceStore = create((set, get) => ({
       }
       if (page.target && page.target.found === false) return false;
       if (get().browserNavigationRequestId !== requestId || controller.signal.aborted) return false;
+      browserPageRequestSequence += 1;
       set((current) => ({
         browserView: 'editais',
         browserRows: Array.isArray(page.rows) ? page.rows : [],
@@ -1559,13 +1573,6 @@ export const useWorkspaceStore = create((set, get) => ({
     }
   })(),
 
-  // Session choice survives navigation; a reload uses the saved default.
-  chatLayoutOverride: null,
-  setChatLayoutOverride: (layout) => {
-    if (!['floating', 'drawer'].includes(layout)) return;
-    set({ chatLayoutOverride: layout });
-  },
-
   workspaceBrowserAppearance: readPreference(
     WORKSPACE_BROWSER_APPEARANCE_KEY,
     ['clean', 'normal'],
@@ -1589,7 +1596,7 @@ export const useWorkspaceStore = create((set, get) => ({
     try {
       localStorage.setItem('maestro_default_chat_layout', layout);
     } catch {}
-    set({ defaultChatLayout: layout, chatLayoutOverride: null });
+    set({ defaultChatLayout: layout });
   },
 
   setWorkspaceBrowserAppearance: (appearance) => {

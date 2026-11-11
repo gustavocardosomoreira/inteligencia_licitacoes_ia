@@ -1,5 +1,133 @@
 # Wave 2 — final post-merge handoff
 
+Auditoria pontual concluída por Newton e conferida no código/contrato:
+`docs/roadmap/ux_completion_audit_2026-11-04.md`. **#172 não está encerrada**:
+a confirmação/registro da primeira base ao trocar capacidade (T10) ainda precisa
+ser implementada; hoje há troca direta. Expansão remota pertence à #130;
+perguntas/respostas/evidências de Benchmarking à #100. A revisão referencial
+sucessora tem backend, mas não jornada frontend definida/implementada: não
+anunciá-la como pronta para teste nem inventá-la nesta publicação. T17 não exige
+novo viewer; validar retorno nas superfícies existentes. Home Benchmarking e
+Maestro real aguardam smoke no DEV. T08 está aprovado, sem aceite genérico de
+todos os microefeitos. O auditor foi consumido/fechado; não iniciar nova rodada
+completa de revisão para contradizer seu status final.
+
+## #172 — painel de itens, abertura do chat e consolidação — 2026-11-04
+
+Worktree `C:/Users/gusta/.codex/worktrees/ux-finalization-172/inteligencia_licitacoes_ia`,
+branch `codex/issue-172-ux-finalization`, derivada do HEAD publicado `d5d0a9c` de
+`codex/home-intake-docs-statistics` e rebaseada na main `4ca282e`. O único conflito
+foi este handoff: preservados os relatos de #178/#181, #180 e indicador visual.
+Os diffs ainda sem commit dos outros worktrees não foram movidos.
+
+O painel esquerdo de Preços agora consome o endpoint existente `entry-reference`
+da revisão ativa: itens, unidades/quantidades/especificações, itens fora da
+pesquisa e termos de apoio. Disclosure nativo permite inspeção sem filtrar a fila.
+Workspaces legados sem base mostram aviso honesto; falhas permitem retry e
+respostas antigas são canceladas/ignoradas. O código usa a projeção confirmada,
+não os critérios ainda em edição. Nenhum preço por item é inferido.
+
+Por decisão do usuário, Configurações conserva `Abertura do chat`; o menu do
+Workspace e o cabeçalho do chat perdem seus controles temporários de layout.
+O layout salvo segue válido na navegação/reload, com bottom sheet no mobile.
+O usuário aprovou as transições entre telas (T08); os demais aceites continuam
+individualizados. As verificações reais restantes podem ser feitas no Railway DEV
+quando o usuário selecionar a branch publicada. Não houve deploy nesta rodada.
+
+Validação: 407 testes frontend, 9 E2Es de Configurações/painel de itens em
+1440/320 px e Normal/CleanPNCP, build e lint passaram; avisos preexistentes de
+lint/bundle grande permanecem. E2Es desta rodada interceptam todas as APIs.
+
+## Indicador de detalhes aprovado — 2026-11-03
+
+Por autorização do usuário, publicar em `codex/home-intake-docs-statistics` o
+ajuste já aprovado: microbarra discreta no card Normal, sem fundo azul; no
+CleanPNCP, somente o texto “Detalhes abertos”, sem microbarra nem fundo azul.
+Multisseleção Ctrl mantém sua aparência verde. Validação: 24 testes do card,
+7 testes de navegador isolados e build passaram. Esta publicação não inclui
+as correções documentais/PNCP locais nem integra em main.
+Ver [nota de integração do indicador](2026-11-03-approved-detail-indicator-handoff.md).
+
+Atualização de integração em 2026-11-04: entregue na main pela PR #182,
+commit `db57f4d`. O relato abaixo registra o checkpoint de desenvolvimento.
+
+## #178 — contratação vinculada à ata e títulos estáveis — 2026-11-04
+
+Correção isolada em `codex/issue-178-parent-detail`, PR #181, baseada na main
+remota `45475fe`. `navigateToParent` abre o Dossier da contratação localizada
+por `openCandidateDetail`, sem abrir em duplicidade a tabela legada de itens.
+
+A validação do usuário encontrou regressões adicionais no workspace de garrafas
+d'água. O diagnóstico confirmou quatro causas no caminho existente:
+
+- O destino de rolagem era consumido antes de o cartão existir; a animação de
+  rolagem também competia com o layout do detalhe. A lista agora é posicionada
+  no layout, com o destino montado, sem esconder as abas durante essa navegação.
+- Respostas atrasadas da atualização automática de Atas podiam substituir a
+  página de Editais já selecionada. A sequência de requests invalida páginas
+  antigas no início e na conclusão da navegação, inclusive respostas de erro.
+- O detalhe lateral do edital anterior continuava montado em Atas e interceptava
+  cliques. O painel de contratação agora pertence visualmente apenas a Editais;
+  sua seleção é preservada ao alternar as projeções.
+- O cache substituía `Ata nº 00464/2026` pelo número cru `00464`. A projeção mantém
+  o título descoberto quando o cache só repete o mesmo número, preservando zeros
+  e ano. Outros números e demais campos continuam recebendo os dados do cache.
+
+Validação: 95 testes frontend focados, 16 testes backend do browser e 10 E2Es
+passaram, além de build, lint dos arquivos alterados e diff-check. Dois testes
+novos reproduziram a resposta atrasada devolvendo a tela a Atas antes da correção;
+o E2E sequencial lateral também capturou a sobreposição antes da correção.
+Os E2Es cobrem as posições 15/29/47/56/57, duas páginas, Normal/CleanPNCP,
+abaixo/lateral e celular. O banco local indicado pelo usuário foi usado para
+repetir as cinco atas reais: 00464, 00003, 00001, 219 e 180/Vinhedo.
+
+App local: frontend em `http://127.0.0.1:5173`, backend na porta 8000 a partir
+deste worktree, com `sqlite:///C:/Users/gusta/.codex/worktrees/home-intake-docs-statistics/inteligencia_licitacoes_ia/data/local.db`.
+Um worker antigo de backend que continuava atendendo na mesma porta foi encerrado.
+Coordenação: alterações limitadas a este worktree/PR, preservando os trabalhos de
+`atualiza pncp (2)` e `atualiza PNCP 4`. O usuário aprovou a correção e autorizou
+o merge da PR #181 em 2026-11-04.
+A composição incorpora `db57f4d` (#180), preservando ambas as entradas deste
+handoff. Nenhum deploy Railway foi feito por esta conversa.
+
+Validação da composição: 402 testes frontend e 95 testes backend de browser/Home
+passaram; os 12 E2Es de atas e reinterpretação passaram, com uma reexecução após
+falha transitória de inicialização (`Resulting promise was garbage collected`).
+Build, lint dos arquivos de integração e diff-check passaram.
+
+## UI dos anexos por entidade — 2026-11-02 (pendente de revisão/commit)
+
+Na mesma branch `codex/hydration-active-candidate`, após `3b404bf7`, o painel
+separa arquivos da contratação (Documentos) dos anexos de cada ata/contrato.
+Atas usam número/ano e vigência; contratos usam número, fornecedor e valor global.
+Cada entidade tem um link Abrir arquivo ou um único botão Arquivos (N), expansível.
+Não há alteração backend, de aquisição, coordinator ou retry. O ZIP permanece do
+dossiê completo, com tooltip explícito. A projeção continua combinada na API e é
+particionada somente na UI por origem e ID PNCP completo. Ausência confirmada e
+falha de arquivo permanecem distintas; uma falha de anexo relacionado não marca
+Documentos como falho quando a aquisição principal foi bem-sucedida. O aviso de
+truncamento continua referindo-se ao dossiê, sem inventar total por origem.
+
+TDD em PreviewPanel: isolamento de arquivos, metadados, botão único expansível,
+associação entre entidades com sequenciais iguais e estados vazio/falha. Os testes
+centrais de separação e múltiplos arquivos falharam antes da implementação. Caso
+real conferido nas APIs públicas: `05288790000176-1-000237/2024` (3 atas, 6
+contratos, 1 arquivo principal). Dois testes Playwright determinísticos usam essa
+estrutura, verificam associação/linhas no painel lateral e largura móvel nas
+aparências Normal e CleanPNCP; APIs locais interceptadas, sem tocar o app aberto.
+
+Validação: suíte frontend completa com 391 testes passou; após o último ajuste
+textual do aviso de truncamento, os 44 testes de PreviewPanel passaram novamente.
+Os dois novos testes Playwright passaram. Build passou; lint passou com avisos
+preexistentes. Sem alteração backend, não houve nova rodada backend. O seletor
+Editais/Atas compartilha provisoriamente o token de 13 px das abas internas;
+ver ressalva PENDENTE no caderno (nesta branch estava em 12 px, não maior).
+
+O usuário dispensou revisão por subagentes para esta mudança pequena e autorizou
+organizar commits, publicar no GitHub, integrar à main e remover a branch da
+feature. O app do outro worktree e o P2 de coalescência de foco abaixo continuam
+fora deste escopo.
+
 `updated`: 2026-11-10
 
 ## PNCP: metadados ricos da busca e redução de hidratação — 2026-11-10

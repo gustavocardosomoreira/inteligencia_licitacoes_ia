@@ -15,7 +15,7 @@ import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import {
   Send, Loader2, Sparkles,
   CheckCircle2, AlertCircle,
-  X, Minimize2, PanelRight,
+  X, Minimize2,
   HelpCircle, Pencil, Trash2, Check, Search
 } from 'lucide-react';
 import '../styles/reasoning.css';
@@ -579,8 +579,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
 
   const showThinking = useWorkspaceStore((state) => state.showThinking);
   const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
-  const chatLayoutOverride = useWorkspaceStore((state) => state.chatLayoutOverride);
-  const setChatLayoutOverride = useWorkspaceStore((state) => state.setChatLayoutOverride);
 
   const adapter = useMaestroRuntimeAdapter({ workspaceId: currentWorkspace?.id });
   const {
@@ -691,14 +689,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
   const lastPanelFocusRef = useRef(null);
   const wasVisibleRef = useRef(false);
   const draftRef = useRef('');
-  const [explicitLayoutMode, setExplicitLayoutMode] = useState(displayMode || 'floating');
-  const layoutMode = displayMode
-    ? explicitLayoutMode
-    : chatLayoutOverride || defaultChatLayout || 'floating';
-  const setLayoutMode = (layout) => {
-    if (displayMode) setExplicitLayoutMode(layout);
-    else setChatLayoutOverride(layout);
-  };
+  const layoutMode = displayMode || defaultChatLayout || 'floating';
   const [isMobile, setIsMobile] = useState(typeof window !== 'undefined' ? window.innerWidth < 768 : false);
   const [inspectingSubagent, setInspectingSubagent] = useState(null);
   const [artifactInvestigationId, setArtifactInvestigationId] = useState(null);
@@ -809,13 +800,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
-
-  // Sync displayMode prop if explicitly changed
-  useEffect(() => {
-    if (displayMode) {
-      setExplicitLayoutMode(displayMode);
-    }
-  }, [displayMode]);
 
   // Open question modal automatically when checkpoint status is reached
   useEffect(() => {
@@ -999,6 +983,7 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
         data-presentation={panelVisible ? 'open' : 'minimized'}
         data-state={presentationState}
         data-testid="active-chat-window"
+        data-layout={isMobile ? 'mobile' : layoutMode}
         ref={panelRef}
         onFocusCapture={(event) => {
           if (!event.target.closest('.maestro-header-actions')) lastPanelFocusRef.current = event.target;
@@ -1202,19 +1187,6 @@ export function AgentChatWindow({ displayMode, isOpen = true, onClose }) {
                 style={{ padding: '6px 12px', minHeight: '36px', fontSize: '11px', fontWeight: '600', color: '#ef4444', borderColor: '#ef4444' }}
               >
                 Interromper
-              </button>
-            )}
-
-            {!isMobile && (
-              <button
-                type="button"
-                onClick={() => setLayoutMode(isDrawer ? 'floating' : 'drawer')}
-                className="interactive-btn"
-                style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '8px', minWidth: '36px', minHeight: '36px', borderRadius: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                title={isDrawer ? 'Desafixar para Janela Central' : 'Fixar no Painel Lateral (Drawer)'}
-                aria-label={isDrawer ? 'Desafixar para Janela Central' : 'Fixar no Painel Lateral (Drawer)'}
-              >
-                <PanelRight size={15} color={isDrawer ? '#38bdf8' : '#94a3b8'} />
               </button>
             )}
 

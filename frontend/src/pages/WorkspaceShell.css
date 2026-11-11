@@ -708,7 +708,7 @@
   background: transparent;
   color: #64748b;
   box-shadow: none;
-  font: 600 12px var(--font-sans, sans-serif);
+  font: 600 var(--workspace-tab-font-size, 13px) var(--font-sans, sans-serif);
   white-space: nowrap;
 }
 .workspace-shell .workspace-browser-tabs [role='tab'].is-active { color: #0056b3; font-weight: 700; }
@@ -730,7 +730,7 @@
   border-radius: 999px;
   background: #eef2f5;
   color: #526579;
-  font-size: 9px;
+  font-size: var(--workspace-tab-font-size, 13px);
 }
 .workspace-shell .workspace-browser-tabs .is-active b { background: #e7eff7; color: #0056b3; }
 .workspace-app.view-normal .workspace-shell .workspace-browser-tabs {

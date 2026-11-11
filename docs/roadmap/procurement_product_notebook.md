@@ -1,5 +1,25 @@
 # Caderno de produto e prática de licitações
 
+- **2026-11-04 — DECIDIDO / #172** — manter `Abertura do chat` em Configurações como preferência persistida; retirar os seletores temporários de layout do Workspace (menu e cabeçalho do chat). A adaptação mobile continua automática. O usuário confirmou o aceite das transições entre telas; ainda não validou expansão do Workspace, revisão sucessora do Research Referential, troca Preços/Benchmarking nem início direto em Benchmarking. A lista de itens no painel de Preços deve mostrar a base confirmada ativa da Home, incluindo unidade/quantidade/especificação e itens fora da pesquisa; inspecionar não filtra candidatos nem fabrica preços por item. Estatísticas auditáveis por item e o conteúdo de Benchmarking conservam seus trackers de domínio.
+
+**2026-11-02 — DECIDIDO / arquivos no painel da contratação:** Documentos exibe
+somente arquivos da contratação principal; anexos de atas e contratos aparecem
+junto à respectiva entidade. Atas usam uma linha com número/ano e vigência;
+contratos, uma linha com número, fornecedor e valor global. Um arquivo tem link
+Abrir arquivo; vários usam um único Arquivos (N), expansível. Associação por tipo
+de origem e ID PNCP completo, preservando aquisição/hidratação e ZIP do dossiê.
+Referência: `05288790000176-1-000237/2024`, conferida na API pública: três atas,
+seis contratos e um arquivo principal; uma ata sem arquivo e contrato com dois.
+
+**2026-11-02 — DECIDIDO / escala do seletor Editais–Atas:** o texto e os contadores
+devem usar 13 px, harmonizados às abas internas. Nesta branch, isso aumenta texto
+de 12 px e contador de 9 px. O usuário confirmou que aumentar era a intenção.
+
+**2026-11-02 — HISTÓRICO / escala do seletor Editais–Atas:** o pedido inicial era harmonizar
+texto/contadores com as abas internas, sem redesenho. Nesta branch o seletor
+estava em 12 px (contador 9 px) e as abas internas em 13 px. A dúvida foi
+esclarecida: a harmonização deveria aumentar o seletor.
+
 - **DECIDIDO — oportunidade por recurso, sem inferir bloqueio sistêmico (2026-11-02):** a revisão cumulativa reproduziu documentos saudáveis suprimidos após duas falhas em outros recursos. A regra introduzida em `919a1f2` foi rejeitada pelo usuário: falhas de Itens/Atas/Contratos não autorizam pular a primeira tentativa de Documentos nem de recursos de entidades conhecidas. O Dossier reaproveita resultados já obtidos na mesma montagem por recurso/entidade, inclusive falhas e dados stale, para evitar repetições internas. Uma nova requisição continua podendo retentar. Não há classificação sistêmica que bloqueie oportunidades, cooldown novo ou mudança de retry/TTL. Contrato: ADR-003 e spec modular.
 
 - **DECIDIDO — prioridade e recuperação do card aberto (2026-11-02):** aproveitar oportunidades de aquisição do candidato visível tem alto valor; o custo das chamadas PNCP não justifica suprimir futuras tentativas úteis. O coordenador guarda uma preferência efêmera por Workspace/candidato, sem fila paralela. Na primeira unidade prioritária que falhar, cede a preferência especial pelo resto da rodada e mantém a seleção normal avançando. Abrir/trocar mantém a leitura foreground imediata; voltar à janela retenta somente o card aberto com erros e sem leitura já em andamento. Esses eventos não acordam/rearmam todos os adiados. Sem timer periódico: permanecer imóvel no card não garante detectar o retorno do PNCP após idle. Contrato normativo: ADR-003, emenda de 2026-11-02.

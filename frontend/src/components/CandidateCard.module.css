@@ -180,25 +180,19 @@
   background: rgba(16, 185, 129, 0.08);
 }
 
-.card[data-detail-state='opening'],
-.card[data-detail-state='replacing'],
-.card[data-detail-state='open'] {
-  background: linear-gradient(100deg, #dceafb 0%, #edf4ff 100%);
-}
-
-.normal[data-detail-state='opening'],
-.normal[data-detail-state='replacing'],
-.normal[data-detail-state='open'] {
-  border-color: #0056b3;
-  box-shadow:
-    0 0 0 2px rgba(0, 86, 179, 0.2),
-    0 4px 14px rgba(0, 0, 0, 0.06);
-}
-
-.clean[data-detail-state='opening'],
-.clean[data-detail-state='replacing'],
-.clean[data-detail-state='open'] {
-  box-shadow: inset 3px 0 0 #0056b3;
+.normal[data-detail-state='opening'] .summary::after,
+.normal[data-detail-state='replacing'] .summary::after,
+.normal[data-detail-state='open'] .summary::after {
+  content: '';
+  position: absolute;
+  top: 18px;
+  right: 0;
+  bottom: 18px;
+  width: 2px;
+  border-radius: 2px;
+  background: #9aabb9;
+  opacity: .9;
+  pointer-events: none;
 }
 
 .card[data-detail-state='opening'] {
