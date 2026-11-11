@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 import hmac
+import json
 import os
 import re
 import secrets
@@ -71,6 +72,8 @@ class PreparationSource:
     coverage: dict[str, Any] | None = None
     warning: str | None = None
     error: str | None = None
+    role: str = "document"
+    reviewed_items: list[dict[str, Any]] | None = None
 
     def public_snapshot(self) -> dict[str, Any]:
         return {
@@ -83,6 +86,7 @@ class PreparationSource:
             "coverage": self.coverage,
             "warning": self.warning,
             "error": self.error,
+            "role": self.role,
         }
 
 
@@ -99,6 +103,7 @@ class EntryPreparation:
     proposal: dict[str, Any] | None = None
     proposal_confirmable: bool = True
     sdk_conversation_id: str | None = None
+    table_required: bool = False
     active_task: Any | None = field(default=None, repr=False)
     mutation_lock: Any = field(default_factory=RLock, repr=False, compare=False)
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -115,7 +120,25 @@ class EntryPreparation:
             "sources": [source.public_snapshot() for source in self.sources],
             "proposal": self.public_proposal(),
             "proposal_confirmable": self.proposal is not None and self.proposal_confirmable,
+            "table_required": self.table_required,
         }
+
+    @property
+    def item_table(self) -> PreparationSource | None:
+        if self.mode != "pesquisa_precos":
+            return None
+        return next((source for source in self.sources if source.role == "items"), None)
+
+    @property
+    def table_items(self) -> list[dict[str, Any]]:
+        table = self.item_table
+        if table is None:
+            return []
+        if self.proposal is not None:
+            return self.proposal["itens"]
+        if table.reviewed_items is not None:
+            return table.reviewed_items
+        return table.extraction["items"]
 
     def public_proposal(self) -> dict[str, Any] | None:
         if self.proposal is None:
@@ -223,6 +246,7 @@ class EntryPreparationStore:
             preparation.text = text
             changed = True
         if changed:
+            preparation.table_required = False
             preparation.proposal = None
             preparation.proposal_confirmable = False
             preparation.version += 1
@@ -254,7 +278,7 @@ class EntryPreparationStore:
         )
         if source is None:
             raise PreparationSourceNotFound(source_id)
-        affected = self._proposal_references_source(preparation.proposal, source_id)
+        affected = source.role == "items" or self._proposal_references_source(preparation.proposal, source_id)
         preparation.sources.remove(source)
         try:
             os.unlink(source.path)
@@ -339,7 +363,7 @@ class EntryPreparationStore:
     ) -> tuple[str, dict[str, Any], str | None]:
         # Reuse the exact selection/coverage helpers already used by
         # ler_documento(full_context); the preparation adds no reader policy.
-        from app.domain.tools import (
+        from app.services.document_context import (
             _coverage_summary,
             _document_coverage,
             _document_pages,
@@ -368,14 +392,17 @@ class EntryPreparationStore:
         *,
         filename: str | None,
         fileobj: Any,
+        role: str = "document",
     ) -> PreparationSource:
-        if len(preparation.sources) >= self._max_session_files:
+        previous_tables = [source for source in preparation.sources if source.role == "items"] if role == "items" else []
+        retained_sources = [source for source in preparation.sources if source not in previous_tables]
+        if len(retained_sources) >= self._max_session_files:
             raise PreparationUploadLimitError(
                 "too_many_files",
                 f"A preparação aceita no máximo {self._max_session_files} arquivos.",
             )
 
-        existing_bytes = sum(source.size_bytes for source in preparation.sources)
+        existing_bytes = sum(source.size_bytes for source in retained_sources)
         source_id = secrets.token_urlsafe(18)
         path = preparation.root_dir / f"{source_id}.upload"
         digest = sha256()
@@ -399,6 +426,36 @@ class EntryPreparationStore:
                         )
                     digest.update(chunk)
                     destination.write(chunk)
+
+            if role == "items":
+                from app.entry_preparation.item_table import read_item_table
+
+                extraction = read_item_table(path, self._safe_name(filename))
+                for index, item in enumerate(extraction["items"]):
+                    item.update(item_key=f"{source_id}-{index + 1}", source_refs=[source_id],
+                                base_oficial=None, confirmacao_excepcional=False)
+                source = PreparationSource(
+                    source_id=source_id, name=self._safe_name(filename), sha256=digest.hexdigest(),
+                    type=Path(filename or "").suffix.lower().lstrip("."), role="items",
+                    state="ready", size_bytes=size, path=path, extraction=extraction,
+                    context=json.dumps(extraction["items"], ensure_ascii=False),
+                )
+                # Parse and validate the replacement before removing the previous table.
+                for previous in previous_tables:
+                    preparation.sources.remove(previous)
+                    try:
+                        previous.path.unlink(missing_ok=True)
+                    except OSError:
+                        # A locked temporary file is reclaimed when the preparation
+                        # is discarded; it must not undo an already validated import.
+                        pass
+                preparation.sources.append(source)
+                preparation.proposal = None
+                preparation.proposal_confirmable = False
+                preparation.table_required = False
+                preparation.version += 1
+                preparation.updated_at = datetime.now(timezone.utc)
+                return source
 
             file_format = detectar_formato(str(path))
             if file_format == "desconhecido" or self._is_ooxml(path, file_format):
@@ -460,7 +517,14 @@ class EntryPreparationStore:
         preparation: EntryPreparation,
         *,
         files: list[tuple[str | None, Any]],
+        role: str = "document",
     ) -> list[PreparationSource]:
+        if role == "items":
+            if len(files) != 1:
+                from app.entry_preparation.item_table import ItemTableError
+                raise ItemTableError("Envie uma única tabela de itens por vez.")
+            filename, fileobj = files[0]
+            return [self.add_file(preparation, filename=filename, fileobj=fileobj, role=role)]
         source_count = len(preparation.sources)
         version = preparation.version
         proposal = preparation.proposal

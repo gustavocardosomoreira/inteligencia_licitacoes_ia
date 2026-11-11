@@ -105,6 +105,8 @@ DOMAIN_TOOL_NAMES = {
     "salvar_aprendizado",
     "listar_candidatos",
     "obter_detalhes_candidato",
+    "listar_fontes_referenciais",
+    "ler_fonte_referencial",
     "ler_documento",
     "salvar_analise",
     "destacar_candidato",

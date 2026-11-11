@@ -211,7 +211,7 @@ describe('ConfigPage visual refresh', () => {
     expect(screen.getByText('Quando ativado, mostra o raciocínio enviado pelo modelo enquanto ele gera a resposta.')).toBeDefined();
     expect(screen.getByRole('group', { name: 'Abertura do chat' })).toBeDefined();
     expect(screen.getByText('RouterLLM')).toBeDefined();
-    expect(screen.getByText('OpenAI principal')).toBeDefined();
+    expect(await screen.findByText('OpenAI principal')).toBeDefined();
     expect(screen.getByText('OpenRouter fallback')).toBeDefined();
     expect(screen.getByText('Worker desativado')).toBeDefined();
     expect(screen.getByText('Circuito aberto')).toBeDefined();

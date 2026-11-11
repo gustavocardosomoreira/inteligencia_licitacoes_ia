@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from copy import deepcopy
 from datetime import datetime, timezone
 import logging
 from typing import Any, BinaryIO
@@ -52,7 +53,9 @@ class EntryPreparationCaseError(ValueError):
 @dataclass(frozen=True)
 class EntryPreparationTurnClaim:
     preparation: EntryPreparation
+    agent_preparation: EntryPreparation
     preserved_exception_confirmations: frozenset[ExceptionConfirmationKey]
+    search_terms_only: bool = False
 
 
 class EntryPreparationCases:
@@ -163,6 +166,7 @@ class EntryPreparationCases:
         token: str,
         *,
         files: list[tuple[str | None, BinaryIO]],
+        role: str = "document",
     ) -> tuple[EntryPreparation, list[Any]]:
         preparation = self.get(
             context,
@@ -173,7 +177,7 @@ class EntryPreparationCases:
         with preparation.mutation_lock:
             preparation = self._store.get(preparation_id, token)
             self._require_editable(preparation)
-            sources = self._store.add_files(preparation, files=files)
+            sources = self._store.add_files(preparation, files=files, role=role)
             return preparation, sources
 
     def remove_source(
@@ -333,6 +337,8 @@ class EntryPreparationCases:
                     )
 
             preparation.proposal = validated
+            if preparation.item_table is not None:
+                preparation.item_table.reviewed_items = deepcopy(validated["itens"])
             preparation.proposal_confirmable = True
             preparation.version += 1
             preparation.updated_at = datetime.now(timezone.utc)
@@ -346,6 +352,8 @@ class EntryPreparationCases:
         *,
         expected_version: int,
         message: str,
+        proposal: dict[str, Any] | None = None,
+        search_terms_only: bool = False,
     ) -> EntryPreparationTurnClaim:
         preparation = self.get(
             context,
@@ -362,15 +370,37 @@ class EntryPreparationCases:
         try:
             preparation = self._store.get(preparation_id, token)
             self._require_editable(preparation, expected_version=expected_version)
+            if search_terms_only and preparation.proposal is None:
+                raise EntryPreparationCaseError(
+                    "missing_proposal", "Interprete a entrada antes de atualizar os termos de busca."
+                )
+            edited_proposal = None
+            if proposal is not None:
+                try:
+                    edited_proposal = validate_entry_proposal(
+                        preparation, proposal, allow_exception_confirmation=True,
+                    )
+                except EntryProposalValidationError as exc:
+                    raise EntryPreparationCaseError(
+                        "invalid_proposal", str(exc), field_errors=exc.field_errors,
+                    ) from exc
             preparation.state = "running"
             preparation.updated_at = datetime.now(timezone.utc)
-            if preparation.proposal is not None and str(message or "").strip():
+            if preparation.proposal is not None and (edited_proposal is not None or str(message or "").strip()):
                 preparation.proposal_confirmable = False
+            # A turn may consume human edits with stale search terms. Keep that
+            # input separate from the current proposal until publication succeeds.
+            agent_preparation = (
+                replace(preparation, proposal=edited_proposal)
+                if edited_proposal is not None else preparation
+            )
             return EntryPreparationTurnClaim(
                 preparation=preparation,
+                agent_preparation=agent_preparation,
                 preserved_exception_confirmations=exception_confirmation_keys(
-                    preparation.proposal
+                    agent_preparation.proposal
                 ),
+                search_terms_only=search_terms_only,
             )
         finally:
             preparation.mutation_lock.release()
@@ -390,6 +420,42 @@ class EntryPreparationCases:
         claim: EntryPreparationTurnClaim,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            return validate_entry_proposal(claim.preparation, payload)
+        if claim.search_terms_only:
+            # The current human-reviewed proposal owns every field except terms.
+            updated = deepcopy(claim.agent_preparation.proposal)
+            updated["termos_busca"] = payload.get("termos_busca")
+            return validate_entry_proposal(
+                claim.preparation,
+                updated,
+                preserved_exception_confirmations=claim.preserved_exception_confirmations,
+            )
+        table = claim.agent_preparation.item_table
+        if table is not None:
+            # The model publishes metadata only. The application owns the rows.
+            payload = dict(payload)
+            payload["itens"] = deepcopy(claim.agent_preparation.table_items)
+            payload["lacunas"] = []
+            if isinstance(payload.get("fontes", []), list):
+                payload["fontes"] = [*payload.get("fontes", []), table.source_id]
+                # Keep malformed source entries for the schema validator to report.
+                if all(isinstance(source_id, str) for source_id in payload["fontes"]):
+                    payload["fontes"] = list(dict.fromkeys(payload["fontes"]))
+        elif (claim.preparation.mode == "pesquisa_precos"
+              and isinstance(payload.get("itens"), list) and len(payload["itens"]) > 15):
+            current = claim.agent_preparation.proposal or {}
+            current_keys = {item["item_key"] for item in current.get("itens", [])}
+            if any(
+                not isinstance(item, dict)
+                or not isinstance(item.get("item_key"), str)
+                or item["item_key"] not in current_keys
+                for item in payload["itens"]
+            ):
+                raise EntryProposalValidationError(
+                    "Relações com mais de 15 itens precisam da tabela do usuário.",
+                    field_errors=[{"field": "itens", "message": "solicite a tabela de itens"}],
+                )
         return validate_entry_proposal(
             claim.preparation,
             payload,
@@ -410,11 +476,27 @@ class EntryPreparationCases:
                 return preparation.public_snapshot()
             preparation.sdk_conversation_id = conversation_id
             preparation.proposal = validated
+            if preparation.item_table is not None:
+                preparation.item_table.reviewed_items = deepcopy(validated["itens"])
             preparation.proposal_confirmable = True
             preparation.version += 1
             preparation.state = "ready"
             preparation.updated_at = datetime.now(timezone.utc)
             return preparation.public_snapshot()
+
+    @staticmethod
+    def require_item_table(claim: EntryPreparationTurnClaim, conversation_id: str) -> None:
+        preparation = claim.preparation
+        with preparation.mutation_lock:
+            if preparation.state == "discarded":
+                return
+            preparation.sdk_conversation_id = conversation_id
+            preparation.table_required = True
+            preparation.proposal = None
+            preparation.proposal_confirmable = False
+            preparation.version += 1
+            preparation.state = "ready"
+            preparation.updated_at = datetime.now(timezone.utc)
 
     @staticmethod
     def record_turn_conversation(

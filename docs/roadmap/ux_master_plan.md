@@ -7,7 +7,7 @@
 **Fechamento da integração — 2026-11-04:** a branch
 `codex/issue-172-ux-finalization` deriva da versão publicada de
 `codex/home-intake-docs-statistics` e foi rebaseada sobre `origin/main` em
-`4ca282e`, incorporando #178/#181 (ata → contratação). A correção da Início #180 acompanha a entrega posterior da Home.
+`4ca282e`, incorporando #180 (reinterpretação) e #178/#181 (ata → contratação).
 O indicador visual aprovado do Normal/CleanPNCP foi preservado. O conflito do
 handoff reuniu os registros das duas entregas e do indicador. As alterações
 locais sem commit dos worktrees anteriores conservam sua própria trilha.
@@ -55,6 +55,14 @@ itens em Normal/CleanPNCP, 1440/320 px, teclado e movimento reduzido) passaram;
 build e lint passaram, com avisos preexistentes. Os testes de navegador usam
 somente APIs interceptadas; não escrevem no banco do usuário.
 
+**#180 — correção do percurso de revisão da Início (2026-11-03; integrada à main pela PR #182 em 2026-11-04):** após
+editar o objeto, **Reinterpretar alterações** oferece uma ação explícita sem
+exigir texto adicional. **Pedir ajuste** também envia a proposta editada no turno
+AGY, sem o salvamento prévio que bloqueava os termos antigos. A proposta só é
+substituída ao sucesso; falhas conservam edições/instrução e a proteção da
+confirmação permanece. Branch `codex/issue-180-home-preparation`; ver checkpoint
+e validações no handoff canônico. Isso corrige T04, sem marcar como aprovados
+todos os efeitos da Início nem absorver a fidelidade documental da #177.
 
 **Exceção explícita para CleanPNCP — 2026-11-01:** por novo pedido do usuário,
 compartilhar somente o tema das quatro abas de detalhes do Normal (fundo, nomes e

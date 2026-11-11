@@ -8,6 +8,7 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     File,
+    Form,
     Header,
     HTTPException,
     Response,
@@ -28,6 +29,7 @@ from app.entry_preparation import (
     entry_preparation_store,
 )
 from app.entry_preparation.cases import EntryPreparationCaseError, EntryPreparationCases
+from app.entry_preparation.item_table import ItemTableError
 from app.entry_preparation.agent import (
     EntryPreparationAgent,
     EntryPreparationAgentError,
@@ -68,6 +70,8 @@ class CreateEntryPreparationRequest(BaseModel):
 class EntryPreparationTurnRequest(BaseModel):
     expected_version: int
     mensagem: str = ""
+    proposal: dict | None = None
+    search_terms_only: bool = False
 
 
 class UpdateEntryPreparationRequest(BaseModel):
@@ -208,6 +212,7 @@ def update_entry_preparation(
 def upload_entry_preparation_files(
     preparation_id: str,
     files: list[UploadFile] = File(...),
+    role: Literal["document", "items"] = Form("document"),
     preparation_token: str = Header(alias="X-Preparation-Token"),
     store: EntryPreparationStore = Depends(get_entry_preparation_store),
     context: ExecutionContext = Depends(get_execution_context),
@@ -220,6 +225,7 @@ def upload_entry_preparation_files(
             preparation_id,
             preparation_token,
             files=[(upload.filename, upload.file) for upload in files],
+            role=role,
         )
         return {
             "schema_version": 1,
@@ -229,6 +235,11 @@ def upload_entry_preparation_files(
         }
     except (AuthorizationDenied, EntryPreparationCaseError) as exc:
         _raise_entry_application_error(exc)
+    except ItemTableError as exc:
+        raise HTTPException(status_code=422, detail={
+            "code": "invalid_item_table", "message": str(exc),
+            "field_errors": exc.field_errors, "retryable": False,
+        }) from exc
     except PreparationUploadLimitError as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -399,6 +410,8 @@ async def run_entry_preparation_turn(
             preparation_token,
             expected_version=request.expected_version,
             message=request.mensagem,
+            proposal=request.proposal,
+            search_terms_only=request.search_terms_only,
         )
     except (AuthorizationDenied, EntryPreparationCaseError) as exc:
         _raise_entry_application_error(exc)
@@ -440,18 +453,34 @@ async def run_entry_preparation_turn(
             )
             if preparation.sdk_conversation_id is None:
                 conversation_id = await agent.run_initial(
-                    preparation,
+                    claim.agent_preparation,
                     publish_proposal,
                     message=request.mensagem,
                 )
             else:
                 conversation_id = await agent.run_resume(
-                    preparation,
+                    claim.agent_preparation,
                     publish_proposal,
                     message=request.mensagem,
                 )
             cases.record_turn_conversation(claim, conversation_id)
             if preparation.state == "discarded":
+                return
+            if claim.agent_preparation.table_required:
+                if request.search_terms_only:
+                    raise EntryPreparationAgentError(
+                        "Não foi possível atualizar os termos de busca. "
+                        "Tente novamente ou revise-os manualmente."
+                    )
+                cases.require_item_table(claim, conversation_id)
+                yield _sse("table_required", {
+                    "version": preparation.version,
+                    "message": "Esta relação tem mais de 15 itens. Envie a tabela de itens em .xlsx ou .csv.",
+                })
+                yield _sse("terminal", {
+                    "status": "completed", "version": preparation.version,
+                    "preparation_id": preparation.preparation_id,
+                })
                 return
             if not last_publication_valid or latest_valid is None:
                 raise EntryPreparationAgentError(
