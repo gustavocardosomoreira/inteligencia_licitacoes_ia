@@ -71,6 +71,7 @@ class EntryPreparationTurnRequest(BaseModel):
     expected_version: int
     mensagem: str = ""
     proposal: dict | None = None
+    search_terms_only: bool = False
 
 
 class UpdateEntryPreparationRequest(BaseModel):
@@ -410,6 +411,7 @@ async def run_entry_preparation_turn(
             expected_version=request.expected_version,
             message=request.mensagem,
             proposal=request.proposal,
+            search_terms_only=request.search_terms_only,
         )
     except (AuthorizationDenied, EntryPreparationCaseError) as exc:
         _raise_entry_application_error(exc)
@@ -465,6 +467,11 @@ async def run_entry_preparation_turn(
             if preparation.state == "discarded":
                 return
             if claim.agent_preparation.table_required:
+                if request.search_terms_only:
+                    raise EntryPreparationAgentError(
+                        "Não foi possível atualizar os termos de busca. "
+                        "Tente novamente ou revise-os manualmente."
+                    )
                 cases.require_item_table(claim, conversation_id)
                 yield _sse("table_required", {
                     "version": preparation.version,

@@ -24,7 +24,13 @@ A solicitação da LLM retorna à mesma tela e conserva texto e documentos já e
 O botão fica no canto inferior direito do campo; o formato é explicado por ajuda
 ao passar o mouse, focar com teclado ou clicar/tocar no ícone. Quando a tabela é
 exigida, botão e aviso discreto destacam a necessidade de importação para continuar.
-As telas de entrada e revisão são preservadas, sem rótulos numerados de etapa.
+Entrada e revisão são estados do mesmo formulário, sem rótulos numerados de etapa.
+Após interpretar, o título passa a confirmação, o mesmo campo mostra o objeto
+organizado e os elementos de revisão aparecem abaixo por expansão animada.
+Anexos conservam sua posição abaixo do objeto. O rodapé conserva modalidade e ação
+principal, acrescentando economicidade de ata em Preços. Workspaces recentes
+permanecem abaixo; a tabela editável MUI Data Grid tem altura limitada e navegação
+para relações extensas. Somente o título “Objeto” passa de 13 para 14 px.
 Seleção e arrastar/soltar aceitam uma única tabela por vez. A soltura ocorre
 somente no alvo ao redor do botão, inclusive para substituir tabela válida ou
 inválida; o restante do campo continua editável e redimensionável. PDF solto no
@@ -39,6 +45,28 @@ em sucesso e falha. A explicação específica da falha aparece logo abaixo do c
 Na revisão, a tabela importada não aparece em “Arquivos considerados”:
 seu resultado é a relação de itens apresentada para validação.
 Benchmarking continua sem exigir itens/tabela.
+
+### Revisão contínua e termos de busca
+
+Os termos permanecem recolhidos por padrão, com ação contextual “Atualizar termos”.
+Mudanças no objeto ou nas descrições/composição dos itens incluídos mostram
+“Revisar” junto ao título da seção. Quantidade/unidade isoladas não acionam esse
+aviso. O usuário pode atualizar por IA, editar os termos ou confirmar explicitamente
+que os atuais continuam adequados. Confirmar com revisão pendente abre e foca
+a seção, sem enviar a confirmação. A barra genérica de qualquer edição é retirada.
+
+A atualização por IA reutiliza `POST /entry-preparations/{id}/turns` com
+`search_terms_only=true` e a proposta humana atual. A aplicação aceita somente
+`termos_busca` da publicação, preservando objeto, itens, fontes, lacunas e escolhas
+humanas; aplica a validação existente. Em falha, conserva as edições para retry ou
+revisão manual. Não muda o prompt de sistema, modelos ou configurações de inferência.
+
+O botão junto ao objeto “Pedir ajuste à IA” abre instruções sob demanda; substitui
+o campo permanente de ajuste. Pontos para conferir aparecem apenas quando presentes,
+após objeto/documentos e pergunta de Benchmarking, antes dos itens/termos.
+O original textual continua preservado como fonte interna, sem duplicação visual.
+Benchmarking conserva objeto e pergunta/objetivo opcional; por decisão do usuário,
+não implementar agora suporte backend à tabela de itens nesse modo.
 
 Quando há tabela válida, ela prevalece independentemente da quantidade. A aplicação
 importa as linhas diretamente, na ordem fornecida. A LLM recebe os itens como contexto

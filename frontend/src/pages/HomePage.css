@@ -452,7 +452,7 @@
   display: block;
   margin-bottom: 2px;
   color: var(--color-primary);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
 }
 
@@ -902,6 +902,49 @@
 
 @media (max-width: 360px) {
   .home-page { padding-inline: 8px; }
+}
+
+.home-object-heading { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 6px; gap: 8px; }
+.home-object-heading > label { color: var(--color-text); font-size: 15px; font-weight: 700; }
+.home-entry-screen.is-review .home-object-heading > label { font-size: 14px; }
+.home-ai-trigger { color: var(--color-primary); }
+.home-entry-screen.is-review .home-entry-text-control > textarea { min-height: 86px; font-size: 14px; font-weight: 400; }
+.home-entry-screen.is-review .home-entry-text-control.has-item-table > textarea { min-height: 122px; padding-bottom: 48px; }
+.home-review-expansion { display: grid; min-width: 0; grid-template-rows: 1fr; margin-top: 16px; animation: home-review-reveal 220ms ease-out both; }
+.home-review-expansion-content { display: grid; min-width: 0; min-height: 0; overflow: hidden; gap: 13px; }
+.home-items-section, .home-search-terms-section { min-width: 0; }
+@keyframes home-review-reveal { from { grid-template-rows: 0fr; opacity: 0; } to { grid-template-rows: 1fr; opacity: 1; } }
+.home-item-grid { display: flex; flex-direction: column; width: 100%; min-width: 0; min-height: 112px; max-height: 440px; }
+.home-item-grid > .MuiDataGrid-root { min-width: 0; width: 100%; }
+.home-grid-description { min-width: 0; padding-block: 2px; }
+.home-grid-description > span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; overflow-wrap: anywhere; }
+.home-grid-editor-wrap { width: 100%; min-width: 0; }
+.home-grid-editor { width: 100%; min-width: 0; box-sizing: border-box; padding: 6px; border: 1px solid #8aa5bf; border-radius: 3px; background: #fff; color: #1f2d3d; font: inherit; line-height: 1.5; }
+textarea.home-grid-editor { min-height: 100px; resize: vertical; }
+.home-grid-editor:focus { outline: 2px solid #075b91; outline-offset: -1px; }
+.home-search-terms-heading { position: relative; }
+.home-search-terms-heading .home-search-terms > summary { padding-right: 143px; justify-content: flex-start; }
+.home-search-terms-heading .home-search-terms > summary > svg { margin-left: auto; }
+.home-refresh-terms { position: absolute; top: 3px; right: 0; }
+.home-terms-pending { color: #815d17; font-size: 11px; font-weight: 600; }
+.home-search-terms-section .home-search-terms input { font-size: 13px; font-weight: 400; background: #fff; }
+.home-term-row > input { flex: 1; min-width: 0; }
+.home-economicity-control { min-height: 36px; margin-left: auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px; border: 1px solid #bccddb; border-radius: 4px; background: #fff; color: #174b78; font: inherit; font-size: 12px; cursor: pointer; }
+.home-economicity-control.is-selected { border-color: #075b91; background: #edf5fc; }
+.home-economicity-control:focus-visible { outline: 2px solid #075b91; outline-offset: 2px; }
+.home-economicity-control:disabled { opacity: .6; cursor: default; }
+.home-workspace-action { margin-left: auto; }
+.home-economicity-control + .home-workspace-action { margin-left: 0; }
+.home-ai-adjustment { margin-top: 9px; padding: 10px; border: 1px solid #d9e2eb; border-radius: 4px; background: #f8fafc; }
+.home-ai-adjustment > label { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 600; }
+.home-ai-adjustment > textarea { box-sizing: border-box; width: 100%; padding: 9px; border: 1px solid #bccddb; border-radius: 4px; font: inherit; font-size: 13px; resize: vertical; }
+.home-ai-adjustment > div { display: flex; justify-content: flex-end; gap: 7px; margin-top: 6px; }
+@media (max-width: 720px) {
+  .home-object-heading > label { font-size: 14px; }
+  .home-economicity-control, .home-workspace-action { margin-left: 0; }
+  .home-search-terms-heading .home-search-terms > summary { padding-right: 108px; font-size: 12px; gap: 5px; }
+  .home-refresh-terms { padding-inline: 2px; font-size: 11px; }
+  .home-entry-screen.is-review .home-entry-text-control.has-item-table > textarea { min-height: 160px; padding-bottom: 76px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

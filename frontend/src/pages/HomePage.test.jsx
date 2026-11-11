@@ -108,9 +108,9 @@ it('requests a table normally, keeps ready documents and resumes from the same e
     target: { files: [new File(['csv'], 'itens.csv')] },
   });
   await screen.findByText('itens.csv');
-  fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
+  fireEvent.click(screen.getByRole('button', { name: /Tentar interpretar novamente|Atualizar pesquisa/ }));
   await screen.findByRole('heading', { name: /Confirme/ });
-  const referenceFiles = screen.getByRole('region', { name: 'Arquivos considerados' });
+  const referenceFiles = screen.getByRole('region', { name: 'Documentos da entrada' });
   expect(within(referenceFiles).getByText('origem.pdf')).toBeTruthy();
   expect(within(referenceFiles).queryByText('itens.csv')).toBeNull();
   const uploads = requests.filter(request => request.url.endsWith('/files'));
@@ -179,7 +179,7 @@ it('preserves excluded rows and allows changing participation before confirmatio
   const requests = preparationTransport({ prepared });
   render(<HomePage />);
   await enter();
-  const row = screen.getByText('Notebook corporativo').closest('tr');
+  const row = screen.getByText('Notebook corporativo').closest('[role="row"]');
   const searchToggle = within(row).getByRole('checkbox', { name: 'Pesquisar no PNCP' });
   expect(searchToggle.checked).toBe(false);
   expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(true);
@@ -189,6 +189,8 @@ it('preserves excluded rows and allows changing participation before confirmatio
   expect(searchToggle.checked).toBe(false);
   expect(screen.queryByRole('alertdialog')).toBeNull();
   fireEvent.click(searchToggle);
+  fireEvent.click(screen.getByText('Termos de busca', { exact: true }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Revisei os termos para este objeto' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
   await waitFor(() => expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(true));
   const saved = requests.find(request => request.url.endsWith('/proposal')).body.proposal.itens;
@@ -324,32 +326,23 @@ it('reinterprets an edited object even when unchanged search terms prevent savin
   expect(turns[1].body.proposal.objeto).toBe(editedObject);
 });
 
-it('offers reinterpretation of edited objects without requiring an extra instruction', async () => {
+it('updates only terms from the edited object and opens a local review when confirmation needs attention', async () => {
   const editedObject = 'Notebooks com 32 GB de memória para a equipe';
   const revised = { ...proposal, objeto: editedObject, termos_busca: ['notebook 32 GB'] };
-  const requests = preparationTransport({ turnResults: [
-    { proposal, version: 2 }, { proposal: revised, version: 3 },
-  ], proposalError: { code: 'stale_search_terms', message: 'Revise os termos após alterar o objeto.' } });
+  const requests = preparationTransport({ turnResults: [{ proposal, version: 2 }, { proposal: revised, version: 3 }] });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
-  fireEvent.click(screen.getByRole('button', { name: 'Editar', exact: true }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Objeto', exact: true }), {
-    target: { value: editedObject },
-  });
-  fireEvent.click(screen.getByRole('button', { name: 'Concluir edição' }));
-  expect(screen.getByRole('textbox', { name: 'Pedir um ajuste à preparação (opcional)' }).value).toBe('');
-
+  fireEvent.change(screen.getByRole('textbox', { name: 'Objeto', exact: true }), { target: { value: editedObject } });
+  const terms = screen.getByRole('region', { name: 'Termos de busca' });
+  expect(within(terms).getByText('Revisar')).toBeTruthy();
+  expect(terms.querySelector('details').open).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
-  await screen.findByText('Revise os termos após alterar o objeto.');
+  expect(terms.querySelector('details').open).toBe(true);
   expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(false);
-
-  fireEvent.click(screen.getByRole('button', { name: 'Reinterpretar alterações' }));
-
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Reinterpretar alterações' })).toBeNull());
-  expect(screen.getByText(editedObject)).toBeTruthy();
-  const turns = requests.filter(request => request.url.endsWith('/turns'));
-  expect(turns).toHaveLength(2);
-  expect(turns[1].body.proposal.objeto).toBe(editedObject);
+  fireEvent.click(screen.getByRole('button', { name: 'Atualizar termos' }));
+  await waitFor(() => expect(screen.queryByText('Revisar')).toBeNull());
+  expect(screen.getByRole('textbox', { name: 'Objeto', exact: true }).value).toBe(editedObject);
+  expect(requests.filter(request => request.url.endsWith('/turns'))[1].body).toMatchObject({ search_terms_only: true, proposal: { objeto: editedObject } });
 });
 
 it('keeps edits and the adjustment instruction after failure and can retry without confirming stale terms', async () => {
@@ -401,8 +394,8 @@ it('edits Price item cells in place and allows Escape to cancel', async () => {
   await enter();
 
   expect(screen.getByText('Notebook corporativo')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Editar descrição do item 1' }));
-  const description = screen.getByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.click(screen.getByRole('gridcell', { name: 'Notebook corporativo', exact: true }));
+  const description = await screen.findByRole('textbox', { name: 'Descrição do item 1' });
   expect(description.tagName).toBe('TEXTAREA');
   expect(description.value).toBe('Notebook corporativo');
   expect(description.rows).toBeGreaterThanOrEqual(2);
@@ -412,12 +405,13 @@ it('edits Price item cells in place and allows Escape to cancel', async () => {
   expect(screen.getByText('Notebook corporativo')).toBeTruthy();
   expect(screen.queryByText('Rascunho descartado')).toBeNull();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Editar descrição do item 1' }));
-  const savedDescription = screen.getByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.click(screen.getByRole('gridcell', { name: 'Notebook corporativo', exact: true }));
+  const savedDescription = await screen.findByRole('textbox', { name: 'Descrição do item 1' });
   fireEvent.change(savedDescription, {
     target: { value: 'Notebook corporativo salvo' },
   });
-  fireEvent.blur(savedDescription);
+  fireEvent.keyDown(savedDescription, { key: 'Tab' });
+  await screen.findByText('Notebook corporativo salvo');
   expect(screen.getByText('Notebook corporativo salvo')).toBeTruthy();
 });
 
@@ -471,12 +465,15 @@ it('commits an in-place Price item edit before final confirmation', async () => 
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Editar descrição do item 1' }));
-  const description = screen.getByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.click(screen.getByRole('gridcell', { name: 'Notebook corporativo', exact: true }));
+  const description = await screen.findByRole('textbox', { name: 'Descrição do item 1' });
   fireEvent.change(description, {
     target: { value: 'Notebook confirmado após edição' },
   });
-  fireEvent.blur(description);
+  fireEvent.keyDown(description, { key: 'Tab' });
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Descrição do item 1' })).toBeNull());
+  fireEvent.click(screen.getByText('Termos de busca', { exact: true }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Revisei os termos para este objeto' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
 
   await waitFor(() => expect(loadWorkspace).toHaveBeenCalledWith(81));
@@ -499,16 +496,18 @@ it('commits an in-place Price item edit before asking the preparation for an adj
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Editar descrição do item 1' }));
-  const description = screen.getByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.click(screen.getByRole('gridcell', { name: 'Notebook corporativo', exact: true }));
+  const description = await screen.findByRole('textbox', { name: 'Descrição do item 1' });
   fireEvent.change(description, {
     target: { value: 'Notebook revisado pelo usuário' },
   });
-  fireEvent.blur(description);
-  fireEvent.change(screen.getByRole('textbox', { name: 'Pedir um ajuste à preparação (opcional)' }), {
+  fireEvent.keyDown(description, { key: 'Tab' });
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Descrição do item 1' })).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste à IA' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'O que você deseja ajustar?' }), {
     target: { value: 'Ajuste apenas a especificação' },
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Aplicar ajuste' }));
 
   await waitFor(() => expect(screen.getByText('Notebook reinterpretado pelo agente')).toBeTruthy());
   const turns = requests.filter(request => request.url.endsWith('/turns'));
@@ -572,26 +571,23 @@ it('replaces the proposal only after a successful AGY iteration', async () => {
   ] });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
-  fireEvent.change(screen.getByRole('textbox', { name: 'Pedir um ajuste à preparação (opcional)' }), { target: { value: 'Inclua a memória maior' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste à IA' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'O que você deseja ajustar?' }), { target: { value: 'Inclua a memória maior' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Aplicar ajuste' }));
   await waitFor(() => expect(screen.getByText('Notebook corporativo revisado')).toBeTruthy());
   const turns = requests.filter(request => request.url.endsWith('/turns'));
   expect(turns).toHaveLength(2);
   expect(turns[1].body).toEqual({ expected_version: 2, mensagem: 'Inclua a memória maior' });
 });
 
-it('returns to entry without rendering a stale proposal when re-interpretation fails', async () => {
-  const requests = preparationTransport({ turnResults: [
-    { proposal, version: 2 },
-    { error: 'Falha temporária da interpretação' },
-  ] });
+it('preserves the visible object and source text after changing mode and a failed interpretation', async () => {
+  const requests = preparationTransport({ turnResults: [{ proposal, version: 2 }, { error: 'Falha temporária da interpretação' }] });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
-  fireEvent.click(screen.getByRole('button', { name: 'Editar entrada' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }), { target: { value: 'Notebooks atualizados para a equipe' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Reinterpretar entrada' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Benchmarking' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Atualizar pesquisa' }));
   expect(await screen.findByText('Falha temporária da interpretação')).toBeTruthy();
-  expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe('Notebooks atualizados para a equipe');
+  expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe(proposal.objeto);
   expect(screen.queryByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeNull();
   expect(requests.filter(request => request.url.endsWith('/turns'))).toHaveLength(2);
 });
@@ -734,7 +730,7 @@ it('asks before re-including an official-cost item and preserves the selected ec
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
   expect(screen.getByText('SINAPI 100015')).toBeTruthy();
-  const officialRow = screen.getByText('SINAPI 100015').closest('tr');
+  const officialRow = screen.getByText('SINAPI 100015').closest('[role="row"]');
   const officialToggle = within(officialRow).getByRole('checkbox', { name: 'Pesquisar no PNCP' });
   fireEvent.click(officialToggle);
   let dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
@@ -748,6 +744,8 @@ it('asks before re-including an official-cost item and preserves the selected ec
   fireEvent.click(within(dialog).getByRole('button', { name: 'Incluir na cesta' }));
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   fireEvent.click(screen.getByRole('button', { name: 'Avaliar economicidade' }));
+  fireEvent.click(screen.getByText('Termos de busca', { exact: true }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Revisei os termos para este objeto' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar e avaliar ata' }));
   await screen.findByText('Falha de rede temporária');
   expect(requests.find(request => request.url.endsWith('/proposal')).body.proposal.itens[1]).toMatchObject({ incluir_na_pesquisa: true, confirmacao_excepcional: true });
@@ -766,7 +764,7 @@ it('keeps the official-cost confirmation mounted for its closing transition', as
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
-  const officialRow = screen.getByText('SINAPI 100015').closest('tr');
+  const officialRow = screen.getByText('SINAPI 100015').closest('[role="row"]');
   fireEvent.click(within(officialRow).getByRole('checkbox', { name: 'Pesquisar no PNCP' }));
   const dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Manter fora da cesta' }));
@@ -786,7 +784,7 @@ it('closes the official-cost confirmation immediately when reduced motion is req
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
-  const officialRow = screen.getByText('SINAPI 100015').closest('tr');
+  const officialRow = screen.getByText('SINAPI 100015').closest('[role="row"]');
   const officialToggle = within(officialRow).getByRole('checkbox', { name: 'Pesquisar no PNCP' });
   fireEvent.click(officialToggle);
   const dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
@@ -813,6 +811,53 @@ it('explains how to start sending an attached file instead of suggesting a runni
   await screen.findByRole('heading', { name: /Confirme/ });
   expect(screen.queryByText(/envio ainda não iniciado/)).toBeNull();
   expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
+});
+
+it('keeps the same object field and attachments when preparation expands into review', async () => {
+  const requests = preparationTransport();
+  render(<HomePage preparation={createHomePreparation()} />);
+  const input = screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' });
+  const attachments = screen.getByRole('region', { name: 'Documentos da entrada' });
+  await enter();
+  expect(screen.getByRole('textbox', { name: 'Objeto', exact: true })).toBe(input);
+  expect(screen.getByRole('region', { name: 'Documentos da entrada' })).toBe(attachments);
+  expect(input.value).toBe(proposal.objeto);
+  expect(screen.getByRole('region', { name: 'Workspaces recentes' })).toBeTruthy();
+  expect(screen.queryByRole('textbox', { name: 'O que você deseja ajustar?' })).toBeNull();
+  expect(requests.filter(request => request.url.endsWith('/entry-preparations'))).toHaveLength(1);
+});
+
+it('requires terms review for descriptions and participation but not quantity or unit edits', async () => {
+  preparationTransport();
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Texto original', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(next => { next.itens[0].quantidade = 3; next.itens[0].unidade = 'CX'; return next; });
+  expect(preparation.getSnapshot().termsNeedReview).toBe(false);
+  preparation.updateDraft(next => { next.itens[0].descricao = 'Notebook 32 GB'; return next; });
+  expect(preparation.getSnapshot().termsNeedReview).toBe(true);
+  preparation.updateDraft(next => { next.termos_busca = ['notebook 32 GB']; return next; });
+  expect(preparation.getSnapshot().termsNeedReview).toBe(false);
+  preparation.updateDraft(next => { next.itens[0].incluir_na_pesquisa = false; return next; });
+  expect(preparation.getSnapshot().termsNeedReview).toBe(true);
+  expect(preparation.getSnapshot().text).toBe('Texto original');
+});
+
+it('keeps human edits after a failed terms update and allows explicit manual review to confirm', async () => {
+  const requests = preparationTransport({ turnResults: [{ proposal, version: 2 }, { error: 'Falha ao atualizar termos' }] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Texto original', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(next => { next.objeto = 'Objeto revisado'; next.itens[0].quantidade = 8; return next; });
+  expect(await preparation.refreshSearchTerms()).toBe(false);
+  expect(preparation.getSnapshot()).toMatchObject({ phase: 'review', termsNeedReview: true, draft: { objeto: 'Objeto revisado' } });
+  expect(preparation.getSnapshot().draft.itens[0].quantidade).toBe(8);
+  expect(await preparation.confirm()).toBeNull();
+  expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(false);
+  preparation.setTermsReviewed(true);
+  await preparation.confirm();
+  expect(requests.find(request => request.url.endsWith('/proposal')).body.termos_busca_revisados).toBe(true);
+  expect(requests.find(request => request.url.endsWith('/confirm')).body.expected_version).toBe(3);
 });
 
 it('accepts multiple files as the only entry and uploads them before the AGY turn', async () => {
@@ -906,7 +951,7 @@ it('shows truthful partial coverage and failed sources, and retries a failed ser
   await waitFor(() => expect(screen.queryByText(/Nenhum texto útil pôde ser extraído/)).toBeNull());
   expect(requests.some(request => request.url.endsWith('/files/source-failed/retry'))).toBe(true);
   expect(screen.getByRole('heading', { name: 'Comece uma nova pesquisa' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
+  fireEvent.click(screen.getByRole('button', { name: /Tentar interpretar novamente|Atualizar pesquisa/ }));
   await screen.findByRole('heading', { name: /Confirme/ });
   expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(false);
 });
@@ -918,16 +963,15 @@ it('invalidates the visible proposal when a document is added for a new interpre
   ] });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
-  fireEvent.click(screen.getByRole('button', { name: 'Editar entrada' }));
   fireEvent.change(screen.getByLabelText('Adicionar arquivos'), { target: { files: [
     new File(['novo'], 'complemento.pdf', { type: 'application/pdf' }),
   ] } });
 
   expect(screen.queryByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeNull();
-  const reinterpret = screen.getByRole('button', { name: 'Tentar interpretar novamente' });
+  const reinterpret = screen.getByRole('button', { name: /Tentar interpretar novamente|Atualizar pesquisa/ });
   fireEvent.click(reinterpret);
 
-  await screen.findByText('Notebooks com anexo complementar');
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Objeto', exact: true }).value).toBe('Notebooks com anexo complementar'));
   expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
   expect(requests.filter(request => request.url.endsWith('/turns'))).toHaveLength(2);
   expect(requests.filter(request => request.url.endsWith('/turns'))[1].body.expected_version).toBe(3);
@@ -973,7 +1017,7 @@ it('preserves successful uploads when another upload fails and retries the trans
   expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente instavel.pdf' }));
   expect(await screen.findByRole('heading', { name: 'Comece uma nova pesquisa' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
+  fireEvent.click(screen.getByRole('button', { name: /Tentar interpretar novamente|Atualizar pesquisa/ }));
 
   await screen.findByRole('heading', { name: /Confirme/ });
   expect(screen.queryByText('Falha temporária no envio')).toBeNull();

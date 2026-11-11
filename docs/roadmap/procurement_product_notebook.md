@@ -1,5 +1,41 @@
 # Caderno de produto e prática de licitações
 
+## 2026-11-10 — continuidade visual da entrada e revisão (aprovada)
+
+- **DECIDIDO / direção visual, implementação autorizada pelo usuário** — somente o
+  título “Objeto” da revisão passa de 13 para 14 px. Termos de busca permanecem
+  recolhidos por padrão. O aviso genérico de alterações não deve distrair de
+  edições normais; necessidades de atualização devem aparecer no contexto afetado.
+- **DECIDIDO / proposta do usuário, implementação autorizada nesta rodada** —
+  apresentar entrada e revisão como estados do mesmo formulário. Após interpretar,
+  mudar o título para confirmação, transformar o campo de necessidade no objeto
+  revisável e revelar os itens com expansão animada. Anexos conservam sua posição
+  abaixo do objeto; seletor Pesquisa de Preços/Benchmarking e ação principal
+  conservam sua organização no rodapé, com economicidade de atas entre eles em
+  Preços e a ação passando a confirmar a pesquisa. Retirar o campo permanente de
+  instruções e abrir instruções à IA por botão junto ao objeto. Usuário deseja
+  usar MUI Data Grid para a tabela editável. A proposta contempla pergunta/objetivo
+  de Benchmarking, avisos pertinentes, Workspaces recentes e mudanças de anexos/modo
+  após interpretar. Substitui a apresentação anterior em duas telas; os momentos
+  de preparação e confirmação permanecem distintos na mesma superfície.
+- **DECIDIDO / refinamento aprovado pelo usuário** — o objeto organizado
+  pela LLM substitui visualmente o texto de entrada, sem exigir uma segunda área
+  com o original. A necessidade de atualizar termos deve ser tratada junto à seção
+  recolhida “Termos de busca”, com ação “Atualizar termos” e possibilidade de edição
+  manual. Pergunta/objetivo de Benchmarking aparece entre objeto/documentos e os
+  termos. Dúvidas pertinentes aparecem antes dos itens/termos. Workspaces recentes
+  permanecem abaixo. Atualização por IA modifica somente termos; quantidade/unidade
+  isoladas não exigem revisão dos termos.
+- **PENDENTE / adiado explicitamente pelo usuário** — tabela de itens opcional
+  também em Benchmarking. Não alterar seu contrato backend nesta entrega.
+- **PRÁTICA / inspeção da baseline anterior a esta entrega** — a confirmação guarda o texto
+  original como fonte textual consultável pelo Maestro. O aviso visual usa qualquer
+  edição (`dirty`), mas a proteção atual de termos considera alteração do objeto
+  com termos inalterados e sem revisão explícita. A reinterpretação atual publica
+  uma proposta inteira; uma ação restrita a termos precisa preservar os demais
+  campos. O contrato vigente de Benchmarking rejeita itens; a tabela opcional
+  nesse modo é uma evolução de comportamento, ainda não implementada.
+
 ## 2026-11-05 — fidelidade dos itens e consulta às fontes referenciais
 
 - **DECIDIDO** — conservar os dois campos existentes: descrição é identificação

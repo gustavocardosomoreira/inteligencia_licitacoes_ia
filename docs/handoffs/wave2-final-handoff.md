@@ -2,6 +2,40 @@
 
 `updated`: 2026-11-10
 
+## #183 — entrada e revisão no mesmo formulário — 2026-11-10
+
+Por aprovação explícita do usuário, a apresentação em duas telas foi substituída
+por transição no mesmo formulário: o campo de necessidade passa a mostrar o objeto
+organizado, anexos permanecem abaixo e a revisão expande com animação. Rodapé
+conserva modalidade, acrescenta economicidade em Preços e passa à confirmação.
+Workspaces recentes permanecem abaixo. O título Objeto usa 14 px. Ajustes à IA
+ficam em campo aberto sob demanda pelo botão junto ao objeto. Pontos para conferir
+ficam antes dos itens/termos quando presentes.
+
+MUI Data Grid oferece edição de células, texto multilinha, Escape/Tab, validação
+de quantidade, checkbox de participação e lixeira. Identidades internas e números
+hierárquicos são preservados. Altura limitada e paginação dão acesso a 220 itens
+sem estender toda a página. Confirmar conclui a edição ativa e bloqueia valor
+inválido. Consentimento de bases oficiais continua no diálogo existente.
+
+Termos permanecem recolhidos, com Atualizar termos e indicação contextual Revisar
+após mudar objeto ou descrições/composição dos itens incluídos. Quantidade/unidade
+isoladas não geram aviso. Revisão manual também resolve a pendência; confirmação
+pendente abre e foca essa seção. O turno existente aceita `search_terms_only`:
+o backend aplica só os termos publicados à proposta humana e valida o resultado,
+preservando os demais campos. Falha conserva edições para retry/revisão manual.
+Nenhum prompt de sistema ou configuração de inferência mudou. O texto original
+continua preservado internamente como fonte. O usuário adiou explicitamente
+suporte de itens no backend de Benchmarking; esse contrato permanece sem tabela.
+
+Validação isolada: 426 testes frontend na suíte completa e 46 da Home na rodada
+final, 94 testes backend afetados, build e lint passaram. Oito E2Es exercitam
+320/1440 px, upload e erros, continuidade do campo, termos, Benchmarking, 220 itens
+e confirmação com célula ativa válida/inválida. Capturas inspecionadas. Esses
+testes interceptam APIs/fazem fake de inferência e não comprovam qualidade semântica
+dos novos termos. Fontes canônicas e notebook atualizados. Entrega autorizada em
+um commit na branch codex/issue-183-redesign e push; sem merge/deploy.
+
 ## #183 — planilha integrada ao campo de necessidade — 2026-11-10
 
 Decisão de UX atual substitui a faixa azul/amarela descrita abaixo e na spec

@@ -55,6 +55,7 @@ class EntryPreparationTurnClaim:
     preparation: EntryPreparation
     agent_preparation: EntryPreparation
     preserved_exception_confirmations: frozenset[ExceptionConfirmationKey]
+    search_terms_only: bool = False
 
 
 class EntryPreparationCases:
@@ -352,6 +353,7 @@ class EntryPreparationCases:
         expected_version: int,
         message: str,
         proposal: dict[str, Any] | None = None,
+        search_terms_only: bool = False,
     ) -> EntryPreparationTurnClaim:
         preparation = self.get(
             context,
@@ -368,6 +370,10 @@ class EntryPreparationCases:
         try:
             preparation = self._store.get(preparation_id, token)
             self._require_editable(preparation, expected_version=expected_version)
+            if search_terms_only and preparation.proposal is None:
+                raise EntryPreparationCaseError(
+                    "missing_proposal", "Interprete a entrada antes de atualizar os termos de busca."
+                )
             edited_proposal = None
             if proposal is not None:
                 try:
@@ -394,6 +400,7 @@ class EntryPreparationCases:
                 preserved_exception_confirmations=exception_confirmation_keys(
                     agent_preparation.proposal
                 ),
+                search_terms_only=search_terms_only,
             )
         finally:
             preparation.mutation_lock.release()
@@ -415,6 +422,15 @@ class EntryPreparationCases:
     ) -> dict[str, Any]:
         if not isinstance(payload, dict):
             return validate_entry_proposal(claim.preparation, payload)
+        if claim.search_terms_only:
+            # The current human-reviewed proposal owns every field except terms.
+            updated = deepcopy(claim.agent_preparation.proposal)
+            updated["termos_busca"] = payload.get("termos_busca")
+            return validate_entry_proposal(
+                claim.preparation,
+                updated,
+                preserved_exception_confirmations=claim.preserved_exception_confirmations,
+            )
         table = claim.agent_preparation.item_table
         if table is not None:
             # The model publishes metadata only. The application owns the rows.

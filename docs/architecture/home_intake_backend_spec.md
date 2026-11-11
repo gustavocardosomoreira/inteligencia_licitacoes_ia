@@ -217,9 +217,13 @@ AGY recebe a proposta editada na mesma conversa existente. Publicação bem-suce
 substitui o JSON e incrementa a versão normalmente. Em falha, a proposta anterior
 permanece não confirmável e a Home conserva edições/instrução para retry.
 
-A Home oferece **Reinterpretar alterações**, inclusive sem orientação adicional.
-O caminho **Pedir ajuste** também envia as edições no próprio turno, sem exigir
-um PUT confirmável antes. O PUT humano e a confirmação mantêm a proteção contra
+Na apresentação contínua da #183, **Atualizar termos** substitui a ação genérica de
+reinterpretação para esse propósito: o turno recebe `search_terms_only=true` e
+somente os termos retornados podem alterar a proposta humana atual. O caminho
+**Pedir ajuste à IA**, aberto por botão junto ao objeto, também envia as edições
+no próprio turno, sem exigir um PUT confirmável antes. A apresentação atual é
+definida na [spec consolidada da #183](home_item_table_preparation_183_spec.md).
+O PUT humano e a confirmação mantêm a proteção contra
 objeto alterado com termos não revisados; essa proteção não é desabilitada nem
 marcada como satisfeita pelo frontend. Não há novo armazenamento de rascunhos,
 nova sessão AGY ou revisão referencial de Workspace neste recorte.

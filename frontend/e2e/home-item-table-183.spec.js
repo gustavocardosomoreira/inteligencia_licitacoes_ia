@@ -90,7 +90,7 @@ for (const width of [320, 1440]) {
     await page.screenshot({ path: `test-results/issue183/failed-${width}.png`, fullPage: true });
     expect(turns).toBe(1);
     if (width === 1440) await dropTable(['itens.csv']);
-    else await page.getByLabel('Anexar tabela de itens').setInputFiles({
+    else await page.getByLabel('Trocar invalida.csv').setInputFiles({
         name: 'itens.csv', mimeType: 'text/csv',
         buffer: Buffer.from('Item;Descrição;Unidade;Quantidade\n1.10;Mesa de aço;UN;1'),
       });
@@ -101,14 +101,14 @@ for (const width of [320, 1440]) {
     await expect(page.getByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Arquivos considerados' })).toHaveCount(0);
     await expect(page.getByRole('region', { name: 'Pontos para conferir' })).toContainText('quantidade não informada');
-    await expect(page.getByRole('cell', { name: '1.10', exact: true })).toBeVisible();
+    await expect(page.getByRole('gridcell', { name: '1.10', exact: true })).toBeVisible();
     await expect(page.getByText('Mesa de aço preto, 95 cm, com garantia de cinco anos.')).toBeVisible();
     const itemRow = page.getByRole('row').filter({ hasText: 'Mesa de aço preto' });
-    await itemRow.getByRole('button', { name: 'Retirar da pesquisa' }).click();
-    await expect(itemRow.getByText('Fora da pesquisa')).toBeVisible();
+    await itemRow.getByRole('checkbox', { name: 'Pesquisar no PNCP' }).uncheck();
+    await expect(itemRow.getByRole('checkbox')).not.toBeChecked();
     await expect(page.getByRole('button', { name: 'Confirmar pesquisa ampla' })).toBeDisabled();
-    await itemRow.getByRole('button', { name: 'Incluir na pesquisa' }).click();
-    await expect(itemRow.getByText('Pesquisar no PNCP')).toBeVisible();
+    await itemRow.getByRole('checkbox', { name: 'Pesquisar no PNCP' }).check();
+    await expect(itemRow.getByRole('checkbox')).toBeChecked();
     expect(uploads).toBe(2);
     expect(turns).toBe(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

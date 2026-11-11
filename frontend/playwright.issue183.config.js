@@ -4,7 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
 // worktree; it never connects to the app/backend used for #172 validation.
 export default defineConfig({
   testDir: './e2e',
-  testMatch: 'home-item-table-183.spec.js',
+  testMatch: ['home-item-table-183.spec.js', 'home-transition.spec.js'],
   workers: 1,
   timeout: 30000,
   use: {

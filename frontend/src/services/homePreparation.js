@@ -84,6 +84,10 @@ async function readTurn(response) {
 }
 
 const clone = value => structuredClone(value);
+const normalize = value => String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
+const searchBasis = draft => JSON.stringify([normalize(draft?.objeto),
+  (draft?.itens || []).filter(item => item.incluir_na_pesquisa).map(item => normalize(item.descricao)),
+]);
 
 // Preparation state stays in memory only. The API's possession token is never persisted.
 export function createHomePreparation() {
@@ -92,13 +96,15 @@ export function createHomePreparation() {
     fieldErrors: [], scope: 'ampla', confirmed: null, dirty: false,
     inputDirty: false, termsReviewed: false, iterationMessage: '', files: [], fileBusy: false,
     tableRequired: false, tableError: null, tableFieldErrors: [], tableUploadingName: null,
-    interpretationAttempted: false,
+    interpretationAttempted: false, hasInterpreted: false,
+    termsNeedReview: false, termsOpen: false, termsAttention: false, entryObject: null,
   };
   const listeners = new Set();
   let busy = false;
   let idempotencyKey = null;
   let fileSequence = 0;
   let tableDraft = null;
+  let reviewedTermsBasis = null;
 
   const set = patch => {
     state = { ...state, ...patch };
@@ -114,12 +120,13 @@ export function createHomePreparation() {
     set({ session, inputDirty: false });
     return session;
   };
-  const publishTurn = async (session, message, proposal) => {
+  const publishTurn = async (session, message, proposal, searchTermsOnly = false) => {
     const response = await request(`/${session.preparation_id}/turns`, {
       session,
       method: 'POST',
       body: { expected_version: session.version, mensagem: message,
-        ...(proposal === undefined ? {} : { proposal }) },
+        ...(proposal === undefined ? {} : { proposal }),
+        ...(searchTermsOnly ? { search_terms_only: true } : {}) },
     });
     return readTurn(response);
   };
@@ -190,7 +197,7 @@ export function createHomePreparation() {
       session: { ...state.session, version: snapshot.version },
       draft: snapshot.proposal,
       dirty: false,
-      termsReviewed: false,
+      termsReviewed: state.termsReviewed,
       error: null,
       fieldErrors: [],
     });
@@ -215,11 +222,17 @@ export function createHomePreparation() {
     updateDraft(updater, { termsReviewed = state.termsReviewed } = {}) {
       if (busy || !state.draft) return;
       const next = typeof updater === 'function' ? updater(clone(state.draft)) : updater;
+      const basisChanged = searchBasis(next) !== searchBasis(state.draft);
+      const termsChanged = JSON.stringify(next.termos_busca) !== JSON.stringify(state.draft.termos_busca);
+      const reviewed = termsChanged || (!basisChanged && termsReviewed);
+      if (reviewed) reviewedTermsBasis = searchBasis(next);
       if (state.mode === 'pesquisa_precos' && state.files.some(file => file.role === 'items')) {
         tableDraft = clone(next);
       }
       idempotencyKey = null;
-      set({ draft: next, dirty: true, termsReviewed, error: null, fieldErrors: [] });
+      set({ draft: next, dirty: true, termsReviewed: reviewed,
+        termsNeedReview: searchBasis(next) !== reviewedTermsBasis,
+        entryObject: next.objeto, termsAttention: false, error: null, fieldErrors: [] });
     },
     addFiles(files) {
       if (busy) return;
@@ -392,7 +405,12 @@ export function createHomePreparation() {
         set({ fileBusy: false });
       }
     },
-    setTermsReviewed(value) { set({ termsReviewed: Boolean(value) }); },
+    setTermsReviewed(value) {
+      if (busy || !state.draft) return;
+      if (value) reviewedTermsBasis = searchBasis(state.draft);
+      set({ dirty: true, termsReviewed: Boolean(value), termsNeedReview: !value && searchBasis(state.draft) !== reviewedTermsBasis,
+        termsAttention: false });
+    },
     setScope(scope) {
       if (!['ampla', 'economicidade_atas'].includes(scope)) return;
       idempotencyKey = null;
@@ -427,9 +445,12 @@ export function createHomePreparation() {
         const result = await publishTurn(session, state.iterationMessage, editedProposal);
         tableDraft = null;
         const nextSession = { ...session, version: result.version };
+        reviewedTermsBasis = searchBasis(result.proposal);
         set({ session: nextSession, draft: result.proposal, phase: 'review', dirty: false,
           inputDirty: false, iterationMessage: '', termsReviewed: false, error: null, fieldErrors: [],
-          tableRequired: false, tableError: null, tableFieldErrors: [] });
+          tableRequired: false, tableError: null, tableFieldErrors: [],
+          termsNeedReview: false, termsAttention: false, termsOpen: false,
+          ...(result.proposal ? { entryObject: result.proposal.objeto, hasInterpreted: true } : {}) });
         if (result.tableRequired) set({ phase: 'entry', draft: null, tableRequired: true });
         idempotencyKey = null;
       } catch (error) {
@@ -448,9 +469,12 @@ export function createHomePreparation() {
         const editedProposal = state.dirty ? clone(state.draft) : undefined;
         if (editedProposal) delete editedProposal.version;
         const result = await publishTurn(state.session, instruction, editedProposal);
+        reviewedTermsBasis = searchBasis(result.proposal);
         tableDraft = null;
         set({ session: { ...state.session, version: result.version }, draft: result.proposal,
-          phase: 'review', dirty: false, iterationMessage: '', termsReviewed: false });
+          phase: 'review', dirty: false, iterationMessage: '', termsReviewed: false,
+          termsNeedReview: false, termsAttention: false,
+          ...(result.proposal ? { entryObject: result.proposal.objeto } : {}) });
         if (result.tableRequired) set({ phase: 'entry', draft: null, tableRequired: true });
         idempotencyKey = null;
       } catch (error) {
@@ -474,8 +498,34 @@ export function createHomePreparation() {
         return false;
       } finally { busy = false; }
     },
+    async refreshSearchTerms() {
+      if (busy || !state.session || !state.draft || state.inputDirty) return false;
+      busy = true;
+      const proposal = clone(state.draft);
+      delete proposal.version;
+      set({ phase: 'updating_terms', error: null, fieldErrors: [] });
+      try {
+        const result = await publishTurn(state.session,
+          'Atualize somente os termos de busca com base no objeto e nos itens atuais. Preserve os demais campos.',
+          proposal, true);
+        if (!result.proposal || result.tableRequired) throw new Error('Não foi possível atualizar os termos. Tente novamente ou revise-os manualmente.');
+        reviewedTermsBasis = searchBasis(result.proposal);
+        set({ session: { ...state.session, version: result.version }, draft: result.proposal,
+          phase: 'review', dirty: false, termsReviewed: false, termsNeedReview: false, termsAttention: false });
+        tableDraft = null;
+        idempotencyKey = null;
+        return true;
+      } catch (error) {
+        set({ phase: 'review', termsNeedReview: true, termsOpen: true, error: error.message, fieldErrors: error.fields || [] });
+        return false;
+      } finally { busy = false; }
+    },
     async confirm() {
       if (busy || !state.session || !state.draft || state.files.some(file => file.state !== 'ready')) return null;
+      if (state.termsNeedReview) {
+        set({ termsOpen: true, termsAttention: true });
+        return null;
+      }
       busy = true;
       set({ phase: 'creating', error: null, fieldErrors: [] });
       try {
@@ -502,11 +552,13 @@ export function createHomePreparation() {
       if (busy) return;
       tableDraft = null;
       idempotencyKey = null;
+      reviewedTermsBasis = null;
       set({ text: '', mode: '', phase: 'entry', session: null, draft: null, error: null,
         fieldErrors: [], scope: 'ampla', confirmed: null, dirty: false, inputDirty: false,
-        termsReviewed: false, iterationMessage: '', files: [], fileBusy: false });
+        termsReviewed: false, iterationMessage: '', files: [], fileBusy: false,
+        termsNeedReview: false, termsOpen: false, termsAttention: false, entryObject: null });
       set({ tableRequired: false, tableError: null, tableFieldErrors: [], tableUploadingName: null,
-        interpretationAttempted: false });
+        interpretationAttempted: false, hasInterpreted: false });
     },
   };
 }
