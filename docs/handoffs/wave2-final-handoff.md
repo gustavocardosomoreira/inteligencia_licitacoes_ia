@@ -2,6 +2,16 @@
 
 `updated`: 2026-11-10
 
+## #183 — concluída e integrada — 2026-11-10
+
+A #183 foi aprovada pelo usuário, integrada à `main` no merge `6292e07`
+(`Merge issue #183 redesign`) e encerrada no GitHub. A branch antiga
+`codex/issue-183-item-fidelity` e o worktree de reconstrução foram removidos;
+a branch publicada `codex/issue-183-redesign` permanece apenas como histórico remoto.
+Os registros abaixo de “sem merge/deploy”, worktrees e checkpoints descrevem o estado
+da implementação no momento em que foram escritos e não representam pendência atual.
+Não houve deploy desta conclusão.
+
 ## #183 — entrada e revisão no mesmo formulário — 2026-11-10
 
 Por aprovação explícita do usuário, a apresentação em duas telas foi substituída
@@ -33,8 +43,8 @@ final, 94 testes backend afetados, build e lint passaram. Oito E2Es exercitam
 320/1440 px, upload e erros, continuidade do campo, termos, Benchmarking, 220 itens
 e confirmação com célula ativa válida/inválida. Capturas inspecionadas. Esses
 testes interceptam APIs/fazem fake de inferência e não comprovam qualidade semântica
-dos novos termos. Fontes canônicas e notebook atualizados. Entrega autorizada em
-um commit na branch codex/issue-183-redesign e push; sem merge/deploy.
+dos novos termos. Fontes canônicas e notebook atualizados. A entrega final foi integrada à `main`
+no merge `6292e07`; os testes desta seção registram a validação anterior à integração.
 
 ## #183 — planilha integrada ao campo de necessidade — 2026-11-10
 
@@ -152,8 +162,8 @@ Testes mecânicos não atestam fidelidade da interpretação. Sem merge/deploy.
 O usuário aprovou reconstruir a #183 a partir de `badf72f`, na branch
 `codex/issue-183-redesign`, worktree
 `C:/Users/gusta/.codex/worktrees/issue-183-redesign/inteligencia_licitacoes_ia`.
-A branch anterior `codex/issue-183-item-fidelity` permanece como referência histórica,
-incluindo os três commits e suas alterações locais anteriores. Não fazer rebase,
+A branch anterior `codex/issue-183-item-fidelity` foi preservada durante a reconstrução
+e removida após a integração final; seus commits continuam acessíveis pelo histórico Git enquanto alcançáveis. Não fazer rebase,
 reset ou cherry-pick integral dos commits mistos; reaplicar somente os hunks pertinentes.
 
 As decisões de prompt P01–P17 e do novo fluxo N01–N25 estão registradas em

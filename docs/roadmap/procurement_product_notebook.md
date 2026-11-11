@@ -59,9 +59,9 @@
 - **DECIDIDO** — testes mecânicos verificam contratos; simulações aprovadas não
   substituem avaliar propostas reais dos documentos. Não afirmar fidelidade de LLM
   apenas porque um fake publica um JSON válido.
-- **PENDENTE** — implementar e avaliar a entrega, tracker [#183](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/183). Spec:
-  [Início: fidelidade e fontes referenciais](../architecture/home_item_fidelity_reference_documents_spec.md).
-  Registro somente documental nesta branch; nenhum app, dado ou configuração foi alterado.
+- **DECIDIDO / CONCLUÍDO em 2026-11-10** — a entrega da [#183](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/183) foi implementada, validada, aprovada pelo usuário e integrada à `main` no merge `6292e07`.
+  A spec histórica de origem permanece em [Início: fidelidade e fontes referenciais](../architecture/home_item_fidelity_reference_documents_spec.md); o contrato final consolidado está em [home_item_table_preparation_183_spec.md](../architecture/home_item_table_preparation_183_spec.md).
+  A issue foi encerrada; não há pendência de implementação da #183. Não houve deploy nesta conclusão.
 
 **2026-11-02 — DECIDIDO / arquivos no painel da contratação:** Documentos exibe
 somente arquivos da contratação principal; anexos de atas e contratos aparecem
@@ -457,6 +457,8 @@ Este arquivo não substitui:
 Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/99) (evidência auditável de Pesquisa de Preços), [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127) (Candidate Dossier) e [#136](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/136) (observabilidade PNCP).
 
 ## 8. Registro de evolução
+
+- **2026-11-10 — CONCLUÍDO / #183** — fluxo final aprovado integrado à `main` no merge `6292e07`; issue encerrada. A conclusão inclui importação determinística CSV/XLSX, limite de 15 itens para interpretação simples, tabela fora das fontes referenciais do Maestro, revisão no mesmo formulário e atualização contextual dos termos. Registros anteriores marcados como substituídos permanecem somente como histórico de decisão.
 
 - **2026-11-10 — DECIDIDO / #183** — com planilha, não solicitar `lacunas` à LLM:
   somente avisos de tabela/leitura gerados pelo código alimentam Pontos para conferir.
