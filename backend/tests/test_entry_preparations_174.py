@@ -382,11 +382,10 @@ def _price_proposal(*, source_ids=()):
         "itens": [
             {
                 "item_key": "agua-20l",
-                "numero": 1,
+                "numero": "1",
                 "descricao": "Água mineral em galão de 20 litros",
                 "unidade": "galão de 20 litros",
                 "quantidade": None,
-                "especificacao": None,
                 "source_refs": list(source_ids),
                 "base_oficial": None,
                 "incluir_na_pesquisa": True,
@@ -469,17 +468,17 @@ def test_catalog_code_is_rejected_as_official_cost_basis(tmp_path, catalog):
         for error in exc_info.value.field_errors
     )
 
-    # A catalog reference is retained separately from the physical description;
-    # it does not require an exceptional confirmation to research the item.
+    # Classification references are removed from the description, without exclusion.
     item.update({
         "base_oficial": None,
-        "especificacao": "CATMAT 616604",
+        "descricao": "Banco estofado de 95 cm CATMAT 616604",
         "incluir_na_pesquisa": True,
     })
     result = validate_entry_proposal(preparation, proposal)
     assert result["itens"][0]["base_oficial"] is None
     assert result["itens"][0]["incluir_na_pesquisa"] is True
     assert result["itens"][0]["quantidade"] == 1
+    assert result["itens"][0]["descricao"] == "Banco estofado de 95 cm"
 
 
 def _official_basis_proposal(source_id: str, *, include: bool, confirmed: bool):
@@ -1192,7 +1191,7 @@ class _RepairingCatalogAgyAgent(_RecordingAgyAgent):
         self.publication_results.append(tools["publicar_proposta"](proposta=proposal))
         item.update({
             "base_oficial": None,
-            "especificacao": "CATMAT 616604",
+            "descricao": "Banco estofado de 95 cm CATMAT 616604",
             "incluir_na_pesquisa": True,
         })
         self.publication_results.append(tools["publicar_proposta"](proposta=proposal))
@@ -1236,7 +1235,8 @@ def test_agy_repairs_catalog_cost_confusion_in_the_same_turn(client):
     assert item["confirmacao_excepcional"] is False
     assert item["base_oficial"] is None
     assert item["quantidade"] == 1
-    assert item["especificacao"] == "CATMAT 616604"
+    assert item["descricao"] == "Banco estofado de 95 cm"
+    assert "especificacao" not in item
 
 
 class _ResumingRecordingAgyAgent(_RecordingAgyAgent):
@@ -1319,6 +1319,7 @@ async def test_agy_entry_agent_is_create_only_and_separate_from_maestro(tmp_path
         "listar_fontes",
         "ler_fonte",
         "publicar_proposta",
+        "solicitar_tabela_itens",
     }
     proposal_tool = next(tool for tool in config.tools if tool.__name__ == "publicar_proposta")
     list_sources_tool = next(tool for tool in config.tools if tool.__name__ == "listar_fontes")
@@ -2102,8 +2103,10 @@ def test_confirmation_copies_source_and_preserves_manifest_metadata(tmp_path):
         manifest = json.loads(receipt.source_manifest_json)
 
     assert result.created is True
-    assert len(manifest) == 1
-    entry = manifest[0]
+    assert len(manifest) == 2
+    text_entry = next(entry for entry in manifest if entry["type"] == "text")
+    assert (storage_root / text_entry["relative_path"]).read_text(encoding="utf-8") == preparation.text
+    entry = next(entry for entry in manifest if entry["source_id"] == source.source_id)
     assert entry["source_id"] == source.source_id
     assert entry["name"] == source.name
     assert entry["sha256"] == source.sha256
@@ -2562,6 +2565,82 @@ def test_agent_cannot_authorize_official_basis_exception_but_human_put_can(tmp_p
         app.dependency_overrides.pop(get_entry_preparation_agent, None)
         app.dependency_overrides.pop(get_entry_preparation_store, None)
         store.close()
+
+
+def test_turn_receives_human_edited_proposal_without_confirming_stale_search_terms(client):
+    created = _create(client)
+    initial = _price_proposal()
+    edited = json.loads(json.dumps(initial))
+    edited["objeto"] = "Aquisição de água mineral em garrafas de 500 ml."
+    revised = {**edited, "termos_busca": ["água mineral 500 ml"]}
+
+    class _EditedProposalAgent(_SequencedPublishingAgent):
+        async def run_resume(self, preparation, publish_proposal, *, message=""):
+            self.received_proposal = json.loads(json.dumps(preparation.proposal))
+            self.received_conversation = preparation.sdk_conversation_id
+            return await super().run_resume(preparation, publish_proposal, message=message)
+
+    agent = _EditedProposalAgent(initial, revised)
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: agent
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    try:
+        first = client.post(url + "/turns", headers=headers,
+                            json={"expected_version": created["version"]})
+        version = next(payload["version"] for event, payload in _sse_events(first)
+                       if event == "proposal")
+        response = client.post(url + "/turns", headers=headers, json={
+            "expected_version": version,
+            "mensagem": "Atualize os itens e os termos conforme o objeto editado.",
+            "proposal": edited,
+        })
+        assert response.status_code == 200
+        assert _sse_events(response)[-1][1]["status"] == "completed"
+        assert agent.received_proposal == edited
+        assert agent.received_conversation == "s" * 32
+        current = client.get(url, headers=headers).json()
+        assert current["proposal"]["objeto"] == edited["objeto"]
+        assert current["proposal"]["termos_busca"] == ["água mineral 500 ml"]
+        assert current["proposal_confirmable"] is True
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
+
+
+def test_failed_turn_with_human_edits_preserves_current_proposal_and_terms_guard(client):
+    created = _create(client)
+    initial = _price_proposal()
+    edited = {**initial, "objeto": "Aquisição de água mineral em garrafas de 500 ml."}
+    url = f"/api/entry-preparations/{created['preparation_id']}"
+    headers = {"X-Preparation-Token": created["token"]}
+    app.dependency_overrides[get_entry_preparation_agent] = lambda: _PublishingAgent(initial)
+    try:
+        first = client.post(url + "/turns", headers=headers,
+                            json={"expected_version": created["version"]})
+        version = next(payload["version"] for event, payload in _sse_events(first)
+                       if event == "proposal")
+        app.dependency_overrides[get_entry_preparation_agent] = lambda: _NoResumePublicationAgent()
+        failed = client.post(url + "/turns", headers=headers, json={
+            "expected_version": version, "proposal": edited,
+        })
+        assert _sse_events(failed)[-1][1]["status"] == "failed"
+        current = client.get(url, headers=headers).json()
+        assert current["version"] == version
+        assert current["proposal"]["objeto"] == initial["objeto"]
+        assert current["proposal_confirmable"] is False
+
+        # A failed interpretation cannot silently approve the old search terms.
+        rejected = client.put(url + "/proposal", headers=headers, json={
+            "expected_version": version, "proposal": edited,
+        })
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"]["code"] == "stale_search_terms"
+        reviewed = client.put(url + "/proposal", headers=headers, json={
+            "expected_version": version, "proposal": edited, "termos_busca_revisados": True,
+        })
+        assert reviewed.status_code == 200
+        assert reviewed.json()["proposal_confirmable"] is True
+    finally:
+        app.dependency_overrides.pop(get_entry_preparation_agent, None)
 
 
 def test_human_material_object_edit_requires_revised_search_terms(client):

@@ -20,7 +20,7 @@ const proposal = {
 };
 const snapshot = { preparation_id: 'prep-1', version: 1, state: 'ready', sources: [], proposal: null };
 function json(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } }); }
-function preparationTransport({ confirm, prepared = proposal, turnResults = [], uploadedSources = [], retrySource, uploadFailures = {} } = {}) {
+function preparationTransport({ confirm, prepared = proposal, turnResults = [], uploadedSources = [], retrySource, uploadFailures = {}, proposalError } = {}) {
   const requests = [];
   let turnIndex = 0;
   let sessionVersion = 1;
@@ -46,6 +46,7 @@ function preparationTransport({ confirm, prepared = proposal, turnResults = [], 
       uploadAttempts.set(file.name, attempt);
       const failure = uploadFailures[file.name];
       if (failure && attempt <= (failure.attempts || 1)) {
+        if (failure.html) return new Response('<html>413 Request Entity Too Large</html>', { status: 413 });
         return json({ detail: { message: failure.message, retryable: failure.retryable !== false } }, failure.status || 503);
       }
       const source = uploadedSources[uploadIndex++] || {
@@ -65,11 +66,17 @@ function preparationTransport({ confirm, prepared = proposal, turnResults = [], 
       const result = turnResults[turnIndex++] || { proposal: prepared, version: sessionVersion + 1 };
       if (result.error) return json({ detail: result.error }, 503);
       sessionVersion = result.version;
+      if (result.tableRequired) return new Response(
+        `event: table_required\ndata: ${JSON.stringify({ version: result.version })}\n\nevent: terminal\ndata: ${JSON.stringify({ status: 'completed', version: result.version })}\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      );
       return new Response(
         `event: proposal\r\ndata: ${JSON.stringify({ preparation_id: 'prep-1', version: result.version, proposal: { ...result.proposal, version: result.version } })}\r\n\r\nevent: terminal\r\ndata: ${JSON.stringify({ status: 'completed', version: result.version })}\r\n\r\n`,
         { headers: { 'Content-Type': 'text/event-stream' } });
     }
-    if (String(url).endsWith('/proposal')) return json({ ...snapshot, version: 3, proposal: body.proposal });
+    if (String(url).endsWith('/proposal')) return proposalError
+      ? json({ detail: proposalError }, 422)
+      : json({ ...snapshot, version: 3, proposal: body.proposal });
     if (String(url).endsWith('/confirm')) return confirm ? confirm(requests) : json({ workspace_id: 81, discovery_status: 'pending' }, 201);
     if (String(url).endsWith('/prep-1')) return json({ ...snapshot, version: 2, proposal: prepared });
     throw new Error(`Unexpected request ${url}`);
@@ -82,6 +89,287 @@ async function enter(mode = 'Pesquisa de Preços') {
   fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
   await screen.findByRole('heading', { name: /Confirme/ });
 }
+
+it('requests a table normally, keeps ready documents and resumes from the same entry', async () => {
+  const requests = preparationTransport({ turnResults: [
+    { tableRequired: true, version: 3 }, { proposal, version: 5 },
+  ] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Relação extensa', mode: 'pesquisa_precos' });
+  preparation.addFiles([new File(['pdf'], 'origem.pdf')]);
+  render(<HomePage preparation={preparation} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+  await screen.findByText(/Importe a tabela para continuar/);
+  expect(preparation.getSnapshot().phase).toBe('entry');
+  expect(preparation.getSnapshot().error).toBeNull();
+  expect(preparation.getSnapshot().files[0].state).toBe('ready');
+  expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe('Relação extensa');
+  fireEvent.change(screen.getByLabelText('Anexar tabela de itens'), {
+    target: { files: [new File(['csv'], 'itens.csv')] },
+  });
+  await screen.findByText('itens.csv');
+  fireEvent.click(screen.getByRole('button', { name: /Tentar interpretar novamente|Atualizar pesquisa/ }));
+  await screen.findByRole('heading', { name: /Confirme/ });
+  const referenceFiles = screen.getByRole('region', { name: 'Documentos da entrada' });
+  expect(within(referenceFiles).getByText('origem.pdf')).toBeTruthy();
+  expect(within(referenceFiles).queryByText('itens.csv')).toBeNull();
+  const uploads = requests.filter(request => request.url.endsWith('/files'));
+  expect(uploads.map(request => request.body.get('files').name)).toEqual(['origem.pdf', 'itens.csv']);
+  expect(uploads[1].body.get('role')).toBe('items');
+  expect(requests.filter(request => request.url.endsWith('/entry-preparations'))).toHaveLength(1);
+  expect(requests.filter(request => request.url.endsWith('/turns'))[1].body.expected_version).toBe(4);
+});
+
+it('shows invalid table errors beside its field and does not invoke interpretation', async () => {
+  const requests = preparationTransport({ uploadFailures: {
+    'itens.csv': { status: 422, message: 'Corrija a linha 2.', retryable: false },
+  } });
+  const preparation = createHomePreparation();
+  preparation.update({ mode: 'pesquisa_precos', text: 'Objeto' });
+  await preparation.setItemTable(new File(['invalid'], 'itens.csv'));
+  render(<HomePage preparation={preparation} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Criar Workspace' }));
+  await screen.findByText('Corrija a linha 2.');
+  expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
+  expect(screen.getByLabelText('Trocar itens.csv').getAttribute('aria-invalid')).toBe('true');
+  expect(screen.queryByText('Importe as descrições, unidades e quantidades da sua lista.')).toBeNull();
+  expect(screen.queryByText('Arraste uma planilha XLSX ou CSV ·')).toBeNull();
+});
+
+it('uses the same review surface for the single full description and table alerts', async () => {
+  const prepared = { ...proposal, lacunas: ['Item 1 repetido'], itens: [{
+    ...proposal.itens[0], numero: '1.10', descricao: 'Mesa de aço preto, 95 cm; garantia de 5 anos.',
+  }] };
+  preparationTransport({ prepared });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+  expect(screen.getByRole('region', { name: 'Pontos para conferir' }).textContent).toContain('Item 1 repetido');
+  expect(screen.getByText('1.10')).toBeTruthy();
+  expect(screen.getByText('Mesa de aço preto, 95 cm; garantia de 5 anos.')).toBeTruthy();
+  expect(screen.queryByLabelText(/Especificação/)).toBeNull();
+});
+
+it('keeps the valid table and reviewed rows when a replacement fails validation', async () => {
+  const requests = preparationTransport({ uploadFailures: {
+    'invalida.csv': { status: 422, message: 'Tabela inválida', retryable: false },
+  } });
+  const preparation = createHomePreparation();
+  preparation.update({ mode: 'pesquisa_precos', text: 'Objeto' });
+  await preparation.setItemTable(new File(['valid'], 'original.csv'));
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, objeto: 'Objeto revisado' }));
+  const before = preparation.getSnapshot();
+  expect(await preparation.setItemTable(new File(['invalid'], 'invalida.csv'))).toBe(false);
+  expect(preparation.getSnapshot().files).toBe(before.files);
+  expect(preparation.getSnapshot().draft).toBe(before.draft);
+  expect(preparation.getSnapshot().dirty).toBe(true);
+  expect(preparation.getSnapshot().session).toEqual(before.session);
+  expect(requests.filter(request => request.url.endsWith('/turns'))).toHaveLength(1);
+  const file = preparation.getSnapshot().files[0];
+  await preparation.removeFile(file.client_id);
+  expect(requests.some(request => request.method === 'DELETE'
+    && request.url.endsWith('/files/' + file.source_id))).toBe(true);
+  expect(preparation.getSnapshot().tableError).toBeNull();
+});
+
+it('preserves excluded rows and allows changing participation before confirmation', async () => {
+  const prepared = { ...proposal, lacunas: [], itens: [{
+    ...proposal.itens[0], incluir_na_pesquisa: false, quantidade: 1,
+  }] };
+  const requests = preparationTransport({ prepared });
+  render(<HomePage />);
+  await enter();
+  const row = screen.getByText('Notebook corporativo').closest('[role="row"]');
+  const searchToggle = within(row).getByRole('checkbox', { name: 'Pesquisar no PNCP' });
+  expect(searchToggle.checked).toBe(false);
+  expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(true);
+  fireEvent.click(searchToggle);
+  expect(searchToggle.checked).toBe(true);
+  fireEvent.click(searchToggle);
+  expect(searchToggle.checked).toBe(false);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  fireEvent.click(searchToggle);
+  fireEvent.click(screen.getByText('Termos de busca', { exact: true }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Revisei os termos para este objeto' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
+  await waitFor(() => expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(true));
+  const saved = requests.find(request => request.url.endsWith('/proposal')).body.proposal.itens;
+  expect(saved).toHaveLength(1);
+  expect(saved[0].incluir_na_pesquisa).toBe(true);
+  expect(saved[0].base_oficial).toBeNull();
+});
+
+it('validates a dropped table immediately without interpreting or sending queued PDFs', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
+  preparation.addFiles([new File(['pdf'], 'referencia.pdf')]);
+  render(<HomePage preparation={preparation} />);
+  fireEvent.drop(screen.getByRole('group', { name: 'Área para soltar tabela de itens' }), {
+    dataTransfer: { files: [new File(['csv'], 'itens.CSV')] },
+  });
+  await screen.findByText('itens.CSV');
+  expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
+  expect(requests.find(request => request.url.endsWith('/files')).body.get('role')).toBe('items');
+  expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
+  expect(preparation.getSnapshot().files[0]).toMatchObject({ name: 'referencia.pdf', state: 'queued' });
+  expect(screen.getByRole('button', { name: 'Criar Workspace' }).disabled).toBe(false);
+});
+
+it('rejects multiple dropped tables and unsupported formats before any request', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  render(<HomePage preparation={preparation} />);
+  const drop = files => fireEvent.drop(screen.getByRole('group', { name: 'Área para soltar tabela de itens' }), {
+    dataTransfer: { files },
+  });
+  fireEvent.drop(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }), {
+    dataTransfer: { files: [new File(['pdf'], 'fora-do-alvo.pdf')] },
+  });
+  expect(preparation.getSnapshot().tableError).toBeNull();
+  drop([new File(['csv'], 'a.csv'), new File(['csv'], 'b.csv')]);
+  expect(screen.getByText('Envie uma única tabela de itens por vez.')).toBeTruthy();
+  drop([new File(['pdf'], 'a.pdf')]);
+  expect(screen.getByText('Este espaço aceita CSV ou XLSX. Para PDF, use Anexar.')).toBeTruthy();
+  expect(requests.some(request => request.url.includes('/entry-preparations'))).toBe(false);
+  expect(preparation.getSnapshot().files).toEqual([]);
+});
+
+it('blocks interpretation while a table upload is pending and preserves the previous table until success', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  preparation.update({ mode: 'pesquisa_precos', text: 'Objeto' });
+  await preparation.setItemTable(new File(['csv'], 'anterior.csv'));
+  const previous = preparation.getSnapshot().files[0];
+  const transport = fetch;
+  let finishUpload;
+  const gate = new Promise(resolve => { finishUpload = resolve; });
+  vi.stubGlobal('fetch', async (...args) => { await gate; return transport(...args); });
+  const pending = preparation.setItemTable(new File(['csv'], 'nova.csv'));
+  expect(preparation.getSnapshot().fileBusy).toBe(true);
+  expect(preparation.getSnapshot().tableUploadingName).toBe('nova.csv');
+  expect(preparation.getSnapshot().files[0]).toBe(previous);
+  await preparation.interpret();
+  expect(requests.some(request => request.url.endsWith('/turns'))).toBe(false);
+  finishUpload();
+  expect(await pending).toBe(true);
+  expect(preparation.getSnapshot().fileBusy).toBe(false);
+  expect(preparation.getSnapshot().files).toHaveLength(1);
+  expect(preparation.getSnapshot().files[0]).toMatchObject({ name: 'nova.csv', state: 'ready' });
+});
+
+it('accepts a table before choosing a mode and sends later input changes before interpreting', async () => {
+  const requests = preparationTransport();
+  const preparation = createHomePreparation();
+  await preparation.setItemTable(new File(['csv'], 'itens.csv'));
+  expect(preparation.getSnapshot().mode).toBe('');
+  expect(preparation.getSnapshot().interpretationAttempted).toBe(false);
+  preparation.update({ mode: 'pesquisa_precos', text: 'Necessidade informada depois' });
+  await preparation.interpret();
+  const patch = requests.find(request => request.method === 'PATCH');
+  expect(patch.body).toMatchObject({ texto: 'Necessidade informada depois', modo_operacao: 'pesquisa_precos' });
+  expect(requests.filter(request => request.url.endsWith('/entry-preparations'))).toHaveLength(1);
+  expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
+  expect(preparation.getSnapshot().phase).toBe('review');
+  render(<HomePage preparation={preparation} />);
+  expect(screen.queryByRole('region', { name: 'Arquivos considerados' })).toBeNull();
+});
+
+it('explains a non-JSON proxy 413 without losing other files or supplied text', async () => {
+  const requests = preparationTransport({ uploadFailures: { 'large.pdf': { html: true } } });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Meu objeto original', mode: 'pesquisa_precos' });
+  preparation.addFiles([new File(['large'], 'large.pdf'), new File(['valid'], 'valid.pdf')]);
+  await preparation.interpret();
+  const state = preparation.getSnapshot();
+  expect(state.text).toBe('Meu objeto original');
+  expect(state.files).toHaveLength(2);
+  expect(state.files[0].error).toContain('25 MiB');
+  expect(state.files[1].state).toBe('ready');
+  expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(2);
+});
+
+it.each(['Limite de 20 arquivos atingido.', 'Limite total de 100 MiB atingido.'])(
+  'preserves the specific backend upload rejection: %s', async message => {
+    preparationTransport({ uploadFailures: { 'small.pdf': { status: 413, message } } });
+    const preparation = createHomePreparation();
+    preparation.update({ text: 'Objeto original', mode: 'pesquisa_precos' });
+    preparation.addFiles([new File(['small'], 'small.pdf')]);
+    await preparation.interpret();
+    expect(preparation.getSnapshot().files[0].error).toBe(message);
+    expect(preparation.getSnapshot().text).toBe('Objeto original');
+  },
+);
+
+it('reinterprets an edited object even when unchanged search terms prevent saving it', async () => {
+  const editedObject = 'Notebooks com 32 GB de memória para a equipe';
+  const revised = { ...proposal, objeto: editedObject, termos_busca: ['notebook 32 GB'] };
+  const requests = preparationTransport({
+    proposalError: {
+      code: 'stale_search_terms',
+      message: 'A alteração material do objeto exige nova interpretação ou revisão explícita dos termos de busca.',
+    },
+    turnResults: [{ proposal, version: 2 }, { proposal: revised, version: 3 }],
+  });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Notebooks para a equipe', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(next => ({ ...next, objeto: editedObject }));
+
+  await preparation.iterate('Atualize os itens e os termos conforme o objeto editado');
+
+  expect(preparation.getSnapshot().error).toBeNull();
+  expect(preparation.getSnapshot().draft.objeto).toBe(editedObject);
+  expect(preparation.getSnapshot().draft.termos_busca).toEqual(['notebook 32 GB']);
+  const turns = requests.filter(request => request.url.endsWith('/turns'));
+  expect(turns).toHaveLength(2);
+  expect(turns[1].body.proposal.objeto).toBe(editedObject);
+});
+
+it('updates only terms from the edited object and opens a local review when confirmation needs attention', async () => {
+  const editedObject = 'Notebooks com 32 GB de memória para a equipe';
+  const revised = { ...proposal, objeto: editedObject, termos_busca: ['notebook 32 GB'] };
+  const requests = preparationTransport({ turnResults: [{ proposal, version: 2 }, { proposal: revised, version: 3 }] });
+  render(<HomePage preparation={createHomePreparation()} />);
+  await enter();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Objeto', exact: true }), { target: { value: editedObject } });
+  const terms = screen.getByRole('region', { name: 'Termos de busca' });
+  expect(within(terms).getByText('Revisar')).toBeTruthy();
+  expect(terms.querySelector('details').open).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
+  expect(terms.querySelector('details').open).toBe(true);
+  expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Atualizar termos' }));
+  await waitFor(() => expect(screen.queryByText('Revisar')).toBeNull());
+  expect(screen.getByRole('textbox', { name: 'Objeto', exact: true }).value).toBe(editedObject);
+  expect(requests.filter(request => request.url.endsWith('/turns'))[1].body).toMatchObject({ search_terms_only: true, proposal: { objeto: editedObject } });
+});
+
+it('keeps edits and the adjustment instruction after failure and can retry without confirming stale terms', async () => {
+  const editedObject = 'Notebooks com 32 GB de memória para a equipe';
+  const instruction = 'Atualize também os termos de busca';
+  const revised = { ...proposal, objeto: editedObject, termos_busca: ['notebook 32 GB'] };
+  const requests = preparationTransport({
+    proposalError: { code: 'stale_search_terms', message: 'Termos precisam de revisão.' },
+    turnResults: [{ proposal, version: 2 }, { error: 'Agente temporariamente indisponível' },
+      { proposal: revised, version: 3 }],
+  });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Notebooks', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(next => ({ ...next, objeto: editedObject }));
+  await preparation.iterate(instruction);
+  expect(preparation.getSnapshot()).toMatchObject({
+    phase: 'review', dirty: true, iterationMessage: instruction,
+    error: 'Agente temporariamente indisponível', draft: { objeto: editedObject },
+  });
+  expect(await preparation.confirm()).toBeNull();
+  expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(false);
+  await preparation.iterate(instruction);
+  expect(preparation.getSnapshot()).toMatchObject({
+    phase: 'review', dirty: false, error: null, draft: { objeto: editedObject },
+  });
+});
 
 it('interprets with #174 and confirms actual nullable quantities before opening the returned Workspace', async () => {
   const requests = preparationTransport();
@@ -100,28 +388,30 @@ it('interprets with #174 and confirms actual nullable quantities before opening 
   expect(confirmation.headers['Idempotency-Key']).toBeTruthy();
 });
 
-it('edits a Price item through an explicit local editor with save and cancel', async () => {
+it('edits Price item cells in place and allows Escape to cancel', async () => {
   preparationTransport();
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
   expect(screen.getByText('Notebook corporativo')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
-  const description = screen.getByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.click(screen.getByRole('gridcell', { name: 'Notebook corporativo', exact: true }));
+  const description = await screen.findByRole('textbox', { name: 'Descrição do item 1' });
   expect(description.tagName).toBe('TEXTAREA');
   expect(description.value).toBe('Notebook corporativo');
   expect(description.rows).toBeGreaterThanOrEqual(2);
 
   fireEvent.change(description, { target: { value: 'Rascunho descartado' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Cancelar edição do item 1' }));
+  fireEvent.keyDown(description, { key: 'Escape' });
   expect(screen.getByText('Notebook corporativo')).toBeTruthy();
   expect(screen.queryByText('Rascunho descartado')).toBeNull();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), {
+  fireEvent.click(screen.getByRole('gridcell', { name: 'Notebook corporativo', exact: true }));
+  const savedDescription = await screen.findByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.change(savedDescription, {
     target: { value: 'Notebook corporativo salvo' },
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Salvar alterações do item 1' }));
+  fireEvent.keyDown(savedDescription, { key: 'Tab' });
+  await screen.findByText('Notebook corporativo salvo');
   expect(screen.getByText('Notebook corporativo salvo')).toBeTruthy();
 });
 
@@ -168,28 +458,33 @@ it('shows quantity validation instead of silently ignoring an invalid Price item
   expect(screen.queryByText('Licença inválida')).toBeNull();
 });
 
-it('does not submit an unsaved Price item edit during final confirmation', async () => {
+it('commits an in-place Price item edit before final confirmation', async () => {
   const requests = preparationTransport();
   const loadWorkspace = vi.fn(async id => useWorkspaceStore.setState({ currentWorkspace: { id } }));
   useWorkspaceStore.setState({ loadWorkspace });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), {
-    target: { value: 'Rascunho que não deve ser confirmado' },
+  fireEvent.click(screen.getByRole('gridcell', { name: 'Notebook corporativo', exact: true }));
+  const description = await screen.findByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.change(description, {
+    target: { value: 'Notebook confirmado após edição' },
   });
+  fireEvent.keyDown(description, { key: 'Tab' });
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Descrição do item 1' })).toBeNull());
+  fireEvent.click(screen.getByText('Termos de busca', { exact: true }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Revisei os termos para este objeto' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }));
 
   await waitFor(() => expect(loadWorkspace).toHaveBeenCalledWith(81));
-  expect(requests.some(request => request.url.endsWith('/proposal'))).toBe(false);
+  expect(requests.find(request => request.url.endsWith('/proposal')).body.proposal.itens[0].descricao).toBe('Notebook confirmado após edição');
   expect(requests.find(request => request.url.endsWith('/confirm')).body).toEqual({
-    expected_version: 2,
+    expected_version: 3,
     escopo_pesquisa: 'ampla',
   });
 });
 
-it('does not submit an unsaved Price item edit when asking the preparation for an adjustment', async () => {
+it('commits an in-place Price item edit before asking the preparation for an adjustment', async () => {
   const revised = {
     ...proposal,
     itens: [{ ...proposal.itens[0], descricao: 'Notebook reinterpretado pelo agente' }],
@@ -201,20 +496,25 @@ it('does not submit an unsaved Price item edit when asking the preparation for a
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Editar item 1' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Descrição do item 1' }), {
-    target: { value: 'Rascunho que não deve ir ao agente' },
+  fireEvent.click(screen.getByRole('gridcell', { name: 'Notebook corporativo', exact: true }));
+  const description = await screen.findByRole('textbox', { name: 'Descrição do item 1' });
+  fireEvent.change(description, {
+    target: { value: 'Notebook revisado pelo usuário' },
   });
-  fireEvent.change(screen.getByRole('textbox', { name: 'Pedir um ajuste à preparação (opcional)' }), {
+  fireEvent.keyDown(description, { key: 'Tab' });
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Descrição do item 1' })).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste à IA' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'O que você deseja ajustar?' }), {
     target: { value: 'Ajuste apenas a especificação' },
   });
-  fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Aplicar ajuste' }));
 
   await waitFor(() => expect(screen.getByText('Notebook reinterpretado pelo agente')).toBeTruthy());
-  expect(requests.some(request => request.url.endsWith('/proposal'))).toBe(false);
   const turns = requests.filter(request => request.url.endsWith('/turns'));
   expect(turns).toHaveLength(2);
-  expect(turns[1].body).toEqual({ expected_version: 2, mensagem: 'Ajuste apenas a especificação' });
+  expect(turns[1].body.expected_version).toBe(2);
+  expect(turns[1].body.mensagem).toBe('Ajuste apenas a especificação');
+  expect(turns[1].body.proposal.itens[0].descricao).toBe('Notebook revisado pelo usuário');
 });
 
 it('keeps retry available after an open failure and resets Home only after the Workspace opens', async () => {
@@ -271,28 +571,54 @@ it('replaces the proposal only after a successful AGY iteration', async () => {
   ] });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
-  fireEvent.change(screen.getByRole('textbox', { name: 'Pedir um ajuste à preparação (opcional)' }), { target: { value: 'Inclua a memória maior' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Pedir ajuste à IA' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'O que você deseja ajustar?' }), { target: { value: 'Inclua a memória maior' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Aplicar ajuste' }));
   await waitFor(() => expect(screen.getByText('Notebook corporativo revisado')).toBeTruthy());
   const turns = requests.filter(request => request.url.endsWith('/turns'));
   expect(turns).toHaveLength(2);
   expect(turns[1].body).toEqual({ expected_version: 2, mensagem: 'Inclua a memória maior' });
 });
 
-it('returns to entry without rendering a stale proposal when re-interpretation fails', async () => {
-  const requests = preparationTransport({ turnResults: [
-    { proposal, version: 2 },
-    { error: 'Falha temporária da interpretação' },
-  ] });
+it('preserves the visible object and source text after changing mode and a failed interpretation', async () => {
+  const requests = preparationTransport({ turnResults: [{ proposal, version: 2 }, { error: 'Falha temporária da interpretação' }] });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
-  fireEvent.click(screen.getByRole('button', { name: 'Editar entrada' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }), { target: { value: 'Notebooks atualizados para a equipe' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Reinterpretar entrada' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Benchmarking' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Atualizar pesquisa' }));
   expect(await screen.findByText('Falha temporária da interpretação')).toBeTruthy();
-  expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe('Notebooks atualizados para a equipe');
+  expect(screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' }).value).toBe(proposal.objeto);
   expect(screen.queryByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeNull();
   expect(requests.filter(request => request.url.endsWith('/turns'))).toHaveLength(2);
+});
+
+it.each(['text', 'document', 'text and document'])('preserves reviewed table rows after changing %s and retrying interpretation', async change => {
+  const requests = preparationTransport({ turnResults: [
+    { proposal, version: 3 },
+    { error: 'Falha temporária da interpretação' },
+    { proposal, version: 6 },
+  ] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Objeto', mode: 'pesquisa_precos' });
+  await preparation.setItemTable(new File(['csv'], 'itens.csv'));
+  await preparation.interpret();
+  preparation.updateDraft(draft => ({ ...draft, itens: [{ ...draft.itens[0],
+    descricao: 'Descrição corrigida pelo usuário', quantidade: 7,
+  }] }));
+  if (change.includes('text')) preparation.update({ text: 'Objeto esclarecido' });
+  if (change.includes('document')) preparation.addFiles([new File(['pdf'], 'complemento.pdf')]);
+  await preparation.interpret();
+  expect(preparation.getSnapshot().error).toBe('Falha temporária da interpretação');
+  await preparation.interpret();
+  const turns = requests.filter(request => request.url.endsWith('/turns'));
+  expect(turns).toHaveLength(3);
+  for (const turn of turns.slice(1)) {
+    expect(turn.body.proposal.itens[0]).toMatchObject({
+      descricao: 'Descrição corrigida pelo usuário', quantidade: 7,
+    });
+    expect(turn.body.proposal.version).toBeUndefined();
+  }
+  expect(preparation.getSnapshot().phase).toBe('review');
 });
 
 it('allows Benchmarking confirmation with an optional question left empty', async () => {
@@ -404,19 +730,22 @@ it('asks before re-including an official-cost item and preserves the selected ec
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
   expect(screen.getByText('SINAPI 100015')).toBeTruthy();
-  const officialRow = screen.getByText('SINAPI 100015').closest('tr');
-  fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
+  const officialRow = screen.getByText('SINAPI 100015').closest('[role="row"]');
+  const officialToggle = within(officialRow).getByRole('checkbox', { name: 'Pesquisar no PNCP' });
+  fireEvent.click(officialToggle);
   let dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   expect(within(dialog).getByText(/art\. 23, § 2º da Lei nº 14\.133\/2021/)).toBeTruthy();
   fireEvent.keyDown(dialog, { key: 'Escape' });
   expect(dialog.dataset.phase).toBe('exiting');
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-  expect(within(officialRow).getByText('Fora da pesquisa')).toBeTruthy();
-  fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
+  expect(officialToggle.checked).toBe(false);
+  fireEvent.click(officialToggle);
   dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Incluir na cesta' }));
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   fireEvent.click(screen.getByRole('button', { name: 'Avaliar economicidade' }));
+  fireEvent.click(screen.getByText('Termos de busca', { exact: true }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Revisei os termos para este objeto' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirmar e avaliar ata' }));
   await screen.findByText('Falha de rede temporária');
   expect(requests.find(request => request.url.endsWith('/proposal')).body.proposal.itens[1]).toMatchObject({ incluir_na_pesquisa: true, confirmacao_excepcional: true });
@@ -435,8 +764,8 @@ it('keeps the official-cost confirmation mounted for its closing transition', as
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
-  const officialRow = screen.getByText('SINAPI 100015').closest('tr');
-  fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
+  const officialRow = screen.getByText('SINAPI 100015').closest('[role="row"]');
+  fireEvent.click(within(officialRow).getByRole('checkbox', { name: 'Pesquisar no PNCP' }));
   const dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Manter fora da cesta' }));
 
@@ -455,13 +784,14 @@ it('closes the official-cost confirmation immediately when reduced motion is req
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
 
-  const officialRow = screen.getByText('SINAPI 100015').closest('tr');
-  fireEvent.click(within(officialRow).getByRole('button', { name: 'Incluir na cesta' }));
+  const officialRow = screen.getByText('SINAPI 100015').closest('[role="row"]');
+  const officialToggle = within(officialRow).getByRole('checkbox', { name: 'Pesquisar no PNCP' });
+  fireEvent.click(officialToggle);
   const dialog = screen.getByRole('alertdialog', { name: 'Incluir item fora da pesquisa?' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Manter fora da cesta' }));
 
   expect(screen.queryByRole('alertdialog')).toBeNull();
-  expect(within(officialRow).getByText('Fora da pesquisa')).toBeTruthy();
+  expect(officialToggle.checked).toBe(false);
 });
 
 it('explains how to start sending an attached file instead of suggesting a running upload', async () => {
@@ -481,6 +811,53 @@ it('explains how to start sending an attached file instead of suggesting a runni
   await screen.findByRole('heading', { name: /Confirme/ });
   expect(screen.queryByText(/envio ainda não iniciado/)).toBeNull();
   expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
+});
+
+it('keeps the same object field and attachments when preparation expands into review', async () => {
+  const requests = preparationTransport();
+  render(<HomePage preparation={createHomePreparation()} />);
+  const input = screen.getByRole('textbox', { name: 'Objeto ou necessidade da contratação' });
+  const attachments = screen.getByRole('region', { name: 'Documentos da entrada' });
+  await enter();
+  expect(screen.getByRole('textbox', { name: 'Objeto', exact: true })).toBe(input);
+  expect(screen.getByRole('region', { name: 'Documentos da entrada' })).toBe(attachments);
+  expect(input.value).toBe(proposal.objeto);
+  expect(screen.getByRole('region', { name: 'Workspaces recentes' })).toBeTruthy();
+  expect(screen.queryByRole('textbox', { name: 'O que você deseja ajustar?' })).toBeNull();
+  expect(requests.filter(request => request.url.endsWith('/entry-preparations'))).toHaveLength(1);
+});
+
+it('requires terms review for descriptions and participation but not quantity or unit edits', async () => {
+  preparationTransport();
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Texto original', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(next => { next.itens[0].quantidade = 3; next.itens[0].unidade = 'CX'; return next; });
+  expect(preparation.getSnapshot().termsNeedReview).toBe(false);
+  preparation.updateDraft(next => { next.itens[0].descricao = 'Notebook 32 GB'; return next; });
+  expect(preparation.getSnapshot().termsNeedReview).toBe(true);
+  preparation.updateDraft(next => { next.termos_busca = ['notebook 32 GB']; return next; });
+  expect(preparation.getSnapshot().termsNeedReview).toBe(false);
+  preparation.updateDraft(next => { next.itens[0].incluir_na_pesquisa = false; return next; });
+  expect(preparation.getSnapshot().termsNeedReview).toBe(true);
+  expect(preparation.getSnapshot().text).toBe('Texto original');
+});
+
+it('keeps human edits after a failed terms update and allows explicit manual review to confirm', async () => {
+  const requests = preparationTransport({ turnResults: [{ proposal, version: 2 }, { error: 'Falha ao atualizar termos' }] });
+  const preparation = createHomePreparation();
+  preparation.update({ text: 'Texto original', mode: 'pesquisa_precos' });
+  await preparation.interpret();
+  preparation.updateDraft(next => { next.objeto = 'Objeto revisado'; next.itens[0].quantidade = 8; return next; });
+  expect(await preparation.refreshSearchTerms()).toBe(false);
+  expect(preparation.getSnapshot()).toMatchObject({ phase: 'review', termsNeedReview: true, draft: { objeto: 'Objeto revisado' } });
+  expect(preparation.getSnapshot().draft.itens[0].quantidade).toBe(8);
+  expect(await preparation.confirm()).toBeNull();
+  expect(requests.some(request => request.url.endsWith('/confirm'))).toBe(false);
+  preparation.setTermsReviewed(true);
+  await preparation.confirm();
+  expect(requests.find(request => request.url.endsWith('/proposal')).body.termos_busca_revisados).toBe(true);
+  expect(requests.find(request => request.url.endsWith('/confirm')).body.expected_version).toBe(3);
 });
 
 it('accepts multiple files as the only entry and uploads them before the AGY turn', async () => {
@@ -574,7 +951,7 @@ it('shows truthful partial coverage and failed sources, and retries a failed ser
   await waitFor(() => expect(screen.queryByText(/Nenhum texto útil pôde ser extraído/)).toBeNull());
   expect(requests.some(request => request.url.endsWith('/files/source-failed/retry'))).toBe(true);
   expect(screen.getByRole('heading', { name: 'Comece uma nova pesquisa' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
+  fireEvent.click(screen.getByRole('button', { name: /Tentar interpretar novamente|Atualizar pesquisa/ }));
   await screen.findByRole('heading', { name: /Confirme/ });
   expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(false);
 });
@@ -586,16 +963,15 @@ it('invalidates the visible proposal when a document is added for a new interpre
   ] });
   render(<HomePage preparation={createHomePreparation()} />);
   await enter();
-  fireEvent.click(screen.getByRole('button', { name: 'Editar entrada' }));
   fireEvent.change(screen.getByLabelText('Adicionar arquivos'), { target: { files: [
     new File(['novo'], 'complemento.pdf', { type: 'application/pdf' }),
   ] } });
 
   expect(screen.queryByRole('heading', { name: 'Confirme a pesquisa de preços' })).toBeNull();
-  const reinterpret = screen.getByRole('button', { name: 'Tentar interpretar novamente' });
+  const reinterpret = screen.getByRole('button', { name: /Tentar interpretar novamente|Atualizar pesquisa/ });
   fireEvent.click(reinterpret);
 
-  await screen.findByText('Notebooks com anexo complementar');
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Objeto', exact: true }).value).toBe('Notebooks com anexo complementar'));
   expect(requests.filter(request => request.url.endsWith('/files'))).toHaveLength(1);
   expect(requests.filter(request => request.url.endsWith('/turns'))).toHaveLength(2);
   expect(requests.filter(request => request.url.endsWith('/turns'))[1].body.expected_version).toBe(3);
@@ -641,7 +1017,7 @@ it('preserves successful uploads when another upload fails and retries the trans
   expect(screen.getByRole('button', { name: 'Confirmar pesquisa ampla' }).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente instavel.pdf' }));
   expect(await screen.findByRole('heading', { name: 'Comece uma nova pesquisa' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Tentar interpretar novamente' }));
+  fireEvent.click(screen.getByRole('button', { name: /Tentar interpretar novamente|Atualizar pesquisa/ }));
 
   await screen.findByRole('heading', { name: /Confirme/ });
   expect(screen.queryByText('Falha temporária no envio')).toBeNull();

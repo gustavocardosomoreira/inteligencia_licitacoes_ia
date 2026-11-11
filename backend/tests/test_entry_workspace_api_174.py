@@ -217,9 +217,11 @@ def test_initial_discovery_retry_reuses_workspace_and_revision(monkeypatch):
     engine.dispose()
 
 
+@pytest.mark.parametrize("legacy_specification", [None, "Aço preto, 95 cm, capacidade 150 kg."])
 def test_entry_reference_projection_and_source_download_are_manifest_scoped(
     tmp_path,
     monkeypatch,
+    legacy_specification,
 ):
     engine = create_engine(
         "sqlite://",
@@ -248,7 +250,7 @@ def test_entry_reference_projection_and_source_download_are_manifest_scoped(
                         "descricao": "Água mineral 20 litros",
                         "unidade": "galão",
                         "quantidade": None,
-                        "especificacao": None,
+                        "especificacao": legacy_specification,
                         "source_refs": ["source-1"],
                         "base_oficial": None,
                         "incluir_na_pesquisa": True,

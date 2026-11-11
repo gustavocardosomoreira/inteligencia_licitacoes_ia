@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { useCandidateHydrationFocus } from '../hooks/useCandidateHydrationFocus';
 import { CriteriaPanel } from '../components/CriteriaPanel';
 import { BatchControls } from '../components/BatchControls';
 import { AgentChatWindow } from '../components/AgentChatWindow';
@@ -8,6 +9,7 @@ import { ReportModal } from '../components/ReportModal';
 import { Archive, FileText, MoreHorizontal, RefreshCw, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { WorkspaceRail } from '../components/workspace-shell/WorkspaceRail';
 import { WorkspaceStatisticsPanel } from '../components/workspace-shell/WorkspaceStatisticsPanel';
+import { WorkspaceResearchPanel } from '../components/workspace-shell/WorkspaceResearchPanel';
 import './WorkspaceShell.css';
 import '../styles/workspace-normal.css';
 
@@ -15,6 +17,7 @@ import '../styles/workspace-normal.css';
 
 
 export function WorkspacePage() {
+  useCandidateHydrationFocus();
   const currentWorkspace = useWorkspaceStore((state) => state.currentWorkspace);
   const loadWorkspace = useWorkspaceStore((state) => state.loadWorkspace);
   const setActiveTab = useWorkspaceStore((state) => state.setActiveTab);
@@ -72,10 +75,6 @@ export function WorkspacePage() {
       readerOpen: false,
     },
   });
-  const defaultChatLayout = useWorkspaceStore((state) => state.defaultChatLayout);
-  const chatLayoutOverride = useWorkspaceStore((state) => state.chatLayoutOverride);
-  const setChatLayoutOverride = useWorkspaceStore((state) => state.setChatLayoutOverride);
-  const activeChatLayout = (chatLayoutOverride || defaultChatLayout) === 'drawer' ? 'drawer' : 'floating';
   const capability = currentWorkspace?.modo_operacao === 'benchmarking'
     ? 'benchmarking'
     : 'pesquisa_precos';
@@ -315,29 +314,6 @@ export function WorkspacePage() {
                   {activeCapabilityUi.readerOpen ? 'Fechar leitor de Benchmarking' : 'Abrir leitor de Benchmarking'}
                 </button>
               )}
-              <span className="workspace-actions-label">Maestro nesta sessão</span>
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={activeChatLayout === 'floating'}
-                onClick={() => {
-                  setChatLayoutOverride('floating');
-                  closeActionsMenu({ restoreFocus: true });
-                }}
-              >
-                Maestro flutuante
-              </button>
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={activeChatLayout === 'drawer'}
-                onClick={() => {
-                  setChatLayoutOverride('drawer');
-                  closeActionsMenu({ restoreFocus: true });
-                }}
-              >
-                Maestro lateral
-              </button>
             </div>
           )}
         </div>
@@ -386,15 +362,12 @@ export function WorkspacePage() {
                 <Sparkles size={13} aria-hidden="true" /> Perguntar ao Maestro
               </button>
             </div>
-          ) : browserQuery ? (
-            <div className="workspace-rail-query">
-              <span>Filtro atual da fila</span>
-              <strong>{browserQuery}</strong>
-            </div>
           ) : (
-            <p className="workspace-rail-empty">
-              Nenhum item estruturado ou termo de consulta está disponível para exibir aqui.
-            </p>
+            <WorkspaceResearchPanel
+              key={`${currentWorkspace.id}:${currentWorkspace.active_referential_revision || ''}`}
+              workspace={currentWorkspace}
+              browserQuery={browserQuery}
+            />
           )}
         </WorkspaceRail>
 

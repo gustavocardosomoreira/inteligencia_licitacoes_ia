@@ -102,6 +102,27 @@ describe('WorkspaceBrowser Stage 3 shell', () => {
     expect(first.nextElementSibling.nextElementSibling.dataset.candidateId).toBe('8');
   });
 
+  it('removes the previous procurement panel from Atas so its lateral files and parent link remain accessible', () => {
+    useWorkspaceStore.setState(baseState({
+      workspaceDetailPlacement: 'side',
+      selectedCandidateDetail: { candidate: { id: 7 } },
+      isPreviewOpen: true,
+    }));
+    const { container } = render(<CandidateQueue />);
+    expect(screen.getByTestId('browser-preview')).toBeDefined();
+
+    act(() => useWorkspaceStore.setState({
+      browserView: 'atas',
+      browserRows: [{ kind: 'ata', candidate_id: 7, ata_pncp_id: 'ata-7', numero_ata: 'Ata 7' }],
+    }));
+    expect(screen.queryByTestId('browser-preview')).toBeNull();
+    expect(container.querySelector('.workspace-browser-body').classList.contains('has-detail')).toBe(false);
+
+    act(() => useWorkspaceStore.setState({ browserView: 'editais' }));
+    expect(screen.getByTestId('browser-preview')).toBeDefined();
+    expect(container.querySelector('.workspace-browser-body').classList.contains('has-detail')).toBe(true);
+  });
+
   it('routes Maestro reveal events through the same off-page resolver', () => {
     const revealCandidate = vi.fn();
     useWorkspaceStore.setState(baseState({ revealCandidate }));
@@ -167,6 +188,7 @@ describe('ATA card Stage 3 projection', () => {
     numero_controle_pncp: '00394411000109-1-000042/2026',
     numero_ata: 'Ata 17/2026',
     data_atualizacao: '2026-09-21T12:00:00',
+    modalidade: 'Pregão - Eletrônico',
     orgao_nome: 'Município de Maricá',
     local: 'Maricá/RJ',
     permite_adesao: true,
@@ -194,8 +216,12 @@ describe('ATA card Stage 3 projection', () => {
     expect(screen.getByText('Ata 17/2026')).toBeDefined();
     expect(screen.getByText(/Id ata PNCP:/)).toBeDefined();
     expect(screen.getAllByText(/21\/09\/2026/)[0]).toBeDefined();
+    expect(screen.getByText(/Modalidade da Contratação:/).parentElement.textContent).toContain('Pregão - Eletrônico');
     expect(screen.getAllByText(/Município de Maricá/)[0]).toBeDefined();
     expect(screen.getAllByText(/Maricá\/RJ/)[0]).toBeDefined();
+    const orgaoRow = screen.getByText('Órgão:').closest('.candidate-card-meta-row');
+    const localRow = screen.getByText('Local:').closest('.candidate-card-meta-row');
+    expect(orgaoRow).toBe(localRow);
     expect(screen.getByText(/Permite Adesão:/)).toBeDefined();
     expect(screen.getByText(/Registro de preços para equipamentos/)).toBeDefined();
 

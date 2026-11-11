@@ -60,11 +60,17 @@ The general `/api` router keeps separate global/configuration contracts rather t
 
 ### Final agent-tool inventory
 
-The scoped tool registry contains exactly fourteen supported tools: `salvar_aprendizado`, `listar_candidatos`, `obter_detalhes_candidato`, `ler_documento`, `salvar_analise`, `destacar_candidato`, `gerar_relatorio_art23`, `buscar_pncp`, `buscar_evidencias_preco`, `extrair_tabela_de_precos`, `comparar_candidato`, `preparar_cobertura_investigacao`, `registrar_cobertura_investigacao` and `registrar_sintese_pesquisa_precos`. Workspace-owned reads/writes go through scoped Workspace cases; acquisition/document access goes through Procurement interfaces; Price Research writes go through Price Research cases. The runtime receives the resulting callables and does not own their persistence.
+The scoped tool registry now contains eighteen supported tools: `salvar_aprendizado`, `listar_candidatos`, `obter_detalhes_candidato`, `listar_fontes_referenciais`, `ler_fonte_referencial`, `ler_documento`, `salvar_analise`, `destacar_candidato`, `gerar_relatorio_art23`, `buscar_pncp`, `buscar_evidencias_preco`, `extrair_tabela_de_precos`, `comparar_candidato`, `registrar_comparabilidade_preco`, `transformar_base_preco`, `preparar_cobertura_investigacao`, `registrar_cobertura_investigacao` and `registrar_sintese_pesquisa_precos`. Workspace-owned reads/writes go through scoped Workspace cases; candidate acquisition/document access goes through Procurement interfaces; Price Research writes go through Price Research cases. The #183 referential-source tools resolve immutable Workspace sources through Workspace Core, without a synthetic PNCP candidate, and reuse the existing extraction/coverage pipeline. The runtime receives the resulting callables and does not own their persistence.
 
 ### Final scheduler inventory
 
-`HydrationCoordinator` (the compatibility name `MetadataScheduler` remains importable) retains only scheduling policy and execution-class pacing. Active-workspace selection and global fallback use `BackgroundCases` with `ExecutionOrigin.SCHEDULER`; each candidate is revalidated in a short session before `ProcurementAcquisition` hydration. The coordinator owns idempotent `wake -> drain -> idle`, active-Workspace priority, deterministic dynamic 70/15/15 selection, session-local deferral of exhausted failures, and the final wake-generation check. Queue construction reads Procurement resource state locally; it does not query Workspace ORM models directly or call PNCP transport directly.
+The supported scoped HTTP adapter also exposes
+`PUT /api/workspace/{workspace_id}/candidate/{candidate_id}/hydration-focus`
+(`set_candidate_hydration_focus`): it validates local Workspace ownership and
+authorization before setting/clearing the coordinator's preference, with no remote
+acquisition and no general wake.
+
+`HydrationCoordinator` (the compatibility name `MetadataScheduler` remains importable) retains only scheduling policy and execution-class pacing. Active-workspace selection and global fallback use `BackgroundCases` with `ExecutionOrigin.SCHEDULER`; each candidate is revalidated in a short session before `ProcurementAcquisition` hydration. The coordinator owns idempotent `wake -> drain -> idle`, an ephemeral open-candidate preference before active-Workspace priority, deterministic dynamic 70/15/15 selection, session-local deferral of exhausted failures, and the final wake-generation check. The first failed prioritized unit yields the open candidate's special preference for that session. Focus updates are local-only and do not wake/rearm work; window-return recovery reads only the open candidate through the existing foreground Dossier path. Queue construction reads Procurement resource state locally; it does not query Workspace ORM models directly or call PNCP transport directly.
 
 ### Architecture exit checks
 

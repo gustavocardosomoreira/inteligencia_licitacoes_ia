@@ -1,8 +1,68 @@
 # Planejamento mestre de UX
 
-`status`: Início com arquivos, estatísticas e correções do Workspace reunidos em codex/ux-integration-172; aceite visual continua pendente
+`status`: integração reunida em codex/issue-172-ux-finalization sobre main; transições entre telas aprovadas pelo usuário; validações funcionais e dependências de domínio continuam explícitas
 
-`atualizado_em`: 2026-11-01
+`atualizado_em`: 2026-11-04
+
+**Fechamento da integração — 2026-11-04:** a branch
+`codex/issue-172-ux-finalization` deriva da versão publicada de
+`codex/home-intake-docs-statistics` e foi rebaseada sobre `origin/main` em
+`4ca282e`, incorporando #180 (reinterpretação) e #178/#181 (ata → contratação).
+O indicador visual aprovado do Normal/CleanPNCP foi preservado. O conflito do
+handoff reuniu os registros das duas entregas e do indicador. As alterações
+locais sem commit dos worktrees anteriores conservam sua própria trilha.
+
+**Itens da Pesquisa de Preços:** o painel esquerdo agora lê
+`GET /workspace/{id}/entry-reference`, a projeção já existente da revisão
+confirmada ativa. Exibe descrição, unidade, quantidade quando informada,
+especificação e a indicação explícita de item fora da pesquisa. Inspecionar um
+item apenas abre seus detalhes; não filtra nem exclui contratações. A lista não
+inventa preços/estatísticas por item. Workspaces sem entrada estruturada mostram
+a indisponibilidade dos itens e os termos legados disponíveis, sem transformar
+texto de query em um item. Falhas têm retry; troca de Workspace/revisão cancela
+e descarta a resposta antiga. Dados de critérios ainda em edição não substituem
+essa base confirmada.
+
+**Abertura do chat — DECIDIDO em 2026-11-04:** manter a preferência persistida em
+Configurações e remover os controles temporários de troca do layout no Workspace
+(menu de ações e botão de fixar/desafixar do chat). O chat segue Configurações,
+inclusive ao retornar ou trocar de Workspace; no mobile mantém sua adaptação
+para bottom sheet. Esta decisão substitui os registros antigos de override de
+sessão abaixo.
+
+**Aceite informado pelo usuário em 2026-11-04:** as transições entre Início,
+Workspace e Configurações foram testadas e aprovadas (T08). Isso não concede
+automaticamente aceite a cada efeito interno. O usuário ainda não testou aumento
+do Workspace, revisão posterior do Research Referential, troca Preços →
+Benchmarking e início diretamente em Benchmarking. Smoke do Maestro com sessão
+real, foco/scroll e avaliação dos tempos dos efeitos restantes podem ser feitos
+no Railway DEV após publicar esta branch.
+
+**Auditoria final de disponibilidade — 2026-11-04:** não são todos os percursos
+apenas validação pendente. A expansão remota ainda depende da #130; a UX de
+revisão sucessora do Research Referential não foi implementada e continua fora
+do recorte da Início, aguardando definição de fluxo em trilha própria. A primeira
+configuração ao trocar Preços/Benchmarking é uma **falta de implementação da #172
+(T10)**: o seletor hoje troca a capacidade diretamente, sem confirmar e registrar
+sua base inicial. A criação diretamente em Benchmarking já existe, mas precisa
+do teste real do usuário; conteúdo analítico/evidências continua na #100. T17 não
+exige novo leitor interno: fontes externas abrem em nova aba e o retorno deve
+ser validado nas superfícies existentes. Ver
+[parecer e encaminhamentos](ux_completion_audit_2026-11-04.md).
+
+Validação desta rodada: 407 testes frontend e 9 E2Es (Configurações e painel de
+itens em Normal/CleanPNCP, 1440/320 px, teclado e movimento reduzido) passaram;
+build e lint passaram, com avisos preexistentes. Os testes de navegador usam
+somente APIs interceptadas; não escrevem no banco do usuário.
+
+**#180 — correção do percurso de revisão da Início (2026-11-03; integrada à main pela PR #182 em 2026-11-04):** após
+editar o objeto, **Reinterpretar alterações** oferece uma ação explícita sem
+exigir texto adicional. **Pedir ajuste** também envia a proposta editada no turno
+AGY, sem o salvamento prévio que bloqueava os termos antigos. A proposta só é
+substituída ao sucesso; falhas conservam edições/instrução e a proteção da
+confirmação permanece. Branch `codex/issue-180-home-preparation`; ver checkpoint
+e validações no handoff canônico. Isso corrige T04, sem marcar como aprovados
+todos os efeitos da Início nem absorver a fidelidade documental da #177.
 
 **Exceção explícita para CleanPNCP — 2026-11-01:** por novo pedido do usuário,
 compartilhar somente o tema das quatro abas de detalhes do Normal (fundo, nomes e
@@ -268,10 +328,10 @@ perguntas/Achados nesses painéis.
 **Checkpoint histórico — 2026-10-10 (superado):** fases da integração registradas na issue
 [#172](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/172).
 Naquele checkpoint, somente a baseline de Configurações havia sido integrada. O estado
-atual é o checkpoint de 2026-10-16 acima: Início e Workspace também foram integrados
-localmente; seguem pendentes validação runtime ponta a ponta e aceite visual. A
-preferência salva determina o layout inicial do chat; escolhas do Workspace são
-overrides de sessão e mudar Configurações limpa esse override. A #172
+atual é o checkpoint de 2026-11-04 no topo: Início e Workspace também foram integrados;
+seguem pendentes as validações reais individualizadas. A preferência de Configurações
+determina o local do chat; controles de override do Workspace foram retirados por
+decisão do usuário em 2026-11-04. A #172
 acompanha integração e animações na mesma entrega por tela e incorpora os requisitos
 aplicáveis da #139, que é substituída e fechada por transferência de escopo, sem afirmar
 implementação concluída. #162 e backend de Benchmarking da #100 conservam seus escopos.
@@ -827,9 +887,9 @@ modelo durante a geração; a copy foi ajustada para explicar isso, sem alterar 
 Validação local da baseline: 8 testes focados passaram, lint e build passaram (com warnings
 preexistentes), e a página foi aberta com API/RouterLLM operacionais. A checagem visual
 desktop/mobile já havia sido feita. A persistência foi confirmada no browser. A correção
-local da integração agora usa o default salvo ao abrir o chat e mantém override de sessão
-entre navegações/workspaces; mudar a preferência limpa o override e reload restaura o
-default. Os testes focados passaram (73/73 em seis arquivos), lint focalizado passou com
+local da integração naquele checkpoint usava o default salvo e um override de sessão.
+O override foi removido por decisão de 2026-11-04; o padrão de Configurações governa
+o chat. Os testes focados daquele checkpoint passaram (73/73 em seis arquivos), lint focalizado passou com
 warnings existentes e `git diff --check` passou. A cobertura usa Maestro runtime fake;
 o smoke check visual/funcional com Workspace real ainda não foi feito. Não foi criado
 Workspace nem iniciada descoberta PNCP apenas para esse teste. Nenhum motion novo da
@@ -1091,9 +1151,9 @@ Configurações possui quatro assuntos diferentes que precisam permanecer separa
 - **decidido:** o toggle existente controla a visibilidade opt-in do conteúdo `THOUGHT`
   enviado pelo provedor durante a geração, quando disponível; a atividade de ferramentas
   e progresso é uma projeção separada, não um resumo do raciocínio;
-- **existente, a revisar:** `Abertura do chat` (`Painel lateral` ou `Janela central
-  inferior`) precisa ser reavaliada contra a shell adaptativa e o comportamento
-  mobile, sem presumir antecipadamente que as duas opções continuam corretas.
+- **decidido em 2026-11-04:** manter `Abertura do chat` em Configurações (`Painel
+  lateral` ou `Janela central inferior`), com adaptação automática mobile; retirar
+  controles de layout temporário do próprio Workspace.
 
 Este contexto foi confrontado com a auditoria narrativa das primeiras 100 mensagens e
 fundamentou a sequência revisada. As etapas de UX de Início e Configurações estão

@@ -1,6 +1,469 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-02
+`updated`: 2026-11-10
+
+## #183 — entrada e revisão no mesmo formulário — 2026-11-10
+
+Por aprovação explícita do usuário, a apresentação em duas telas foi substituída
+por transição no mesmo formulário: o campo de necessidade passa a mostrar o objeto
+organizado, anexos permanecem abaixo e a revisão expande com animação. Rodapé
+conserva modalidade, acrescenta economicidade em Preços e passa à confirmação.
+Workspaces recentes permanecem abaixo. O título Objeto usa 14 px. Ajustes à IA
+ficam em campo aberto sob demanda pelo botão junto ao objeto. Pontos para conferir
+ficam antes dos itens/termos quando presentes.
+
+MUI Data Grid oferece edição de células, texto multilinha, Escape/Tab, validação
+de quantidade, checkbox de participação e lixeira. Identidades internas e números
+hierárquicos são preservados. Altura limitada e paginação dão acesso a 220 itens
+sem estender toda a página. Confirmar conclui a edição ativa e bloqueia valor
+inválido. Consentimento de bases oficiais continua no diálogo existente.
+
+Termos permanecem recolhidos, com Atualizar termos e indicação contextual Revisar
+após mudar objeto ou descrições/composição dos itens incluídos. Quantidade/unidade
+isoladas não geram aviso. Revisão manual também resolve a pendência; confirmação
+pendente abre e foca essa seção. O turno existente aceita `search_terms_only`:
+o backend aplica só os termos publicados à proposta humana e valida o resultado,
+preservando os demais campos. Falha conserva edições para retry/revisão manual.
+Nenhum prompt de sistema ou configuração de inferência mudou. O texto original
+continua preservado internamente como fonte. O usuário adiou explicitamente
+suporte de itens no backend de Benchmarking; esse contrato permanece sem tabela.
+
+Validação isolada: 426 testes frontend na suíte completa e 46 da Home na rodada
+final, 94 testes backend afetados, build e lint passaram. Oito E2Es exercitam
+320/1440 px, upload e erros, continuidade do campo, termos, Benchmarking, 220 itens
+e confirmação com célula ativa válida/inválida. Capturas inspecionadas. Esses
+testes interceptam APIs/fazem fake de inferência e não comprovam qualidade semântica
+dos novos termos. Fontes canônicas e notebook atualizados. Entrega autorizada em
+um commit na branch codex/issue-183-redesign e push; sem merge/deploy.
+
+## #183 — planilha integrada ao campo de necessidade — 2026-11-10
+
+Decisão de UX atual substitui a faixa azul/amarela descrita abaixo e na spec
+anterior: importação no canto inferior direito do campo de texto, nome/estado
+da tabela no mesmo canto, erro específico abaixo, formato em ajuda por mouse,
+teclado ou toque. Arrastar/soltar fica restrito ao alvo ao redor do botão;
+PDF solto ali orienta a usar “Anexar”. O textarea continua redimensionável.
+A regra de 15 itens aparece quando a tabela é necessária. A spec consolidada
+e o notebook registram a substituição. Na worktree isolada da #183, passaram
+43 testes da Home, dois E2Es em 320/1440 px, build e lint; capturas de erro,
+exigência e sucesso inspecionadas. Sem merge/deploy.
+
+## #183 — tabela sem lacunas da LLM e coluna Pesquisar — 2026-11-10
+
+Usuário aprovou retirar `lacunas` da saída solicitada à LLM quando há tabela,
+inclusive em reinterpretação. Schema/contexto não incluem esse campo; publicação
+inicia a lista vazia e conserva avisos determinísticos de tabela e leitura.
+Sem tabela, a interpretação mantém o comportamento existente.
+Coluna opcional `Pesquisar` aceita Sim/Não (ausente/vazia = Sim), com validação
+de valor, duplicidade de cabeçalho e fórmulas. Demais colunas extras seguem ignoradas.
+Itens Não ficam na revisão, com controles de incluir/retirar e preservação da escolha
+humana na reinterpretação. Essa escolha não identifica base oficial nem exige
+consentimento excepcional. Detecção por LLM de SINAPI/SICRO/EMOP continua somente
+sem tabela. Spec consolidada e revisão participativa registram a supersessão.
+Validação isolada: 131 testes backend distintos aprovados (47 da tabela na rodada
+final e 84 de preparação/feedback na rodada anterior); 43 da Home, build e lint
+passaram. Dois E2Es em 320/1440 px conferem ajuda da coluna, participação reversível
+e bloqueio sem itens incluídos, com APIs interceptadas e Vite próprio; capturas
+inspecionadas. Não houve inferência real; a retirada das lacunas da LLM é garantida
+pelo contrato e pela montagem da proposta, sem alegar qualidade semântica por mocks.
+Sem merge/deploy.
+
+## #183 — importação de itens separada de documentos referenciais — 2026-11-10
+
+Decisão atual do usuário substitui a leitura original da tabela pelo Maestro:
+a planilha é insumo de importação, não fonte referencial. A revisão deixa de
+incluí-la em “Arquivos considerados”; a apresentação visual daquela data foi
+substituída pela decisão acima. O backend filtra `role=items` da projeção/índice referencial e
+rejeita leitura direta por ID, incluindo manifests legados sem `source_hashes`.
+Os originais/hash permanecem na proveniência interna; itens e edições confirmadas
+continuam disponíveis. Sem alteração de prompt/providers nem migração de dados.
+Passaram 55 testes backend, 42 da Home, build e lint focado. E2Es isolados em
+320/1440 px verificam redução de altura e ausência da tabela nos anexos da revisão.
+Sem merge/deploy.
+
+## #183 — estados visuais da tabela (substituídos pela decisão acima) — 2026-11-10
+
+Após a validação bem-sucedida, a faixa recolhe a orientação de importação e a
+regra dos 15 itens. O arquivo rejeitado reutiliza o fundo/borda de falha dos anexos,
+com texto “Falha na validação”; a explicação detalhada continua visível. Remover
+a tabela válida restaura as orientações. Sem mudanças na validação ou backend.
+
+## #183 — upload imediato da tabela — 2026-11-10
+
+Por solicitação do usuário, a faixa aceita um arquivo por seleção ou arrastar/soltar,
+rejeita múltiplos/formatos incompatíveis e envia imediatamente ao endpoint existente
+para validar leitura, colunas e linhas. Mostra progresso e sucesso/erros; conserva a
+tabela válida e as edições anteriores quando a substituta falha. A sessão pode ser
+criada antes da interpretação; o botão principal conserva o estado inicial até o
+usuário iniciar a LLM. Nenhum upload imediato dos documentos comuns. Validação de
+navegador isolada em 320/1440 px cobre seleção/drop, múltiplos, erro e retomada;
+testes de estado verificam preservação e bloqueio durante o envio. Sem merge/deploy.
+Passaram 42 testes da Home, dois E2Es isolados, build e lint focado. Os E2Es
+interceptam a API; a validação de colunas continua pertencendo ao backend existente.
+
+## #183 — hierarquia visual da tabela na Home (substituída pela decisão acima) — 2026-11-10
+
+Mockup aprovado pelo usuário: faixa azul suave com ícone, benefício curto,
+regra explícita de obrigatoriedade acima de 15 itens, botão “Importar planilha”
+e ajuda recolhível. A mesma faixa fica amarela quando a tabela é exigida;
+entrada e revisão mantidas, sem nomes numerados de etapa. Implementação somente
+visual na worktree `issue-183-redesign`, sem mudanças de prompt/backend/providers.
+Validação: 38 testes da Home, build e lint focado passaram; dois E2Es com APIs
+interceptadas e servidor próprio conferiram o fluxo em 320/1440 px, incluindo
+formato expansível, importação e revisão. Capturas inspecionadas em
+`frontend/test-results/issue183/`. Sem merge/deploy.
+
+## #183 — correção pontual da nova tentativa de publicação — 2026-11-10
+
+A reconstrução descrita abaixo foi salva no checkpoint local `b65c890`, sem merge,
+push ou deploy. O diagnóstico posterior com o PDF da Marinha identificou referências
+inválidas seguidas de reescrita de descrição durante a correção. O usuário aprovou
+manter o ciclo existente: erros agora informam campo exato, valor rejeitado e IDs
+válidos; a instrução pede corrigir exclusivamente os campos indicados, preservando
+literalmente os demais valores. Alterações de prompt registradas na revisão
+participativa e incorporadas à spec consolidada. Sem novas ferramentas ou travas.
+
+Validação mecânica: quatro testes reproduziram o feedback incorreto antes da
+correção; depois, os 131 testes de preparação, tabela, API e feedback passaram.
+Avaliação real do PDF delegada ao subagente Luna, sem subdelegação, em ambiente
+isolado e com os providers DEV existentes, mantendo modelos/thinking/effort.
+Resultado real: três execuções naturais concluíram com um item, UN, quantidade 1
+e a mesma descrição completa, preservando corano, preto, 95 cm, 45 cm, galvanizado,
+aço e 150 kg. Uma delas deixou `source_refs` do item vazio, conservando a fonte
+geral da proposta. Isso é uma amostra limitada de um único PDF, via API real da Home.
+
+No cenário controlado, duas tentativas não exercitaram a correção por erro de
+assinatura no adaptador temporário do teste; não são falhas atribuíveis ao app.
+Após corrigir somente esse adaptador, a rejeição real apontou
+`itens.0.source_refs.0`, o valor inválido e o ID válido. A LLM corrigiu a referência,
+mas também reescreveu descrição, identidade do item, termos e título. A quantidade
+continuou numericamente 1 (JSON 1 para 1.0). A descrição perdeu a expressão explícita
+da quantidade de bancos, embora a quantidade estruturada permanecesse correta.
+Conclusão: o defeito de feedback foi corrigido; a instrução pontual não garantiu
+preservação literal dos outros campos. Não ampliar o prompt ou adicionar travas
+automaticamente; a próxima solução requer decisão do usuário. Evidência redigida
+e trajetórias conservadas em `.scratch/retry183-luna/`, com `report.json` e
+`controlled-retry-3-capture.json`. Processos próprios encerrados. O agente concluiu
+o relatório antes do aviso de falha de metadados da plataforma de subagentes.
+Testes mecânicos não atestam fidelidade da interpretação. Sem merge/deploy.
+
+## #183 — reconstrução seletiva autorizada em 2026-11-09
+
+O usuário aprovou reconstruir a #183 a partir de `badf72f`, na branch
+`codex/issue-183-redesign`, worktree
+`C:/Users/gusta/.codex/worktrees/issue-183-redesign/inteligencia_licitacoes_ia`.
+A branch anterior `codex/issue-183-item-fidelity` permanece como referência histórica,
+incluindo os três commits e suas alterações locais anteriores. Não fazer rebase,
+reset ou cherry-pick integral dos commits mistos; reaplicar somente os hunks pertinentes.
+
+As decisões de prompt P01–P17 e do novo fluxo N01–N25 estão registradas em
+[revisão participativa](../architecture/home_item_fidelity_183_prompt_review.md).
+Esse registro e a instrução atual do usuário substituem prospectivamente o plano
+original abaixo nos pontos conflitantes: descrição técnica em campo único; até 15
+itens aparentes interpretados pela LLM; relações de 16 ou mais exigem tabela do
+usuário `Item | Descrição | Unidade | Quantidade`, importada deterministicamente.
+Upload/Nginx e acesso do Maestro às fontes referenciais permanecem no escopo.
+Não transportar lotes, revisão semântica automática ou acumulação de lacunas da
+arquitetura abandonada. Aplicar apenas as redações de prompt aprovadas.
+
+Estado deste checkpoint: reaplicados os hunks de Nginx/upload e erro 413, com
+31 testes frontend passando. Extraído o leitor compartilhado com o comportamento
+da baseline, sem heurísticas `prefer_breadth`/`prefer_item_details`; os 79 testes de
+preparação passaram. O teste real Nginx → API passou em 127,39 s: PDF de 1.104.735
+bytes e arquivo de 25 MiB com envelope aceitos; rejeições de arquivo acima de 25 MiB,
+corpo acima de 26 MiB e corpo grande fora da rota de upload; limites de 100 MiB e 20
+arquivos preservados. API, armazenamento e contêiner foram isolados do app da #172.
+Atualização da composição: fontes referenciais/Maestro, importador CSV/XLSX, descrição
+única e fluxo simples/complexo estão implementados localmente. Contrato atual:
+[spec consolidada](../architecture/home_item_table_preparation_183_spec.md).
+[Inventário dos hunks, validação e limites](../architecture/home_item_fidelity_183_rebuild_implementation.md).
+Frontend: 413 na suíte completa e 35 da Home após acrescentar um teste (414 distintos);
+2 E2Es isolados em 320/1440 px; build/lint aprovados. Backend completo: 1.384 passaram,
+11 skips e uma falha de compatibilidade do referencial legado; corrigida a dependência
+do schema de escrita, 168 testes afetados passaram. Nginx real passou novamente
+na composição atual. Nenhum aceite semântico decorre desses testes; não houve nova
+inferência real. A próxima fase é a revisão orientada pelo usuário e posterior
+avaliação semântica do novo prompt/fluxo, preservando os originais e dados legados.
+
+Revisão independente concluída nos eixos Standards e Spec, sem subdelegação. O usuário
+selecionou Standards P3 (glossário) e os dois primeiros Spec P2 (edições da tabela
+perdidas após mudar entrada/anexos; limite de 15 aplicado a itens humanos) para correção.
+As correções locais preservam as linhas revisadas durante a reinterpretação e permitem
+conservar propostas ampliadas pelo usuário. A definição de especificação foi removida
+do glossário por instrução atual. Permanecem pendentes os achados de revisão sucessora
+legada sem `source_hashes` e de formas adicionais de CATMAT/CATSER.
+Validação das correções selecionadas: 126 testes backend e 38 da Home passaram;
+build, lint e diff-check aprovados. Não houve inferência real nesta rodada.
+
+Preservar dados legados e app/banco/processos da validação #172. Não alterar modelos,
+providers, thinking ou reasoning effort. Sem merge ou deploy autorizado. Reviews
+adicionais aguardam orientações do usuário.
+
+## Planejamento original #183 — histórico de 2026-11-05
+
+Spec consolidada e publicada como [#183](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/183),
+ready-for-agent, em conversa paralela sem implementação. Cópia local:
+`docs/architecture/home_item_fidelity_reference_documents_spec.md`.
+Branch somente documental `codex/spec-home-item-fidelity`, baseada em `fa5a5fc`
+de `codex/issue-172-ux-finalization`; não integrada nem publicada como branch.
+
+Escopo acordado: descrição curta + especificação técnica nos dois campos existentes,
+alteração localizada do prompt atual e das instruções do Maestro quando necessárias,
+Pontos para conferir na revisão existente, correção do limite multipart no Nginx e
+consulta de texto/documentos referenciais pelo Maestro usando o pipeline atual.
+Não adicionar Contexto do item/nome curto, não ativar/desativar thinking e não mudar
+modelos, providers ou seus parâmetros. RAG/NotebookLM e ampliação da leitura fora.
+As simulações foram aprovadas como intenção, não como inferências reais validadas.
+Testes de contrato não demonstram qualidade semântica; avaliar documentos reais
+separadamente, sem usar o banco do usuário nos testes mecânicos.
+
+Somente documentação nesta entrega; sem subagentes, alteração do app, Git remoto,
+Railway, providers ou dados. Não continuar a implementação automaticamente a partir
+deste registro; executar a #183 apenas na conversa/branch de implementação autorizada.
+
+## AGY probe — correção local de timezone — 2026-11-04
+
+Correção criada na branch isolada `codex/fix-agy-probe-datetime`, baseada em
+`f8ca987`, e incorporada por solicitação do usuário em
+`codex/issue-172-ux-finalization`. Ainda não publicada/deployada nesta rodada.
+O POST real `/api/config/llm/11/agy-probe` reproduziu HTTP 502 com
+`can't subtract offset-naive and offset-aware datetimes`. A consulta de status
+também falhou, com traceback real em `CircuitBreaker.should_allow_request`.
+Um teste pelo serviço real do probe reproduziu a mesma exceção na checagem
+anterior à inferência; a correção faz o bloqueio retornar resultado inconclusivo.
+`should_allow_request` e `record_failure` agora usam UTC aware e o helper
+existente `as_utc`, preservando timestamps naive devolvidos pelo SQLite.
+Validação: 66 testes de circuit breaker, probe, rate limit e retry passaram;
+casos incluem UTC, UTC-3, naive, cooldown e janela de falhas, sem provider real.
+Não alterar sincronização de cache por hipótese: a leitura do banco DEV mostrou
+ambos os providers fechados, mas o estado do processo vivo não foi inspecionado.
+A compatibilidade AGY real de DeepSeek/Nemotron após a correção ainda requer
+publicação e reteste autorizado no DEV. Nenhum dado/configuração foi alterado.
+
+## #172 — painel de itens, abertura do chat e consolidação — 2026-11-04
+
+Worktree `C:/Users/gusta/.codex/worktrees/ux-finalization-172/inteligencia_licitacoes_ia`,
+branch `codex/issue-172-ux-finalization`, derivada do HEAD publicado `d5d0a9c` de
+`codex/home-intake-docs-statistics` e rebaseada na main `4ca282e`. O único conflito
+foi este handoff: preservados os relatos de #178/#181, #180 e indicador visual.
+Os diffs ainda sem commit dos outros worktrees não foram movidos.
+
+O painel esquerdo de Preços agora consome o endpoint existente `entry-reference`
+da revisão ativa: itens, unidades/quantidades/especificações, itens fora da
+pesquisa e termos de apoio. Disclosure nativo permite inspeção sem filtrar a fila.
+Workspaces legados sem base mostram aviso honesto; falhas permitem retry e
+respostas antigas são canceladas/ignoradas. O código usa a projeção confirmada,
+não os critérios ainda em edição. Nenhum preço por item é inferido.
+
+Por decisão do usuário, Configurações conserva `Abertura do chat`; o menu do
+Workspace e o cabeçalho do chat perdem seus controles temporários de layout.
+O layout salvo segue válido na navegação/reload, com bottom sheet no mobile.
+O usuário aprovou as transições entre telas (T08); os demais aceites continuam
+individualizados. As verificações reais restantes podem ser feitas no Railway DEV
+quando o usuário selecionar a branch publicada. Não houve deploy nesta rodada.
+
+Validação: 407 testes frontend, 9 E2Es de Configurações/painel de itens em
+1440/320 px e Normal/CleanPNCP, build e lint passaram; avisos preexistentes de
+lint/bundle grande permanecem. E2Es desta rodada interceptam todas as APIs.
+
+Auditoria pontual concluída por Newton e conferida no código/contrato:
+`docs/roadmap/ux_completion_audit_2026-11-04.md`. **#172 não está encerrada**:
+a confirmação/registro da primeira base ao trocar capacidade (T10) ainda precisa
+ser implementada; hoje há troca direta. Expansão remota pertence à #130;
+perguntas/respostas/evidências de Benchmarking à #100. A revisão referencial
+sucessora tem backend, mas não jornada frontend definida/implementada: não
+anunciá-la como pronta para teste nem inventá-la nesta publicação. T17 não exige
+novo viewer; validar retorno nas superfícies existentes. Home Benchmarking e
+Maestro real aguardam smoke no DEV. T08 está aprovado, sem aceite genérico de
+todos os microefeitos. O auditor foi consumido/fechado; não iniciar nova rodada
+completa de revisão para contradizer seu status final.
+
+## PNCP: metadados ricos da busca e redução de hidratação — 2026-11-10
+
+Trabalho em `codex/pncp-search-metadata`, baseado em `origin/main` `4ca282e`.
+O parser da busca atual do PNCP passa a preservar modalidade, município/local,
+SRP, atualização, valores estimado/homologado e sigilo de Editais, além da modalidade
+e atualização das Atas. O browser usa o snapshot persistido da descoberta para esses
+resumos, sem exigir METADATA por linha; cards de Editais exibem SRP e sigilo nos dois
+valores, e cards de Atas exibem modalidade com Órgão + Local na mesma linha.
+
+O scheduler distingue ocorrências de Edital com o schema rico atual. Nesses candidatos,
+METADATA ainda `UNATTEMPTED` deixa de gerar uma chamada remota redundante; itens,
+documentos, atas e contratos continuam sendo aquecidos, e pais somente de Ata,
+snapshots legados/incompletos e METADATA stale/failed preservam o comportamento anterior.
+Detalhes completos continuam usando Procurement para os recursos que a busca não fornece.
+
+Integração em main e deploy não fazem parte deste checkpoint.
+## #178 — contratação vinculada à ata e títulos estáveis — 2026-11-04
+
+Correção isolada em `codex/issue-178-parent-detail`, PR #181, baseada na main
+remota `45475fe`. `navigateToParent` abre o Dossier da contratação localizada
+por `openCandidateDetail`, sem abrir em duplicidade a tabela legada de itens.
+
+A validação do usuário encontrou regressões adicionais no workspace de garrafas
+d'água. O diagnóstico confirmou quatro causas no caminho existente:
+
+- O destino de rolagem era consumido antes de o cartão existir; a animação de
+  rolagem também competia com o layout do detalhe. A lista agora é posicionada
+  no layout, com o destino montado, sem esconder as abas durante essa navegação.
+- Respostas atrasadas da atualização automática de Atas podiam substituir a
+  página de Editais já selecionada. A sequência de requests invalida páginas
+  antigas no início e na conclusão da navegação, inclusive respostas de erro.
+- O detalhe lateral do edital anterior continuava montado em Atas e interceptava
+  cliques. O painel de contratação agora pertence visualmente apenas a Editais;
+  sua seleção é preservada ao alternar as projeções.
+- O cache substituía `Ata nº 00464/2026` pelo número cru `00464`. A projeção mantém
+  o título descoberto quando o cache só repete o mesmo número, preservando zeros
+  e ano. Outros números e demais campos continuam recebendo os dados do cache.
+
+Validação: 95 testes frontend focados, 16 testes backend do browser e 10 E2Es
+passaram, além de build, lint dos arquivos alterados e diff-check. Dois testes
+novos reproduziram a resposta atrasada devolvendo a tela a Atas antes da correção;
+o E2E sequencial lateral também capturou a sobreposição antes da correção.
+Os E2Es cobrem as posições 15/29/47/56/57, duas páginas, Normal/CleanPNCP,
+abaixo/lateral e celular. O banco local indicado pelo usuário foi usado para
+repetir as cinco atas reais: 00464, 00003, 00001, 219 e 180/Vinhedo.
+
+App local: frontend em `http://127.0.0.1:5173`, backend na porta 8000 a partir
+deste worktree, com `sqlite:///C:/Users/gusta/.codex/worktrees/home-intake-docs-statistics/inteligencia_licitacoes_ia/data/local.db`.
+Um worker antigo de backend que continuava atendendo na mesma porta foi encerrado.
+Coordenação: alterações limitadas a este worktree/PR, preservando os trabalhos de
+`atualiza pncp (2)` e `atualiza PNCP 4`. O usuário aprovou a correção e autorizou
+o merge da PR #181 em 2026-11-04.
+A composição incorpora `db57f4d` (#180), preservando ambas as entradas deste
+handoff. Nenhum deploy Railway foi feito por esta conversa.
+
+Validação da composição: 402 testes frontend e 95 testes backend de browser/Home
+passaram; os 12 E2Es de atas e reinterpretação passaram, com uma reexecução após
+falha transitória de inicialização (`Resulting promise was garbage collected`).
+Build, lint dos arquivos de integração e diff-check passaram.
+
+## #180: editar objeto e reinterpretar — 2026-11-03
+
+Atualização de integração em 2026-11-04: entregue na main pela PR #182,
+commit `db57f4d`. O relato abaixo registra o checkpoint de desenvolvimento.
+
+Branch local `codex/issue-180-home-preparation`, baseada em `origin/main`
+`45475fe5f2eae60e32a9fca42595d9414c0e46f4`. Worktree:
+`C:/Users/gusta/.codex/worktrees/issue-180-home-preparation/inteligencia_licitacoes_ia`.
+Preservados o app aberto e todos os diffs de `home-intake-docs-statistics`.
+
+Reprodução RED: pedir ajuste chamava o PUT humano antes do turno; a alteração do
+objeto com os mesmos termos recebia `stale_search_terms`, impedindo a interpretação.
+Um segundo teste RED comprovou que a rota de turno ignorava o JSON editado e o
+agente recebia o objeto anterior. A hipótese de versão incorreta não explica esse
+422; o retry conserva a versão até a publicação válida.
+
+A rota de turno passa a aceitar a proposta humana como input transitório,
+validado por Entry Preparation Cases. Uma cópia de leitura para o agente contém
+as edições; a preparação original continua responsável pelo claim, tarefa,
+cancelamento e publicação. A proposta atual só muda ao sucesso. Isso mantém a
+conversa AGY e evita salvar antecipadamente termos desatualizados. Ao falhar, o
+JSON anterior fica não confirmável e a UI conserva o que foi digitado para retry.
+O PUT humano continua exigindo termos alterados ou revisão explícita quando o
+objeto muda. Nenhuma migração ou alteração no Maestro/leitor compartilhado.
+
+A Home oferece **Reinterpretar alterações**, além do campo opcional **Pedir
+ajuste**. Ambos entregam as edições ao agente. O botão novo usa o tema existente
+e evita exigir que o usuário adivinhe uma instrução para sair do bloqueio.
+
+Validação: 116 testes backend (90 de preparação/autorização/races e 26 de
+criação/descoberta), suíte frontend completa com 395 testes, 2 E2Es interceptados
+(320/1440 px), build, lint dos arquivos alterados e compileall passaram.
+As revisões cumulativas sequenciais do snapshot `fb540ac`, contra a base acima,
+terminaram: Spec (Zeno) **0 apontamentos**; Standards (Ptolemy) **0 apontamentos**,
+incluindo padrões documentados e baseline de smells. Ambos os resultados foram
+consumidos e os revisores fechados; nenhuma correção adicional foi necessária.
+O diff-check também passou.
+
+Testes usam SQLite/fixtures e agente falso, sem provider pago, PNCP real ou
+alteração no banco do usuário. Não houve validação desta correção com PostgreSQL
+ou AGY real. Publicação, merge, deploy e fechamento da issue não fazem parte
+deste checkpoint; o app aberto em outro worktree não foi atualizado.
+Validação visual do usuário pendente: editar o objeto na revisão, reinterpretar
+com e sem instrução adicional e confirmar a proposta atualizada; em falha,
+conferir que edição e instrução continuam disponíveis para nova tentativa.
+
+## UI dos anexos por entidade — 2026-11-02 (pendente de revisão/commit)
+
+Na mesma branch `codex/hydration-active-candidate`, após `3b404bf7`, o painel
+separa arquivos da contratação (Documentos) dos anexos de cada ata/contrato.
+Atas usam número/ano e vigência; contratos usam número, fornecedor e valor global.
+Cada entidade tem um link Abrir arquivo ou um único botão Arquivos (N), expansível.
+Não há alteração backend, de aquisição, coordinator ou retry. O ZIP permanece do
+dossiê completo, com tooltip explícito. A projeção continua combinada na API e é
+particionada somente na UI por origem e ID PNCP completo. Ausência confirmada e
+falha de arquivo permanecem distintas; uma falha de anexo relacionado não marca
+Documentos como falho quando a aquisição principal foi bem-sucedida. O aviso de
+truncamento continua referindo-se ao dossiê, sem inventar total por origem.
+
+TDD em PreviewPanel: isolamento de arquivos, metadados, botão único expansível,
+associação entre entidades com sequenciais iguais e estados vazio/falha. Os testes
+centrais de separação e múltiplos arquivos falharam antes da implementação. Caso
+real conferido nas APIs públicas: `05288790000176-1-000237/2024` (3 atas, 6
+contratos, 1 arquivo principal). Dois testes Playwright determinísticos usam essa
+estrutura, verificam associação/linhas no painel lateral e largura móvel nas
+aparências Normal e CleanPNCP; APIs locais interceptadas, sem tocar o app aberto.
+
+Validação: suíte frontend completa com 391 testes passou; após o último ajuste
+textual do aviso de truncamento, os 44 testes de PreviewPanel passaram novamente.
+Os dois novos testes Playwright passaram. Build passou; lint passou com avisos
+preexistentes. Sem alteração backend, não houve nova rodada backend. O seletor
+Editais/Atas compartilha provisoriamente o token de 13 px das abas internas;
+ver ressalva PENDENTE no caderno (nesta branch estava em 12 px, não maior).
+
+O usuário dispensou revisão por subagentes para esta mudança pequena e autorizou
+organizar commits, publicar no GitHub, integrar à main e remover a branch da
+feature. O app do outro worktree e o P2 de coalescência de foco abaixo continuam
+fora deste escopo.
+
+## P1 da revisão cumulativa: recursos independentes mantêm sua tentativa — 2026-11-02
+
+O usuário aprovou corrigir o P1 de Spec e o mesmo defeito reportado como P2 de
+Standards: o corte de `919a1f2` podia pular documentos saudáveis ao observar duas
+falhas em outras abas. A heurística foi removida. A montagem passa à descoberta
+de arquivos os resultados tipados já obtidos para a mesma contratação, incluindo
+complementos de atas. O reaproveitamento por recurso/entidade evita duplicação na
+requisição, mas recursos ainda não tentados continuam sendo adquiridos; outra
+requisição pode retentar as falhas normalmente. ADR-003, spec, observabilidade e
+caderno substituem explicitamente a regra anterior.
+
+Validação desta correção: 296 testes backend relevantes passaram (60 de Dossier,
+arquivos/atas e 236 de aquisição, consumidores, downloads, PNCP, hidratação e
+arquitetura), além de compileall e diff-check. A regressão foi reproduzida antes
+do ajuste: três combinações de falhas faziam documentos saudáveis desaparecerem.
+Os testes também cobrem complementos sem duplicação, reaproveitamento de stale
+com erro, nova tentativa em outra requisição e rejeição de resultado de outra
+contratação. Não houve nova validação visual nem atualização do app aberto.
+
+Em 2026-11-02 o usuário autorizou consolidar as alterações pendentes em um commit
+descritivo e publicar em `codex/hydration-active-candidate`, preservando os três
+commits PNCP já publicados. Integração em main, deploy e teste manual do app não
+fazem parte desta publicação. Os dois revisores 6.1 Sol High avaliaram o conjunto
+cumulativo antes desta correção; os 296 testes acima validam o ajuste posterior.
+O P2 independente da coalescência de foco (abrir A, trocar para B e fechar B enquanto
+a gravação de A está pendente) continua aberto; não foi incluído nesta correção.
+
+## Card aberto: prioridade de hidratação e recuperação ao retornar — 2026-11-02
+
+Implementação isolada em `codex/hydration-active-candidate`, base `919a1f2`.
+O coordenador prefere o candidato aberto durante o drain e cede sua preferência
+especial após a primeira unidade prioritária falhar; as falhas permanecem adiadas
+na sessão e os demais candidatos continuam pela seleção normal. Foco é atualizado
+por rota local autorizada, sem wake nem limpeza global de adiamentos.
+
+O frontend mantém a leitura foreground ao abrir/trocar. Retornar à janela agrupa
+foco/visibilidade e retenta somente o card aberto com erro e sem leitura já em
+andamento. Fechamento/troca cancela a retomada pendente; gravações de foco são
+serializadas e agrupadas. Nenhum timer periódico foi acrescentado: um card imóvel
+não detecta sozinho a recuperação do PNCP após idle. ADR-003, spec modular,
+inventário, observabilidade e caderno acompanham a entrega nesta branch.
+
+As correções PNCP anteriores (`984f912`, `13adc72`, `919a1f2`) já compõem main;
+os relatos de ausência de integração na seção anterior abaixo são históricos.
+Esta nova mudança é entregue em branch própria, sem atualização do app aberto
+nem deploy Railway. Preservar as alterações locais de documentação na main e
+o trabalho não relacionado no worktree `home-intake-docs-statistics`.
 
 ## PNCP: indisponibilidade não é ausência — 2026-11-02
 
@@ -30,6 +493,15 @@ por regressões. No mesmo banco local, o candidato 795 passou de `empty`/0 para
 `fresh`/50 itens, confirmado via backend, proxy de localhost:5173 e cache persistido.
 Não interpretar 50 como total do edital: corresponde à primeira página atual do
 endpoint de itens. Não houve mudança da política de paginação de itens neste fix.
+## Indicador de detalhes aprovado — 2026-11-03
+
+Por autorização do usuário, publicar em `codex/home-intake-docs-statistics` o
+ajuste já aprovado: microbarra discreta no card Normal, sem fundo azul; no
+CleanPNCP, somente o texto “Detalhes abertos”, sem microbarra nem fundo azul.
+Multisseleção Ctrl mantém sua aparência verde. Validação: 24 testes do card,
+7 testes de navegador isolados e build passaram. Esta publicação não inclui
+as correções documentais/PNCP locais nem integra em main.
+Ver [nota de integração do indicador](2026-11-03-approved-detail-indicator-handoff.md).
 
 ## Exceção visual explícita para detalhes CleanPNCP — 2026-11-01
 
@@ -824,3 +1296,4 @@ When this area is changed again, tests should cover HATEOAS `itens`, actual item
 - #112 — preserve independently expandable reasoning spans interleaved with tool calls and reload.
 
 Wave 2 itself is complete and merged. Future work should start from current `main`, not from the historical Wave 2 worktrees or deleted case handoffs.
+

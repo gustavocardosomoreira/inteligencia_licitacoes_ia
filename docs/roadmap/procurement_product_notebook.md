@@ -1,5 +1,86 @@
 # Caderno de produto e prática de licitações
 
+## 2026-11-10 — continuidade visual da entrada e revisão (aprovada)
+
+- **DECIDIDO / direção visual, implementação autorizada pelo usuário** — somente o
+  título “Objeto” da revisão passa de 13 para 14 px. Termos de busca permanecem
+  recolhidos por padrão. O aviso genérico de alterações não deve distrair de
+  edições normais; necessidades de atualização devem aparecer no contexto afetado.
+- **DECIDIDO / proposta do usuário, implementação autorizada nesta rodada** —
+  apresentar entrada e revisão como estados do mesmo formulário. Após interpretar,
+  mudar o título para confirmação, transformar o campo de necessidade no objeto
+  revisável e revelar os itens com expansão animada. Anexos conservam sua posição
+  abaixo do objeto; seletor Pesquisa de Preços/Benchmarking e ação principal
+  conservam sua organização no rodapé, com economicidade de atas entre eles em
+  Preços e a ação passando a confirmar a pesquisa. Retirar o campo permanente de
+  instruções e abrir instruções à IA por botão junto ao objeto. Usuário deseja
+  usar MUI Data Grid para a tabela editável. A proposta contempla pergunta/objetivo
+  de Benchmarking, avisos pertinentes, Workspaces recentes e mudanças de anexos/modo
+  após interpretar. Substitui a apresentação anterior em duas telas; os momentos
+  de preparação e confirmação permanecem distintos na mesma superfície.
+- **DECIDIDO / refinamento aprovado pelo usuário** — o objeto organizado
+  pela LLM substitui visualmente o texto de entrada, sem exigir uma segunda área
+  com o original. A necessidade de atualizar termos deve ser tratada junto à seção
+  recolhida “Termos de busca”, com ação “Atualizar termos” e possibilidade de edição
+  manual. Pergunta/objetivo de Benchmarking aparece entre objeto/documentos e os
+  termos. Dúvidas pertinentes aparecem antes dos itens/termos. Workspaces recentes
+  permanecem abaixo. Atualização por IA modifica somente termos; quantidade/unidade
+  isoladas não exigem revisão dos termos.
+- **PENDENTE / adiado explicitamente pelo usuário** — tabela de itens opcional
+  também em Benchmarking. Não alterar seu contrato backend nesta entrega.
+- **PRÁTICA / inspeção da baseline anterior a esta entrega** — a confirmação guarda o texto
+  original como fonte textual consultável pelo Maestro. O aviso visual usa qualquer
+  edição (`dirty`), mas a proteção atual de termos considera alteração do objeto
+  com termos inalterados e sem revisão explícita. A reinterpretação atual publica
+  uma proposta inteira; uma ação restrita a termos precisa preservar os demais
+  campos. O contrato vigente de Benchmarking rejeita itens; a tabela opcional
+  nesse modo é uma evolução de comportamento, ainda não implementada.
+
+## 2026-11-05 — fidelidade dos itens e consulta às fontes referenciais
+
+- **DECIDIDO** — conservar os dois campos existentes: descrição é identificação
+  curta; especificação é continuação técnica; juntos descrevem o item completo.
+  Não adicionar nome curto, Contexto do item ou Complementos da descrição.
+- **PRÁTICA** — em Pesquisa de Preços, a descrição técnica geralmente já está pronta
+  numa relação de itens. Respeitar redação/características e remissões explícitas;
+  não ampliar cada item com todos os parágrafos do TR. Nomes iguais não fundem itens.
+- **DECIDIDO** — repetição natural da fonte é preferível a uma reescrita para caber
+  nos campos. Evitar duplicação artificial, requisitos inventados e cortes de características.
+- **DECIDIDO** — preservar originais e texto referencial no Workspace e permitir
+  leitura pelo Maestro com origem, escopo e cobertura; guardar arquivo não comprova
+  acesso agêntico ou leitura integral. Reutilizar o leitor atual, sem absorver RAG/NotebookLM.
+- **DECIDIDO** — exibir lacunas em Pontos para conferir na revisão existente, sem
+  tela adicional; usuário edita ambos os campos ou pede ajuste à IA na mesma jornada.
+- **DECIDIDO** — corrigir a divergência Nginx/backend de upload, mantendo 25 MiB por
+  arquivo, 100 MiB/20 arquivos por sessão e os limites documentais atuais.
+- **DECIDIDO** — alterações localizadas nos prompts da preparação e, quando preciso,
+  nas instruções do Maestro para conhecer/ler referenciais. Configuração de modelos,
+  providers e ativação/desativação de thinking/effort NÃO fazem parte desta spec.
+- **DECIDIDO** — testes mecânicos verificam contratos; simulações aprovadas não
+  substituem avaliar propostas reais dos documentos. Não afirmar fidelidade de LLM
+  apenas porque um fake publica um JSON válido.
+- **PENDENTE** — implementar e avaliar a entrega, tracker [#183](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/183). Spec:
+  [Início: fidelidade e fontes referenciais](../architecture/home_item_fidelity_reference_documents_spec.md).
+  Registro somente documental nesta branch; nenhum app, dado ou configuração foi alterado.
+
+**2026-11-02 — DECIDIDO / arquivos no painel da contratação:** Documentos exibe
+somente arquivos da contratação principal; anexos de atas e contratos aparecem
+junto à respectiva entidade. Atas usam uma linha com número/ano e vigência;
+contratos, uma linha com número, fornecedor e valor global. Um arquivo tem link
+Abrir arquivo; vários usam um único Arquivos (N), expansível. Associação por tipo
+de origem e ID PNCP completo, preservando aquisição/hidratação e ZIP do dossiê.
+Referência: `05288790000176-1-000237/2024`, conferida na API pública: três atas,
+seis contratos e um arquivo principal; uma ata sem arquivo e contrato com dois.
+
+**2026-11-02 — DECIDIDO / escala do seletor Editais–Atas:** o texto e os contadores
+devem usar 13 px, harmonizados às abas internas. Nesta branch, isso aumenta texto
+de 12 px e contador de 9 px. O usuário confirmou que aumentar era a intenção.
+
+**2026-11-02 — HISTÓRICO / escala do seletor Editais–Atas:** o pedido inicial era harmonizar
+texto/contadores com as abas internas, sem redesenho. Nesta branch o seletor
+estava em 12 px (contador 9 px) e as abas internas em 13 px. A dúvida foi
+esclarecida: a harmonização deveria aumentar o seletor.
+
 **2026-11-02 — PRÁTICA / disponibilidade PNCP:** o usuário relatou que o portal
 pode ficar indisponível por horas e depois voltar a mostrar a mesma contratação.
 O caso `27142694000158-1-000257/2026`, no Workspace de ar condicionado split
@@ -326,7 +407,11 @@ Este arquivo não substitui:
 
 ## 5. Escala e cobertura PNCP
 
-- **DECIDIDO — hidratação serverless (#169/#170/#171, 2026-09-28):** a hidratação automática de metadados permanece obrigatória enquanto o backend estiver acordado, mas o scheduler segue `wake -> drain -> idle`: startup, abertura do Workspace e candidato elegível commitado acordam um único coordenador; Workspace ativo tem prioridade, a ordenação 70/15/15 é determinística e falhas esgotadas ficam adiadas somente até um wake natural posterior. Em idle não existe timer/poll próprio; Railway decide scale-to-zero. Foreground de usuário/frontend/Maestro registra prioridade na aquisição Procurement compartilhada: I/O background já admitido termina, nenhum recurso background seguinte começa enquanto houver foreground ativo, e o drain retoma depois. O backend publica acknowledgement de wake (`started`/`already_running`/`idle`) e lifecycle (`draining`/`idle_complete`/`idle_deferred`) por contrato limitado, sem criar heartbeat ou polling automático.
+- **DECIDIDO — oportunidade por recurso, sem inferir bloqueio sistêmico (2026-11-02):** a revisão cumulativa reproduziu documentos saudáveis suprimidos após duas falhas em outros recursos. A regra introduzida em `919a1f2` foi rejeitada pelo usuário: falhas de Itens/Atas/Contratos não autorizam pular a primeira tentativa de Documentos nem de recursos de entidades conhecidas. O Dossier reaproveita resultados já obtidos na mesma montagem por recurso/entidade, inclusive falhas e dados stale, para evitar repetições internas. Uma nova requisição continua podendo retentar. Não há classificação sistêmica que bloqueie oportunidades, cooldown novo ou mudança de retry/TTL. Contrato: ADR-003 e spec modular.
+
+- **DECIDIDO — prioridade e recuperação do card aberto (2026-11-02):** aproveitar oportunidades de aquisição do candidato visível tem alto valor; o custo das chamadas PNCP não justifica suprimir futuras tentativas úteis. O coordenador guarda uma preferência efêmera por Workspace/candidato, sem fila paralela. Na primeira unidade prioritária que falhar, cede a preferência especial pelo resto da rodada e mantém a seleção normal avançando. Abrir/trocar mantém a leitura foreground imediata; voltar à janela retenta somente o card aberto com erros e sem leitura já em andamento. Esses eventos não acordam/rearmam todos os adiados. Sem timer periódico: permanecer imóvel no card não garante detectar o retorno do PNCP após idle. Contrato normativo: ADR-003, emenda de 2026-11-02.
+
+- **DECIDIDO — hidratação serverless (#169/#170/#171, 2026-09-28; refinado em 2026-11-10):** o scheduler segue `wake -> drain -> idle`: startup, abertura do Workspace e candidato elegível commitado acordam um único coordenador; Workspace ativo tem prioridade, a ordenação 70/15/15 é determinística e falhas esgotadas ficam adiadas somente até um wake natural posterior. O payload atual da busca de Editais já é dado-base suficiente para a lista e navegação; quando a ocorrência persistida contém esse schema rico e METADATA nunca foi tentado, a primeira chamada de METADATA é dispensada. Pais descobertos só por Ata, ocorrências antigas/incompletas e METADATA stale/failed mantêm a hidratação/retry anterior. Itens, documentos, atas e contratos continuam recursos independentes. Em idle não existe timer/poll próprio; Railway decide scale-to-zero. Foreground de usuário/frontend/Maestro registra prioridade na aquisição Procurement compartilhada: I/O background já admitido termina, nenhum recurso background seguinte começa enquanto houver foreground ativo, e o drain retoma depois. O backend publica acknowledgement de wake (`started`/`already_running`/`idle`) e lifecycle (`draining`/`idle_complete`/`idle_deferred`) por contrato limitado, sem criar heartbeat ou polling automático.
 - **DECIDIDO** — 200 é o orçamento operacional inicial do app, não o tamanho da amostra auditável e não deve ser apresentado como mercado completo.
 - **DECIDIDO** — o default permanece 200 por enquanto.
 - **DECIDIDO** — o Workspace acumula a união deduplicada dos candidatos obtidos pela busca inicial, novas queries, paginação e outras vias autorizadas. Query é proveniência de descoberta, não identidade do Workspace.
@@ -372,6 +457,57 @@ Este arquivo não substitui:
 Concluídas e mantidas aqui por rastreabilidade: [#99](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/99) (evidência auditável de Pesquisa de Preços), [#127](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/127) (Candidate Dossier) e [#136](https://github.com/gustavocardosomoreira/inteligencia_licitacoes_ia/issues/136) (observabilidade PNCP).
 
 ## 8. Registro de evolução
+
+- **2026-11-10 — DECIDIDO / #183** — com planilha, não solicitar `lacunas` à LLM:
+  somente avisos de tabela/leitura gerados pelo código alimentam Pontos para conferir.
+  Sem planilha, permanecem as lacunas da interpretação. Aceitar a coluna opcional
+  `Pesquisar` com Sim/Não (ausente/vazia = Sim), mantendo itens Não na revisão e
+  permitindo mudar sua participação sem apagá-los. Escolhas sobrevivem à reinterpretação.
+  Não classificar sistemas oficiais de custos por LLM na planilha nem inferir
+  `base_oficial` a partir dessa escolha. Substitui a orientação anterior de pedir
+  lacunas à LLM mesmo com tabela e a regra de ignorar também essa coluna opcional.
+
+- **2026-11-10 — DECIDIDO / #183** — a planilha é insumo de importação dos itens,
+  não documento referencial do Maestro. Retirar de “Arquivos considerados” na revisão
+  e do índice/leitura de fontes referenciais. Conservar proveniência interna e os
+  itens confirmados, que constituem a base de trabalho. A apresentação visual
+  daquela data foi substituída pela decisão de integrar o controle ao campo de texto.
+
+- **2026-11-10 — DECIDIDO / #183** — o controle da tabela aceita seleção ou
+  arrastar/soltar de um único CSV/XLSX, com envio e validação de colunas imediatos,
+  sem esperar a ação principal e sem acionar a LLM. Vários arquivos são rejeitados;
+  a tabela válida anterior só é substituída após validar a nova.
+
+- **2026-11-10 — DECIDIDO / #183** — substituir a faixa de tabela da tela inicial
+  por um controle dentro do campo “Objeto ou necessidade”, no canto inferior direito.
+  A planilha permanece opcional com até 15 itens e necessária acima desse limite.
+  Nome e estado ficam junto do controle; erro específico aparece abaixo do campo.
+  O formato abre por mouse, teclado ou toque no ícone de ajuda. Arrastar CSV/XLSX
+  funciona somente no alvo ao redor do botão, mesmo ao trocar uma tabela; PDF
+  solto ali recebe orientação para usar “Anexar”. O campo de texto continua
+  redimensionável. Substitui a decisão de faixa azul/amarela abaixo.
+
+- **2026-11-10 — DECIDIDO / #183 (substituído pela decisão acima)** — manter entrada e revisão em duas telas,
+  sem rótulos de etapa. Dar importância visual à importação por faixa azul suave,
+  ícone de planilha, benefício curto e regra explícita “Obrigatória para mais de
+  15 itens”. Formato recolhível; quando exigida, a mesma faixa fica amarela e
+  pede a tabela para continuar. Mockup aprovado na conversa da implementação.
+
+- **2026-11-09 — DECIDIDO / #183** — reconstruir seletivamente sobre badf72f,
+  preservando a branch anterior como evidência. Conservar upload/Nginx e fontes
+  referenciais; descartar a estratégia de lotes, auditorias semânticas automáticas
+  e acumulação de lacunas. Implementação em codex/issue-183-redesign.
+- **2026-11-09 — DECIDIDO / #183** — até 15 itens aparentes segue interpretação
+  simples; 16+ exige tabela do usuário. Tabela fornecida prevalece em qualquer tamanho
+  e é importada sem retranscrição/conferência semântica da LLM, com
+  Item | Descrição | Unidade | Quantidade e descrição única.
+  CSV/XLSX, primeira aba, colunas extras permitidas, cabeçalhos sem distinção de caixa
+  e espaços nas extremidades. Numeração hierárquica e duplicada preservada.
+  Especificações legadas permanecem legíveis; referências CATMAT/CATSER não entram nas
+  novas descrições e não constituem base oficial. Detalhes e aprovações individuais:
+  [P01–P17 e N01–N25](../architecture/home_item_fidelity_183_prompt_review.md).
+
+- **2026-11-04 — DECIDIDO / #172** — manter `Abertura do chat` em Configurações como preferência persistida; retirar os seletores temporários de layout do Workspace (menu e cabeçalho do chat). A adaptação mobile continua automática. O usuário confirmou o aceite das transições entre telas; ainda não validou expansão do Workspace, revisão sucessora do Research Referential, troca Preços/Benchmarking nem início direto em Benchmarking. A lista de itens no painel de Preços deve mostrar a base confirmada ativa da Home, incluindo unidade/quantidade/especificação e itens fora da pesquisa; inspecionar não filtra candidatos nem fabrica preços por item. Estatísticas auditáveis por item e o conteúdo de Benchmarking conservam seus trackers de domínio.
 
 - **2026-10-09 — DECIDIDO / #161** — a identidade canônica do candidato é a contratação. Edital e ata são ocorrências de descoberta com origem, entidade, query e posição preservadas; uma ata encontrada resolve sua contratação-pai e não cria um segundo candidato. O orçamento inicial de descoberta é independente por fonte (até 200 editais e até 200 atas antes da deduplicação canônica). O enriquecimento mantém metadados, itens e arquivos da contratação, entidades/arquivos/partes/contratos das atas e entidades/arquivos dos contratos, com estados explícitos de disponibilidade. Candidatos históricos identificados como ata são migrados de forma aditiva: canonicalização em lugar quando não há conflito ou alias preservado quando já existe a contratação, sem apagar análises e decisões. A UX de Atas permanece na etapa seguinte; esta evolução fecha primeiro o contrato de dados e proveniência.
 - **2026-09-19** — refinada a ADR-012: separadas `same_basis`, derivação fundamentada a partir de valor global e conversão da base comercial. A transformação pode ser mostrada sem aprovação; `converted_basis` exige aceitação antes de integrar a estatística primária. Criada a #166 como contrato bloqueador da conclusão da #131. Fechado também o desenho mínimo de auditoria: `PriceBasisTransformation` substitui os modelos antigos nunca usados; transformações aparecem como sugestão com nota/fórmula e evidências por operando; Excel pode projetar a conta como fórmula editável; o mockup visual completo fica para a etapa posterior de visualização.

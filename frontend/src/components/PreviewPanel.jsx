@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '../store/workspaceStore';
-import { getPncpAtaUrl, getPncpEditalUrl, getSourceSystemUrl } from '../services/pncpUrl';
+import { getPncpEditalUrl, getSourceSystemUrl } from '../services/pncpUrl';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
 import { X, ExternalLink, FileText, Archive, Loader2 } from 'lucide-react';
 import './PreviewPanel.css';
@@ -62,31 +62,54 @@ function itemField(item, ...keys) {
 
 function relatedTitle(row, type) {
   if (type === 'atas') {
-    return row?.numero_ata || row?.numeroAta || row?.objeto || row?.objetoContratacao || 'Ata vinculada';
+    const number = row?.numeroAtaRegistroPreco || row?.numero_ata || row?.numeroAta;
+    return number ? `Ata ${number}${row?.anoAta ? `/${row.anoAta}` : ''}` : 'Ata sem número';
   }
-  return row?.numeroContratoEmpenho || row?.numero_contrato || row?.numeroContrato
-    || row?.objeto || row?.objetoContratacao || 'Contrato vinculado';
+  const number = row?.numeroContratoEmpenho || row?.numero_contrato || row?.numeroContrato;
+  return number ? `Contrato ${number}` : 'Contrato sem número';
 }
 
-function relatedMetadata(row, title) {
-  const parts = [];
-  const object = row?.objeto || row?.objetoContratacao;
-  const control = row?.numeroControlePNCP || row?.ata_pncp_id || row?.numero_controle_pncp;
-  const validity = row?.vigencia || row?.data_fim_vigencia || row?.dataFimVigencia;
-  if (object && object !== title) parts.push(object);
-  if (validity) parts.push(`Vigência: ${validity}`);
-  if (control) parts.push(control);
-  return parts.join(' · ');
+function formatPncpDate(value) {
+  const match = typeof value === 'string' && value.match(/^(\d{4})-(\d{2})-(\d{2})(?:T|$)/);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : 'Não informada';
 }
 
-function relatedUrl(row, type) {
-  if (type === 'atas') return getPncpAtaUrl({
-    ...row,
-    ata_pncp_id: row?.ata_pncp_id || row?.numero_controle_pncp_ata || row?.numeroControlePNCP,
-  }) || getSourceSystemUrl(row);
-  const sourceUrl = getSourceSystemUrl(row);
-  if (sourceUrl) return sourceUrl;
-  return typeof row?.pncp_url === 'string' && row.pncp_url.startsWith('http') ? row.pncp_url : null;
+function fileSource(file) {
+  return file?.source || file?.source_type || String(file?.id || '').split('__')[0];
+}
+
+function relatedIdentity(row, type) {
+  return type === 'atas'
+    ? row?.numeroControlePNCPAta || row?.numeroControlePNCP || row?.ata_pncp_id || row?.numero_controle_pncp_ata || row?.numero_controle_pncp
+    : row?.numeroControlePNCP || row?.numero_controle_pncp || row?.numeroControlePNCPContrato;
+}
+
+function RelatedFiles({ files, loading, state }) {
+  const [expanded, setExpanded] = useState(false);
+  const file = files[0];
+  if (!file) return <span className="candidate-preview-related-file-status">{loading ? 'Carregando arquivos…'
+    : state === 'failed' ? 'Falha ao carregar arquivos'
+      : state === 'empty' ? 'Sem arquivo publicado' : 'Arquivos indisponíveis'}</span>;
+  if (files.length > 1) return (
+    <div className="candidate-preview-related-files">
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        Arquivos ({files.length})
+      </button>
+      {expanded && <ul>
+        {files.map((item, index) => {
+          const href = item.url || item.uri || item.download_url;
+          const label = item.titulo || item.nome || `Arquivo ${index + 1}`;
+          return <li key={item.id ?? index}>{href
+            ? <a href={href} target="_blank" rel="noreferrer">{label}</a>
+            : <span>{label} (sem link)</span>}</li>;
+        })}
+      </ul>}
+    </div>
+  );
+  const url = file.url || file.uri || file.download_url;
+  return url
+    ? <a href={url} target="_blank" rel="noreferrer">Abrir arquivo</a>
+    : <span className="candidate-preview-related-file-status">Arquivo sem link</span>;
 }
 
 export function PreviewPanel({ embedded = false }) {
@@ -206,12 +229,21 @@ export function PreviewPanel({ embedded = false }) {
 
   const candidate = selectedCandidateDetail?.candidate;
   const metadata = selectedCandidateDetail?.metadata;
-  const arquivos = selectedCandidateDetail?.arquivos || [];
+  const allFiles = selectedCandidateDetail?.arquivos || [];
+  const arquivos = allFiles.filter(file => !['ata', 'contrato'].includes(fileSource(file)));
   const items = Array.isArray(selectedCandidateDetail?.items)
     ? selectedCandidateDetail.items
     : (Array.isArray(metadata?.itens) ? metadata.itens : []);
   const atas = selectedCandidateDetail?.atas || [];
   const contratos = selectedCandidateDetail?.contratos || [];
+  const fileAcquisition = selectedCandidateDetail?.sections?.files?.provenance?.file_acquisition;
+  const purchaseFileState = fileAcquisition?.resources?.contratacao_files;
+  const documentSection = purchaseFileState ? {
+    ...selectedCandidateDetail.sections.files,
+    state: purchaseFileState === 'unattempted' ? 'deferred' : purchaseFileState,
+    errors: fileAcquisition.errors?.contratacao_files ? [fileAcquisition.errors.contratacao_files] : [],
+    total_count: arquivos.length,
+  } : selectedCandidateDetail?.sections?.files;
   const tabs = [
     { id: 'items', label: 'Itens', rows: items },
     { id: 'files', label: 'Documentos', rows: arquivos },
@@ -265,10 +297,10 @@ export function PreviewPanel({ embedded = false }) {
   const renderTabs = () => (
     <div role="tablist" aria-label="Detalhes da contratação" className="candidate-preview-tabs">
       {tabs.map((tab, index) => {
-        const section = selectedCandidateDetail?.sections?.[tab.id];
+        const section = tab.id === 'files' ? documentSection : selectedCandidateDetail?.sections?.[tab.id];
         const countUnavailable = (section ? !['fresh', 'empty'].includes(section.state) : Boolean(selectedCandidateDetail?.request_error))
           && tab.rows.length === 0 && !(section?.total_count > 0);
-        const count = countUnavailable ? '?' : (section?.total_count ?? tab.rows.length);
+        const count = countUnavailable ? '?' : (tab.id === 'files' ? arquivos.length : (section?.total_count ?? tab.rows.length));
         return (
           <button
             key={tab.id}
@@ -451,7 +483,7 @@ export function PreviewPanel({ embedded = false }) {
               </div>
 
               {tabs.map((tab) => {
-                const section = selectedCandidateDetail?.sections?.[tab.id];
+                const section = tab.id === 'files' ? documentSection : selectedCandidateDetail?.sections?.[tab.id];
                 const status = {
                   partial: 'Dados parciais', failed: 'Falha ao carregar', stale: 'Dados desatualizados',
                   deferred: 'Carregamento pendente', not_available: 'Dados indisponíveis',
@@ -477,7 +509,9 @@ export function PreviewPanel({ embedded = false }) {
                     )}
                     {section?.warnings?.length > 0 && <p role="status" className="candidate-preview-section-status">{section.warnings.join('; ')}</p>}
                     {section?.omitted_count > 0 && (
-                      <p className="candidate-preview-section-status">Exibindo {tab.rows.length} de {section.total_count} registros; {section.omitted_count} omitidos nesta projeção.</p>
+                      <p className="candidate-preview-section-status">{tab.id === 'files'
+                        ? `Projeção de anexos do dossiê incompleta: ${section.omitted_count} registros omitidos.`
+                        : `Exibindo ${tab.rows.length} de ${section.total_count} registros; ${section.omitted_count} omitidos nesta projeção.`}</p>
                     )}
                     {tab.rows.length === 0 && (
                       <div className="candidate-preview-empty-state">
@@ -532,7 +566,7 @@ export function PreviewPanel({ embedded = false }) {
                               type="button"
                               onClick={() => downloadCandidateFilesZip(candidate.id)}
                               disabled={isDownloadingZip}
-                              title="Baixar todos os anexos desta contratação em arquivo ZIP"
+                              title="Baixar todos os anexos da contratação, incluindo atas e contratos, em arquivo ZIP"
                             >
                               {isDownloadingZip ? <Loader2 size={12} className="animate-spin" /> : <Archive size={12} />}
                               {isDownloadingZip ? 'Baixando…' : 'Baixar todos (ZIP)'}
@@ -576,19 +610,21 @@ export function PreviewPanel({ embedded = false }) {
                       <div className="candidate-preview-related-list">
                         {tab.rows.map((row, index) => {
                           const title = relatedTitle(row, tab.id);
-                          const meta = relatedMetadata(row, title);
-                          const url = relatedUrl(row, tab.id);
+                          const identity = relatedIdentity(row, tab.id);
+                          const source = tab.id === 'atas' ? 'ata' : 'contrato';
+                          const files = identity ? allFiles.filter(file => fileSource(file) === source
+                            && String(file.source_entity_id) === String(identity)) : [];
                           return (
-                            <div key={row.numeroControlePNCP || row.ata_pncp_id || row.id || index} className="candidate-preview-related-row">
-                              <div>
-                                <b>{title}</b>
-                                {meta && <small>{meta}</small>}
-                              </div>
-                              {url && (
-                                <a href={url} target="_blank" rel="noreferrer">
-                                  {tab.id === 'atas' ? 'Abrir ata' : 'Abrir contrato'}
-                                </a>
-                              )}
+                            <div key={identity || row.id || index} className={`candidate-preview-related-row is-${tab.id}`}>
+                              <b>{title}</b>
+                              {tab.id === 'atas' ? (
+                                <span>Vigência: {formatPncpDate(row.dataVigenciaInicio)} a {formatPncpDate(row.dataVigenciaFim)}</span>
+                              ) : <>
+                                <span title={row.nomeRazaoSocialFornecedor}>{row.nomeRazaoSocialFornecedor || 'Fornecedor não informado'}</span>
+                                <span className="candidate-preview-related-value">{formatCurrency(row.valorGlobal)}</span>
+                              </>}
+                              <RelatedFiles files={files} loading={isFetchingFiles}
+                                state={fileAcquisition?.resources?.[`${source}_files:${identity}`]} />
                             </div>
                           );
                         })}

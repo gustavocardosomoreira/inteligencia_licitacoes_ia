@@ -5,6 +5,7 @@ import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from app.entry_preparation.item_table import ITEM_PATTERN, table_warnings, without_catalog_reference
 
 
 ExceptionConfirmationKey = tuple[str, str, str, str]
@@ -41,7 +42,7 @@ class OfficialBasis(BaseModel):
             raise ValueError(
                 "CATMAT/CATSER são catálogos de classificação, não sistemas oficiais "
                 "de custos. Use base_oficial=null, mantenha o item na pesquisa e "
-                "registre o código em especificacao."
+                "não inclua o código na descrição."
             )
         return value
 
@@ -50,11 +51,10 @@ class EntryProposalItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     item_key: str
-    numero: int = Field(gt=0)
-    descricao: str
+    numero: str = Field(description="Numeração original do item, simples ou hierárquica, como 1 ou 1.2.")
+    descricao: str = Field(description="Descrição técnica completa do item, fiel à entrada.")
     unidade: str | None = None
     quantidade: float | None = None
-    especificacao: str | None = None
     source_refs: list[str] = Field(default_factory=list)
     base_oficial: OfficialBasis | None = None
     incluir_na_pesquisa: bool = True
@@ -68,7 +68,21 @@ class EntryProposalItem(BaseModel):
             raise ValueError("campo obrigatório")
         return normalized
 
-    @field_validator("unidade", "especificacao")
+    @field_validator("numero", mode="before")
+    @classmethod
+    def ordinal(cls, value: Any) -> str:
+        if isinstance(value, int) and not isinstance(value, bool):
+            value = str(value)
+        if not isinstance(value, str) or not ITEM_PATTERN.fullmatch(value.strip()):
+            raise ValueError("use numeração como 1 ou 1.2")
+        return value.strip()
+
+    @field_validator("descricao", mode="before")
+    @classmethod
+    def remove_catalog_code(cls, value: Any) -> Any:
+        return without_catalog_reference(value) if isinstance(value, str) else value
+
+    @field_validator("unidade")
     @classmethod
     def optional_text(cls, value: str | None) -> str | None:
         if value is None:
@@ -235,22 +249,32 @@ def validate_entry_proposal(
         )
 
     known_sources = {source.source_id: source for source in preparation.sources}
-    referenced = set(proposal.fontes)
-    for item in proposal.itens:
-        referenced.update(item.source_refs)
+    references = [
+        (f"fontes.{index}", source_id)
+        for index, source_id in enumerate(proposal.fontes)
+    ]
+    for index, item in enumerate(proposal.itens):
+        references.extend(
+            (f"itens.{index}.source_refs.{ref_index}", source_id)
+            for ref_index, source_id in enumerate(item.source_refs)
+        )
         if item.base_oficial is not None:
-            referenced.add(item.base_oficial.source_ref)
-    foreign = sorted(referenced - set(known_sources))
-    if foreign:
+            references.append(
+                (f"itens.{index}.base_oficial.source_ref", item.base_oficial.source_ref)
+            )
+    valid_ids = ", ".join(known_sources) or "nenhum"
+    source_errors = [
+        {
+            "field": field,
+            "message": f"source_ref desconhecido: {source_id}; source_ids válidos: {valid_ids}",
+        }
+        for field, source_id in references
+        if source_id not in known_sources
+    ]
+    if source_errors:
         raise EntryProposalValidationError(
             "A proposta referencia fonte fora desta preparação.",
-            field_errors=[
-                {
-                    "field": "fontes",
-                    "message": f"source_ref desconhecido: {source_id}",
-                }
-                for source_id in foreign
-            ],
+            field_errors=source_errors,
         )
 
     if proposal.modo_operacao == "benchmarking" and proposal.itens:
@@ -331,6 +355,11 @@ def validate_entry_proposal(
         )
 
     gaps = list(proposal.lacunas)
+    table = getattr(preparation, "item_table", None)
+    if table is not None:
+        # These alerts follow the human-edited draft, rather than the original import.
+        gaps = [gap for gap in gaps if not gap.startswith("Tabela, posição ")]
+        gaps.extend(table_warnings([item.model_dump() for item in proposal.itens]))
     for source in preparation.sources:
         if source.warning:
             warning = f"Fonte {source.name}: {source.warning}"

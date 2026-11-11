@@ -6,9 +6,12 @@ normalized `ResourceKind` operation to the current acquisition context. `PNCPCli
 request-attempt and cooldown events from its shared retry loop. Foreground routes use one
 attempt capped at five seconds, while active/background hydration retains the configured
 retry/backoff budget; all execution classes keep the same process-wide cooldown semantics.
-Candidate Dossier also makes later related-resource expansion local-only for the same
-foreground assembly after at least two base detail resources fail (or return stale data
-with refresh errors). This is request-scoped and does not suppress later wake-driven recovery.
+Candidate Dossier reuses typed resource/entity results from earlier stages of the same
+assembly, including failures and ata supplements, instead of reacquiring them. Resources
+not yet attempted remain eligible, including contratação files and files of known related
+entities, even when other endpoints fail. Another request is a new acquisition opportunity.
+This supersedes the two-failure local-only heuristic from `919a1f2`, which incorrectly
+skipped healthy independent documents. No systemic-outage classification gates acquisition.
 
 The internal contract is `PNCPEvent` plus `PNCPEventSink` in
 `app.integrations.pncp_observability`. Production uses `LoggingPNCPEventSink`, which writes a
@@ -31,6 +34,16 @@ Observability is best-effort: a failing sink is isolated and cannot change cache
 backoff, cooldown or acquisition outcomes.
 
 ## Failure and absence semantics (2026-11-02)
+
+Open-card recovery follows ADR-003's focused-candidate amendment: local focus updates
+change ordering without PNCP I/O or a general wake. Window return retries the failed
+open candidate through the existing foreground Dossier path, so its attempts remain
+observable with the same `foreground` execution class. A failed prioritized background
+unit yields the special focus preference for its drain session, while other resources
+continue through ordinary selection. This is not a global provider-outage classifier:
+503 and timeout still use existing transport retry/error semantics, and another
+candidate's success remains independent. Regressions cover coordinator ordering,
+deferral preservation, scoped focus HTTP access and coalesced window-return recovery.
 
 All PNCP entry points preserve transport, HTTP and payload failures. Compatibility
 collection methods delegate to their strict counterparts rather than returning `[]`

@@ -8,6 +8,7 @@ use case family so no central application dispatcher is introduced.
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from typing import Any, Mapping, Optional, Sequence
 
@@ -721,13 +722,24 @@ class WorkspaceBrowserCases(_ScopedCases):
                 cls._first(
                     entity,
                     "data_atualizacao",
+                    "data_atualizacao_pncp",
                     "dataAtualizacao",
+                    "dataAtualizacaoPncp",
                     "dataPublicacaoPncp",
                     "data_publicacao_pncp",
                 )
             ),
             "orgao_nome": cls._text(
                 cls._first(entity, "orgao_nome") or orgao.get("razaoSocial")
+            ),
+            "modalidade": cls._text(
+                cls._first(
+                    entity,
+                    "modalidade_licitacao_nome",
+                    "modalidadeNome",
+                    "modalidade_nome",
+                    "modalidade",
+                )
             ),
             "local": cls._text(entity.get("local")) or cls._local(entity),
             "permite_adesao": cls._first(
@@ -740,6 +752,16 @@ class WorkspaceBrowserCases(_ScopedCases):
                 cls._first(entity, "link_sistema_origem", "linkSistemaOrigem")
             ),
         }
+
+    @classmethod
+    def _prefer_discovery_ata_number(cls, discovery_value: Any, cache_value: Any) -> bool:
+        """Keep the discovered label/year when cache only repeats the same number."""
+        discovery = cls._text(discovery_value)
+        cached = cls._text(cache_value)
+        if not discovery or not cached or not cached.isdecimal():
+            return False
+        number_with_year = re.search(r"(?<!\d)(\d+)\s*/\s*\d{4}\s*$", discovery)
+        return bool(number_with_year and int(number_with_year[1]) == int(cached))
 
     def _editais_rows(self, candidates, cache_snapshots) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -758,9 +780,28 @@ class WorkspaceBrowserCases(_ScopedCases):
             metadata_valor_homologado = self._first(
                 metadata, "valorTotalHomologado", "valor_total_homologado"
             )
-            edital_occurrence = any(
-                occurrence.source_type == "edital"
+            edital_occurrences = [
+                occurrence
                 for occurrence in candidate.discovery_occurrences
+                if occurrence.source_type == "edital"
+            ]
+            edital_occurrence = min(
+                edital_occurrences,
+                key=lambda occurrence: (
+                    int(occurrence.source_rank or 0),
+                    int(occurrence.id or 0),
+                ),
+                default=None,
+            )
+            discovery = self._payload(edital_occurrence) if edital_occurrence else {}
+            metadata_srp = self._first(metadata, "srp", "sistemaRegistroPrecos")
+            discovery_srp = self._first(discovery, "srp")
+            metadata_sigiloso = self._first(
+                metadata,
+                "indicador_orcamento_sigiloso",
+                "indicadorOrcamentoSigiloso",
+                "sigiloso",
+                "orcamentoSigiloso",
             )
             rows.append(
                 {
@@ -778,9 +819,24 @@ class WorkspaceBrowserCases(_ScopedCases):
                         self._first(metadata, "orgao_nome") or orgao.get("razaoSocial")
                     )
                     or candidate.orgao_nome,
-                    "local": self._local(metadata) or candidate.uf,
+                    "local": self._local(metadata)
+                    or self._text(discovery.get("local"))
+                    or candidate.uf,
                     "modalidade": self._text(
                         self._first(metadata, "modalidadeNome", "modalidade_nome", "modalidade")
+                    )
+                    or self._text(
+                        self._first(
+                            discovery,
+                            "modalidade_licitacao_nome",
+                            "modalidade_nome",
+                            "modalidade",
+                        )
+                    ),
+                    "srp": (
+                        metadata_srp
+                        if metadata_srp is not None
+                        else discovery_srp
                     ),
                     "valor_estimado": (
                         metadata_valor_estimado
@@ -792,9 +848,26 @@ class WorkspaceBrowserCases(_ScopedCases):
                         if metadata_valor_homologado is not None
                         else candidate.valor_homologado
                     ),
-                    "sigiloso": bool(metadata.get("sigiloso") or candidate.sigiloso),
+                    "sigiloso": bool(
+                        metadata_sigiloso
+                        if metadata_sigiloso is not None
+                        else candidate.sigiloso
+                    ),
                     "data_atualizacao": self._text(
-                        self._first(metadata, "dataAtualizacao", "data_atualizacao")
+                        self._first(
+                            metadata,
+                            "dataAtualizacaoPncp",
+                            "data_atualizacao_pncp",
+                            "dataAtualizacao",
+                            "data_atualizacao",
+                        )
+                    )
+                    or self._text(
+                        self._first(
+                            discovery,
+                            "data_atualizacao_pncp",
+                            "data_atualizacao",
+                        )
                     )
                     or candidate.data_publicacao,
                     "position": position,
@@ -859,6 +932,7 @@ class WorkspaceBrowserCases(_ScopedCases):
                             "numero_ata": None,
                             "data_atualizacao": None,
                             "orgao_nome": None,
+                             "modalidade": None,
                             "local": None,
                             "permite_adesao": None,
                             "objeto": None,
@@ -870,6 +944,10 @@ class WorkspaceBrowserCases(_ScopedCases):
                     )
                     for key, value in self._ata_fields(entity).items():
                         if value is not None and value != "":
+                            if key == "numero_ata" and self._prefer_discovery_ata_number(
+                                row.get(key), value
+                            ):
+                                continue
                             row[key] = value
                     row["resource_state"] = resource_state
                     row["metadata_source"] = "cache"

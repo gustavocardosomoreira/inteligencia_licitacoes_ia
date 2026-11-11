@@ -41,9 +41,77 @@ The 70/15/15 policy is deterministic and dynamic across metadata/items/contrata�
 
 The coordinator never terminates FastAPI and never calls Railway scaling controls. Railway observes the resulting lack of application activity and remains responsible for scale-to-zero.
 
-#171 completes foreground admission without duplicating transport ownership. A foreground Procurement acquisition registers its presence for the duration of the call; background acquisition requests admission before each resource operation. Background I/O that was already admitted continues safely when foreground arrives, but no later background resource starts until all foreground work has finished. The same Procurement interface remains authoritative for cache preference, in-flight coalescing, retry/backoff, `Retry-After`, terminal responses, and shared PNCP cooldown. Foreground HTTP attempts are bounded to one attempt of at most five seconds per PNCP route so an unavailable detail family cannot hold the interactive request for the scheduler's long recovery budget. Candidate Dossier additionally treats two or more failed/stale-with-error base detail resources (`items`, `ata_entities`, `contrato_entities`) as a request-scoped systemic detail-family failure: related hydration in that same foreground assembly becomes local-only, preventing repeated serial timeouts without creating a global circuit breaker. Active/background hydration retains the configured retry and timeout policy; failed foreground resources remain failed/stale and are eligible again on a later natural wake or explicit retry.
+#171 completes foreground admission without duplicating transport ownership. A foreground Procurement acquisition registers its presence for the duration of the call; background acquisition requests admission before each resource operation. Background I/O that was already admitted continues safely when foreground arrives, but no later background resource starts until all foreground work has finished. The same Procurement interface remains authoritative for cache preference, in-flight coalescing, retry/backoff, `Retry-After`, terminal responses, and shared PNCP cooldown. Foreground HTTP attempts are bounded to one attempt of at most five seconds per PNCP route so an unavailable detail family cannot hold the interactive request for the scheduler's long recovery budget. Active/background hydration retains the configured retry and timeout policy; failed foreground resources remain failed/stale and are eligible again on a later natural wake or explicit retry.
+
+Candidate Dossier passes the current assembly's typed acquisition results, including
+ata supplements, into file discovery. Results are reused by resource kind and entity
+identity, including failed/stale-with-error outcomes, so another internal stage does
+not repeat the same acquisition. This reuse is scoped to one assembly and validates
+the contratação identity; another request can retry normally. Unattempted resources
+still go through shared Procurement acquisition, including contratação files and
+files/complements of known entities. Failure in another resource never prevents a
+first independent acquisition. No cache TTL, transport retry or coordinator policy
+changes are required.
+
+This replaces the `919a1f2` heuristic that counted two base failures as a systemic
+detail-family outage and switched later discovery to local-only. Cumulative review
+reproduced healthy documents being skipped; the user approved removing that inference
+on 2026-11-02. Multiple failures remain evidence to investigate, not authority to
+suppress unrelated endpoints.
 
 #171 also publishes a bounded application contract. `POST /api/hydration/wake` returns only the wake acknowledgement (`started`, `already_running`, or `idle`), lifecycle (`draining`, `idle_complete`, or `idle_deferred`), and drain-session correlation identifier. `GET /api/hydration/status` projects only lifecycle and drain-session correlation for on-demand observability. Neither endpoint creates a heartbeat, timer, or scheduler poll; clients are not required to poll the status route.
+
+## 2026-11-02 focused candidate and scoped recovery amendment
+
+The coordinator keeps an ephemeral `(workspace_id, candidate_id)` focus preference,
+matching the existing single active-Workspace model. During a running drain, eligible
+resources of that candidate precede the ordinary active-Workspace selection. A failed
+focused work unit yields its special preference for the remainder of that session;
+failed resources remain deferred and ordinary 70/15/15 selection continues. A healthy
+focused candidate can finish its eligible resources first. Selection changes affect
+the next decision; admitted I/O is not cancelled.
+
+`PUT /api/workspace/{workspace_id}/candidate/{candidate_id}/hydration-focus` accepts
+`{"active": true|false}` after a scoped, authorized local candidate read. It updates
+selection only: it never starts a worker, clears session deferrals, or performs PNCP
+I/O. Closing clears only the matching focus. The frontend serializes/coalesces these
+best-effort writes so a delayed old close cannot overwrite the new selection. This
+is process-local UI preference, not a durable queue or a multi-user presence registry.
+
+Opening/switching cards retains immediate foreground Candidate Dossier acquisition.
+Returning to a visible window coalesces `focus` and `visibilitychange` (200 ms) and
+retries only the currently open candidate when its projection has failed resources,
+section errors, or a request error, and no detail/files request is already running.
+The existing cache-aware foreground path preserves healthy data and shared in-flight
+acquisition. It does not issue `/hydration/wake` or rearm another candidate's deferred
+resources. Fresh/authoritative empty projections do not trigger automatic recovery.
+Closing/switching/unmounting cancels pending return handling. A repeated failure
+awaits another user event; no periodic recovery timer or global circuit breaker is
+introduced. An unchanged open card cannot detect PNCP recovery after the drain stops.
+
+General wakes retain their existing semantics: an active drain reuses its session
+without resetting deferrals; a new drain clears session bookkeeping. This amendment
+supersedes active-Workspace-only ordering in Decision 3 and the drain amendment above.
+
+## 2026-11-10 PNCP search-summary amendment
+
+The current PNCP Editais search response already carries the lightweight base summary
+used by the Workspace browser: contratação identity/title/object, órgão/local,
+modalidade, SRP, publication/update dates, estimated and homologated values, and the
+budget-secrecy indicator. A normalized Edital discovery occurrence whose payload
+contains that current summary schema satisfies the scheduler's first `METADATA`
+opportunity while the Procurement metadata resource is still `UNATTEMPTED`.
+
+The coordinator therefore skips that one redundant initial `METADATA` request and
+continues warming independent resources such as items, contratação file metadata,
+atas and contratos. Ata-only parents and legacy/sparse Edital occurrences still
+hydrate `METADATA` as before. Existing `STALE`/`FAILED` metadata keeps the established
+refresh/retry semantics, and focused Candidate Dossier/detail reads may still request
+`METADATA` through Procurement when they need the authoritative detail resource.
+
+This is a source-capability optimization, not a new cache authority: the search
+snapshot remains discovery provenance, while Procurement continues to own detailed
+resource acquisition, freshness and retry behavior.
 
 ## Consequences
 

@@ -7,9 +7,13 @@ class ContratacaoPNCP(BaseModel):
     orgao_nome: str
     unidade_nome: Optional[str] = None
     esfera_nome: Optional[str] = None
+    municipio: Optional[str] = None
     uf: Optional[str] = None
     modalidade_id: int
+    modalidade_nome: Optional[str] = None
     data_publicacao_pncp: str
+    data_atualizacao_pncp: Optional[str] = None
+    srp: Optional[bool] = None
     valorTotalEstimado: Optional[float] = None
     valorTotalHomologado: Optional[float] = None
     linkSistemaOrigem: Optional[str] = None
@@ -108,6 +112,7 @@ class AtaRegistroPrecoPNCP(BaseModel):
     valor_estimado: Optional[float] = None
     valor_homologado: Optional[float] = None
     orgao_nome: str
+    modalidade_nome: Optional[str] = None
     cnpj_orgao: Optional[str] = None
     uf: Optional[str] = None
     municipio: Optional[str] = None

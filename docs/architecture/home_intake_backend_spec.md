@@ -1,7 +1,13 @@
 # Backend da Início — agente preparatório e confirmação
 
+> Evolução #183 consolidada em 2026-11-09, implementada localmente:
+> [itens simples, tabela do usuário e fontes referenciais](home_item_table_preparation_183_spec.md).
+> Substitui prospectivamente o contrato descricao/especificacao abaixo por descrição única
+> e numeração ordinal textual, adiciona tabela determinística, saída table_required,
+> proxy coerente e acesso referencial do Maestro. As demais invariantes da #174 permanecem.
+
 `status`: IMPLEMENTED — PR #176 merged to `main`; Railway DEV deployment validated
-`updated`: 2026-10-14
+`updated`: 2026-11-03
 `tracking`: #174, filha nativa da #172
 `supersedes`: home_intake_backend_preparation.md como plano executável
 
@@ -200,6 +206,27 @@ Atualizar campos não exige LLM em cada tecla. Próximo turno recebe JSON atual 
 correções como contexto para não perder alterações manuais. Novo texto/arquivos ou
 mudança material de objeto invalidam termos anteriores e exigem nova interpretação
 ou termos explicitamente revisados antes de confirmar. Remover intenção é permitido.
+
+**Correção #180 — implementação local em `codex/issue-180-home-preparation`:**
+`POST /entry-preparations/{id}/turns` aceita `proposal` opcional com as edições
+humanas e o mesmo `expected_version`/token da sessão. O caso de aplicação valida
+schema, modo, fontes e exceções humanas antes de iniciar o turno; termos antigos
+não impedem enviar essas edições ao agente. Esse input vale somente para o turno:
+não substitui a proposta atual nem aprova seus termos antes da publicação válida.
+AGY recebe a proposta editada na mesma conversa existente. Publicação bem-sucedida
+substitui o JSON e incrementa a versão normalmente. Em falha, a proposta anterior
+permanece não confirmável e a Home conserva edições/instrução para retry.
+
+Na apresentação contínua da #183, **Atualizar termos** substitui a ação genérica de
+reinterpretação para esse propósito: o turno recebe `search_terms_only=true` e
+somente os termos retornados podem alterar a proposta humana atual. O caminho
+**Pedir ajuste à IA**, aberto por botão junto ao objeto, também envia as edições
+no próprio turno, sem exigir um PUT confirmável antes. A apresentação atual é
+definida na [spec consolidada da #183](home_item_table_preparation_183_spec.md).
+O PUT humano e a confirmação mantêm a proteção contra
+objeto alterado com termos não revisados; essa proteção não é desabilitada nem
+marcada como satisfeita pelo frontend. Não há novo armazenamento de rascunhos,
+nova sessão AGY ou revisão referencial de Workspace neste recorte.
 
 ### 5. Termos e orçamento inicial
 

@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 
 from app.db.workspace_models import (
     EntryConfirmationReceipt,
-    ResearchReferentialRevision,
     Workspace,
 )
 from app.entry_preparation.proposal import (
@@ -27,8 +26,8 @@ from app.workspace_core.service import WorkspaceCoreService
 logger = logging.getLogger(__name__)
 
 SearchScope = Literal["ampla", "economicidade_atas"]
-ENTRY_REFERENCE_STORAGE_ROOT = (
-    Path(__file__).resolve().parents[2] / "storage" / "entry-references"
+from app.workspace_core.referential_sources import (
+    ENTRY_REFERENCE_STORAGE_ROOT, EntryReferenceService,
 )
 
 
@@ -56,94 +55,6 @@ class EntryConfirmationResult:
     created: bool
 
 
-class EntryReferenceService:
-    """Read the durable entry base and only source files named by its manifest."""
-
-    def __init__(self, *, storage_root: Path | None = None) -> None:
-        self._storage_root = storage_root or ENTRY_REFERENCE_STORAGE_ROOT
-
-    @staticmethod
-    def _receipt(db: Session, workspace_id: str) -> EntryConfirmationReceipt:
-        receipt = (
-            db.query(EntryConfirmationReceipt)
-            .filter_by(workspace_id=workspace_id)
-            .first()
-        )
-        if receipt is None:
-            raise LookupError("Base de entrada não encontrada para este Workspace.")
-        return receipt
-
-    def projection(self, db: Session, workspace_id: str) -> dict[str, Any]:
-        workspace = db.query(Workspace).filter_by(id=workspace_id).first()
-        if workspace is None:
-            raise LookupError("Workspace não encontrado.")
-        receipt = self._receipt(db, workspace_id)
-        revision_id = workspace.active_referential_revision or receipt.referential_revision
-        revision = (
-            db.query(ResearchReferentialRevision)
-            .filter_by(workspace_id=workspace_id, revision_id=revision_id)
-            .first()
-        )
-        if revision is None:
-            raise LookupError("Referencial ativo não encontrado para este Workspace.")
-        try:
-            criteria = json.loads(revision.criterios_json)
-            manifest = json.loads(receipt.source_manifest_json)
-        except (TypeError, json.JSONDecodeError) as exc:
-            raise ValueError("Base de entrada persistida inválida.") from exc
-        entry_reference = criteria.get("entry_reference")
-        if not isinstance(entry_reference, dict) or not isinstance(manifest, list):
-            raise ValueError("Base de entrada persistida inválida.")
-        return {
-            "schema_version": 1,
-            "workspace_id": workspace_id,
-            "referential_revision": revision.revision_id,
-            "objeto": criteria.get("objeto") or revision.descricao_necessidade,
-            "sinonimos_tecnicos": criteria.get("sinonimos_tecnicos") or [],
-            "lacunas": criteria.get("lacunas") or [],
-            "entry_reference": entry_reference,
-            "sources": manifest,
-        }
-
-    def source_file(
-        self,
-        db: Session,
-        workspace_id: str,
-        source_id: str,
-    ) -> tuple[Path, dict[str, Any]]:
-        receipt = self._receipt(db, workspace_id)
-        try:
-            manifest = json.loads(receipt.source_manifest_json)
-        except (TypeError, json.JSONDecodeError) as exc:
-            raise ValueError("Manifest de fontes persistido inválido.") from exc
-        entry = next(
-            (
-                item
-                for item in manifest
-                if isinstance(item, dict) and item.get("source_id") == source_id
-            ),
-            None,
-        )
-        if entry is None:
-            raise LookupError("Fonte de entrada não encontrada.")
-        relative_path = Path(str(entry.get("relative_path") or ""))
-        if (
-            not relative_path.parts
-            or relative_path.is_absolute()
-            or ".." in relative_path.parts
-        ):
-            raise ValueError("Manifest de fontes persistido inválido.")
-        root = self._storage_root.resolve()
-        target = (root / relative_path).resolve()
-        if not target.is_relative_to(root) or not target.is_file():
-            raise LookupError("Arquivo final da fonte não encontrado.")
-        digest = sha256()
-        with target.open("rb") as source:
-            for chunk in iter(lambda: source.read(64 * 1024), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != entry.get("sha256"):
-            raise ValueError("Arquivo final da fonte não corresponde ao manifest.")
-        return target, entry
 
 
 class EntryConfirmationService:
@@ -338,7 +249,7 @@ class EntryConfirmationService:
             "sources": [source.public_snapshot() for source in preparation.sources],
         }
         workspace_id = str(uuid.uuid4())
-        manifest = self._copy_sources(preparation.sources, workspace_id)
+        manifest = self._copy_sources(preparation.sources, workspace_id, text=preparation.text)
         criteria = {
             "objeto": proposal["objeto"],
             "sinonimos_tecnicos": proposal["termos_busca"][1:],
@@ -346,7 +257,11 @@ class EntryConfirmationService:
             "entry_reference": {
                 "schema_version": 1,
                 "itens": proposal["itens"],
-                "fonte_ids": proposal["fontes"],
+                "fonte_ids": list(dict.fromkeys([
+                    *proposal["fontes"],
+                    *(entry["source_id"] for entry in manifest if entry["type"] == "text"),
+                ])),
+                "source_hashes": {entry["source_id"]: entry["sha256"] for entry in manifest},
                 "intencao_inicial": proposal["intencao_inicial"],
             },
         }
@@ -397,13 +312,24 @@ class EntryConfirmationService:
         db.refresh(receipt)
         return self._public_result(receipt, created=True)
 
-    def _copy_sources(self, sources: list[Any], workspace_id: str) -> list[dict[str, Any]]:
-        if not sources:
+    def _copy_sources(self, sources: list[Any], workspace_id: str, *, text: str = "") -> list[dict[str, Any]]:
+        if not sources and not text.strip():
             return []
         target_dir = self._storage_root / workspace_id
         target_dir.mkdir(parents=True, exist_ok=False)
         manifest: list[dict[str, Any]] = []
         try:
+            if text.strip():
+                content = text.encode("utf-8")
+                generated_name = f"{uuid.uuid4().hex}.txt"
+                (target_dir / generated_name).write_bytes(content)
+                manifest.append({
+                    "source_id": f"text-{uuid.uuid4().hex}",
+                    "name": "Texto original da entrada.txt", "type": "text",
+                    "sha256": sha256(content).hexdigest(), "size_bytes": len(content),
+                    "coverage": None, "warning": None,
+                    "relative_path": f"{workspace_id}/{generated_name}",
+                })
             for source in sources:
                 if source.state != "ready" or not source.path.is_file():
                     raise EntryConfirmationError(
@@ -428,6 +354,7 @@ class EntryConfirmationService:
                         "name": source.name,
                         "sha256": source.sha256,
                         "type": source.type,
+                        "role": source.role,
                         "size_bytes": source.size_bytes,
                         "coverage": source.coverage,
                         "warning": source.warning,
