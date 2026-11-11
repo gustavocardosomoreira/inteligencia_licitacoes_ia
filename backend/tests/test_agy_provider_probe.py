@@ -1,9 +1,11 @@
 from types import SimpleNamespace
-from unittest.mock import patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, patch
 
 import pytest
 
 from app.services.agy_provider_probe import (
+    AGYProviderProbeHarness,
     AGYProviderProbeService,
     EXPECTED_TERMINAL,
     ProbeInconclusive,
@@ -378,3 +380,51 @@ async def test_battery_paces_rounds_and_does_not_penalize_inconclusive_rate_limi
     assert result["failures"] == 0
     assert result["inconclusive_rounds"] == 2
     assert result["request_interval_ms"] == 2500
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["test/deepseek-flash", "test/nemotron"])
+@pytest.mark.parametrize("tz", [timezone.utc, None, timezone(timedelta(hours=-3))])
+async def test_probe_reports_persisted_timezone_aware_circuit_as_inconclusive(monkeypatch, model, tz):
+    """PostgreSQL circuit timestamps must not turn the probe into HTTP 502."""
+    from app.llm.circuit_breaker import CircuitBreaker
+
+    now = datetime(2026, 11, 4, 23, 0, tzinfo=timezone.utc)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+        @classmethod
+        def utcnow(cls):
+            return now.replace(tzinfo=None)
+
+    monkeypatch.setattr("app.llm.circuit_breaker.datetime", FixedDatetime)
+    timestamp = now.astimezone(tz) if tz else now.replace(tzinfo=None)
+    provider = SimpleNamespace(
+        id=11,
+        name="Provider test fixture",
+        model=model,
+        circuit_state="open",
+        circuit_failure_count=3,
+        circuit_last_failure_at=timestamp,
+        circuit_opened_at=timestamp,
+    )
+    database = Mock()
+    database.query.return_value.filter.return_value.first.return_value = provider
+    monkeypatch.setattr("app.db.session.SessionLocal", lambda: database)
+    monkeypatch.setattr("app.services.agy_provider_probe.circuit_breaker", CircuitBreaker())
+
+    def forbid_inference(**_kwargs):
+        pytest.fail("A blocked probe must not start provider inference")
+
+    service = AGYProviderProbeService(
+        AGYProviderProbeHarness(router_factory=forbid_inference),
+        interval_resolver=lambda _model: 0,
+    )
+    result = await service.run(provider, 1)
+
+    assert result["classification"] == "inconclusive"
+    assert result["rounds"][0]["failure_stage"] == "circuit_breaker"
+    assert result["llm_calls"] == 0

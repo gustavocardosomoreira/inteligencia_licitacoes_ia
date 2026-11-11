@@ -721,13 +721,24 @@ class WorkspaceBrowserCases(_ScopedCases):
                 cls._first(
                     entity,
                     "data_atualizacao",
+                    "data_atualizacao_pncp",
                     "dataAtualizacao",
+                    "dataAtualizacaoPncp",
                     "dataPublicacaoPncp",
                     "data_publicacao_pncp",
                 )
             ),
             "orgao_nome": cls._text(
                 cls._first(entity, "orgao_nome") or orgao.get("razaoSocial")
+            ),
+            "modalidade": cls._text(
+                cls._first(
+                    entity,
+                    "modalidade_licitacao_nome",
+                    "modalidadeNome",
+                    "modalidade_nome",
+                    "modalidade",
+                )
             ),
             "local": cls._text(entity.get("local")) or cls._local(entity),
             "permite_adesao": cls._first(
@@ -758,9 +769,28 @@ class WorkspaceBrowserCases(_ScopedCases):
             metadata_valor_homologado = self._first(
                 metadata, "valorTotalHomologado", "valor_total_homologado"
             )
-            edital_occurrence = any(
-                occurrence.source_type == "edital"
+            edital_occurrences = [
+                occurrence
                 for occurrence in candidate.discovery_occurrences
+                if occurrence.source_type == "edital"
+            ]
+            edital_occurrence = min(
+                edital_occurrences,
+                key=lambda occurrence: (
+                    int(occurrence.source_rank or 0),
+                    int(occurrence.id or 0),
+                ),
+                default=None,
+            )
+            discovery = self._payload(edital_occurrence) if edital_occurrence else {}
+            metadata_srp = self._first(metadata, "srp", "sistemaRegistroPrecos")
+            discovery_srp = self._first(discovery, "srp")
+            metadata_sigiloso = self._first(
+                metadata,
+                "indicador_orcamento_sigiloso",
+                "indicadorOrcamentoSigiloso",
+                "sigiloso",
+                "orcamentoSigiloso",
             )
             rows.append(
                 {
@@ -778,9 +808,24 @@ class WorkspaceBrowserCases(_ScopedCases):
                         self._first(metadata, "orgao_nome") or orgao.get("razaoSocial")
                     )
                     or candidate.orgao_nome,
-                    "local": self._local(metadata) or candidate.uf,
+                    "local": self._local(metadata)
+                    or self._text(discovery.get("local"))
+                    or candidate.uf,
                     "modalidade": self._text(
                         self._first(metadata, "modalidadeNome", "modalidade_nome", "modalidade")
+                    )
+                    or self._text(
+                        self._first(
+                            discovery,
+                            "modalidade_licitacao_nome",
+                            "modalidade_nome",
+                            "modalidade",
+                        )
+                    ),
+                    "srp": (
+                        metadata_srp
+                        if metadata_srp is not None
+                        else discovery_srp
                     ),
                     "valor_estimado": (
                         metadata_valor_estimado
@@ -792,9 +837,26 @@ class WorkspaceBrowserCases(_ScopedCases):
                         if metadata_valor_homologado is not None
                         else candidate.valor_homologado
                     ),
-                    "sigiloso": bool(metadata.get("sigiloso") or candidate.sigiloso),
+                    "sigiloso": bool(
+                        metadata_sigiloso
+                        if metadata_sigiloso is not None
+                        else candidate.sigiloso
+                    ),
                     "data_atualizacao": self._text(
-                        self._first(metadata, "dataAtualizacao", "data_atualizacao")
+                        self._first(
+                            metadata,
+                            "dataAtualizacaoPncp",
+                            "data_atualizacao_pncp",
+                            "dataAtualizacao",
+                            "data_atualizacao",
+                        )
+                    )
+                    or self._text(
+                        self._first(
+                            discovery,
+                            "data_atualizacao_pncp",
+                            "data_atualizacao",
+                        )
                     )
                     or candidate.data_publicacao,
                     "position": position,
@@ -859,6 +921,7 @@ class WorkspaceBrowserCases(_ScopedCases):
                             "numero_ata": None,
                             "data_atualizacao": None,
                             "orgao_nome": None,
+                             "modalidade": None,
                             "local": None,
                             "permite_adesao": None,
                             "objeto": None,

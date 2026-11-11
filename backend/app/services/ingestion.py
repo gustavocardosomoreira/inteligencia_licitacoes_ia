@@ -80,6 +80,13 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
     unidade_nome = item.get("unidade_nome") or unidade_data.get("nomeUnidade")
     esfera_nome = item.get("esfera_nome") or orgao_data.get("esferaId")
     uf = item.get("uf") or unidade_data.get("ufSigla")
+    municipio = item.get("municipio_nome") or item.get("municipio") or unidade_data.get("municipioNome")
+    modalidade_nome = _first_defined(
+        item,
+        "modalidade_licitacao_nome",
+        "modalidade_nome",
+        "modalidadeNome",
+    )
 
     title = item.get("title") or item.get("objetoCompra") or item.get("objetoContratacao") or ""
     description = item.get("description") or item.get("informacaoComplementar")
@@ -98,8 +105,15 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
         )
     )
     sigiloso = _optional_bool(
-        _first_defined(item, "sigiloso", "orcamentoSigiloso", "sigilo")
+        _first_defined(
+            item,
+            "indicador_orcamento_sigiloso",
+            "sigiloso",
+            "orcamentoSigiloso",
+            "sigilo",
+        )
     )
+    srp = _optional_bool(_first_defined(item, "srp", "sistemaRegistroPrecos"))
     situacao = item.get("situacaoCompraNome") or item.get("situacao_nome") or item.get("situacao")
 
     return ContratacaoPNCP(
@@ -107,9 +121,17 @@ def _parse_search_item(item: dict) -> ContratacaoPNCP:
         orgao_nome=orgao_nome,
         unidade_nome=unidade_nome,
         esfera_nome=str(esfera_nome) if esfera_nome else None,
+        municipio=municipio,
         uf=uf,
         modalidade_id=int(modalidade_id),
+        modalidade_nome=modalidade_nome,
         data_publicacao_pncp=item.get("data_publicacao_pncp") or item.get("dataPublicacaoPncp") or "",
+        data_atualizacao_pncp=(
+            item.get("data_atualizacao_pncp")
+            or item.get("dataAtualizacaoPncp")
+            or item.get("dataAtualizacao")
+        ),
+        srp=srp,
         valorTotalEstimado=_optional_float(valor),
         valorTotalHomologado=_optional_float(
             _first_defined(
@@ -183,6 +205,12 @@ def _parse_ata_item(item: dict) -> AtaRegistroPrecoPNCP:
             _first_defined(item, "valor_total_homologado", "valorTotalHomologado")
         ),
         orgao_nome=item.get("orgao_nome") or orgao_data.get("razaoSocial") or "",
+        modalidade_nome=_first_defined(
+            item,
+            "modalidade_licitacao_nome",
+            "modalidade_nome",
+            "modalidadeNome",
+        ),
         cnpj_orgao=item.get("orgao_cnpj") or orgao_data.get("cnpj"),
         uf=item.get("uf") or unidade_data.get("ufSigla"),
         municipio=item.get("municipio_nome") or unidade_data.get("municipioNome"),
@@ -190,7 +218,12 @@ def _parse_ata_item(item: dict) -> AtaRegistroPrecoPNCP:
         data_publicacao_pncp_ata=(
             item.get("data_publicacao_pncp") or item.get("dataPublicacaoPncp")
         ),
-        data_atualizacao=item.get("data_atualizacao") or item.get("dataAtualizacao"),
+        data_atualizacao=(
+            item.get("data_atualizacao_pncp")
+            or item.get("data_atualizacao")
+            or item.get("dataAtualizacaoPncp")
+            or item.get("dataAtualizacao")
+        ),
         vigencia_inicio=(
             item.get("data_inicio_vigencia")
             or item.get("dataVigenciaInicio")

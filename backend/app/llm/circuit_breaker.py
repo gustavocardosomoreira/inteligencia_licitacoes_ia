@@ -1,8 +1,10 @@
 import logging
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
 from typing import Tuple, Optional, Dict, Any
 from enum import Enum
+
+from app.db.base import as_utc
 
 logger = logging.getLogger(__name__)
 
@@ -50,14 +52,14 @@ class CircuitBreaker:
             state_info = self._get_or_init_state_locked(model_name)
             current_state = state_info["state"]
             opened_at = state_info["opened_at"]
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
 
             if current_state == CircuitState.CLOSED.value:
                 return True, CircuitState.CLOSED.value, None
 
             if current_state == CircuitState.OPEN.value:
                 if opened_at:
-                    elapsed = (now - opened_at).total_seconds()
+                    elapsed = (now - as_utc(opened_at)).total_seconds()
                     remaining = max(0.0, self.COOLDOWN_SECONDS - elapsed)
                     if remaining <= 0:
                         # Transition to HALF_OPEN probe state
@@ -92,7 +94,7 @@ class CircuitBreaker:
         with self._lock:
             state_info = self._get_or_init_state_locked(model_name)
             current_state = state_info["state"]
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
             last_fail = state_info["last_failure_at"]
 
             if current_state == CircuitState.HALF_OPEN.value:
@@ -106,7 +108,7 @@ class CircuitBreaker:
                 return
 
             # CLOSED state failure accumulation
-            if last_fail and (now - last_fail).total_seconds() > self.FAILURE_WINDOW_SECONDS:
+            if last_fail and (now - as_utc(last_fail)).total_seconds() > self.FAILURE_WINDOW_SECONDS:
                 state_info["failure_count"] = 1
             else:
                 state_info["failure_count"] += 1

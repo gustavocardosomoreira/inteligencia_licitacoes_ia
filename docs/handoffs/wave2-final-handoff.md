@@ -1,6 +1,92 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-02
+`updated`: 2026-11-10
+
+## PNCP: metadados ricos da busca e redução de hidratação — 2026-11-10
+
+Trabalho em `codex/pncp-search-metadata`, baseado em `origin/main` `4ca282e`.
+O parser da busca atual do PNCP passa a preservar modalidade, município/local,
+SRP, atualização, valores estimado/homologado e sigilo de Editais, além da modalidade
+e atualização das Atas. O browser usa o snapshot persistido da descoberta para esses
+resumos, sem exigir METADATA por linha; cards de Editais exibem SRP e sigilo nos dois
+valores, e cards de Atas exibem modalidade com Órgão + Local na mesma linha.
+
+O scheduler distingue ocorrências de Edital com o schema rico atual. Nesses candidatos,
+METADATA ainda `UNATTEMPTED` deixa de gerar uma chamada remota redundante; itens,
+documentos, atas e contratos continuam sendo aquecidos, e pais somente de Ata,
+snapshots legados/incompletos e METADATA stale/failed preservam o comportamento anterior.
+Detalhes completos continuam usando Procurement para os recursos que a busca não fornece.
+
+Integração em main e deploy não fazem parte deste checkpoint.
+
+
+## P1 da revisão cumulativa: recursos independentes mantêm sua tentativa — 2026-11-02
+
+O usuário aprovou corrigir o P1 de Spec e o mesmo defeito reportado como P2 de
+Standards: o corte de `919a1f2` podia pular documentos saudáveis ao observar duas
+falhas em outras abas. A heurística foi removida. A montagem passa à descoberta
+de arquivos os resultados tipados já obtidos para a mesma contratação, incluindo
+complementos de atas. O reaproveitamento por recurso/entidade evita duplicação na
+requisição, mas recursos ainda não tentados continuam sendo adquiridos; outra
+requisição pode retentar as falhas normalmente. ADR-003, spec, observabilidade e
+caderno substituem explicitamente a regra anterior.
+
+Validação desta correção: 296 testes backend relevantes passaram (60 de Dossier,
+arquivos/atas e 236 de aquisição, consumidores, downloads, PNCP, hidratação e
+arquitetura), além de compileall e diff-check. A regressão foi reproduzida antes
+do ajuste: três combinações de falhas faziam documentos saudáveis desaparecerem.
+Os testes também cobrem complementos sem duplicação, reaproveitamento de stale
+com erro, nova tentativa em outra requisição e rejeição de resultado de outra
+contratação. Não houve nova validação visual nem atualização do app aberto.
+
+Em 2026-11-02 o usuário autorizou consolidar as alterações pendentes em um commit
+descritivo e publicar em `codex/hydration-active-candidate`, preservando os três
+commits PNCP já publicados. Integração em main, deploy e teste manual do app não
+fazem parte desta publicação. Os dois revisores 6.1 Sol High avaliaram o conjunto
+cumulativo antes desta correção; os 296 testes acima validam o ajuste posterior.
+O P2 independente da coalescência de foco (abrir A, trocar para B e fechar B enquanto
+a gravação de A está pendente) continua aberto; não foi incluído nesta correção.
+
+## Card aberto: prioridade de hidratação e recuperação ao retornar — 2026-11-02
+
+Implementação isolada em `codex/hydration-active-candidate`, base `919a1f2`.
+O coordenador prefere o candidato aberto durante o drain e cede sua preferência
+especial após a primeira unidade prioritária falhar; as falhas permanecem adiadas
+na sessão e os demais candidatos continuam pela seleção normal. Foco é atualizado
+por rota local autorizada, sem wake nem limpeza global de adiamentos.
+
+O frontend mantém a leitura foreground ao abrir/trocar. Retornar à janela agrupa
+foco/visibilidade e retenta somente o card aberto com erro e sem leitura já em
+andamento. Fechamento/troca cancela a retomada pendente; gravações de foco são
+serializadas e agrupadas. Nenhum timer periódico foi acrescentado: um card imóvel
+não detecta sozinho a recuperação do PNCP após idle. ADR-003, spec modular,
+inventário, observabilidade e caderno acompanham a entrega nesta branch.
+
+As correções PNCP anteriores (`984f912`, `13adc72`, `919a1f2`) já compõem main;
+os relatos de ausência de integração na seção anterior abaixo são históricos.
+Esta nova mudança é entregue em branch própria, sem atualização do app aberto
+nem deploy Railway. Preservar as alterações locais de documentação na main e
+o trabalho não relacionado no worktree `home-intake-docs-statistics`.
+
+## AGY probe — correção local de timezone — 2026-11-04
+
+Correção criada na branch isolada `codex/fix-agy-probe-datetime`, baseada em
+`f8ca987`, e incorporada por solicitação do usuário em
+`codex/issue-172-ux-finalization`. Ainda não publicada/deployada nesta rodada.
+O POST real `/api/config/llm/11/agy-probe` reproduziu HTTP 502 com
+`can't subtract offset-naive and offset-aware datetimes`. A consulta de status
+também falhou, com traceback real em `CircuitBreaker.should_allow_request`.
+Um teste pelo serviço real do probe reproduziu a mesma exceção na checagem
+anterior à inferência; a correção faz o bloqueio retornar resultado inconclusivo.
+`should_allow_request` e `record_failure` agora usam UTC aware e o helper
+existente `as_utc`, preservando timestamps naive devolvidos pelo SQLite.
+Validação: 66 testes de circuit breaker, probe, rate limit e retry passaram;
+casos incluem UTC, UTC-3, naive, cooldown e janela de falhas, sem provider real.
+Não alterar sincronização de cache por hipótese: a leitura do banco DEV mostrou
+ambos os providers fechados, mas o estado do processo vivo não foi inspecionado.
+A compatibilidade AGY real de DeepSeek/Nemotron após a correção ainda requer
+publicação e reteste autorizado no DEV. Nenhum dado/configuração foi alterado.
+
 
 ## PNCP: indisponibilidade não é ausência — 2026-11-02
 
@@ -400,7 +486,6 @@ explicitamente pendente e é o próximo gate.
 
 ## Registro histórico — #161/#162 (#173)
 
-`updated`: 2026-10-12; este estado foi concluído pelo merge subsequente do PR #173.
 
 #161 is closed with implementation e977ee4 and recorded validation limits. #162 is
 now authorized/in execution on codex/workspace-browser-162 with the approved UX
@@ -417,7 +502,6 @@ expansion and #168 the general cold-start/request/SSE/passive-traffic policy.
 #127 stays completed under textual map #98: reuse the one Candidate Dossier.
 The historical Wave 2 implementation record below is preserved.
 
-`updated`: 2026-10-12
 
 This is the sole authoritative Wave 2 handoff. Older case-by-case handoffs were consolidated here and removed after the `dev -> main` integration.
 

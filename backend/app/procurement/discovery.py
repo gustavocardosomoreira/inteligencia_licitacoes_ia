@@ -50,6 +50,22 @@ class ProcurementDiscovery:
         municipio = str(getattr(ata, "municipio", None) or "").strip()
         uf = str(getattr(ata, "uf", None) or "").strip()
         local = "/".join(part for part in (municipio, uf) if part) or None
+        source_payload = {
+            "numero_ata": getattr(ata, "numero_ata", None),
+            "ata_pncp_id": ata_identity,
+            "data_atualizacao": (
+                getattr(ata, "data_atualizacao", None)
+                or getattr(ata, "data_publicacao_pncp_ata", None)
+                or getattr(ata, "data_publicacao_pncp", None)
+            ),
+            "orgao_nome": getattr(ata, "orgao_nome", None),
+            "local": local,
+            "permite_adesao": getattr(ata, "permite_adesao", None),
+            "objeto": getattr(ata, "objeto", None),
+        }
+        modalidade = getattr(ata, "modalidade_nome", None)
+        if modalidade:
+            source_payload["modalidade"] = modalidade
         return {
             "numero_controle_pncp": parent_identity,
             "source_type": "ata",
@@ -71,23 +87,14 @@ class ProcurementDiscovery:
             "data_encerramento_proposta": None,
             "tem_resultado": False,
             "situacao": None,
-            "_source_payload": {
-                "numero_ata": getattr(ata, "numero_ata", None),
-                "ata_pncp_id": ata_identity,
-                "data_atualizacao": (
-                    getattr(ata, "data_atualizacao", None)
-                    or getattr(ata, "data_publicacao_pncp_ata", None)
-                    or getattr(ata, "data_publicacao_pncp", None)
-                ),
-                "orgao_nome": getattr(ata, "orgao_nome", None),
-                "local": local,
-                "permite_adesao": getattr(ata, "permite_adesao", None),
-                "objeto": getattr(ata, "objeto", None),
-            },
+            "_source_payload": source_payload,
         }
 
     @staticmethod
     def _edital_payload(edital: Any) -> dict[str, Any]:
+        municipio = str(getattr(edital, "municipio", None) or "").strip()
+        uf = str(getattr(edital, "uf", None) or "").strip()
+        local = "/".join(part for part in (municipio, uf) if part) or None
         return {
             "numero_controle_pncp": edital.numero_controle_pncp,
             "source_type": "edital",
@@ -99,6 +106,13 @@ class ProcurementDiscovery:
             "sigiloso": getattr(edital, "sigiloso", False),
             "orgao_nome": edital.orgao_nome,
             "uf": edital.uf,
+            "local": local,
+            "modalidade": getattr(edital, "modalidade_nome", None),
+            "srp": getattr(edital, "srp", None),
+            "data_atualizacao": (
+                getattr(edital, "data_atualizacao_pncp", None)
+                or edital.data_publicacao_pncp
+            ),
             "data_publicacao": edital.data_publicacao_pncp,
             "tipo_documento": "edital",
             "permite_adesao": None,

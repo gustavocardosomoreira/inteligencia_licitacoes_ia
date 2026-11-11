@@ -84,8 +84,10 @@ function editalRowsAsCandidates(rows, currentCandidates = []) {
     orgao_nome: row.orgao_nome,
     local: row.local,
     modalidade_nome: row.modalidade,
+    srp: row.srp,
     valor_estimado: row.valor_estimado,
     valor_homologado: row.valor_homologado,
+    sigiloso: row.sigiloso,
     data_publicacao: row.data_atualizacao,
     pncp_url: row.pncp_url,
     base_state: row.base_state,
@@ -1305,6 +1307,19 @@ export const useWorkspaceStore = create((set, get) => ({
         return { selectedCandidateDetail: detail, isFetchingDetail: false, isFetchingFiles: false };
       });
     }
+  },
+
+  retryOpenCandidateDetail: async () => {
+    const state = get();
+    const detail = state.selectedCandidateDetail;
+    if (!state.currentWorkspace || !state.isPreviewOpen || !detail?.candidate?.id
+      || state.isFetchingDetail || state.isFetchingFiles) return false;
+    const needsRecovery = detail.request_error || Object.values(detail.sections || {}).some(
+      section => section.state === 'failed' || section.errors?.length > 0
+    );
+    if (!needsRecovery) return false;
+    await get().openCandidateDetail(detail.candidate.id);
+    return true;
   },
 
   closeCandidateDetail: () => set(state => ({
