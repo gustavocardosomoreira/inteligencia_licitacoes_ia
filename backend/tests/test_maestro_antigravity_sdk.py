@@ -53,17 +53,19 @@ def _runtime_persistence(db_session, workspace_id: str) -> ScopedAgentRuntimeBin
     return ScopedAgentRuntimeBinding(scoped_session, cases, context, workspace_id)
 
 
-def test_persistent_config_passes_session_continuation_mode_to_agy_strategy(tmp_path):
+def test_persistent_config_preserves_native_continuation_and_compaction(tmp_path):
     config = PersistentLocalOpenAIAgentConfig(
         model="router-maestro",
         base_url="http://127.0.0.1:1234",
         conversation_id="c" * 32,
         save_dir=str(tmp_path / "agy"),
         session_continuation_mode=agy_types.SessionContinuationMode.RESUME,
+        compaction_config=agy_types.CompactionConfig(token_threshold=50000),
     )
 
     strategy = config.create_strategy(tool_runner=None, hook_runner=None)
     assert strategy._session_continuation_mode is agy_types.SessionContinuationMode.RESUME
+    assert strategy._compaction_config.token_threshold == 50000
 
 
 @pytest.mark.asyncio
@@ -950,7 +952,7 @@ async def test_workspace_runtime_configures_sdk_compaction_threshold():
 
     _ = [event async for event in runtime.stream_run(context)]
 
-    assert configs[0].capabilities.compaction_threshold == 50000
+    assert configs[0].compaction_config.token_threshold == 50000
 
 
 @pytest.mark.asyncio

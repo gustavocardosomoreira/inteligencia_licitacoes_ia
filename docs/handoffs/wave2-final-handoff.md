@@ -1,6 +1,41 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-10
+`updated`: 2026-11-11
+
+## AGY 0.1.23 — atualização isolada, sem deploy — 2026-11-11
+
+Usuário pediu atualizar o AGY como primeira variável do diagnóstico da falha de
+Pesquisa de Preços. Branch `codex/upgrade-agy-sdk`, a partir do commit observado
+no DEV `a72bfa6bac54f6e7bcacfd384bba8c0d386c10ad`; sem merge/push/deploy nesta
+etapa. DEV continua em 0.1.8. A branch anterior de diagnóstico e a `main` local,
+com trabalho do usuário, foram preservadas.
+
+Backend fixa 0.1.23 e usa o construtor nativo para continuação/compactação,
+removendo a cópia manual do construtor 0.1.8. Orçamentos permanecem 50 mil no
+Maestro/preparação e 4 mil no probe. Migração para `CompactionConfig`, turnos
+interativos explícitos e nome canônico de delegação. A publicação de raciocínio
+evita sobreposição entre ponte e thinking nativo, preservando a barreira de
+publicação antes de ferramentas. Fixture de sessão pai/filho agora usa ferramenta
+efetivamente admitida no filho, sem ampliar ferramentas do produto.
+
+Validação: 264 testes distintos passaram: bateria de 119 de SDK/harness/ponte/
+probe/fronteira, 144 de preparação/investigações e um caso adicional de thinking
+nativo sem texto da ponte. Rechecagens focadas também passaram. Controle em processos separados gravou conversa sintética
+com 0.1.8 e retomou o mesmo ID/storage com 0.1.23, verificando o turno e a resposta
+anteriores. `pip check` do ambiente isolado passou. Inferência dos testes é falsa;
+não houve nova Pesquisa de Preços ou alteração de provider no Railway.
+
+O replay capturado da água continua vermelho com 50 mil: o SDK 0.1.23 informa
+base fixa estimada em ~75.370 tokens e checkpoint que não cabe no limite. Mesma
+carga, mudando somente o limite para 100 mil, passou diretamente no SDK e pela
+ponte (cinco ferramentas e resposta sintética). Esse limite maior foi somente
+controle local, não configuração aplicada ao app. Não apresentar atualização
+como correção comprovada da Pesquisa de Preços.
+
+Próxima decisão: orçamento/carga de contexto e momento de publicar no DEV. Não
+incorporar silenciosamente redução de diretório/payload da outra branch nem
+alterar providers/credenciais. Evidência, comandos e limitações:
+[atualização isolada do SDK](../research/2026-11-11-agy-sdk-upgrade.md).
 
 ## #183 — concluída e integrada — 2026-11-10
 

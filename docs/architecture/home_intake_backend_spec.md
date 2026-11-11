@@ -166,7 +166,7 @@ foi parcial; o aviso não substitui o acesso ao original.
 ### 4. Sessão AGY, JSON e edição
 
 Usar CREATE_ONLY no primeiro turno e RESUME com o mesmo SDK ID/save_dir nos seguintes,
-reutilizando a correção existente de continuação AGY 0.1.8. Não recriar conversa
+pela continuação nativa do AGY 0.1.23 (que substitui o workaround de 0.1.8). Não recriar conversa
 silenciosamente quando RESUME falhar. Não exigir uma API structured-output nativa
 do SDK: publicar_proposta recebe JSON tipado e valida por schema; o harness pode
 corrigir uma publicação inválida durante o turno.

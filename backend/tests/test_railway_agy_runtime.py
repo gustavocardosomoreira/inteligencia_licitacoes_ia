@@ -676,7 +676,7 @@ async def test_packaged_harness_contract_inference_continuation_compaction_child
     assert child.event_type is AgentEventType.MESSAGE
     assert _PackagedHarnessAgent.configs[0].session_continuation_mode is agy_types.SessionContinuationMode.CREATE_ONLY
     assert _PackagedHarnessAgent.configs[1].session_continuation_mode is agy_types.SessionContinuationMode.RESUME
-    assert _PackagedHarnessAgent.configs[0].capabilities.compaction_threshold == 50000
+    assert _PackagedHarnessAgent.configs[0].compaction_config.token_threshold == 50000
     child_config = _PackagedHarnessAgent.configs[0].subagents[0]
     assert child_config.name == "deep-document-analysis"
     assert child_config.capabilities.enabled_tools == []
@@ -1852,6 +1852,17 @@ class _NativeReasoningConversation:
             trajectory_id="main",
             step_index=0,
         )
+        # Real 0.1.23 steps retain the cumulative snapshot after the delta.
+        yield SimpleNamespace(
+            type="THINKING",
+            status="DONE",
+            source="MODEL",
+            target="TARGET_USER",
+            thinking="native reasoning",
+            thinking_delta="",
+            trajectory_id="main",
+            step_index=0,
+        )
         yield SimpleNamespace(
             type="TEXT_RESPONSE",
             status="DONE",
@@ -2033,14 +2044,15 @@ async def test_real_agy_reasoning_delta_arrives_before_delayed_tool_boundary(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sdk_version, listener_count", [("0.2.0", 0), ("0.1.23", 1)])
 async def test_newer_agy_harness_uses_native_reasoning_without_bridge_fallback(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, sdk_version, listener_count
 ):
     monkeypatch.setattr(
         "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
     )
     monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
-    monkeypatch.setattr(maestro_agent_module, "_AGY_SDK_VERSION", "0.2.0")
+    monkeypatch.setattr(maestro_agent_module, "_AGY_SDK_VERSION", sdk_version)
     bridge = _ManualReasoningBridge()
     runtime = WorkspaceAgentRuntime(
         _ContractRouter(),
@@ -2059,7 +2071,7 @@ async def test_newer_agy_harness_uses_native_reasoning_without_bridge_fallback(
 
     events = [event async for event in runtime.stream_run(context)]
 
-    assert bridge.listener_set_count == 0
+    assert bridge.listener_set_count == listener_count
     assert [
         event.payload.get("text")
         for event in events
@@ -2886,11 +2898,11 @@ class _ParentChildSessionOverlapRouter:
             )
             return
 
-        if "salvar_analise" in tool_names:
+        if "ler_documento" in tool_names:
             if not self.child_tool_requested:
                 self.child_tool_requested = True
                 yield _PromptDirectedDeepAnalysisRouter._tool_chunk(
-                    "salvar_analise", "call-child-save", {}
+                    "ler_documento", "call-child-save", {}
                 )
                 return
             yield _PromptDirectedDeepAnalysisRouter._text_chunk("achado filho")
@@ -2948,7 +2960,9 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
             release_commit.wait(timeout=2)
 
     def fake_create_scoped_domain_tools(session_factory, *_args, **_kwargs):
-        def salvar_analise():
+        # Use an admitted child tool. The old fixture executed a filtered-out
+        # parent tool in 0.1.8, which is not available to the child in 0.1.23.
+        def ler_documento():
             db = session_factory()
             created_sessions.append(db)
             db.execute(text("SELECT 1"))
@@ -2956,7 +2970,7 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
             db.commit()
             return {"status": "salvo"}
 
-        return [salvar_analise]
+        return [ler_documento]
 
     monkeypatch.setattr(
         "app.services.maestro_agent.create_scoped_domain_tools",
@@ -3000,7 +3014,7 @@ async def test_real_agy_parent_events_do_not_share_the_child_tool_database_sessi
         request_session.close()
         engine.dispose()
 
-    assert commit_started.is_set()
+    assert commit_started.is_set(), [(item.event_type.value, item.payload) for item in events]
     assert any(
         item.event_type is AgentEventType.PIPELINE_STEP
         and item.payload == {"step": "agent_run", "status": "completed"}

@@ -137,7 +137,7 @@ class InvestigationTrajectoryContinuationAdapter(Protocol):
 
 
 class AgyInvestigationTrajectoryContinuationAdapter:
-    """Pinned AGY 0.1.8 has no addressable app-level child resume primitive."""
+    """The application adapter has no addressable child-resume operation."""
 
     def can_resume(self, provider_trajectory_ref: str) -> bool:
         return False
@@ -193,11 +193,11 @@ try:
 except PackageNotFoundError:
     _AGY_SDK_VERSION = ""
 
-_AGY_BRIDGE_REASONING_FALLBACK_VERSIONS = frozenset({"0.1.8"})
+_AGY_BRIDGE_REASONING_FALLBACK_VERSIONS = frozenset({"0.1.8", "0.1.23"})
 
 
 def _requires_bridge_reasoning_fallback() -> bool:
-    """Use the private fallback only for harness versions known to drop reasoning."""
+    """Keep live publication/backpressure for the verified local harness versions."""
     return _AGY_SDK_VERSION in _AGY_BRIDGE_REASONING_FALLBACK_VERSIONS
 
 
@@ -507,12 +507,10 @@ class _LocalToolCompletionStrategy:
 
 
 class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
-    """AGY config that preserves the requested continuation mode.
+    """Native AGY configuration with safe local tool-completion observation.
 
-    google-antigravity 0.1.8 accepts ``session_continuation_mode`` on the
-    config, but its LocalOpenAIAgentConfig.create_strategy() omits it when
-    constructing LocalOpenAIConnectionStrategy.  That silently turns RESUME
-    into the strategy default and loses context after a process restart.
+    SDK 0.1.23 forwards continuation and compaction configuration itself.
+    Delegate strategy construction so new SDK fields are never silently lost.
     """
 
     local_tool_completion_callback: Optional[
@@ -520,44 +518,8 @@ class PersistentLocalOpenAIAgentConfig(LocalOpenAIAgentConfig):
     ] = None
 
     def create_strategy(self, *, tool_runner, hook_runner):
-        model_name = ""
-        resolved_base_url = self.base_url
-        if isinstance(self.model, agy_types.ModelTarget):
-            model_name = self.model.name or ""
-            if not resolved_base_url and self.model.endpoint:
-                resolved_base_url = self.model.endpoint.base_url
-        elif isinstance(self.model, str):
-            model_name = self.model
-
-        # AGY 0.1.8 shipped the OpenAI strategy through the LiteRT module in
-        # some distributions; newer local harness packages expose the same
-        # class in ``local_openai_connection``.  Keep the pinned contract
-        # working while making this seam explicit for local smoke runners.
-        try:
-            from google.antigravity.connections.local import local_openai_connection
-
-            strategy_class = local_openai_connection.LocalOpenAIConnectionStrategy
-        except (ImportError, AttributeError):
-            from google.antigravity.connections.local import litert_connection
-
-            strategy_class = litert_connection.LocalOpenAIConnectionStrategy
-
-        strategy = strategy_class(
-            base_url=resolved_base_url or "",
-            model_name=model_name,
-            tool_runner=tool_runner,
-            hook_runner=hook_runner,
-            system_instructions=self._get_system_instructions(),
-            capabilities_config=self.capabilities,
-            conversation_id=self.conversation_id,
-            session_continuation_mode=self.session_continuation_mode,
-            save_dir=self._get_or_create_save_dir(),
-            workspaces=self.workspaces,
-            app_data_dir=self.app_data_dir,
-            skills_paths=self.skills_paths,
-            mcp_servers=self.mcp_servers,
-            subagents=self.subagents,
-            env=self.env,
+        strategy = super().create_strategy(
+            tool_runner=tool_runner, hook_runner=hook_runner,
         )
         if self.local_tool_completion_callback is None:
             return strategy
@@ -917,8 +879,11 @@ class WorkspaceAgentRuntime:
         if step_type_value == "THINKING":
             if not public_model_output:
                 return events
-            text = getattr(step, "thinking_delta", "") or getattr(step, "thinking", "")
-            add(AgentEvent(AgentEventType.THOUGHT, {"text": text}))
+            # As in SDK receive_chunks(), only deltas are new output. Later
+            # ACTIVE/DONE snapshots repeat the same cumulative thinking.
+            text = getattr(step, "thinking_delta", "")
+            if text:
+                add(AgentEvent(AgentEventType.THOUGHT, {"text": text}))
         elif step_type_value == "TEXT_RESPONSE":
             if not public_model_output:
                 return events
@@ -1137,10 +1102,9 @@ class WorkspaceAgentRuntime:
         def handle_live_bridge_reasoning(call_key: str, text: str) -> None:
             """Adapt OpenRouter reasoning deltas back into AGY's Thought primitive.
 
-            The pinned AGY 0.1.x OpenAI harness drops provider reasoning
-            extensions before producing ``thinking_delta``.  Keep this as a
-            private compatibility fallback: native AGY thinking wins whenever
-            it exists, and once a subagent launch is accepted we wait for an
+            The live bridge keeps publication ahead of the tool decision
+            boundary on the verified local harness. Once a subagent launch
+            is accepted we wait for an
             attributable AGY step boundary rather than guessing a child
             trajectory for a provider request.
             """
@@ -1336,7 +1300,7 @@ class WorkspaceAgentRuntime:
                     )
                 allowed_local_tool_calls[tool_name] = already_allowed + 1
                 return agy_types.HookResult(allow=True)
-            if tool_name != agy_types.BuiltinTools.START_SUBAGENT.value:
+            if tool_name != agy_types.BuiltinTools.INVOKE_SUBAGENT.value:
                 return agy_types.HookResult(allow=True)
             wide_plan = context.metadata.get("investigation_wide_coverage_plan")
             wide_record = context.metadata.get("investigation_wide_coverage_record")
@@ -1589,7 +1553,7 @@ class WorkspaceAgentRuntime:
                             "value",
                             getattr(tool_call, "name", None),
                         )
-                        == agy_types.BuiltinTools.START_SUBAGENT.value
+                        == agy_types.BuiltinTools.INVOKE_SUBAGENT.value
                     ):
                         # Some test/provider surfaces expose the launch in the
                         # ordinary step stream rather than through our hook.
@@ -1603,18 +1567,27 @@ class WorkspaceAgentRuntime:
 
             events = self._events_for_step(step)
             if (
+                reasoning_listener_active
+                and live_bridge_reasoning_calls
+                and not subagent_launch_requested
+            ):
+                # 0.1.23 also emits native thinking. The live bridge already
+                # publishes it before the tool hook's publication barrier;
+                # choose that one source while it is active, avoiding duplicates.
+                events = [
+                    event for event in events
+                    if event.event_type is not AgentEventType.THOUGHT
+                ]
+            if (
                 step_type_value == "THINKING"
                 and any(event.event_type is AgentEventType.THOUGHT for event in events)
             ):
                 native_reasoning_seen = True
                 stop_live_bridge_reasoning()
 
-            # AGY 0.1.x exposes Thought/thinking_delta, but its local OpenAI
-            # harness drops provider extension fields such as reasoning_content
-            # and reasoning_details. The private bridge therefore keeps a safe
-            # visible-reasoning trace per model call. Fold that trace back into
-            # the existing AGY Thought primitive at the matching tool/text
-            # boundary, unless a newer harness already supplied native thinking.
+            # Preserve safe bridge traces at attributable step boundaries when
+            # no native thinking has been selected. Live deltas already emitted
+            # through the publication barrier are excluded by call key below.
             if not native_reasoning_seen:
                 trace_reader = getattr(bridge, "reasoning_trace", None)
                 trace = trace_reader() if callable(trace_reader) else []
@@ -1805,9 +1778,14 @@ class WorkspaceAgentRuntime:
                         system_instructions=context.metadata.get("system_prompt", ""),
                         capabilities=CapabilitiesConfig(
                             enable_subagents=deep_analysis_enabled,
+                            agent_behavior=(
+                                agy_types.AgentBehavior.INTERACTIVE
+                                if turn_control is not None
+                                else agy_types.AgentBehavior.AUTONOMOUS
+                            ),
                             enabled_tools=(
                                 (
-                                    [agy_types.BuiltinTools.START_SUBAGENT]
+                                    [agy_types.BuiltinTools.INVOKE_SUBAGENT]
                                     if deep_analysis_enabled
                                     else []
                                 )
@@ -1817,8 +1795,8 @@ class WorkspaceAgentRuntime:
                                     else []
                                 )
                             ),
-                            compaction_threshold=50000,
                         ),
+                        compaction_config=agy_types.CompactionConfig(token_threshold=50000),
                         tools=tools,
                         local_tool_completion_callback=capture_local_tool_completion,
                         subagents=(

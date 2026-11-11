@@ -525,12 +525,17 @@ Seed a successor with the latest checkpoint plus current trusted Workspace state
 admitted evidence. The successor is not presented as the same physical agent; UI may
 show “continuação” / “nova perspectiva” through safe metadata.
 
-The currently pinned `google-antigravity==0.1.8` integration exposes public
-`START_SUBAGENT` launch behavior in this repository but no application-level
-addressable “send message to child trajectory X” operation. #94 must therefore keep
+The integration pins `google-antigravity==0.1.23` and uses the canonical public
+`INVOKE_SUBAGENT` launch name (`START_SUBAGENT` remains an SDK alias). The application
+adapter still has no addressable “send message to child trajectory X” operation. #94 must therefore keep
 the resume capability behind the provider adapter and support checkpoint-based
 successors as the reliable fallback instead of depending on private AGY storage
 details.
+
+The 2026-11-11 upgrade is validated locally; see the current handoff for deployment
+status and [the upgrade evidence](../research/2026-11-11-agy-sdk-upgrade.md).
+Version-specific observations in the dated consolidation evidence below describe
+0.1.8 and do not set the current dependency pin.
 
 ## 9. Checkpoint and compaction policy
 

@@ -346,8 +346,8 @@ class AgyEntryPreparationAgent:
                     capabilities=CapabilitiesConfig(
                         enable_subagents=False,
                         enabled_tools=[],
-                        compaction_threshold=50000,
                     ),
+                    compaction_config=agy_types.CompactionConfig(token_threshold=50000),
                     tools=tools,
                     subagents=[],
                     skills_paths=[],

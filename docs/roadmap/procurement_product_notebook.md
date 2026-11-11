@@ -1,5 +1,23 @@
 # Caderno de produto e prática de licitações
 
+## 2026-11-11 — diagnóstico da Pesquisa de Preços: atualizar AGY primeiro
+
+- **DECIDIDO / instrução do usuário** — executar primeiro a atualização do AGY,
+  mantendo a investigação de carga de contexto como etapa separada. Alterações
+  locais ou em branch própria estão autorizadas; a complexidade personalizada
+  permanece uma hipótese a investigar, não uma causa estabelecida.
+- **PRÁTICA / evidência local de diagnóstico** — no replay capturado da água,
+  AGY 0.1.23 estima a base fixa (instruções e schemas) em cerca de 75 mil tokens.
+  Com teto de 50 mil, a compactação termina em erro explícito de limite; com
+  100 mil e a mesma carga, cinco ferramentas e a resposta sintética concluem.
+  Histórico compactável não elimina essa base fixa. Isso não comprova uma
+  Pesquisa de Preços real concluída nem autoriza descartar candidatos/contexto.
+- **PENDENTE** — decidir a adequação do orçamento/carga após avaliar o resultado
+  da atualização isolada. Não confundir o controle local de 100 mil com uma
+  configuração já aplicada ao app ou ao Railway.
+
+Evidência e limites: [atualização do SDK](../research/2026-11-11-agy-sdk-upgrade.md).
+
 ## 2026-11-10 — continuidade visual da entrada e revisão (aprovada)
 
 - **DECIDIDO / direção visual, implementação autorizada pelo usuário** — somente o
