@@ -33,6 +33,25 @@ def test_legacy_stateless_decision_tool_is_not_exposed(db_session):
     tools_dict = {t.__name__: t for t in create_domain_tools(db=db_session, workspace_id="ws-test-123")}
     assert "solicitar_decisao_usuario" not in tools_dict
 
+
+def test_price_comparability_schema_exposes_percentage_unit(db_session):
+    from google.antigravity.connections.local.interactions_config_converter import (
+        callable_to_function_tool_dict,
+    )
+
+    ws = Workspace(id="ws-percent-contract", descricao_necessidade="Elevadores", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+    tools = {t.__name__: t for t in create_domain_tools(db_session, ws.id)}
+    declaration = callable_to_function_tool_dict(tools["registrar_comparabilidade_preco"])
+    parameters = declaration["parameters"]
+
+    assert "score_percent" in parameters["required"]
+    assert "score" not in parameters["properties"]
+    description = declaration["description"]
+    assert "0 a 100" in description
+    assert "90" in description
+
 def test_listar_candidatos_scopes_by_workspace(db_session):
     ws1 = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")
     ws2 = Workspace(id="ws-2", descricao_necessidade="WS 2", criterios_json="{}")

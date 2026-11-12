@@ -1712,7 +1712,7 @@ def create_domain_tools(
 
     def registrar_comparabilidade_preco(
         observation_id: str,
-        score: float,
+        score_percent: float,
         rationale: str,
         price_basis_relation: str = "same_basis",
         referential_revision: Optional[str] = None,
@@ -1722,7 +1722,14 @@ def create_domain_tools(
         unit_understood: bool = True,
         price_basis_accepted: bool = True,
     ) -> Dict[str, Any]:
-        """Persist the LLM's revision-scoped semantic price comparability."""
+        """Persist the revision-scoped semantic price comparability.
+
+        Args:
+            observation_id: ID retornado pela extração de preços.
+            score_percent: Comparabilidade em percentual de 0 a 100. Para 90%,
+                envie 90, nunca 0.90. Não é uma probabilidade entre 0 e 1.
+            rationale: Justificativa semântica apoiada na evidência da fonte.
+        """
         revision = referential_revision or default_referential_revision
         if not revision:
             return {
@@ -1737,7 +1744,7 @@ def create_domain_tools(
                 workspace_id,
                 observation_id,
                 referential_revision=revision,
-                score=score,
+                score=score_percent,
                 rationale=rationale,
                 dimension_scores=dimension_scores or {},
                 mismatches=mismatches or [],

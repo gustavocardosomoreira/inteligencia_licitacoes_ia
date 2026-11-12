@@ -26,7 +26,7 @@ To generate a defensible Art. 23 statistical report, target 5 directly valid ite
 - `ler_documento` — Extract grounded text from a specific document; the Maestro answers the question
 - `salvar_analise` — Persiste análise narrativa/diagnóstica do candidato; não cria `PriceObservation`
 - `extrair_tabela_de_precos` — Extrai preços explícitos do documento e persiste as `PriceObservation` canônicas; use os `observation_id` retornados pela ferramenta
-- `registrar_comparabilidade_preco` — Registra a avaliação revisionada de uma `PriceObservation` já existente; exige um `observation_id` retornado por `extrair_tabela_de_precos`
+- `registrar_comparabilidade_preco` — Registra a avaliação revisionada de uma `PriceObservation` já existente; exige um `observation_id` retornado por `extrair_tabela_de_precos`. `score_percent` usa 0 a 100: para 90%, envie 90, nunca 0.90.
 - `gerar_relatorio_art23` — Project the Art. 23 report from revisioned PriceObservations
 - `buscar_evidencias_preco` — Execute bounded homologated-first price-evidence expansion; only then supplement with clearly labelled published estimates
 - `ask_question` — interaction built-in do agente; use somente quando a expansão bounded retornar `input_required` abaixo do mínimo de 3 observações
