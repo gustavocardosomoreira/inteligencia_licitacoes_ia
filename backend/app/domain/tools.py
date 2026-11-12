@@ -1556,6 +1556,7 @@ def create_domain_tools(
             "Se não encontrar preços nos trechos fornecidos, retorne itens: []; não conclua ausência no documento.\n"
             "ATENÇÃO: se um preço estiver ambíguo ou parcialmente informado, use null no campo numérico "
             "correspondente e cite o texto exato em evidence_quote; nunca invente zero.\n\n"
+            "Se a unidade não estiver informada nos trechos, use null em unidade; não presuma UN.\n\n"
             + coverage_summary + "\nOrçamento de fonte: 15000 caracteres, incluindo rótulos.\n\n"
             + "Documento:\n" + source_context
         )
@@ -1643,7 +1644,7 @@ def create_domain_tools(
                 item_obj = ItemExtraido(
                     descricao=item_raw.get("descricao", ""),
                     quantidade=item_raw.get("quantidade"),
-                    unidade=item_raw.get("unidade", "UN"),
+                    unidade=item_raw.get("unidade"),
                     valor_unitario=item_raw.get("valor_unitario"),
                     valor_total=item_raw.get("valor_total"),
                     modo_adjudicacao=item_raw.get("modo_adjudicacao", "Por Item"),

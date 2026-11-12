@@ -14,7 +14,7 @@ class VerificationResult(BaseModel):
 class ItemExtraido(BaseModel):
     descricao: str
     quantidade: Optional[float] = None
-    unidade: str
+    unidade: Optional[str] = None
     valor_unitario: Optional[float] = None
     valor_total: Optional[float] = None
     modo_adjudicacao: Optional[str] = "Por Item"

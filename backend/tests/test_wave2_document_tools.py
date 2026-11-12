@@ -212,6 +212,51 @@ def test_extraction_preserves_unknown_quantity_from_json_fallback(document_tools
     assert len(provider_calls) == 1
 
 
+@pytest.mark.parametrize("include_complete_item", [False, True])
+def test_unknown_unit_preserves_partial_extraction_without_inventing_observations(
+    document_tools, monkeypatch, include_complete_item,
+):
+    tools, candidate_id, pdf_path = document_tools
+    valid_quote = "Papel A4, 10 resmas, R$ 20,00 por resma, total R$ 200,00."
+    unknown_quote = "Instalacao: valor total R$ 100,00; unidade e quantidade nao informadas."
+    pdf_path.unlink()
+    _write_pdf(pdf_path, valid_quote + "\n" + unknown_quote)
+    incomplete = {
+        "descricao": "Instalacao", "quantidade": None, "unidade": None,
+        "valor_unitario": None, "valor_total": 100,
+        "evidence_quote": unknown_quote,
+    }
+    items = [incomplete]
+    if include_complete_item:
+        items.insert(0, {
+            "descricao": "Papel A4", "quantidade": 10, "unidade": "resma",
+            "valor_unitario": 20, "valor_total": 200,
+            "evidence_quote": valid_quote,
+        })
+    calls = []
+
+    def completion(**kwargs):
+        calls.append(kwargs)
+        return litellm.ModelResponse(choices=[{"message": {
+            "role": "assistant", "content": json.dumps({"itens": items}),
+        }}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    result = tools["extrair_tabela_de_precos"](
+        candidate_id=candidate_id, arquivo="compra__1",
+        price_basis="homologated", referential_revision="rev-wave2",
+    )
+
+    assert result["status"] == "sucesso"
+    assert result["itens"][-1]["unidade"] is None
+    assert result["itens"][-1]["quantidade"] is None
+    assert result["itens"][-1]["valor_total"] == 100
+    assert result["observations_created"] == int(include_complete_item)
+    assert all(row["unit"] == "resma" for row in result["observations"])
+    assert any("unit" in warning for warning in result["observation_warnings"])
+    assert len(calls) == 1
+
+
 def test_price_extraction_reuses_document_text_read_earlier_in_the_same_tool_session(
     document_tools, monkeypatch
 ):
