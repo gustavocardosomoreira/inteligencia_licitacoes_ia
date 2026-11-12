@@ -298,6 +298,105 @@ def test_obter_detalhes_candidato(db_session):
     }
 
 
+def test_obter_detalhes_candidato_keeps_batch_under_model_input_limit(db_session):
+    """Ten focused-detail results must leave enough room for AGY to compact."""
+    ws = Workspace(id="ws-detail-budget", descricao_necessidade="WS", criterios_json="{}")
+    db_session.add(ws)
+    db_session.commit()
+
+    items = [
+        {
+            "numeroItem": index,
+            "descricao": f"Item {index} " + ("D" * 500),
+            "quantidade": 1,
+            "unidadeMedida": "UN",
+            "valorUnitarioEstimado": 100.0 + index,
+            "valorTotal": 100.0 + index,
+            "catalogoCodigoItem": f"CAT-{index}",
+            "informacaoComplementar": "I" * 100,
+        }
+        for index in range(1, 51)
+    ]
+    arquivos = [
+        {
+            "id": f"compra__{index}",
+            "titulo": f"Documento {index}.pdf",
+            "tipo_documento_id": 11 if index == 1 else 4,
+            "tipo_documento_nome": "Ata de Registro de Preço" if index == 1 else "Termo de Referência",
+            "source": "compra",
+        }
+        for index in range(1, 8)
+    ]
+
+    def detail_projection(candidate_id):
+        payload = {
+            "candidate": {
+                "id": candidate_id,
+                "numero_controle_pncp": f"PNCP-{candidate_id}",
+                "orgao_nome": "Órgão",
+            },
+            "metadata": {
+                "numeroControlePNCP": f"PNCP-{candidate_id}",
+                "objetoCompra": "Manutenção de elevadores",
+                "modalidadeNome": "Pregão Eletrônico",
+                "valorTotalEstimado": 123456.78,
+                "itens": items,
+            },
+            "items": items,
+            "discovery": [],
+            "atas": [],
+            "contratos": [],
+            "arquivos": arquivos,
+            "active_referential_revision": "rev-1",
+            "active_capability": "pesquisa_precos",
+            "referential": {},
+            "decisions": {},
+            "extractions": [],
+            "evidence": [],
+            "analyses": [],
+            "findings": [],
+            "memory": [],
+            "archive_manifest": {},
+            "freshness": {"files": "fresh"},
+            "sections": {"files": {"state": "fresh"}},
+            "overall_state": "fresh",
+            "omissions": {},
+        }
+        return SimpleNamespace(to_dict=lambda: payload)
+
+    with patch("app.domain.tools.CandidateDossierCases") as MockDossier:
+        MockDossier.return_value.candidate_details.side_effect = (
+            lambda _db, _ctx, _ws, candidate_id: detail_projection(candidate_id)
+        )
+        tools = {
+            tool.__name__: tool
+            for tool in create_domain_tools(db=db_session, workspace_id=ws.id)
+        }
+        results = [
+            tools["obter_detalhes_candidato"](candidate_id=index)
+            for index in range(1, 11)
+        ]
+
+    # The historical failure happened after a ~51.6k-token post-compaction
+    # context received ten candidate-detail tool results in one model turn.
+    baseline_chars = (51_620 - 10) * 4
+    tool_chars = sum(
+        len(json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str))
+        for result in results
+    )
+    estimated_tokens = int((baseline_chars + tool_chars) / 4) + 10
+
+    assert estimated_tokens < 128_000
+    assert all("itens" not in result["metadata"] for result in results)
+    assert all(len(result["items"]) == 50 for result in results)
+    assert all(
+        set(item) <= {"numeroItem", "descricao", "quantidade", "unidadeMedida"}
+        for result in results
+        for item in result["items"]
+    )
+    assert all(len(result["arquivos"]) == len(arquivos) for result in results)
+
+
 def test_ler_documento_with_strategy(db_session):
     ws = Workspace(id="ws-1", descricao_necessidade="WS 1", criterios_json="{}")
     cand = WorkspaceCandidate(

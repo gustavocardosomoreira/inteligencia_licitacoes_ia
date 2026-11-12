@@ -889,6 +889,24 @@ def create_domain_tools(
         except CandidateDossierNotFound:
             return {"erro": f"Candidato {candidate_id} não encontrado neste workspace."}
         candidate = dict(projection.pop("candidate", {}))
+        metadata = dict(projection.get("metadata", {}))
+        # The canonical CandidateDetailProjection keeps PNCP items both in
+        # ``metadata.itens`` (HTTP/UI compatibility) and in ``items``.  Feeding
+        # both copies back into AGY can make one batched tool turn jump past the
+        # provider input limit before the SDK gets a chance to compact.  The
+        # Maestro only needs a concise item index here to choose documents; the
+        # full Dossier remains available to the UI/backend.
+        metadata.pop("itens", None)
+        projection["metadata"] = metadata
+        projection["items"] = [
+            {
+                key: item[key]
+                for key in ("numeroItem", "descricao", "quantidade", "unidadeMedida")
+                if key in item
+            }
+            for item in projection.get("items", [])
+            if isinstance(item, dict)
+        ]
         analyses = projection.get("analyses", [])
         freshness = dict(projection.get("freshness", {}))
         file_section = projection.get("sections", {}).get("files", {})
