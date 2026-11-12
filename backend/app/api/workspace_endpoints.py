@@ -59,6 +59,10 @@ from app.services.turn_activity import (
 )
 from app.services.turn_control import turn_execution_registry
 from app.services.turn_steering import TurnSteeringService, serialize_steering
+from app.services.workspace_trajectory import (
+    event_sdk_trajectory_id,
+    event_trajectory_relation,
+)
 from app.workspace_core import (
     AgentTurnCases,
     AuthorizationDenied,
@@ -2361,6 +2365,10 @@ async def workspace_chat_stream(
         turn_status = "completed"
         stream_exhausted = False
         runtime_stream = None
+        reasoning_activity_cache: dict[
+            tuple[Optional[str], Optional[str], Optional[str]],
+            dict[str, Any],
+        ] = {}
         try:
             agent_service = e2e_agent or MaestroAgentService(
                 session_factory=activity_sessions,
@@ -2372,54 +2380,72 @@ async def workspace_chat_stream(
                 execution_context=execution_context,
             )
             async for event in runtime_stream:
-                with activity_sessions() as activity_db:
-                    activity = TurnActivityService(activity_db)
-                    activity_row = activity.record_event(
-                        workspace_id,
-                        turn_id,
-                        event,
-                        conversation_id=conversation_id,
+                reasoning_cache_key = None
+                activity_payload = None
+                if event.event_type is AgentEventType.THOUGHT:
+                    relation, parent_sdk_trajectory_id = event_trajectory_relation(event)
+                    reasoning_cache_key = (
+                        event_sdk_trajectory_id(event),
+                        relation,
+                        parent_sdk_trajectory_id,
                     )
-                    parent_event = activity_row.turn_id == turn_id
-                    if parent_event and event.event_type is AgentEventType.ERROR:
-                        turn_status = "failed"
-                    elif parent_event and event.event_type is AgentEventType.CHECKPOINT:
-                        turn_status = "awaiting_input"
-                        activity.mark_awaiting_input(
+                    activity_payload = reasoning_activity_cache.get(reasoning_cache_key)
+
+                if activity_payload is None:
+                    with activity_sessions() as activity_db:
+                        activity = TurnActivityService(activity_db)
+                        activity_row = activity.record_event(
                             workspace_id,
                             turn_id,
+                            event,
                             conversation_id=conversation_id,
                         )
-                    elif parent_event and (
-                        event.event_type is AgentEventType.PIPELINE_STEP
-                        and event.payload.get("status") in {"cancelled", "stopped"}
-                    ):
-                        turn_status = "stopped"
-                    elif parent_event and (
-                        event.event_type is AgentEventType.PIPELINE_STEP
-                        and event.payload.get("step") == "agent_run"
-                        and event.payload.get("status") == "completed"
-                    ):
-                        turn_status = "completed"
-                    payload = public_agent_event_payload(event)
-                    if req.show_reasoning and event.event_type is AgentEventType.THOUGHT:
-                        reasoning_text = event.payload.get("text")
-                        if isinstance(reasoning_text, str) and reasoning_text.strip():
-                            payload["text"] = reasoning_text[:8_000]
-                    payload.update({
-                        "turn_id": turn_id,
-                        "activity_id": activity_row.id,
-                        "step_id": activity_row.step_id,
-                        "sequence": activity_row.sequence,
-                        "created_at": activity_row.created_at.isoformat() if activity_row.created_at else None,
-                    })
-                    target_turn = activity_row.turn
-                    payload.update({
-                        "trajectory_id": target_turn.trajectory_id,
-                        "parent_turn_id": target_turn.parent_turn_id,
-                        "trajectory_kind": target_turn.trajectory_kind,
-                        "trajectory_label": target_turn.trajectory_label,
-                    })
+                        parent_event = activity_row.turn_id == turn_id
+                        if parent_event and event.event_type is AgentEventType.ERROR:
+                            turn_status = "failed"
+                        elif parent_event and event.event_type is AgentEventType.CHECKPOINT:
+                            turn_status = "awaiting_input"
+                            activity.mark_awaiting_input(
+                                workspace_id,
+                                turn_id,
+                                conversation_id=conversation_id,
+                            )
+                        elif parent_event and (
+                            event.event_type is AgentEventType.PIPELINE_STEP
+                            and event.payload.get("status") in {"cancelled", "stopped"}
+                        ):
+                            turn_status = "stopped"
+                        elif parent_event and (
+                            event.event_type is AgentEventType.PIPELINE_STEP
+                            and event.payload.get("step") == "agent_run"
+                            and event.payload.get("status") == "completed"
+                        ):
+                            turn_status = "completed"
+                        target_turn = activity_row.turn
+                        activity_payload = {
+                            "turn_id": turn_id,
+                            "activity_id": activity_row.id,
+                            "step_id": activity_row.step_id,
+                            "sequence": activity_row.sequence,
+                            "created_at": (
+                                activity_row.created_at.isoformat()
+                                if activity_row.created_at
+                                else None
+                            ),
+                            "trajectory_id": target_turn.trajectory_id,
+                            "parent_turn_id": target_turn.parent_turn_id,
+                            "trajectory_kind": target_turn.trajectory_kind,
+                            "trajectory_label": target_turn.trajectory_label,
+                        }
+                    if reasoning_cache_key is not None:
+                        reasoning_activity_cache[reasoning_cache_key] = activity_payload
+
+                payload = public_agent_event_payload(event)
+                if req.show_reasoning and event.event_type is AgentEventType.THOUGHT:
+                    reasoning_text = event.payload.get("text")
+                    if isinstance(reasoning_text, str) and reasoning_text.strip():
+                        payload["text"] = reasoning_text[:8_000]
+                payload.update(activity_payload)
                 yield {"event": event.event_type.value,
                        "data": json.dumps(payload, ensure_ascii=False)}
             stream_exhausted = True
