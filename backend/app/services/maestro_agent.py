@@ -2205,7 +2205,18 @@ class WorkspaceAgentRuntime:
                                                     ):
                                                         await aclose()
 
-                                            if response is not None:
+                                            # Explicit obligation continuation is reached only
+                                            # after the current AGY step stream has already
+                                            # completed or exposed a terminal main-trajectory
+                                            # step.  We consume Conversation.receive_steps()
+                                            # directly, so ChatResponse._is_done is not updated;
+                                            # calling response.cancel() here would therefore send
+                                            # a real halt_request to an already completed turn and
+                                            # can race with the continuation submitted below.
+                                            if (
+                                                response is not None
+                                                and not explicit_obligation_continuation
+                                            ):
                                                 with contextlib.suppress(
                                                     asyncio.CancelledError, Exception
                                                 ):

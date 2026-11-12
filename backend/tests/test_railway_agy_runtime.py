@@ -37,6 +37,7 @@ from app.services.maestro_agent import (
 from app.services.turn_activity import project_agent_event, public_agent_event_payload
 from app.services.turn_control import TurnControl
 from google.antigravity import types as agy_types
+from google.antigravity.conversation.conversation import Conversation as AgyConversation
 
 
 def test_startup_storage_validation_requires_a_writable_absolute_root(tmp_path, monkeypatch):
@@ -2512,6 +2513,15 @@ async def test_real_agy_does_not_treat_user_prompt_as_terminal_price_research_re
     router = _PriceResearchTerminalSynthesisRouter()
     runtime = WorkspaceAgentRuntime(router)
     syntheses = []
+    cancel_calls = []
+
+    original_cancel = AgyConversation.cancel
+
+    async def record_cancel(conversation):
+        cancel_calls.append(conversation)
+        await original_cancel(conversation)
+
+    monkeypatch.setattr(AgyConversation, "cancel", record_cancel)
 
     def registrar_sintese_pesquisa_precos() -> dict:
         """Persist the terminal synthesis required by price research."""
@@ -2545,6 +2555,7 @@ async def test_real_agy_does_not_treat_user_prompt_as_terminal_price_research_re
 
     assert len(router.calls) == 2
     assert syntheses == ["done"]
+    assert cancel_calls == []
     assert any(
         event.event_type is AgentEventType.MESSAGE
         and event.payload.get("text") == "PESQUISA DE PREÇOS CONCLUÍDA"
@@ -2553,6 +2564,120 @@ async def test_real_agy_does_not_treat_user_prompt_as_terminal_price_research_re
     assert any(
         event.event_type is AgentEventType.PIPELINE_STEP
         and event.payload == {"step": "agent_run", "status": "completed"}
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_real_agy_explicit_terminal_continuation_does_not_cancel_completed_turn(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "app.services.maestro_agent.settings.AGY_STORAGE_DIR", str(tmp_path / "agy")
+    )
+    monkeypatch.setattr("app.services.maestro_agent.settings.DATABASE_URL", "sqlite://")
+
+    class PrematureTerminalRouter:
+        def __init__(self):
+            self.calls = []
+
+        async def astream_raw(self, messages, **_kwargs):
+            self.calls.append(messages)
+            if len(self.calls) == 1:
+                yield {
+                    "choices": [
+                        {
+                            "delta": {
+                                "role": "assistant",
+                                "content": "Encerrando cedo sem registrar a síntese.",
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+                return
+            if len(self.calls) == 2:
+                yield {
+                    "choices": [
+                        {
+                            "delta": {
+                                "role": "assistant",
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call-summary-after-continuation",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "registrar_sintese_pesquisa_precos",
+                                            "arguments": "{}",
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                }
+                return
+            yield {
+                "choices": [
+                    {
+                        "delta": {
+                            "role": "assistant",
+                            "content": "Pesquisa concluída.",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+
+    router = PrematureTerminalRouter()
+    runtime = WorkspaceAgentRuntime(router)
+    syntheses = []
+    cancel_calls = []
+    original_cancel = AgyConversation.cancel
+
+    async def record_cancel(conversation):
+        cancel_calls.append(conversation)
+        await original_cancel(conversation)
+
+    monkeypatch.setattr(AgyConversation, "cancel", record_cancel)
+
+    def registrar_sintese_pesquisa_precos() -> dict:
+        syntheses.append("done")
+        return {"canonical_finding_ids": []}
+
+    context = AgentInputContext(
+        workspace_id="harness-price-research-explicit-continuation",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="Conclua a pesquisa de preços.",
+        tools=[registrar_sintese_pesquisa_precos],
+        metadata={
+            "system_prompt": "Conclua a pesquisa usando a ferramenta canônica.",
+            "investigation_id": "investigation-price-explicit-continuation",
+            "investigation_primary_capability": "pesquisa_precos",
+            "deep_analysis_enabled": False,
+        },
+    )
+    control = TurnControl(
+        context.workspace_id,
+        "turn-price-research-explicit-continuation",
+    )
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=control)
+    ]
+
+    assert len(router.calls) == 3
+    assert syntheses == ["done"]
+    assert cancel_calls == []
+    assert any(
+        event.event_type is AgentEventType.MESSAGE
+        and event.payload.get("text") == "Pesquisa concluída."
         for event in events
     )
 
