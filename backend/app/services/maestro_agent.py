@@ -578,6 +578,11 @@ def default_sdk_storage_path(workspace_id: str) -> str:
     return str((_configured_sdk_storage_root() / workspace_id).resolve())
 
 
+def default_agy_app_data_dir() -> str:
+    """Return a writable persistent home for the AGY local harness."""
+    return str((_configured_sdk_storage_root() / "_app_data").resolve())
+
+
 def validate_agy_storage_configuration() -> str:
     """Validate and provision the AGY root before accepting application traffic.
 
@@ -1827,6 +1832,7 @@ class WorkspaceAgentRuntime:
                         ],
                         conversation_id=conversation_id,
                         save_dir=save_dir,
+                        app_data_dir=default_agy_app_data_dir(),
                         session_continuation_mode=continuation_mode,
                     )
 

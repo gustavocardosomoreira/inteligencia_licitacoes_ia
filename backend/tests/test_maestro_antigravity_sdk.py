@@ -16,6 +16,7 @@ from app.services.maestro_agent import (
     MaestroAgentService,
     WorkspaceAgentRuntime,
     PersistentLocalOpenAIAgentConfig,
+    default_agy_app_data_dir,
     default_sdk_storage_path,
     validate_saved_agent_conversation_id,
 )
@@ -59,6 +60,7 @@ def test_persistent_config_preserves_native_continuation_and_compaction(tmp_path
         base_url="http://127.0.0.1:1234",
         conversation_id="c" * 32,
         save_dir=str(tmp_path / "agy"),
+        app_data_dir=str(tmp_path / "app-data"),
         session_continuation_mode=agy_types.SessionContinuationMode.RESUME,
         compaction_config=agy_types.CompactionConfig(token_threshold=50000),
     )
@@ -66,6 +68,7 @@ def test_persistent_config_preserves_native_continuation_and_compaction(tmp_path
     strategy = config.create_strategy(tool_runner=None, hook_runner=None)
     assert strategy._session_continuation_mode is agy_types.SessionContinuationMode.RESUME
     assert strategy._compaction_config.token_threshold == 50000
+    assert strategy._app_data_dir == str(tmp_path / "app-data")
 
 
 @pytest.mark.asyncio
@@ -953,6 +956,7 @@ async def test_workspace_runtime_configures_sdk_compaction_threshold():
     _ = [event async for event in runtime.stream_run(context)]
 
     assert configs[0].compaction_config.token_threshold == 100000
+    assert configs[0].app_data_dir == default_agy_app_data_dir()
 
 
 @pytest.mark.asyncio
