@@ -18,6 +18,13 @@
   resposta nos casos falhos antes de decidir entre melhorar seleção/estrutura,
   recuperação adicional ou simplificar a inferência interna. Não implementar
   RAG nem aumentar timeouts como conclusão automática dessa hipótese.
+- **HIPÓTESE / proposta do usuário** — ferramentas de acesso às fontes e de
+  registro podem ter contratos mais simples, enquanto o próprio Maestro decide
+  entre interpretar uma leitura delimitada e delegar investigação a um subagente
+  nativo do AGY. Comparar essa responsabilidade com a extração LLM encapsulada
+  prevista pela ADR-005; a existência de MCP ou de um subagente não torna uma
+  interpretação determinística. Pesquisa de padrões externos não aprova uma
+  mudança arquitetural nem demonstra, sozinha, a causa das falhas observadas.
 
 ## 2026-11-11 — diagnóstico da Pesquisa de Preços: atualizar AGY primeiro
 

@@ -26,6 +26,13 @@ citações de outra fonte; não garante que cada valor/unidade corresponde
 semanticamente à citação, explicitamente fora do escopo da issue. Não tratar #167
 e mudança de autoria da extração como alternativas equivalentes.
 
+A pesquisa externa solicitada pelo usuário comparou chamada LLM encapsulada,
+interpretação pelo principal e delegação nativa. Os três padrões são documentados;
+MCP não exige determinismo. A decisão adaptativa é coerente com a ADR-006, mas
+isso não invalida a extração da ADR-005 nem prova a correção dos casos falhos.
+Nenhum código/ADR/deploy foi alterado nesta pesquisa. Evidência e alternativas:
+[padrões de extração e orquestração](../research/2026-11-12-extraction-agent-orchestration-patterns.md).
+
 ## Extração — comparação de fonte concluída; proposta antes de implementar — 2026-11-12
 
 > Proposta preliminar suspensa pela revisão das ADRs acima. As evidências da
