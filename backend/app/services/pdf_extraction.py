@@ -6,6 +6,12 @@ from typing import Dict, Any, Optional, List
 
 logger = logging.getLogger(__name__)
 
+# pdf2image materializes every requested page as a full raster image. Keeping a
+# document-sized list of those images can exceed the backend cgroup memory
+# before OCR even starts. Bound rasterization while preserving the same pages,
+# DPI and OCR engine.
+OCR_RENDER_BATCH_PAGES = 4
+
 # Magic bytes for common file formats
 _MAGIC_PDF = b'%PDF'
 _MAGIC_ZIP = b'PK\x03\x04'
@@ -350,27 +356,28 @@ def _extrair_ocr_gcp_vision(filepath: str, max_pages: int = 20) -> Optional[Dict
 
         client = vision.ImageAnnotatorClient()
         
-        # Converte páginas do PDF para imagens
-        from pdf2image import convert_from_path
-        images = convert_from_path(filepath, first_page=1, last_page=max_pages)
-        
         textos_ocr = []
-        for img in images:
-            import io
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG")
-            content = buf.getvalue()
-            
-            image = vision.Image(content=content)
-            response = client.text_detection(image=image)
-            
-            if response.text_annotations:
-                textos_ocr.append(response.text_annotations[0].description)
+        paginas_processadas = 0
+        for images in _iter_pdf_image_batches(filepath, max_pages=max_pages):
+            try:
+                for img in images:
+                    with io.BytesIO() as buf:
+                        img.save(buf, format="JPEG")
+                        content = buf.getvalue()
+
+                    image = vision.Image(content=content)
+                    response = client.text_detection(image=image)
+                    paginas_processadas += 1
+
+                    if response.text_annotations:
+                        textos_ocr.append(response.text_annotations[0].description)
+            finally:
+                _close_rendered_images(images)
 
         if textos_ocr:
             return {
                 "texto": "\n".join(textos_ocr).strip(),
-                "paginas_processadas": len(images),
+                "paginas_processadas": paginas_processadas,
                 "ocr_aplicado": True,
                 "metodo": "gcp_vision"
             }
@@ -384,8 +391,6 @@ def _extrair_ocr_tesseract(filepath: str, max_pages: int = 20) -> Optional[Dict[
     """Fallback local para OCR usando pytesseract e pdf2image."""
     try:
         import pytesseract
-        from pdf2image import convert_from_path
-
         available_languages = set(pytesseract.get_languages(config=""))
         if "por" in available_languages:
             ocr_language = "por"
@@ -398,16 +403,21 @@ def _extrair_ocr_tesseract(filepath: str, max_pages: int = 20) -> Optional[Dict[
             logger.error("Tesseract não possui idioma OCR utilizável instalado.")
             return None
         
-        images = convert_from_path(filepath, first_page=1, last_page=max_pages)
         textos_ocr = []
-        
-        for img in images:
-            txt = pytesseract.image_to_string(img, lang=ocr_language)
-            textos_ocr.append(txt)
+        paginas_processadas = 0
+
+        for images in _iter_pdf_image_batches(filepath, max_pages=max_pages):
+            try:
+                for img in images:
+                    txt = pytesseract.image_to_string(img, lang=ocr_language)
+                    textos_ocr.append(txt)
+                    paginas_processadas += 1
+            finally:
+                _close_rendered_images(images)
             
         return {
             "texto": "\n".join(textos_ocr).strip(),
-            "paginas_processadas": len(images),
+            "paginas_processadas": paginas_processadas,
             "ocr_aplicado": True,
             "metodo": "tesseract"
         }
@@ -415,3 +425,29 @@ def _extrair_ocr_tesseract(filepath: str, max_pages: int = 20) -> Optional[Dict[
         logger.error(f"Tesseract OCR falhou para {filepath}: {e}")
     
     return None
+
+
+def _iter_pdf_image_batches(filepath: str, *, max_pages: int):
+    """Yield bounded pdf2image batches and stop cleanly at the document EOF."""
+    from pdf2image import convert_from_path
+
+    for first_page in range(1, max_pages + 1, OCR_RENDER_BATCH_PAGES):
+        last_page = min(first_page + OCR_RENDER_BATCH_PAGES - 1, max_pages)
+        images = convert_from_path(
+            filepath,
+            first_page=first_page,
+            last_page=last_page,
+        )
+        if not images:
+            break
+        yield images
+        if len(images) < (last_page - first_page + 1):
+            break
+
+
+def _close_rendered_images(images) -> None:
+    """Release PIL raster buffers as soon as an OCR batch is consumed."""
+    for image in images:
+        close = getattr(image, "close", None)
+        if callable(close):
+            close()

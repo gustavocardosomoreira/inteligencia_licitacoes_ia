@@ -60,3 +60,40 @@ def test_tesseract_ocr_uses_available_language_when_portuguese_data_is_missing(m
     assert result["texto"] == "texto reconhecido"
     assert result["metodo"] == "tesseract"
     assert used_languages == ["eng"]
+
+
+def test_tesseract_ocr_bounds_pdf_render_batches_and_releases_images(monkeypatch):
+    monkeypatch.setattr(pytesseract, "get_languages", lambda config="": ["por"])
+    render_calls = []
+    rendered_images = []
+
+    class FakeImage:
+        def __init__(self, page_number):
+            self.page_number = page_number
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    def convert_from_path(_path, *, first_page, last_page, **_kwargs):
+        render_calls.append((first_page, last_page))
+        images = [FakeImage(page) for page in range(first_page, last_page + 1)]
+        rendered_images.extend(images)
+        return images
+
+    monkeypatch.setattr(pdf2image, "convert_from_path", convert_from_path)
+    monkeypatch.setattr(
+        pytesseract,
+        "image_to_string",
+        lambda image, *, lang: f"pagina {image.page_number}",
+    )
+
+    max_batch_pages = 5
+    requested_pages = max_batch_pages * 2 + 1
+    result = _extrair_ocr_tesseract("dummy.pdf", max_pages=requested_pages)
+
+    assert result is not None
+    assert result["paginas_processadas"] == requested_pages
+    assert all((last - first + 1) <= max_batch_pages for first, last in render_calls)
+    assert len(render_calls) == 3
+    assert all(image.closed for image in rendered_images)
