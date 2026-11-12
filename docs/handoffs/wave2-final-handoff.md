@@ -21,9 +21,13 @@ rodando. Nenhum score antigo foi corrigido retroativamente. Configuração e
 credenciais dos providers permanecem as armazenadas; só Nemotron está ativo.
 
 Testes específicos reproduziram as falhas antes das correções e passaram depois.
-Publicação/validação funcional desta dupla está em andamento. Próxima etapa:
-nova conversa no DEV e comprovação de resultado completo, preservando os critérios
-de evidência e comparabilidade. Evidência e limites:
+Deploy DEV `865b3bb0-50c0-4fa3-a18d-441a9897fa21` confirmado SUCCESS.
+Nova conversa criada pela UI: `800c82a7-17da-4b9b-af07-a5aee718d846`; turno
+`0aac121c00a64badaa582e7236962d6d`, iniciado às 14:06:23 (São Paulo), executando
+com Nemotron. Próxima etapa: observar o desfecho desse turno e comprovar resultado
+completo, preservando evidência e comparabilidade. Acompanhamento a cada dez
+minutos ativo nesta conversa; não cancelar/republicar durante a execução. Os
+fixes desta rodada permanecem na branch; não houve integração à main. Evidência e limites:
 [política de falhas e contrato percentual](../research/2026-11-12-maestro-failure-policy-and-score-contract.md).
 
 ## Pesquisa de Preços — diagnóstico pós-3664201 — 2026-11-12

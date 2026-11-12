@@ -76,7 +76,14 @@ minimum-three and decision requests when a material choice is needed. #167's
 quote-verification work is explicitly a future evaluation decision, and is not
 silently implemented here. Neither fix changes these contracts.
 
-Full acceptance requires a fresh DEV conversation using the stored provider
+DEV deployment `865b3bb0-50c0-4fa3-a18d-441a9897fa21` reached SUCCESS. A fresh
+conversation was created and the research request sent through the frontend:
+`800c82a7-17da-4b9b-af07-a5aee718d846`, turn
+`0aac121c00a64badaa582e7236962d6d`, started at 14:06:23 America/Sao_Paulo.
+Nemotron remains the only enabled provider. The affected domain-tool, skill and
+document-tool suites passed after the contract fix (31 tests).
+
+Full acceptance requires this fresh DEV conversation using the stored provider
 configuration, valid persisted price assessments, and a final research outcome.
 Deployment success or a completed chat alone is insufficient. The earlier broad
 patch set must not be merged under the label of a RAM-only correction.
