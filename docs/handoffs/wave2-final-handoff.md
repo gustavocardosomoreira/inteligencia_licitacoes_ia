@@ -2,6 +2,24 @@
 
 `updated`: 2026-11-12
 
+## Extração — correção local de tolerância e revisão de premissas — 2026-11-12
+
+O usuário autorizou trabalhar na extração e reforçou que a causa-raiz pode estar
+no desenho e nas premissas do fluxo. Há um patch local, ainda sem deploy, que
+preserva `unidade` desconhecida como null no resultado extraído. O caso existente
+de admissão continua exigindo unidade para criar PriceObservation e devolve um
+aviso por item; assim, um item incompleto deixa de descartar outros itens válidos.
+Dois testes com PDF real, Router e saída simulada falharam antes e passaram depois;
+57 testes afetados passaram. Isso prova tolerância a resultados incompletos,
+não uma Pesquisa de Preços completa nem recuperação da unidade que faltou.
+
+A chamada interna recebe no máximo 15 mil caracteres selecionados da fonte.
+Próxima investigação delimitada: comparar PDF original, seleção efetiva e resposta
+nos casos falhos. Questionar se a seleção preserva cabeçalhos/unidades/relações e
+se a fronteira de extração/inferência deve ser simplificada. RAG permanece uma
+possibilidade a avaliar, não uma causa estabelecida ou implementação autorizada
+por inferência. O heartbeat continua pausado; não houve novo teste com provider.
+
 ## Pesquisa de Preços — política de falhas e unidade do score — 2026-11-12
 
 Este registro atualiza o estado operacional dos diagnósticos datados abaixo:

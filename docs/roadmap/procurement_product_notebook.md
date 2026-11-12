@@ -1,5 +1,24 @@
 # Caderno de produto e prática de licitações
 
+## 2026-11-12 — critério de causa-raiz e revisão da extração
+
+- **DECIDIDO / orientação do usuário** — avaliar o fluxo completo e questionar
+  suas premissas antes de aceitar correções locais como solução da causa-raiz.
+  Simplificação, fronteiras de responsabilidade e capacidades ainda ausentes
+  devem ser consideradas quando explicarem a falha; um erro desaparecer não
+  comprova que o desenho produz uma Pesquisa de Preços correta.
+- **PRÁTICA / evidência de código** — a inferência interna de extração seleciona
+  até 15 mil caracteres da fonte, priorizando trechos com preços. Esse orçamento
+  não é o histórico completo do Maestro. A ausência de RAG não prova, por si só,
+  insuficiência de contexto para essa chamada.
+- **HIPÓTESE** — a seleção pode separar preço e unidade/cabeçalho/condições da
+  fonte. Nesse caso, aceitar `unidade: null` corrige a perda do lote de itens,
+  mas não recupera a informação necessária para a pesquisa.
+- **PENDENTE** — comparar fonte original, trechos efetivamente selecionados e
+  resposta nos casos falhos antes de decidir entre melhorar seleção/estrutura,
+  recuperação adicional ou simplificar a inferência interna. Não implementar
+  RAG nem aumentar timeouts como conclusão automática dessa hipótese.
+
 ## 2026-11-11 — diagnóstico da Pesquisa de Preços: atualizar AGY primeiro
 
 - **DECIDIDO / instrução do usuário** — executar primeiro a atualização do AGY,

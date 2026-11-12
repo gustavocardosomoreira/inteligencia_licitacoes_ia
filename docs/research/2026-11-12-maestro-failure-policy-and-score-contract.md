@@ -121,3 +121,25 @@ to validate a focused change rather than rerunning the entire research to
 rediscover these failures. No further code changes or automatic research run were
 made during this observation. The heartbeat is paused after reporting this
 outcome; research acceptance remains unsuccessful.
+
+## Local incomplete-unit correction and its limits
+
+The user authorized extraction work and required questioning the design and its
+premises before treating local fixes as root-cause resolution. The extractor
+currently selects up to 15,000 source characters, prioritizing price passages.
+Lack of RAG alone does not establish a context-window failure for this request.
+
+A local patch now preserves an absent unit as null in `ItemExtraido`, including
+the final returned item, rather than rejecting the complete response. Existing
+PriceResearch admission still rejects unitless observations with a per-item
+warning and admits complete items independently. No unit is invented. Two
+end-to-end tool tests (one incomplete item; a mixed complete/incomplete response)
+were red before the patch and green afterwards. The affected document extraction,
+verification, tool and price-evidence suites passed: 57 tests. This patch has not
+been deployed or tested with a live provider and is a tolerance correction.
+
+Next, compare the original document, actual selected passages and output for
+failed cases. Selection may have lost a unit/header or needed relationships;
+this remains a hypothesis. Fixing the parser alone cannot restore omitted
+information. Evaluate preserving source structure, additional retrieval and
+simplifying nested inference based on that comparison.
