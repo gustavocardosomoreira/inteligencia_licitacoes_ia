@@ -2,7 +2,12 @@ import pdfplumber
 import pdf2image
 import pytesseract
 
-from app.services.pdf_extraction import _extrair_ocr_tesseract, extrair_texto_pdf
+from app.services.pdf_extraction import (
+    OCR_RENDER_MAX_PIXELS_PER_PAGE,
+    _extrair_ocr_tesseract,
+    _iter_pdf_image_batches,
+    extrair_texto_pdf,
+)
 
 
 def test_pdf_extractor_releases_each_page_cache_after_text_extraction(tmp_path, monkeypatch):
@@ -97,3 +102,65 @@ def test_tesseract_ocr_bounds_pdf_render_batches_and_releases_images(monkeypatch
     assert all((last - first + 1) <= max_batch_pages for first, last in render_calls)
     assert len(render_calls) == 3
     assert all(image.closed for image in rendered_images)
+
+
+def test_pdf_render_caps_pixels_for_oversized_page_geometry(monkeypatch):
+    class FakePage:
+        width = 2480
+        height = 3507
+
+    class FakePDF:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        pages = [FakePage() for _ in range(7)]
+
+    monkeypatch.setattr(pdfplumber, "open", lambda _path: FakePDF())
+    render_kwargs = []
+
+    def convert_from_path(_path, **kwargs):
+        render_kwargs.append(kwargs)
+        return [object()]
+
+    monkeypatch.setattr(pdf2image, "convert_from_path", convert_from_path)
+
+    batches = _iter_pdf_image_batches("oversized-pages.pdf", max_pages=4)
+    next(batches)
+
+    dpi = render_kwargs[0]["dpi"]
+    projected_pixels = (2480 * dpi / 72) * (3507 * dpi / 72)
+
+    assert dpi < 200
+    assert projected_pixels <= OCR_RENDER_MAX_PIXELS_PER_PAGE
+
+
+def test_pdf_render_keeps_normal_pages_at_default_dpi(monkeypatch):
+    class FakePage:
+        width = 595
+        height = 842
+
+    class FakePDF:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        pages = [FakePage()]
+
+    monkeypatch.setattr(pdfplumber, "open", lambda _path: FakePDF())
+    render_kwargs = []
+
+    def convert_from_path(_path, **kwargs):
+        render_kwargs.append(kwargs)
+        return [object()]
+
+    monkeypatch.setattr(pdf2image, "convert_from_path", convert_from_path)
+
+    batches = _iter_pdf_image_batches("a4.pdf", max_pages=1)
+    next(batches)
+
+    assert render_kwargs[0]["dpi"] == 200

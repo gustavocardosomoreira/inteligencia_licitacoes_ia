@@ -8,9 +8,11 @@ logger = logging.getLogger(__name__)
 
 # pdf2image materializes every requested page as a full raster image. Keeping a
 # document-sized list of those images can exceed the backend cgroup memory
-# before OCR even starts. Bound rasterization while preserving the same pages,
-# DPI and OCR engine.
+# before OCR even starts. Bound both the batch size and pathological raster
+# dimensions while preserving the normal 200-DPI path and OCR engine.
 OCR_RENDER_BATCH_PAGES = 4
+OCR_RENDER_DPI = 200
+OCR_RENDER_MAX_PIXELS_PER_PAGE = 12_000_000
 
 # Magic bytes for common file formats
 _MAGIC_PDF = b'%PDF'
@@ -431,18 +433,69 @@ def _iter_pdf_image_batches(filepath: str, *, max_pages: int):
     """Yield bounded pdf2image batches and stop cleanly at the document EOF."""
     from pdf2image import convert_from_path
 
+    page_sizes = _pdf_page_sizes_points(filepath, max_pages=max_pages)
+
     for first_page in range(1, max_pages + 1, OCR_RENDER_BATCH_PAGES):
         last_page = min(first_page + OCR_RENDER_BATCH_PAGES - 1, max_pages)
+        batch_page_sizes = page_sizes[first_page - 1:last_page]
+        render_dpi = _bounded_ocr_render_dpi(batch_page_sizes)
+        if render_dpi < OCR_RENDER_DPI:
+            logger.info(
+                "Limitando rasterização OCR de %s para %s DPI nas páginas %s-%s de %s",
+                OCR_RENDER_DPI,
+                render_dpi,
+                first_page,
+                last_page,
+                filepath,
+            )
         images = convert_from_path(
             filepath,
             first_page=first_page,
             last_page=last_page,
+            dpi=render_dpi,
         )
         if not images:
             break
         yield images
         if len(images) < (last_page - first_page + 1):
             break
+
+
+def _pdf_page_sizes_points(filepath: str, *, max_pages: int) -> List[tuple[float, float]]:
+    """Read page geometry cheaply so OCR raster size can be bounded before Poppler runs."""
+    try:
+        import pdfplumber
+
+        with pdfplumber.open(filepath) as pdf:
+            sizes: List[tuple[float, float]] = []
+            for page in pdf.pages[:max_pages]:
+                width = float(getattr(page, "width", 0) or 0)
+                height = float(getattr(page, "height", 0) or 0)
+                if width > 0 and height > 0:
+                    sizes.append((width, height))
+                else:
+                    sizes.append((0.0, 0.0))
+            return sizes
+    except Exception as exc:
+        logger.debug("Não foi possível ler geometria das páginas para limitar OCR: %s", exc)
+        return []
+
+
+def _bounded_ocr_render_dpi(page_sizes: List[tuple[float, float]]) -> int:
+    """Keep normal PDFs at 200 DPI while capping pathological page rasters."""
+    valid_areas = [width * height for width, height in page_sizes if width > 0 and height > 0]
+    if not valid_areas:
+        return OCR_RENDER_DPI
+
+    largest_area_points = max(valid_areas)
+    projected_pixels = largest_area_points * (OCR_RENDER_DPI / 72) ** 2
+    if projected_pixels <= OCR_RENDER_MAX_PIXELS_PER_PAGE:
+        return OCR_RENDER_DPI
+
+    bounded_dpi = int(
+        (OCR_RENDER_MAX_PIXELS_PER_PAGE * 72 * 72 / largest_area_points) ** 0.5
+    )
+    return max(1, min(OCR_RENDER_DPI, bounded_dpi))
 
 
 def _close_rendered_images(images) -> None:
