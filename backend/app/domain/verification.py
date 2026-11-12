@@ -13,7 +13,7 @@ class VerificationResult(BaseModel):
 
 class ItemExtraido(BaseModel):
     descricao: str
-    quantidade: float
+    quantidade: Optional[float] = None
     unidade: str
     valor_unitario: Optional[float] = None
     valor_total: Optional[float] = None

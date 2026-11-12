@@ -1624,7 +1624,7 @@ def create_domain_tools(
                     
                 item_obj = ItemExtraido(
                     descricao=item_raw.get("descricao", ""),
-                    quantidade=float(item_raw.get("quantidade", 1.0) or 1.0),
+                    quantidade=item_raw.get("quantidade"),
                     unidade=item_raw.get("unidade", "UN"),
                     valor_unitario=item_raw.get("valor_unitario"),
                     valor_total=item_raw.get("valor_total"),

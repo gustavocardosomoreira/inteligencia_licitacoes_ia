@@ -180,6 +180,38 @@ def test_extraction_accepts_brazilian_number_strings_from_json_fallback(document
     assert len(provider_calls) == 1
 
 
+def test_extraction_preserves_unknown_quantity_from_json_fallback(document_tools, monkeypatch):
+    tools, candidate_id, pdf_path = document_tools
+    quote = "Papel A4, preço unitário R$ 20,00 por resma; quantidade não informada."
+    pdf_path.unlink()
+    _write_pdf(
+        pdf_path,
+        quote + " Registro de preços válido para fornecimento administrativo.",
+    )
+
+    provider_calls = []
+
+    def completion(**kwargs):
+        provider_calls.append(kwargs)
+        return litellm.ModelResponse(choices=[{"message": {
+            "role": "assistant", "content": json.dumps({"itens": [{
+                "descricao": "Papel A4", "quantidade": None, "unidade": "resma",
+                "valor_unitario": 20, "valor_total": None,
+                "modo_adjudicacao": "Por Item", "evidence_quote": quote,
+            }]}),
+        }}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    result = tools["extrair_tabela_de_precos"](candidate_id=candidate_id, arquivo="compra__1")
+
+    assert result["status"] == "sucesso"
+    assert result["todos_verificados"] is True
+    assert result["itens"][0]["quantidade"] is None
+    assert result["itens"][0]["valor_unitario"] == 20
+    assert result["itens"][0]["valor_total"] is None
+    assert len(provider_calls) == 1
+
+
 def test_price_extraction_reuses_document_text_read_earlier_in_the_same_tool_session(
     document_tools, monkeypatch
 ):
