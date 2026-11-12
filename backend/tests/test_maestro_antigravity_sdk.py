@@ -1215,6 +1215,156 @@ async def test_workspace_runtime_emits_completed_outcome_after_a_drained_turn():
 
 
 @pytest.mark.asyncio
+async def test_workspace_runtime_does_not_complete_when_step_stream_ends_without_terminal_response():
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Conversation:
+        async def receive_steps(self):
+            yield type(
+                "ToolStep",
+                (),
+                {
+                    "type": agy_types.StepType.TOOL_CALL,
+                    "status": agy_types.StepStatus.DONE,
+                    "trajectory_id": "main",
+                    "step_index": 1,
+                    "tool_calls": [],
+                },
+            )()
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class FakeAgent:
+        conversation_id = "f" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.conversation = Conversation()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, _prompt):
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id="runtime-incomplete-stream",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="oi",
+        metadata={"system_prompt": "prompt"},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+    turn_control = TurnControl(context.workspace_id, "turn-incomplete-stream")
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=turn_control)
+    ]
+
+    assert any(event.event_type is AgentEventType.ERROR for event in events)
+    assert not any(
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload == {"step": "agent_run", "status": "completed"}
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_workspace_runtime_completes_on_done_text_response_without_finish():
+    class Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class Conversation:
+        async def receive_steps(self):
+            yield type(
+                "TextStep",
+                (),
+                {
+                    "type": agy_types.StepType.TEXT_RESPONSE,
+                    "status": agy_types.StepStatus.DONE,
+                    "trajectory_id": "main",
+                    "step_index": 1,
+                    "tool_calls": [],
+                    "content_delta": "ok",
+                    "content": "ok",
+                    "thinking_delta": "",
+                    "structured_output": None,
+                },
+            )()
+
+    class Response:
+        async def cancel(self):
+            return None
+
+    class FakeAgent:
+        conversation_id = "t" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.conversation = Conversation()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, _prompt):
+            return Response()
+
+    context = AgentInputContext(
+        workspace_id="runtime-text-terminal",
+        workspace_type="benchmarking",
+        descricao_necessidade="objeto",
+        criterios={},
+        maestro_instructions="",
+        user_message="oi",
+        metadata={"system_prompt": "prompt", "deep_analysis_enabled": False},
+    )
+    runtime = WorkspaceAgentRuntime(
+        MagicMock(), bridge_factory=lambda **_: Bridge(), agent_factory=FakeAgent
+    )
+    turn_control = TurnControl(context.workspace_id, "turn-text-terminal")
+
+    events = [
+        event
+        async for event in runtime.stream_run(context, turn_control=turn_control)
+    ]
+
+    assert not any(event.event_type is AgentEventType.ERROR for event in events)
+    assert any(
+        event.event_type is AgentEventType.PIPELINE_STEP
+        and event.payload == {"step": "agent_run", "status": "completed"}
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
 async def test_workspace_runtime_cancels_the_active_agy_response():
     class Bridge:
         model = "router-maestro"; base_url = "http://127.0.0.1:1234/v1"

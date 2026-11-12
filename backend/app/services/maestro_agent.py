@@ -1956,6 +1956,7 @@ class WorkspaceAgentRuntime:
                                             steering_continuation = False
                                             steering_items: list[Any] = []
                                             stale_step_read = None
+                                            terminal_completion_observed = False
                                             while True:
                                                 try:
                                                     if pending_system_error:
@@ -2112,10 +2113,17 @@ class WorkspaceAgentRuntime:
                                                             continue
                                                     await turn_control.publish_event(event)
 
-                                                if (
-                                                    not steering_items
-                                                    and step_type_value == "FINISH"
-                                                ):
+                                                is_main_terminal_completed = (
+                                                    trajectory_id in {None, main_trajectory_id}
+                                                    and (
+                                                        step_type_value == "FINISH"
+                                                        or (
+                                                            step_type_value == "TEXT_RESPONSE"
+                                                            and step_status_value == "DONE"
+                                                        )
+                                                    )
+                                                )
+                                                if not steering_items and is_main_terminal_completed:
                                                     unmet = unmet_explicit_turn_obligations()
                                                     if unmet:
                                                         should_recover = True
@@ -2124,6 +2132,7 @@ class WorkspaceAgentRuntime:
                                                             unmet
                                                         )
                                                         break
+                                                    terminal_completion_observed = True
 
                                                 if steering_items:
                                                     should_recover = True
@@ -2132,6 +2141,10 @@ class WorkspaceAgentRuntime:
                                                     break
 
                                             if not should_recover:
+                                                if not terminal_completion_observed:
+                                                    raise RuntimeError(
+                                                        "A execução do agente encerrou sem resposta terminal concluída."
+                                                    )
                                                 break
                                             if recovery_prompt is None and hitl_recovery_prompt is not None:
                                                 recovery_prompt = hitl_recovery_prompt
@@ -2744,6 +2757,9 @@ class MaestroAgentService:
         def publish_investigation_id(investigation_id: str) -> None:
             context.metadata["investigation_id"] = investigation_id
 
+        def publish_investigation_capability(primary_capability: str) -> None:
+            context.metadata["investigation_primary_capability"] = primary_capability
+
         return create_scoped_domain_tools(
             session_factory,
             context.workspace_id,
@@ -2763,6 +2779,7 @@ class MaestroAgentService:
                 wide_coverage_callback=publish_wide_coverage,
                 synthesis_callback=publish_synthesis,
                 investigation_id_callback=publish_investigation_id,
+                investigation_capability_callback=publish_investigation_capability,
             ),
         )
 

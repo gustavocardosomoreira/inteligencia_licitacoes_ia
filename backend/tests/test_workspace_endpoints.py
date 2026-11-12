@@ -1109,6 +1109,13 @@ def test_workspace_chat_surfaces_missing_sdk_state_and_releases_lease(client, db
 
     assert response.status_code == 502
     assert response.json() == {"detail": "Sessão AGY não encontrada."}
+    assert (
+        db_session.query(WorkspaceTurn)
+        .filter_by(workspace_id=workspace_id)
+        .one()
+        .outcome_status
+        == "failed"
+    )
     assert db_session.query(WorkspaceConversationLease).filter_by(
         workspace_id=workspace_id
     ).one_or_none() is None

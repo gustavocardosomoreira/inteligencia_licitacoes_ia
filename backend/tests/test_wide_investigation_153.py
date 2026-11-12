@@ -42,6 +42,7 @@ from app.services.maestro_agent import (
     MaestroAgentService,
     WorkspaceAgentRuntime,
 )
+from app.services.turn_control import turn_execution_registry
 from app.workspace_core import ExecutionContext, PermitAllAuthorizationPolicy
 
 
@@ -829,6 +830,132 @@ async def test_new_wide_chat_can_open_investigation_lazily_before_any_child(data
         assert investigations[0].mission == "Como estes serviços foram enquadrados?"
     finally:
         persisted.close()
+
+
+@pytest.mark.asyncio
+async def test_lazy_price_research_investigation_requires_terminal_synthesis(database):
+    db = database()
+    _seed(db, count=2)
+    db.close()
+
+    prompts = []
+
+    class _Bridge:
+        model = "router-maestro"
+        base_url = "http://127.0.0.1:1234/v1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    class _Response:
+        async def cancel(self):
+            return None
+
+    class _Conversation:
+        def __init__(self, owner):
+            self.owner = owner
+
+        async def receive_steps(self):
+            tool_name = (
+                "preparar_cobertura_investigacao"
+                if self.owner.chat_count == 1
+                else "registrar_sintese_pesquisa_precos"
+            )
+            yield SimpleNamespace(
+                trajectory_id="sdk-main",
+                step_index=self.owner.chat_count,
+                tool_calls=[
+                    agy_types.ToolCall(
+                        name=tool_name,
+                        id=f"{tool_name}-{self.owner.chat_count}",
+                        args={},
+                    )
+                ],
+                type=agy_types.StepType.TOOL_CALL,
+                status=agy_types.StepStatus.DONE,
+            )
+            yield SimpleNamespace(
+                trajectory_id="sdk-main",
+                step_index=self.owner.chat_count,
+                tool_calls=[],
+                type=agy_types.StepType.FINISH,
+                status=agy_types.StepStatus.DONE,
+            )
+
+    class _Agent:
+        conversation_id = "l" * 32
+
+        def __init__(self, config):
+            self.config = config
+            self.chat_count = 0
+            self.prepared = None
+            self.conversation = _Conversation(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def chat(self, prompt):
+            prompts.append(prompt)
+            self.chat_count += 1
+            tools = {tool.__name__: tool for tool in self.config.tools}
+            if self.chat_count == 1:
+                self.prepared = tools["preparar_cobertura_investigacao"](
+                    "Pesquisar preços homologados comparáveis"
+                )
+                await self.config.local_tool_completion_callback(
+                    "preparar_cobertura_investigacao",
+                    "preparar_cobertura_investigacao-1",
+                    "completed",
+                )
+            else:
+                tools["registrar_sintese_pesquisa_precos"](
+                    [],
+                    self.prepared["scope_snapshot_id"],
+                )
+                await self.config.local_tool_completion_callback(
+                    "registrar_sintese_pesquisa_precos",
+                    "registrar_sintese_pesquisa_precos-2",
+                    "completed",
+                )
+            return _Response()
+
+    runtime = WorkspaceAgentRuntime(
+        object(),
+        bridge_factory=lambda **_: _Bridge(),
+        agent_factory=_Agent,
+    )
+    service = MaestroAgentService(
+        llm=object(),
+        session_factory=database,
+        authorization_policy=PermitAllAuthorizationPolicy(),
+        runtime=runtime,
+    )
+    service._prepare_investigation_plan = lambda *_args, **_kwargs: None
+    context = AgentInputContext(
+        workspace_id="ws-153",
+        workspace_type="pesquisa_precos",
+        descricao_necessidade="Contratação de serviço técnico",
+        criterios={},
+        maestro_instructions="",
+        user_message="Execute a pesquisa de preços e conclua.",
+        metadata={"turn_id": "turn-153-lazy-terminal"},
+    )
+
+    turn_execution_registry.register(context.workspace_id, context.metadata["turn_id"])
+    try:
+        _events = [event async for event in service.stream_run(context)]
+    finally:
+        turn_execution_registry.unregister(context.metadata["turn_id"])
+
+    assert context.metadata["investigation_primary_capability"] == "pesquisa_precos"
+    assert len(prompts) == 2
+    assert "registrar_sintese_pesquisa_precos" in prompts[1]
 
 
 def test_maestro_prompt_requires_batch_before_selective_deepening_and_one_synthesis():

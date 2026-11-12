@@ -42,6 +42,7 @@ class InvestigationToolContext:
     wide_coverage_callback: Optional[Callable[[InvestigationWideCoverageRecord], None]] = None
     synthesis_callback: Optional[Callable[[InvestigationSynthesisRecord], None]] = None
     investigation_id_callback: Optional[Callable[[str], None]] = None
+    investigation_capability_callback: Optional[Callable[[str], None]] = None
 
 
 def _normalize_brazilian_number(value: Any) -> Any:
@@ -227,6 +228,10 @@ def create_domain_tools(
             current_investigation_id = investigation.id
             if investigation_context.investigation_id_callback is not None:
                 investigation_context.investigation_id_callback(investigation.id)
+            if investigation_context.investigation_capability_callback is not None:
+                investigation_context.investigation_capability_callback(
+                    investigation.primary_capability
+                )
 
         attributed_investigation_id = current_investigation_id
         scopes = investigation_cases.list_scopes(
