@@ -760,7 +760,7 @@ def test_workspace_chat_stream_does_not_infer_child_from_unrelated_sdk_id(client
 
 
 @pytest.mark.asyncio
-async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_releases_lease(
+async def test_workspace_chat_stream_closing_client_iterator_keeps_turn_running_until_runtime_finishes(
     db_session,
 ):
     workspace = Workspace(
@@ -799,13 +799,17 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
             "path_params": {"workspace_id": workspace.id},
         }
     )
-    never = asyncio.Event()
+    finish_runtime = asyncio.Event()
     runtime_closed = asyncio.Event()
 
     async def agy_stream(_context, *, db, execution_context=None):
         try:
             yield AgentEvent(AgentEventType.MESSAGE, {"text": "primeiro evento"})
-            await never.wait()
+            await finish_runtime.wait()
+            yield AgentEvent(
+                AgentEventType.PIPELINE_STEP,
+                {"step": "agent_run", "status": "completed"},
+            )
         finally:
             runtime_closed.set()
 
@@ -830,11 +834,28 @@ async def test_workspace_chat_stream_closing_client_iterator_finishes_turn_and_r
         assert first["event"] == "message"
         await iterator.aclose()
 
-    assert runtime_closed.is_set()
-    turn = db_session.query(WorkspaceTurn).one()
-    assert turn.outcome_status == "stopped"
+        assert not runtime_closed.is_set()
+        db_session.expire_all()
+        turn = db_session.query(WorkspaceTurn).one()
+        assert turn.outcome_status == "running"
+        assert turn.completed_at is None
+        assert db_session.query(WorkspaceConversationLease).one_or_none() is not None
+        assert turn_execution_registry.get(turn.id) is not None
+
+        finish_runtime.set()
+        await asyncio.wait_for(runtime_closed.wait(), timeout=1)
+        for _ in range(50):
+            db_session.expire_all()
+            turn = db_session.query(WorkspaceTurn).one()
+            lease_row = db_session.query(WorkspaceConversationLease).one_or_none()
+            if turn.completed_at is not None and lease_row is None:
+                break
+            await asyncio.sleep(0.01)
+
+    assert turn.outcome_status == "completed"
     assert turn.completed_at is not None
-    assert db_session.query(WorkspaceConversationLease).one_or_none() is None
+    assert lease_row is None
+    assert turn_execution_registry.get(turn.id) is None
 
 
 def test_workspace_chat_stream_redacts_thoughts_and_tool_payloads(client):
