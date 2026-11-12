@@ -1,6 +1,8 @@
 import pdfplumber
+import pdf2image
+import pytesseract
 
-from app.services.pdf_extraction import extrair_texto_pdf
+from app.services.pdf_extraction import _extrair_ocr_tesseract, extrair_texto_pdf
 
 
 def test_pdf_extractor_releases_each_page_cache_after_text_extraction(tmp_path, monkeypatch):
@@ -37,3 +39,24 @@ def test_pdf_extractor_releases_each_page_cache_after_text_extraction(tmp_path, 
     assert result["metodo"] == "pdfplumber"
     assert result["paginas_processadas"] == 3
     assert [page.close_calls for page in pages] == [1, 1, 1]
+
+
+def test_tesseract_ocr_uses_available_language_when_portuguese_data_is_missing(monkeypatch):
+    monkeypatch.setattr(pytesseract, "get_languages", lambda config="": ["eng", "osd"])
+    monkeypatch.setattr(pdf2image, "convert_from_path", lambda *_args, **_kwargs: [object()])
+    used_languages = []
+
+    def image_to_string(_image, *, lang):
+        used_languages.append(lang)
+        if lang == "por":
+            raise RuntimeError("por.traineddata missing")
+        return "texto reconhecido"
+
+    monkeypatch.setattr(pytesseract, "image_to_string", image_to_string)
+
+    result = _extrair_ocr_tesseract("dummy.pdf", max_pages=1)
+
+    assert result is not None
+    assert result["texto"] == "texto reconhecido"
+    assert result["metodo"] == "tesseract"
+    assert used_languages == ["eng"]

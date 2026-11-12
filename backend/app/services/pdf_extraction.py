@@ -385,12 +385,24 @@ def _extrair_ocr_tesseract(filepath: str, max_pages: int = 20) -> Optional[Dict[
     try:
         import pytesseract
         from pdf2image import convert_from_path
+
+        available_languages = set(pytesseract.get_languages(config=""))
+        if "por" in available_languages:
+            ocr_language = "por"
+        elif "eng" in available_languages:
+            ocr_language = "eng"
+            logger.warning(
+                "Tesseract sem dados de idioma português; usando inglês como fallback."
+            )
+        else:
+            logger.error("Tesseract não possui idioma OCR utilizável instalado.")
+            return None
         
         images = convert_from_path(filepath, first_page=1, last_page=max_pages)
         textos_ocr = []
         
         for img in images:
-            txt = pytesseract.image_to_string(img, lang="por")
+            txt = pytesseract.image_to_string(img, lang=ocr_language)
             textos_ocr.append(txt)
             
         return {

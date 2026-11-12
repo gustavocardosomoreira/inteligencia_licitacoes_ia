@@ -1,6 +1,33 @@
 # Wave 2 — final post-merge handoff
 
-`updated`: 2026-11-11
+`updated`: 2026-11-12
+
+## Pesquisa de Preços — diagnóstico pós-3664201 — 2026-11-12
+
+O replay real no DEV confirmou que `3664201` eliminou o loop antigo em que o
+prompt USER/DONE era confundido com resposta terminal: houve inferência do
+provider, reasoning e chamadas reais de ferramentas. A execução, porém, foi
+interrompida durante `ler_documento`. O audit log do Railway encerrou a dúvida
+sobre a causa: às 03:37:11Z houve `Deployment.restarted` iniciado por `CLI Agent`
+(`caller=codex`) sobre o próprio deployment. Portanto, aquele reinício não é
+evidência de OOM, healthcheck, OCR ou crash espontâneo do app. A documentação do
+Railway também confirma que o healthcheck configurado não faz monitoramento
+contínuo depois que o deployment entra no ar.
+
+A interrupção revelou dois bugs independentes. Primeiro, a imagem instalava
+`tesseract-ocr` sem `tesseract-ocr-por`, embora o fallback local exigisse
+`lang="por"`; o container DEV confirmou apenas `eng` e `osd`. A branch passa a
+instalar português e o runtime usa `por` quando disponível, com fallback para
+`eng`. Segundo, os controles de turno são intencionalmente process-local: após
+restart, um `WorkspaceTurn` persistido como `running` ficava órfão e podia manter
+o lease/conversa bloqueados. O startup agora reconcilia estados ativos órfãos
+como `failed`, registra `completed_at` e remove os leases correspondentes.
+
+Os dois regressions foram escritos vermelhos antes dos patches e depois ficaram
+verdes. A bateria afetada passou com 74 testes e 5 skips. Ainda falta a prova
+final: publicar este estado no DEV e repetir uma Pesquisa de Preços completa com
+Nemotron sem restart/redeploy durante o turno. Só depois desse replay limpo se
+pode atribuir qualquer falha remanescente ao fluxo de pesquisa.
 
 ## AGY 0.1.23 — atualização isolada, sem deploy — 2026-11-11
 

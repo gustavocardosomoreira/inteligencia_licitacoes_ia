@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import create_engine
@@ -9,6 +9,7 @@ from sqlalchemy.pool import StaticPool
 from app.db.workspace_models import (
     Workspace,
     WorkspaceConversation,
+    WorkspaceConversationLease,
     WorkspaceTurn,
     WorkspaceTurnActivity,
 )
@@ -36,6 +37,51 @@ def db_session():
         yield session
     finally:
         session.close()
+
+
+def test_reconcile_orphaned_turns_after_process_restart(db_session):
+    workspace = Workspace(
+        id="restart-recovery-workspace",
+        descricao_necessidade="Teste de recuperação após reinício",
+        criterios_json="{}",
+    )
+    conversation = WorkspaceConversation(
+        id="restart-recovery-conversation",
+        workspace_id=workspace.id,
+        title="Pesquisa interrompida",
+    )
+    started_at = datetime.now(timezone.utc) - timedelta(minutes=2)
+    turn = WorkspaceTurn(
+        id="restart-recovery-turn",
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        trajectory_id="restart-recovery-turn",
+        trajectory_kind="main",
+        started_at=started_at,
+        outcome_status="running",
+    )
+    lease = WorkspaceConversationLease(
+        workspace_id=workspace.id,
+        conversation_id=conversation.id,
+        lease_token=turn.id,
+        acquired_at=started_at,
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+    db_session.add_all([workspace, conversation, turn, lease])
+    db_session.commit()
+
+    reconciled = TurnActivityService(db_session).reconcile_orphaned_turns()
+
+    persisted = db_session.query(WorkspaceTurn).filter_by(id=turn.id).one()
+    assert reconciled == 1
+    assert persisted.outcome_status == "failed"
+    assert persisted.completed_at is not None
+    assert (
+        db_session.query(WorkspaceConversationLease)
+        .filter_by(workspace_id=workspace.id, conversation_id=conversation.id)
+        .one_or_none()
+        is None
+    )
 
 
 def test_activity_projection_never_persists_hidden_reasoning_or_provider_payload():
