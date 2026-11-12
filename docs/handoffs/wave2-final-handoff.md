@@ -24,9 +24,14 @@ Testes específicos reproduziram as falhas antes das correções e passaram depo
 Deploy DEV `865b3bb0-50c0-4fa3-a18d-441a9897fa21` confirmado SUCCESS.
 Nova conversa criada pela UI: `800c82a7-17da-4b9b-af07-a5aee718d846`; turno
 `0aac121c00a64badaa582e7236962d6d`, iniciado às 14:06:23 (São Paulo), executando
-com Nemotron. Próxima etapa: observar o desfecho desse turno e comprovar resultado
-completo, preservando evidência e comparabilidade. Acompanhamento a cada dez
-minutos ativo nesta conversa; não cancelar/republicar durante a execução. Os
+com Nemotron. O turno chegou a `waiting_for_input` às 14:20:53: nenhum preço novo
+foi persistido e não houve chamada de comparabilidade. Das 31 chamadas LLM,
+19 tiveram sucesso, 11 venceram o deadline local de 30 s e uma recebeu 503 da
+NVIDIA. Não houve skip por circuito; a instância permaneceu ativa. Logs também
+revelaram `unidade: null` rejeitada pelo schema da extração. A escala percentual
+continua sem validação comportamental real. Acompanhamento pausado após o
+desfecho. Próxima etapa: corrigir/validar a fronteira da extração com o payload
+capturado, preservando dados desconhecidos e os critérios de elegibilidade. Os
 fixes desta rodada permanecem na branch; não houve integração à main. Evidência e limites:
 [política de falhas e contrato percentual](../research/2026-11-12-maestro-failure-policy-and-score-contract.md).
 

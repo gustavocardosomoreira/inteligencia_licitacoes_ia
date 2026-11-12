@@ -1,7 +1,7 @@
 # Maestro: local deadlines and comparability units
 
-Status: two focused fixes implemented and locally verified; full DEV research
-acceptance remains pending. Earlier diagnostic patches are candidates, not
+Status: two focused fixes implemented and locally verified; the DEV research
+stopped at a decision request without producing new observations. Earlier diagnostic patches are candidates, not
 accepted explanations for every historical failure.
 
 ## 1. A local deadline incorrectly marked the shared provider unavailable
@@ -87,3 +87,37 @@ Full acceptance requires this fresh DEV conversation using the stored provider
 configuration, valid persisted price assessments, and a final research outcome.
 Deployment success or a completed chat alone is insufficient. The earlier broad
 patch set must not be merged under the label of a RAM-only correction.
+
+## DEV outcome observed at 14:27, November 12
+
+The new turn reached `waiting_for_input` at 14:20:53. Its checkpoint said the
+extractor was failing and requested a decision. The application chat additionally
+stored `Erro: network error` at 14:21:23; that message is not a completed report.
+The same deployment instance remained active. No new observations were added:
+the workspace contained the same 12 observation IDs before and after the run.
+No comparability tool event occurred, so the percentage-contract fix has not
+received live behavioral validation.
+
+A read-only query of DEV LLM logs for 17:06:23–17:21:24 UTC found 31 calls, all
+using Nemotron: 19 succeeded and 12 failed. Eleven failures were explicitly
+`LocalCompletionDeadlineExceeded` at approximately 30 seconds; one was an
+OpenRouter/NVIDIA 503 reporting temporarily unavailable content safety screening.
+There were no circuit-breaker skip rows or recorded 429 failures in that window.
+At inspection, the circuit was closed with failure count zero. This supports the
+local-deadline classification fix under real repeated failures, but does not
+validate the overall research flow or establish rate limiting as the cause.
+
+The extraction log also records `itens.0.unidade` as null, rejected because
+`ItemExtraido.unidade` requires a string. This was visible repeatedly at 14:14:52
+and 14:15:19. Rejecting the whole extraction for an unknown item unit is a separate
+contract boundary to examine; any correction must preserve unknown data and must
+not invent a unit or admit an observation into statistics without understanding
+its commercial basis. The existing unimplemented `with_structured_output` path
+continued to fall back to raw JSON.
+
+Next work should address extraction itself: its local total-duration deadline
+and the handling of incomplete model outputs. Use the captured document/payload
+to validate a focused change rather than rerunning the entire research to
+rediscover these failures. No further code changes or automatic research run were
+made during this observation. The heartbeat is paused after reporting this
+outcome; research acceptance remains unsuccessful.
