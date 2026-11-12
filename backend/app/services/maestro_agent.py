@@ -1796,7 +1796,7 @@ class WorkspaceAgentRuntime:
                                 )
                             ),
                         ),
-                        compaction_config=agy_types.CompactionConfig(token_threshold=50000),
+                        compaction_config=agy_types.CompactionConfig(token_threshold=100000),
                         tools=tools,
                         local_tool_completion_callback=capture_local_tool_completion,
                         subagents=(
@@ -2645,6 +2645,8 @@ class MaestroAgentService:
             system_parts.append(
                 "\n\n# DIRETÓRIO E FOCO DO WORKSPACE\n"
                 "Use o diretório compacto para compreender todos os candidatos. "
+                "Quando houver candidate_columns, cada linha de candidates segue "
+                "a ordem dessas colunas; null significa campo indisponível, não zero. "
                 "Consulte o Focus Packet apenas para o candidato explicitamente focado; "
                 "não trate a atividade ou detalhes focados como histórico do modelo.\n"
                 f"{workspace_context}"

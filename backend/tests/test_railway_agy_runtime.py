@@ -676,7 +676,7 @@ async def test_packaged_harness_contract_inference_continuation_compaction_child
     assert child.event_type is AgentEventType.MESSAGE
     assert _PackagedHarnessAgent.configs[0].session_continuation_mode is agy_types.SessionContinuationMode.CREATE_ONLY
     assert _PackagedHarnessAgent.configs[1].session_continuation_mode is agy_types.SessionContinuationMode.RESUME
-    assert _PackagedHarnessAgent.configs[0].compaction_config.token_threshold == 50000
+    assert _PackagedHarnessAgent.configs[0].compaction_config.token_threshold == 100000
     child_config = _PackagedHarnessAgent.configs[0].subagents[0]
     assert child_config.name == "deep-document-analysis"
     assert child_config.capabilities.enabled_tools == []

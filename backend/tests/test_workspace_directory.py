@@ -4,6 +4,8 @@ import json
 import pytest
 
 from app.domain.workspace_directory import WorkspaceDirectoryBuilder
+from app.candidate_dossier import FocusPacket
+from app.services.workspace_context import WorkspaceTurnContext
 
 
 def _candidate(candidate_id: int, **overrides):
@@ -165,3 +167,71 @@ def test_directory_accepts_attribute_records_without_touching_lazy_detail_proper
 def test_directory_rejects_duplicate_stable_references():
     with pytest.raises(ValueError, match="unique stable identifiers"):
         WorkspaceDirectoryBuilder().build([_candidate(1), _candidate(1)])
+
+
+def test_large_turn_prompt_preserves_every_card_without_repeating_column_names():
+    directory = WorkspaceDirectoryBuilder().build([
+        _candidate(
+            index,
+            description=("Manutenção preventiva e corretiva de elevadores, com peças. " * 6),
+            quick_viability="viable" if index % 2 else "unknown",
+            user_disposition="neutral",
+            analysis_status="not_started",
+            evidence_count=0,
+            item_count=3,
+        )
+        for index in range(1, 280)
+    ])
+    context = WorkspaceTurnContext(directory=directory)
+
+    payload = json.loads(context.to_prompt())
+    model_directory = payload["directory"]
+    columns = model_directory["candidate_columns"]
+    restored = [
+        {key: value for key, value in zip(columns, row, strict=True) if value is not None}
+        for row in model_directory["candidates"]
+    ]
+
+    assert restored == directory.to_dict()["candidates"]
+    assert model_directory["statistics"] == directory.to_dict()["statistics"]
+    assert len(restored) == 279
+    assert payload["focus_packet"] is None
+    legacy_prompt = json.dumps(context.to_dict(), ensure_ascii=False, separators=(",", ":"))
+    assert len(context.to_prompt()) < len(legacy_prompt) * 0.75
+    assert context.prompt_size_bytes == len(context.to_prompt().encode("utf-8"))
+
+
+def test_prompt_table_preserves_missing_values_zero_and_independent_decision_states():
+    directory = WorkspaceDirectoryBuilder().build([
+        _candidate(1, estimated_value=0, quick_viability="discarded", user_disposition="neutral"),
+        _candidate(2, title=None, description=None, quick_viability="viable", user_disposition="excluded"),
+    ])
+
+    payload = json.loads(directory.to_prompt())
+    columns = payload["candidate_columns"]
+    restored = [
+        {key: value for key, value in zip(columns, row, strict=True) if value is not None}
+        for row in payload["candidates"]
+    ]
+
+    assert restored == directory.to_dict()["candidates"]
+    assert restored[0]["estimated_value"] == 0
+    assert restored[0]["quick_viability"] == "discarded"
+    assert restored[0]["user_disposition"] == "neutral"
+    assert restored[1]["user_disposition"] == "excluded"
+    assert "title" not in restored[1]
+
+
+def test_tabular_directory_keeps_focused_document_data_unchanged():
+    directory = WorkspaceDirectoryBuilder().build([_candidate(1)])
+    focus = FocusPacket(
+        candidate={"candidate_id": "1"},
+        items=[{"description": "Manutenção mensal", "quantity": 12}],
+        files=[{"file_id": "compra__1", "name": "Contrato.pdf"}],
+        active_referential_revision="rev-1",
+        omissions={"archive_members": 3},
+    )
+    context = WorkspaceTurnContext(directory=directory, focus_packet=focus)
+
+    assert json.loads(context.to_prompt())["focus_packet"] == focus.to_dict()
+    assert context.to_dict()["directory"] == directory.to_dict()

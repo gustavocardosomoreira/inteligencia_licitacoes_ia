@@ -952,7 +952,7 @@ async def test_workspace_runtime_configures_sdk_compaction_threshold():
 
     _ = [event async for event in runtime.stream_run(context)]
 
-    assert configs[0].compaction_config.token_threshold == 50000
+    assert configs[0].compaction_config.token_threshold == 100000
 
 
 @pytest.mark.asyncio

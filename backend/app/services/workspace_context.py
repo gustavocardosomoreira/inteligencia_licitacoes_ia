@@ -27,7 +27,14 @@ class WorkspaceTurnContext:
         }
 
     def to_prompt(self) -> str:
-        return json.dumps(self.to_dict(), ensure_ascii=False, separators=(",", ":"))
+        return json.dumps(
+            {
+                "directory": self.directory.to_prompt_dict(),
+                "focus_packet": self.focus_packet.to_dict() if self.focus_packet else None,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
 
     @property
     def prompt_size_bytes(self) -> int:
@@ -35,8 +42,8 @@ class WorkspaceTurnContext:
 
     @property
     def estimated_prompt_tokens(self) -> int:
-        # Keep this measurement independent of a provider tokenizer. It is a
-        # conservative capacity signal for the context smoke test.
+        # Keep this rough smoke-test signal independent of a provider tokenizer.
+        # Unicode/JSON and SDK overhead can exceed it; it is not a hard budget.
         return (self.prompt_size_bytes + 3) // 4
 
 

@@ -169,7 +169,23 @@ class WorkspaceDirectory:
     def to_prompt(self) -> str:
         """Serialize the compact projection for model context injection."""
 
-        return json.dumps(self.to_dict(), ensure_ascii=False, separators=(",", ":"))
+        return json.dumps(self.to_prompt_dict(), ensure_ascii=False, separators=(",", ":"))
+
+    def to_prompt_dict(self) -> dict[str, Any]:
+        """Preserve every card while declaring repeated JSON field names once.
+
+        The API/domain projection stays named. Only model context uses rows,
+        whose positions are explicitly defined by candidate_columns. Missing
+        fields become null; zero and independent decision signals stay intact.
+        """
+        payload = self.to_dict()
+        cards = payload["candidates"]
+        columns = list(dict.fromkeys(key for card in cards for key in card))
+        return {
+            "candidate_columns": columns,
+            "candidates": [[card.get(key) for key in columns] for card in cards],
+            "statistics": payload["statistics"],
+        }
 
     @property
     def prompt_size_bytes(self) -> int:
@@ -179,7 +195,7 @@ class WorkspaceDirectory:
 
     @property
     def estimated_prompt_tokens(self) -> int:
-        """Conservative measurement for capacity smoke tests (four chars/token)."""
+        """Rough capacity signal; not a tokenizer or a harness budget guarantee."""
 
         return math.ceil(self.prompt_size_bytes / 4)
 
