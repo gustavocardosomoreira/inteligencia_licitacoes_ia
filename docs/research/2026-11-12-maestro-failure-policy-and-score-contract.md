@@ -192,3 +192,38 @@ The proposal removes the mandatory second inference rather than adding retry
 layers. It does not authorize silently weakening evidence rules, auto-converting
 prices or implementing broad RAG. No application code, provider setting, live
 model call or deployment was changed during this comparison.
+
+## ADR review supersedes the preliminary architecture recommendation
+
+The user asked whether the proposed arrangement was already intended by the
+ADRs. Reading ADR-005 in full establishes that extraction inside deep tools is
+intentional: it explicitly specifies RouterLLM structured output with Pydantic
+and prompt-based JSON fallback, and seeks to avoid importing large documents
+into the parent Maestro's working context. ADR-009 assigns orchestration to AGY;
+that is distinct from prohibiting specialized inference inside a tool. ADR-014
+also retains lightweight-model grounded extraction.
+
+The current flow already has Maestro orchestration, specialized tool extraction
+and deterministic capability-owned admission. The preliminary proposal changes
+who interprets the document, not whether the application owns persistence.
+Transferring all extraction to the Maestro would require an explicit architecture
+decision and comparative evidence. That proposal is suspended as the recommended
+implementation; no such application change was made.
+
+The Router currently does not implement `with_structured_output`, so the primary
+path named by ADR-005 always reaches its permitted JSON fallback. Evaluate this
+capability gap and the observed operation deadline/data-contract failures within
+the existing extraction boundary first. Absence of native structured output is
+not itself proof that it caused a particular missing unit or timeout.
+
+Issue #167 changes the verification seam after extraction output is generated
+and parsed. The current timeout and null-unit failures occur earlier. #167 can
+address false evidence quotes under either architecture, but it explicitly
+excludes validating every structured numeric operand against the quoted text.
+It therefore cannot be presented as a direct remedy for earlier execution
+failures or as a complete fix for cross-candidate amount attribution.
+
+Recommendation: preserve the accepted extraction architecture while validating
+its execution/contract corrections, and assess #167 with the captured source/OCR
+cases as evidence-quality work. No defensible numerical probability ranks #167
+against the architecture proposal because they target different failure modes.

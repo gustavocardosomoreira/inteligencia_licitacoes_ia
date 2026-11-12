@@ -2,7 +2,34 @@
 
 `updated`: 2026-11-12
 
+## Revisão das ADRs — preservar a fronteira de extração vigente — 2026-11-12
+
+A pedido do usuário, a ADR-005 foi conferida integralmente junto às ADRs 006,
+008, 009, 012 e 014 e à issue #167. A ADR-005 prevê explicitamente inferência
+estruturada dentro dos módulos de extração, com fallback JSON. A ADR-009 mantém
+o AGY como orquestrador, mas não proíbe uma inferência especializada na ferramenta.
+Portanto, a proposta preliminar abaixo de transferir toda a extração ao Maestro
+é uma alternativa arquitetural ainda não aprovada, não a restauração do contrato
+existente. Fica suspensa como recomendação de implementação.
+
+O caminho principal `RouterLLM.with_structured_output` não está implementado no
+Router: a ferramenta cai no fallback permitido pela ADR. Isso é uma lacuna de
+capacidade a avaliar, não prova de que a extração especializada viola a arquitetura.
+O prazo total e o contrato de dados incompletos continuam sendo os bloqueios de
+execução observados. Prioridade proposta: corrigir/validar a extração dentro da
+fronteira vigente antes de trocar sua responsabilidade.
+
+A #167 decide por evals se e como substituir o verificador permissivo, preservando
+sua interface. O verificador é chamado depois da inferência e do parsing, logo
+não corrige diretamente os timeouts ou a rejeição de unidade nula. Pode reduzir
+citações de outra fonte; não garante que cada valor/unidade corresponde
+semanticamente à citação, explicitamente fora do escopo da issue. Não tratar #167
+e mudança de autoria da extração como alternativas equivalentes.
+
 ## Extração — comparação de fonte concluída; proposta antes de implementar — 2026-11-12
+
+> Proposta preliminar suspensa pela revisão das ADRs acima. As evidências da
+> comparação permanecem válidas; não há autorização para alterar a ADR-005.
 
 O usuário exige que mudanças sejam explicadas antes de aplicadas. Esta etapa foi
 somente de leitura e documentação. No replay, o candidato 5347/`contrato__4`
