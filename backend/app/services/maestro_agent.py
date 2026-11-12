@@ -38,7 +38,7 @@ from app.domain.tools import (
     create_domain_tools,
     create_scoped_domain_tools,
 )
-from app.llm.router import RouterLLM
+from app.llm.router import RouterLLM, provider_to_router_config
 from app.llm.router_bridge import RouterLLMBridge
 from app.core.config import settings
 from app.services.workspace_trajectory import (
@@ -2403,10 +2403,7 @@ def get_router_for_tier(tier: str = "any") -> RouterLLM:
             providers = query.order_by(LLMProvider.priority.asc(), LLMProvider.id.asc()).all()
 
         if providers:
-            configs = [
-                {"model": p.model, "api_key": p.api_key or "", "api_base": p.api_base}
-                for p in providers
-            ]
+            configs = [provider_to_router_config(p) for p in providers]
             return RouterLLM(models_config=configs)
     except Exception as e:
         logger.warning(f"Erro ao carregar LLMProvider: {e}")
