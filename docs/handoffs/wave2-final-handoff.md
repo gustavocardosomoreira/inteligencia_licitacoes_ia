@@ -2,6 +2,30 @@
 
 `updated`: 2026-11-12
 
+## Pesquisa de Preços — política de falhas e unidade do score — 2026-11-12
+
+Este registro atualiza o estado operacional dos diagnósticos datados abaixo:
+DEV já recebeu AGY 0.1.23 e os patches da branch de estabilização. Os registros
+anteriores de upgrade sem deploy são históricos. Os patches além da RAM seguem
+candidatos até a validação da pesquisa completa.
+
+Dois defeitos concretos foram isolados. `566ea3d` distingue o deadline local da
+operação de um timeout reportado pelo provedor; só o primeiro deixa de afetar o
+circuit breaker compartilhado. `8445167` explicita `score_percent` (0 a 100) no
+contrato da ferramenta. O replay real tinha justificativas de comparabilidade
+alta salvas como 0.90/0.85, que a política classificava como menos de 1%.
+
+O turno `2c8c6192cbcf4fc49654bf811c7a4177` chegou a `waiting_for_input`, com
+pedido de decisão às 10:16:20 (São Paulo). Não era prova de inferência ainda
+rodando. Nenhum score antigo foi corrigido retroativamente. Configuração e
+credenciais dos providers permanecem as armazenadas; só Nemotron está ativo.
+
+Testes específicos reproduziram as falhas antes das correções e passaram depois.
+Publicação/validação funcional desta dupla está em andamento. Próxima etapa:
+nova conversa no DEV e comprovação de resultado completo, preservando os critérios
+de evidência e comparabilidade. Evidência e limites:
+[política de falhas e contrato percentual](../research/2026-11-12-maestro-failure-policy-and-score-contract.md).
+
 ## Pesquisa de Preços — diagnóstico pós-3664201 — 2026-11-12
 
 O replay real no DEV confirmou que `3664201` eliminou o loop antigo em que o
