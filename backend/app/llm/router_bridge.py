@@ -31,6 +31,12 @@ _JSON_SCHEMA_TYPE_NAMES = {
 }
 
 
+def _is_client_disconnect_error(exc: BaseException) -> bool:
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        return True
+    return isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10053, 10054)
+
+
 def _message_from_openai(message: Dict[str, Any]):
     role = message.get("role", "user")
     content = message.get("content", "")
@@ -252,6 +258,15 @@ class _BridgeHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args: Any) -> None:
         return
 
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except Exception as exc:
+            if _is_client_disconnect_error(exc):
+                self.close_connection = True
+                return
+            raise
+
     def _send_json(self, status: int, payload: Dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -297,6 +312,9 @@ class _BridgeHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._error(HTTPStatus.BAD_REQUEST, str(exc))
         except Exception as exc:  # provider errors must use OpenAI's error envelope
+            if _is_client_disconnect_error(exc):
+                self.close_connection = True
+                return
             self._error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc), "server_error")
 
 
@@ -634,29 +652,38 @@ class RouterLLMBridge:
         try:
             asyncio.run(consume())
         except Exception as exc:
+            if _is_client_disconnect_error(exc):
+                handler.close_connection = True
+                return
             send({"error": {"message": str(exc), "type": "server_error"}})
             handler.wfile.write(b"data: [DONE]\n\n")
             handler.wfile.flush()
             return
-        self._record_reasoning_call(
-            call_key=call_key,
-            reasoning=state["reasoning"],
-            reasoning_details=state["reasoning_details"],
-            tool_call_ids=state["tool_call_ids"],
-        )
-        if not state["finish_reason"]:
-            send({
-                "id": response_id,
-                "object": "chat.completion.chunk",
-                "created": int(time.time()),
-                "model": model,
-                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-            })
-        # Usage is emitted in a final chunk when requested by OpenAI clients.
-        if request.get("stream_options", {}).get("include_usage") and state["usage"]:
-            send({"id": response_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": model, "choices": [], "usage": state["usage"]})
-        handler.wfile.write(b"data: [DONE]\n\n")
-        handler.wfile.flush()
+        try:
+            self._record_reasoning_call(
+                call_key=call_key,
+                reasoning=state["reasoning"],
+                reasoning_details=state["reasoning_details"],
+                tool_call_ids=state["tool_call_ids"],
+            )
+            if not state["finish_reason"]:
+                send({
+                    "id": response_id,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": model,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                })
+            # Usage is emitted in a final chunk when requested by OpenAI clients.
+            if request.get("stream_options", {}).get("include_usage") and state["usage"]:
+                send({"id": response_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": model, "choices": [], "usage": state["usage"]})
+            handler.wfile.write(b"data: [DONE]\n\n")
+            handler.wfile.flush()
+        except Exception as exc:
+            if _is_client_disconnect_error(exc):
+                handler.close_connection = True
+                return
+            raise
 
     @staticmethod
     def _stream_payload(response_id: str, model: str, chunk: Any) -> Dict[str, Any]:

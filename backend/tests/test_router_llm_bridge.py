@@ -273,6 +273,45 @@ def test_stream_provider_error_is_an_sse_error_event():
         assert body.rstrip().endswith("data: [DONE]")
 
 
+def test_stream_client_disconnect_is_terminal_and_does_not_write_an_error_to_dead_socket():
+    class DisconnectingWriter:
+        def __init__(self):
+            self.attempts = 0
+
+        def write(self, _body):
+            self.attempts += 1
+            if self.attempts >= 2:
+                raise BrokenPipeError("client disconnected")
+
+        def flush(self):
+            return None
+
+    class DisconnectingHandler:
+        def __init__(self):
+            self.wfile = DisconnectingWriter()
+
+        def send_response(self, _status):
+            return None
+
+        def send_header(self, _name, _value):
+            return None
+
+        def end_headers(self):
+            return None
+
+    class StreamingRouter(FakeRouter):
+        async def astream_raw(self, messages, **kwargs):
+            yield FakeChunk({"content": "primeiro"})
+            yield FakeChunk({"content": "segundo"}, finish_reason="stop")
+
+    handler = DisconnectingHandler()
+    bridge = RouterLLMBridge(router=StreamingRouter())
+
+    bridge.write_stream(handler, [], {"stream": True})
+
+    assert handler.wfile.attempts == 2
+
+
 @pytest.mark.asyncio
 async def test_agy_compaction_reasoning_is_not_published_to_turn_listener():
     class CheckpointRouter(FakeRouter):
