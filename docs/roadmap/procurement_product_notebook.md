@@ -25,6 +25,17 @@
   prevista pela ADR-005; a existência de MCP ou de um subagente não torna uma
   interpretação determinística. Pesquisa de padrões externos não aprova uma
   mudança arquitetural nem demonstra, sozinha, a causa das falhas observadas.
+- **IDEIA / arquitetura proposta, não aceita** — substituir a extração LLM
+  obrigatória no catálogo por admissão explícita de observações interpretadas
+  pelo Maestro/filho, reutilizando os casos existentes. Unificar a comparação
+  canônica por observação/item alvo e oferecer consulta compacta para retomada.
+  Detalhes, limites e aceite na
+  [proposta por ferramenta](../architecture/price_research_tools_redesign_proposal.md).
+- **PENDENTE / lacuna de contrato observada** — o assessment persistido tem
+  observação/revisão, mas não uma chave explícita do item do referencial;
+  `item_key` identifica o item da fonte. Endereçar o vínculo antes de prometer
+  amostras independentes em pesquisas com vários itens. Não atribuir a essa
+  lacuna o erro da extração já observado, nem reclassificar dados históricos.
 
 ## 2026-11-11 — diagnóstico da Pesquisa de Preços: atualizar AGY primeiro
 

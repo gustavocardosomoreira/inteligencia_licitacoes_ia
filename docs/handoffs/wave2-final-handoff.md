@@ -2,6 +2,23 @@
 
 `updated`: 2026-11-12
 
+## Arquitetura concreta solicitada — proposta para discussão — 2026-11-12
+
+O usuário pediu desenho completo por ferramenta antes de implementar. A proposta
+recomendada está em
+[redesenho das ferramentas de Pesquisa de Preços](../architecture/price_research_tools_redesign_proposal.md),
+explicitamente NÃO IMPLEMENTADA/NÃO ACEITA. Ela substitui o esboço genérico como
+proposta de discussão; as ADRs atuais e o estado de código abaixo permanecem.
+
+Propõe retirar `extrair_tabela_de_precos` e `comparar_candidato` do catálogo desse
+fluxo e expor admissão sem inferência (`registrar_observacao_preco`) e consulta
+compacta (`consultar_pesquisa_precos`). Completa referências/paginação da leitura,
+vínculo da comparabilidade com item alvo e coerência da população/relatório.
+Principal e filho usam o mesmo caminho. A falta do vínculo explícito por item
+foi observada no código, mas não é causa comprovada da falha dos elevadores.
+Não executar o desenho por inferência desta documentação; apresentar/discutir a
+mudança da ADR-005 primeiro. Sem código, testes de provider ou deploy nesta etapa.
+
 ## Revisão das ADRs — preservar a fronteira de extração vigente — 2026-11-12
 
 A pedido do usuário, a ADR-005 foi conferida integralmente junto às ADRs 006,

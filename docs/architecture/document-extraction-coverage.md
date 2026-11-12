@@ -19,11 +19,14 @@ compactados podem não fornecer um mapa de páginas; essa ausência aparece como
 limitação, sem inventar uma referência de página.
 
 Cada `evidence_quote` deve conter texto literal, sem rótulos Markdown adicionados
-pelo modelo. A verificação consulta a fonte disponível, preserva a verificação
-existente e exige também correspondência literal, tolerando diferenças de espaço.
-A página e o caminho do PDF são associados pelo texto da fonte. Uma citação
-verificada não equivale, por si só, a uma avaliação de comparabilidade ou à
-comprovação de cobertura integral.
+pelo modelo. Conforme a ADR-005 e o runtime atual, a verificação passa pela
+interface compartilhada, cujo adapter é deliberadamente permissivo: aceita todas
+as citações enquanto a #167 mede a necessidade de verificação real. A localização
+exata normalizada é somente best effort para recuperar página; a falta de match
+não bloqueia a citação atualmente. Portanto, `verified=true` não comprova que
+ela foi localizada, não estabelece comparabilidade e não demonstra cobertura
+integral. A descrição anterior de correspondência literal obrigatória estava
+desatualizada; esta correção documental não modifica o verificador.
 
 Chamadas idênticas de extração dentro de um turno AGY reutilizam o resultado já
 obtido. O cache termina com o turno e não nega a repetição mediante mensagem
