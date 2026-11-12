@@ -15,6 +15,10 @@
 - Use the provider/API configuration already stored in `dev`; do not rotate, replace, or expose credentials unless the user explicitly requests that exact action.
 - Do not access or modify any other Railway project visible in the account.
 
+## Model-specific context control
+
+- Only for GPT-5.6 Sol (Web) at High thinking: preserve full reasoning depth and planning quality, but avoid excessive exploration once sufficient evidence exists to proceed with concrete work. Continue investigating whenever material uncertainty remains.
+
 ## Shell execution
 
 - Prefer efficient native commands that batch multiple files, paths, or arguments in one invocation.
